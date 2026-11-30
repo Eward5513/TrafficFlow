@@ -62,7 +62,11 @@ g = 2 * sigmoid(Linear(32, 32)(SiLU(Linear(2, 32)(aux))))
 ```
 
 The last linear layer is zero-initialized, so `g = 1` at the start and the
-product is applied before the road, TOD, and DOW concat. Conservation still
+product is applied before the road, TOD, and DOW concat.
+`embedding_dropout_scope=base` then drops that whole concatenation once.
+`value_only` drops only the gated value and leaves the road, TOD, and DOW
+embeddings intact; it requires concat. A saved config or checkpoint that
+omits the field is `base`, and the weight keys do not change. Conservation still
 corrects the four outputs and does not treat `g` as a physical quantity.
 Experiment id `state_aux_gate_d128_projected_all`. Do not resume it from a
 four-channel checkpoint.

@@ -39,6 +39,7 @@ class MSTTConfig:
     dropout: float = 0.1
     attention_dropout: float = 0.1
     embedding_dropout: float = 0.1
+    embedding_dropout_scope: str = "base"
     use_qk_norm: bool = True
     use_rope: bool = True
     rope_base: float = 10000.0
@@ -135,6 +136,7 @@ class MSTT(nn.Module):
             node_dim=config.node_embedding_dim,
             tod_dim=config.tod_embedding_dim,
             dow_dim=config.dow_embedding_dim,
+            dropout_scope=config.embedding_dropout_scope,
         )
         self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
         self.head = PredictionHead(
