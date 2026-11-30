@@ -111,6 +111,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "dropout": 0.1,
     "attention_dropout": 0.1,
     "embedding_dropout": 0.1,
+    "embedding_dropout_scope": "base",
     "use_qk_norm": True,
     "use_rope": True,
     "rope_base": 10000.0,
@@ -157,6 +158,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "adaptive_embedding_fusion": "add", "ffn_placement": "after_spatial",
     "embedding_fusion": "add", "use_adaptive_embedding": False,
     "value_embedding_mode": "joint_linear",
+    "embedding_dropout_scope": "base",
     "conservation_mode": "none", "projection_mlp_hidden_dim": 32,
 }
 
@@ -264,6 +266,7 @@ _CHOICES = {
     "head_type": ("flatten",),
     "embedding_fusion": ("add", "concat"),
     "value_embedding_mode": ("joint_linear", "separate_mlp", "state_aux_gate"),
+    "embedding_dropout_scope": ("base", "value_only"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
     "selection_metric": ("mean_validation_mae",),
@@ -333,6 +336,8 @@ def validate_config(config: Mapping[str, Any]) -> None:
     for key, choices in _CHOICES.items():
         if str(config.get(key, MODEL_DEFAULTS.get(key))) not in choices:
             raise ValueError(f"{key}={config[key]!r} not in {choices}")
+    if str(config.get("embedding_dropout_scope", "base")) == "value_only" and str(config.get("embedding_fusion", "add")) != "concat":
+        raise ValueError("embedding_dropout_scope=value_only requires embedding_fusion=concat")
     for key in ("conservation_lambda", "projection_raw_loss_weight", "projection_consistency_weight"):
         value = float(config.get(key, TRAIN_DEFAULTS[key]))
         if not math.isfinite(value) or value < 0:

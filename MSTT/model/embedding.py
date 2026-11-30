@@ -8,8 +8,10 @@ channel keeps its own ``Linear(1, width) -> SiLU -> Linear(width, width)``,
 ``value_dim``. There is no projection back to a shorter vector. Four state
 channels use width 8 and stay 32-d. The six-channel ``all_sp_c`` input uses
 width 8 and is 48-d. Slice order is the dataset channel axis. The MLPs share
-no parameters. Dropout stays on the finished base embedding; the MLPs
-themselves have none.
+no parameters. ``dropout_scope="base"`` drops the finished base embedding
+once. ``dropout_scope="value_only"`` drops only the value part, then
+concatenates node, TOD, and DOW with no second dropout. The MLPs themselves
+have none. ``value_only`` requires concat.
 
 ``value_embedding_mode="state_aux_gate"`` keeps ``in_channels=6`` and uses
 four of those MLPs on the traffic states (width 8, concatenated to 32). The
@@ -37,6 +39,7 @@ from torch import nn
 from MSTT.model.auxiliary_gate import AUX_CHANNELS, AuxiliaryStateGate
 
 FUSION_MODES = ("add", "concat")
+EMBEDDING_DROPOUT_SCOPES = ("base", "value_only")
 AUX_GATE_MODES = ("state_aux_gate",)
 VALUE_EMBEDDING_MODES = ("joint_linear", "separate_mlp", *AUX_GATE_MODES)
 STATE_AUX_BRANCHES = 4
@@ -75,11 +78,17 @@ class InputEmbedding(nn.Module):
         node_dim: int | None = None,
         tod_dim: int | None = None,
         dow_dim: int | None = None,
+        dropout_scope: str = "base",
     ) -> None:
         super().__init__()
         if fusion not in FUSION_MODES:
             raise ValueError(f"embedding fusion {fusion!r} not in {FUSION_MODES}")
+        if dropout_scope not in EMBEDDING_DROPOUT_SCOPES:
+            raise ValueError(f"embedding dropout scope {dropout_scope!r} not in {EMBEDDING_DROPOUT_SCOPES}")
+        if dropout_scope == "value_only" and fusion != "concat":
+            raise ValueError("embedding_dropout_scope=value_only requires fusion='concat'")
         self.fusion = fusion
+        self.dropout_scope = dropout_scope
         self.in_channels = int(in_channels)
         self.num_nodes = int(num_nodes)
         self.steps_per_day = int(steps_per_day)
@@ -150,13 +159,19 @@ class InputEmbedding(nn.Module):
                     hidden = hidden + part
             return self.dropout(hidden)
         shape = (batch, steps, nodes)
-        parts = [value]
+        # value_only drops the value once, then concatenates context unchanged.
+        # base drops the finished concatenation once. Adaptive is applied later.
+        dropped_value = self.dropout_scope == "value_only"
+        parts = [self.dropout(value) if dropped_value else value]
         for name, part in (("node", node), ("tod", tod), ("dow", dow)):
             if part is None:
                 parts.append(value.new_zeros(*shape, self.widths[name]))
             else:
                 parts.append(part.expand(*shape, self.widths[name]))
-        return self.dropout(torch.cat(parts, dim=-1))
+        hidden = torch.cat(parts, dim=-1)
+        if dropped_value:
+            return hidden
+        return self.dropout(hidden)
 
     def _require_state_aux_gate(self) -> None:
         """Six real inputs, four state branches, and a 32-d value. ``in_channels`` stays 6."""
