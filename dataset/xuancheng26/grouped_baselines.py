@@ -7,6 +7,12 @@ and shuffle seed. A result directory named seed_<m> is not evidence that the
 training vehicles were sample m.
 
 This module plans and can run the campaign. Importing it does not start training.
+
+A run this campaign launched is archived after the existing full-artifact check
+succeeds. The run keeps its metric JSON and a small ``archive_complete.json``.
+Weights and predictions are then deleted. Historical runs found by a scan stay
+complete and are not archived. Set ``TRAFFICFLOW_BASELINE_GROUP_METRICS=1`` to
+also keep test absolute-error sums by road and by target slot before deletion.
 """
 
 from __future__ import annotations
@@ -33,6 +39,12 @@ CODE = Path(__file__).resolve().parents[2]
 if str(CODE) not in sys.path:
     sys.path.insert(0, str(CODE))
 
+from dataset.xuancheng26.baseline_archive import (  # noqa: E402
+    archive_matches,
+    delete_large_files,
+    metric_summary,
+    prepare_archive,
+)
 from data_root import (  # noqa: E402
     model_report_dir,
     sampling_run_results_dir,
@@ -782,6 +794,16 @@ def classify_run(run_dir: Path) -> dict:
             record["status"] = "ignored"
             record["reason"] = f"n_clusters={clusters}"
             return record
+    archived, archive_reason = archive_matches(run_dir, record)
+    if (run_dir / "archive_complete.json").is_file():
+        if archived:
+            record["status"] = "reusable"
+            record["archived"] = True
+            record["reason"] = f"{evidence}; archived"
+            return record
+        record["status"] = "conflict"
+        record["reason"] = f"archive_complete.json {archive_reason}"
+        return record
     if not _metrics_ready(run_dir) or not _predictions_ready(run_dir, cpu, resolved):
         record["status"] = "incomplete"
         record["reason"] = "five-seed metrics or predictions are incomplete"
@@ -1676,6 +1698,8 @@ def _launch_item(ops, groups, group, item, gpu, python, training_root, results_r
     if item.get("run_dir") and item.get("run_id") and _item_artifacts_complete(item):
         item["status"] = "completed"
         item["reason"] = None
+        _compact_item(ops, item)
+        write_summary_csv(ops, groups)
         return None
     _archive_attempt(item)
     item["run_id"] = new_attempt_id()
@@ -1851,6 +1875,8 @@ def run_campaign(
     procs: dict[str, object] = {}
     cap = refresh_cap(ops, DEFAULT_MAX_GPUS if saved_cap is None else saved_cap)
     log_line(ops, f"scheduler start campaign={CAMPAIGN_ID} created={created} counts={count_items(groups)}")
+    _compact_completed(ops, groups)
+    write_summary_csv(ops, groups)
     save_state(ops, groups, cap, report if created else None)
     polls = 0
     try:
@@ -1868,8 +1894,10 @@ def run_campaign(
                 if card.get("occupancy") == "unknown":
                     log_line(ops, f"skip GPU index={card.get('index')} uuid={card.get('uuid')}: {card.get('reason')}")
             snapshot = current_processes()
-            _reap(ops, groups, procs, snapshot)
-            _refresh_active(groups, snapshot, results_root)
+            finished = _reap(ops, groups, procs, snapshot)
+            refreshed = _refresh_active(groups, snapshot, results_root)
+            if finished or refreshed:
+                write_summary_csv(ops, groups)
             reserved = {uuid for group in groups if (uuid := group_reserved_uuid(group))}
             pool = [card for card in allowed_cards(cards, gpu_indexes, gpu_uuids) if card_is_free(card) and card["uuid"] not in reserved]
             available_ram = LEGACY.mem_available_bytes() if memory_bytes is None else int(memory_bytes)
@@ -1935,6 +1963,7 @@ def run_campaign(
             if max_polls is not None and polls >= max_polls:
                 break
             sleep(poll_seconds)
+        write_summary_csv(ops, groups)
         save_state(ops, groups, cap)
         log_line(ops, f"scheduler stop counts={count_items(groups)}")
         return {"counts": count_items(groups), "max_gpus": cap}
@@ -1989,6 +2018,67 @@ def _living_worker(item: dict, rows: list[dict]) -> dict | None:
     return None
 
 
+def _campaign_owns(item: dict) -> bool:
+    """True only for a completed attempt whose run id this campaign assigned."""
+    if item.get("status") != "completed" or item.get("tracked") == "external":
+        return False
+    run_id = str(item.get("run_id") or "")
+    run_dir = str(item.get("run_dir") or "")
+    return bool(run_id and run_dir and Path(run_dir).name == run_id)
+
+
+def _remember_summary(item: dict) -> None:
+    if item.get("metric_summary") or not item.get("run_dir"):
+        return
+    path = Path(str(item["run_dir"]))
+    if not path.is_dir():
+        return
+    item["metric_summary"] = metric_summary(path, str(item.get("target_type") or ""))
+
+
+def _compact_item(ops: Path, item: dict) -> None:
+    if not _campaign_owns(item):
+        return
+    run_dir = Path(str(item["run_dir"]))
+    record = classify_run(run_dir)
+    if record.get("status") != "reusable" or str(record.get("run_id") or "") != str(item.get("run_id") or ""):
+        log_line(ops, f"KEEP {item['item_id']} {record.get('reason') or 'run identity does not match'}")
+        return
+    if not record.get("archived"):
+        try:
+            if isinstance(record.get("resolved"), dict):
+                record["node_ids"] = record["resolved"].get("node_ids")
+            item["metric_summary"] = prepare_archive(run_dir, record)
+        except (OSError, ValueError, KeyError) as exc:
+            log_line(ops, f"KEEP {item['item_id']} archive failed: {exc}")
+            return
+    try:
+        removed, total = delete_large_files(run_dir)
+    except OSError as exc:
+        log_line(ops, f"CLEANUP FAILED {item['item_id']} {exc}")
+        return
+    _remember_summary(item)
+    append_jsonl(
+        ops / "cleanup.jsonl",
+        {
+            "item_id": item["item_id"],
+            "run_id": item.get("run_id"),
+            "run_dir": str(run_dir),
+            "removed": removed,
+            "bytes": total,
+            "finished_at": stamp(),
+        },
+    )
+    log_line(ops, f"ARCHIVED {item['item_id']} removed={len(removed)} bytes={total}")
+
+
+def _compact_completed(ops: Path, groups: list[dict]) -> None:
+    for group in groups:
+        for item in group["items"]:
+            if item.get("status") == "completed":
+                _compact_item(ops, item)
+
+
 def _finish_attempt(item: dict, code: int | None, *, known: bool, reason: str) -> None:
     item["finished_at"] = stamp()
     item["exit_code"] = code if known else None
@@ -2000,8 +2090,9 @@ def _finish_attempt(item: dict, code: int | None, *, known: bool, reason: str) -
     item["reason"] = reason if not known else f"exit {code}"
 
 
-def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[dict]) -> None:
+def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[dict]) -> bool:
     """Finish child processes and adopted processes. Adopted exits have no wait status."""
+    changed = False
     for group in groups:
         for item in group["items"]:
             if item["status"] not in {"running", "starting"}:
@@ -2020,8 +2111,11 @@ def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[di
                     item["launcher_exit_code"] = code
                     continue
                 _finish_attempt(item, code, known=True, reason=f"exit {code}")
+                if item["status"] == "completed":
+                    _compact_item(ops, item)
                 log_line(ops, f"{item['status'].upper()} {item['item_id']} exit={code}")
                 procs.pop(item["item_id"], None)
+                changed = True
                 continue
             pid = int(item.get("pid") or 0)
             same_pid = next((row for row in rows if int(row.get("pid") or 0) == pid), None) if pid else None
@@ -2030,22 +2124,33 @@ def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[di
                 recorded = str(item.get("process_start_id") or "")
                 if recorded and start and recorded != start:
                     _finish_attempt(item, None, known=False, reason="pid reused")
+                    if item["status"] == "completed":
+                        _compact_item(ops, item)
                     log_line(ops, f"PID REUSED {item['item_id']} pid={pid}")
+                    changed = True
                     continue
                 if _process_matches_attempt(same_pid, item):
                     if start and not recorded:
                         item["process_start_id"] = start
                     continue
                 _finish_attempt(item, None, known=False, reason="pid reused")
+                if item["status"] == "completed":
+                    _compact_item(ops, item)
                 log_line(ops, f"PID REUSED {item['item_id']} pid={pid}")
+                changed = True
                 continue
             _finish_attempt(item, None, known=False, reason="process ended; exit code unknown")
+            if item["status"] == "completed":
+                _compact_item(ops, item)
             log_line(ops, f"{item['status'].upper()} {item['item_id']} exit=unknown")
+            changed = True
         _refresh_group_status(group)
+    return changed
 
 
-def _refresh_active(groups: list[dict], rows: list[dict], results_root: Path) -> None:
+def _refresh_active(groups: list[dict], rows: list[dict], results_root: Path) -> bool:
     """Recheck external same-task processes and convert ended ones from their artifacts."""
+    any_changed = False
     for group in groups:
         changed = False
         for item in group["items"]:
@@ -2081,7 +2186,9 @@ def _refresh_active(groups: list[dict], rows: list[dict], results_root: Path) ->
                 item["status"] = "pending"
                 item["reason"] = "external process ended; exit code unknown"
         if changed:
+            any_changed = True
             _refresh_group_status(group)
+    return any_changed
 
 
 def _reusable_for_item(item: dict, results_root: Path) -> dict | None:
@@ -2135,6 +2242,7 @@ def requeue_failed(ops: Path) -> int:
                 if item.get("run_dir") and _item_artifacts_complete(item):
                     item["status"] = "completed"
                     item["reason"] = None
+                    _compact_item(ops, item)
                     continue
                 if int(item.get("attempt") or 0) >= MAX_ATTEMPTS:
                     continue
@@ -2152,6 +2260,7 @@ def requeue_failed(ops: Path) -> int:
             _refresh_group_status(group)
         control = read_json(ops / "control.json") or {}
         cap = control.get("max_gpus") if isinstance(control, dict) and isinstance(control.get("max_gpus"), int) and not isinstance(control.get("max_gpus"), bool) else DEFAULT_MAX_GPUS
+        write_summary_csv(ops, groups)
         save_state(ops, groups, int(cap))
         return changed
     finally:
@@ -2184,33 +2293,79 @@ def format_plan(groups: list[dict], report: dict) -> str:
     return "\n".join(lines)
 
 
+def _period_name(dataset_id: str, observation_key: str) -> str:
+    prefix = "variable_"
+    suffix = f"_{observation_key}" if observation_key else ""
+    text = str(dataset_id)
+    if text.startswith(prefix) and suffix and text.endswith(suffix):
+        return text[len(prefix) : -len(suffix)]
+    return ""
+
+
+def _disk_archive_status(item: dict) -> str:
+    run_dir = item.get("run_dir")
+    if not run_dir:
+        return ""
+    path = Path(str(run_dir))
+    if (path / "archive_complete.json").is_file():
+        return "archived"
+    if (path / "best_checkpoint.pt").is_file() or (path / "predictions").is_dir() or (path / "test_predictions.npz").is_file():
+        return "full"
+    return ""
+
+
 def write_summary_csv(ops: Path, groups: list[dict]) -> None:
     fieldnames = (
         "model",
         "dataset_id",
+        "observation_key",
+        "period",
+        "family",
         "train_sampling_seed",
         "model_seed",
         "input_type",
         "target_type",
         "status",
+        "archive_status",
+        "run_id",
         "run_dir",
         "reused_run_dir",
+        "val_mae_mean",
+        "val_mae_std",
+        "test_mae_mean",
+        "test_mae_std",
+        "test_inflow_mae_mean",
+        "test_inflow_mae_std",
         "reason",
     )
     rows = []
     for group in groups:
         for item in group["items"]:
+            if item.get("run_dir"):
+                _remember_summary(item)
+            summary = item.get("metric_summary") or {}
             rows.append(
                 {
                     "model": item["model"],
                     "dataset_id": item["dataset_id"],
+                    "observation_key": item.get("observation_key") or "",
+                    "period": _period_name(str(item["dataset_id"]), str(item.get("observation_key") or "")),
+                    "family": item.get("family") or "",
                     "train_sampling_seed": item["train_sampling_seed"],
                     "model_seed": item["model_seed"],
                     "input_type": item["input_type"],
                     "target_type": item["target_type"],
                     "status": item["status"],
+                    "archive_status": _disk_archive_status(item),
+                    "run_id": item.get("run_id") or "",
                     "run_dir": item.get("run_dir") or "",
                     "reused_run_dir": item.get("reused_run_dir") or "",
+                    "val_mae_mean": summary.get("val_mae_mean") or "",
+                    "val_mae_std": summary.get("val_mae_std") or "",
+                    "test_mae_mean": summary.get("test_mae_mean") or "",
+                    "test_mae_std": summary.get("test_mae_std") or "",
+                    "test_inflow_mae_mean": summary.get("test_inflow_mae_mean") or "",
+                    "test_inflow_mae_std": summary.get("test_inflow_mae_std") or "",
                     "reason": item.get("reason") or "",
                 }
             )
