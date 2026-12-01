@@ -488,11 +488,23 @@ def _write_archive(run_dir: Path, record: dict, metric_names: list[str], planned
     _atomic_write_json(Path(run_dir) / ARCHIVE_NAME, payload)
 
 
-def prepare_archive(run_dir: Path, record: dict) -> dict[str, str]:
-    """Write supplemental metrics and the certificate. Does not delete artifacts."""
+def five_seed_metrics_ready(run_dir: Path) -> bool:
+    root = Path(run_dir)
+    return _finite_mae(_read_json(root / "validation_sampling_metrics.json")) and _finite_mae(
+        _read_json(root / "test_sampling_metrics.json")
+    )
+
+
+def prepare_archive(run_dir: Path, record: dict, *, group_metrics: bool | None = None) -> dict[str, str]:
+    """Write supplemental metrics and the certificate. Does not delete artifacts.
+
+    ``group_metrics=False`` keeps road and slot summaries off even when
+    ``TRAFFICFLOW_BASELINE_GROUP_METRICS`` is set. The historical archiver uses that.
+    """
     root = Path(run_dir)
     extra = _ensure_test_channels(root, str(record.get("target_type") or ""))
-    if _group_metrics_requested():
+    requested = _group_metrics_requested() if group_metrics is None else bool(group_metrics)
+    if requested:
         node_ids = record.get("node_ids")
         extra.append(_write_group_metrics(root, list(node_ids) if isinstance(node_ids, list) else None))
     names = _metric_files(root, extra)
