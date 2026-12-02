@@ -28,6 +28,12 @@ from torch import nn
 from MSTT import CODE_VERSION
 from MSTT.config import STATE_CHANNELS
 from MSTT.data.dataset import time_features
+from MSTT.data.input_normalization import (
+    MIXED_MODE,
+    assert_mixed_differs_from_stored_zscore,
+    load_probe_window,
+    stored_zscore_diff,
+)
 from MSTT.model.auxiliary_gate import AuxiliaryStateGate
 from MSTT.model.conservation import conservation_residual
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_npz, atomic_write_text
@@ -861,6 +867,8 @@ class RunMonitor:
             self._select_train_val_probes()
         if rewrite_manifest:
             self._write_manifest()
+        if self._mixed_input():
+            self._write_model_input_audit()
         if snapshot_init and self.level >= 3 and any(self.probes.values()):
             self._mechanisms(epoch_index=None, phase="init")
 
@@ -1180,6 +1188,17 @@ class RunMonitor:
             "evaluation_sampling_seeds": [int(item) for item in config.get("evaluation_sampling_seeds", [])],
             "train_data_sha256": self.train_data_sha256,
             "input_scaler": self._input_scaler_note(),
+            **(
+                {
+                    "input_normalization": self.run.input_normalization.record(),
+                    "model_input_note": (
+                        "Probe batches and the training loader pass the mixed normalization of x_raw. "
+                        "The stored NPZ Z-score is checked, then not fed to the model."
+                    ),
+                }
+                if self._mixed_input()
+                else {}
+            ),
             "normalization_sha256": self.run.package.get("state_normalization_sha256"),
             "split_manifest_sha256": self.run.package.get("split_manifest_sha256"),
             "thresholds": {
@@ -1358,6 +1377,46 @@ class RunMonitor:
             atomic_write_npz(self.directory / "channels" / f"epoch_{epoch_no:03d}.npz", **arrays)
         self.module_epochs.append(int(epoch_index))
 
+    def _mixed_input(self) -> bool:
+        spec = getattr(self.run, "input_normalization", None)
+        return spec is not None and getattr(spec, "mode", "") == MIXED_MODE
+
+    def _write_model_input_audit(self) -> None:
+        """Prove probe tensors are the mixed input, not the stored NPZ Z-score."""
+        spec = self.run.input_normalization
+        if not any(self.probes.values()):
+            raise RuntimeError("mixed normalization monitoring has no probes")
+        rows = []
+        for split, probes in self.probes.items():
+            root = Path(self.run.data_root) if split == "train" else Path(self._val_root)
+            for probe in probes:
+                incoming = root / self.run.rate / split / str(probe["date"]) / f"{self.run.task.input_type}.npz"
+                outgoing = root / self.run.rate / split / str(probe["date"]) / f"{self.run.task.target_type}.npz"
+                loaded = load_probe_window(incoming, outgoing, int(probe["local_index"]), spec)
+                diff = stored_zscore_diff(loaded["x"], loaded["stored_x"])
+                assert_mixed_differs_from_stored_zscore(diff)
+                if split == "train":
+                    item = self.run.datasets["train"][int(probe["sample_index"])]
+                    model_x = item["x"].detach().cpu().numpy()
+                    raw = item["x_raw"].detach().cpu().numpy()
+                    if float(np.max(np.abs(model_x.astype(np.float64) - np.asarray(loaded["x"], dtype=np.float64)))) > 1e-6:
+                        raise RuntimeError(f"{probe['probe_id']} training batch is not the mixed normalization of x_raw")
+                    if float(np.max(np.abs(raw.astype(np.float64) - np.asarray(loaded["x_raw"], dtype=np.float64)))) > 0.0:
+                        raise RuntimeError(f"{probe['probe_id']} training x_raw was replaced")
+                rows.append(
+                    {
+                        "probe_id": probe["probe_id"],
+                        "split": split,
+                        "sampling_seed": int(probe["sampling_seed"]),
+                        "source": "tensor_passed_to_model",
+                        "diff_from_stored_zscore": diff,
+                    }
+                )
+        atomic_write_json(
+            self.directory / "model_input_audit.json",
+            {"mode": spec.mode, "parameter_id": spec.parameter_id, "probes": rows},
+        )
+
     def _probe_batch(self, probe: Mapping[str, Any]) -> dict[str, torch.Tensor]:
         inline = probe.get("batch")
         if inline is not None:
@@ -1379,17 +1438,22 @@ class RunMonitor:
         local = int(probe["local_index"])
         incoming = root / self.run.rate / split / date / f"{self.run.task.input_type}.npz"
         outgoing = root / self.run.rate / split / date / f"{self.run.task.target_type}.npz"
-        with np.load(incoming, mmap_mode="r") as src, np.load(outgoing, mmap_mode="r") as tgt:
-            return {
-                "x": torch.from_numpy(np.array(src["x"][local], dtype=np.float32, copy=True)).unsqueeze(0),
-                "x_raw": torch.from_numpy(np.array(src["x_raw"][local], dtype=np.float32, copy=True)).unsqueeze(0),
-                "y": torch.from_numpy(np.array(tgt["y"][local], dtype=np.float32, copy=True)).unsqueeze(0),
-                "y_raw": torch.from_numpy(np.array(tgt["y_raw"][local], dtype=np.float32, copy=True)).unsqueeze(0),
-                "day_index": torch.tensor([int(tgt["day_index"][local])], dtype=torch.long),
-                "window_start_slot": torch.tensor([int(tgt["window_start_slot"][local])], dtype=torch.long),
-                "target_slot": torch.tensor([int(tgt["target_slot"][local])], dtype=torch.long),
-                "sample_index": torch.tensor([int(probe["sample_index"])], dtype=torch.long),
-            }
+        loaded = load_probe_window(
+            incoming,
+            outgoing,
+            local,
+            getattr(self.run, "input_normalization", None),
+        )
+        return {
+            "x": torch.from_numpy(np.array(loaded["x"], dtype=np.float32, copy=True)).unsqueeze(0),
+            "x_raw": torch.from_numpy(np.array(loaded["x_raw"], dtype=np.float32, copy=True)).unsqueeze(0),
+            "y": torch.from_numpy(np.array(loaded["y"], dtype=np.float32, copy=True)).unsqueeze(0),
+            "y_raw": torch.from_numpy(np.array(loaded["y_raw"], dtype=np.float32, copy=True)).unsqueeze(0),
+            "day_index": torch.tensor([int(loaded["day_index"])], dtype=torch.long),
+            "window_start_slot": torch.tensor([int(loaded["window_start_slot"])], dtype=torch.long),
+            "target_slot": torch.tensor([int(loaded["target_slot"])], dtype=torch.long),
+            "sample_index": torch.tensor([int(probe["sample_index"])], dtype=torch.long),
+        }
 
     def _install_hooks(self) -> None:
         self._remove_hooks()
@@ -1527,6 +1591,21 @@ class RunMonitor:
                 "speed": None if observed.shape[-1] < 6 else observed[0, :, 4].float().cpu().numpy(),
                 "gate_mean": gate_mean,
                 "gate_abs_deviation": gate_abs_deviation,
+            }
+        if self._mixed_input():
+            values = moved["x"].detach().float()
+            detail["model_input"] = {
+                "source": "tensor_passed_to_model",
+                "channels": [
+                    {
+                        "channel": name,
+                        "mean": float(values[..., index].mean()),
+                        "std": float(values[..., index].std(unbiased=False)),
+                        "min": float(values[..., index].min()),
+                        "max": float(values[..., index].max()),
+                    }
+                    for index, name in enumerate(self.run.task.input_channels)
+                ],
             }
         return detail
 

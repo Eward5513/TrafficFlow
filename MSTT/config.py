@@ -197,6 +197,10 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "monitor_module_interval": 5,
     "monitor_mechanism_epochs": [1, 5, 20, 50, 100],
     "monitor_probe_size": 4,
+    # Stored NPZ Z-score. mixed_sqrt_log_zscore rebuilds all_sp_c from x_raw.
+    "input_normalization_mode": "zscore",
+    "input_normalization_parameters": "",
+    "input_normalization_sha256": "",
 }
 
 DATA_DEFAULTS: dict[str, Any] = {
@@ -267,6 +271,7 @@ _CHOICES = {
     "embedding_fusion": ("add", "concat"),
     "value_embedding_mode": ("joint_linear", "separate_mlp", "state_aux_gate"),
     "embedding_dropout_scope": ("base", "value_only", "full"),
+    "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
     "selection_metric": ("mean_validation_mae",),
@@ -334,8 +339,9 @@ def validate_config(config: Mapping[str, Any]) -> None:
     if config["attention_order"] != "TS" or config["ffn_placement"] != "after_spatial":
         raise ValueError("factorized_ts requires attention_order=TS and ffn_placement=after_spatial")
     for key, choices in _CHOICES.items():
-        if str(config.get(key, MODEL_DEFAULTS.get(key))) not in choices:
-            raise ValueError(f"{key}={config[key]!r} not in {choices}")
+        fallback = MODEL_DEFAULTS.get(key, TRAIN_DEFAULTS.get(key))
+        if str(config.get(key, fallback)) not in choices:
+            raise ValueError(f"{key}={config.get(key, fallback)!r} not in {choices}")
     if str(config.get("embedding_dropout_scope", "base")) == "value_only" and str(config.get("embedding_fusion", "add")) != "concat":
         raise ValueError("embedding_dropout_scope=value_only requires embedding_fusion=concat")
     for key in ("conservation_lambda", "projection_raw_loss_weight", "projection_consistency_weight"):
