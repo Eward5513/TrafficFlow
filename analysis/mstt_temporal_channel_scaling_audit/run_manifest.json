@@ -1,0 +1,694 @@
+{
+  "audit": "mstt_temporal_channel_scaling_audit",
+  "part_a": "complete",
+  "part_b": "not_run",
+  "git_head_at_runtime": "2179da111f5c9e560786484c5acab061836f6a4c",
+  "dirty_porcelain_at_runtime": " M MSTT/AGENTS.md\n M MSTT/config.py\n M MSTT/data/input_normalization.py\n M MSTT/evaluate.py\n M MSTT/monitoring.py\n M MSTT/trainer.py\n?? MSTT/configs/all_sp_c_state_aux_gate_raw4_speed2_count300_clip50_sampling43.json\n?? MSTT/test_fixed_divisor_and_selection.py\n?? analysis/mstt_road_pattern_nid_audit/\n?? analysis/mstt_temporal_channel_scaling_audit/\n",
+  "tolerances": {
+    "ok": true,
+    "temporal_shape": [
+      32,
+      12,
+      1406,
+      128
+    ],
+    "out_proj_shape": [
+      44992,
+      12,
+      128
+    ],
+    "hook_calls_during_forward": 1,
+    "hook_calls_after_removal": 1,
+    "indexed_axis": "last",
+    "channel_index_base": 0,
+    "control_channel": 95,
+    "eval_dropout_is_identity": true,
+    "repeated_forward_max_abs": 0.0,
+    "math_sdp": false,
+    "alpha1_one_batch_max_abs": 2.86102294921875e-06,
+    "alpha0_channel_equals_mu": true,
+    "alpha0_untouched_channel_max_abs": 0.0,
+    "identity_tolerance_max_abs_pred": 0.001,
+    "identity_tolerance_max_abs_inflow_mae": 1e-05,
+    "stored_replay_tolerance_inflow_mae": 0.0001,
+    "muted_prediction_max_abs_vs_repeat": 3.7637319564819336
+  },
+  "runs": [
+    {
+      "period": "30min",
+      "run_id": "20261202T200950_ac7cc312",
+      "checkpoint_sha256": "8036b91c0a7a7b811b6ba1407fbdc5db4deb6559ea67e000c4bfd080c5d40f8b",
+      "state_dict_sha256": "371dfa450943eda84908e0c2290bf1bbd667e95863765d3c566824782ba1e3c5",
+      "config_sha256": "6f3e8bad04cf8448a237301826f62440b4d3c73426486fbea429db695feddebc",
+      "data_file_sha256": "3e0d89e3040bfe919b79d902ea5d8bb4a8c2cc64cf860456d08413af163fc15c",
+      "normalization_sha256": "b3a4369ef6266c6e9a6e34d5f4d7af3df6d16d1a9c842755db073e8c565a6358",
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "checkpoint_selection": {
+        "rule": "earliest minimum of validation inflow MAE; historical file best_checkpoint.pt",
+        "selection_rule_field": null,
+        "epoch_index": 68,
+        "epoch_no": 69,
+        "best_metric": 2.239136186821297,
+        "tied_epoch_indexes": [
+          68
+        ],
+        "history_rows": 100
+      },
+      "coverage": {
+        "train_windows": 5540,
+        "validation_windows_per_seed": 1108,
+        "train_dates": [
+          "2023_04_01",
+          "2023_04_02",
+          "2023_04_03",
+          "2023_04_04",
+          "2023_04_05",
+          "2023_04_06",
+          "2023_04_07",
+          "2023_04_08",
+          "2023_04_10",
+          "2023_04_11",
+          "2023_04_12",
+          "2023_04_13",
+          "2023_04_14",
+          "2023_04_15",
+          "2023_04_16",
+          "2023_04_17",
+          "2023_04_18",
+          "2023_04_19",
+          "2023_04_20",
+          "2023_04_21"
+        ],
+        "validation_dates": [
+          "2023_04_22",
+          "2023_04_23",
+          "2023_04_24",
+          "2023_04_25"
+        ]
+      },
+      "qc": {
+        "hook_dry_run_ok": true,
+        "identity_ok": true,
+        "identity_max_abs_pred": 7.62939453125e-05,
+        "baseline_matches_stored": true,
+        "stored_inflow_mae_gap": 0.0,
+        "variance_share_sums_to_one": true,
+        "element_count_ok": true,
+        "slice_reconstruction_ok": true,
+        "label_alignment_ok": true,
+        "selection_uses_train_only": true,
+        "interventions_use_validation_only": true,
+        "eval_mode": true,
+        "parameters_unchanged": true,
+        "run_directory_unchanged": true,
+        "inflow_other_bin_count": 0,
+        "math_sdp": false
+      },
+      "selection": {
+        "top1": 95,
+        "top2": 28,
+        "ordinary": 77,
+        "channel_95": 95,
+        "top1_share": 0.733789367380867,
+        "top2_share": 0.17522449108338595,
+        "ordinary_share": 0.00036867394950419616,
+        "ordinary_rank": 64,
+        "channel_95_share": 0.733789367380867,
+        "channel_95_rank": 1,
+        "epoch100_probe_top1": 95,
+        "epoch100_probe_top2": 28,
+        "epoch100_probe_channel_95_rank": 1,
+        "epoch100_probe_channel_95_share": 0.7443633321560724,
+        "epoch100_probe_top1_share": 0.7443633321560724,
+        "best_population_rank_differs_from_epoch100_probe": false,
+        "nearest_saved_probe": {
+          "path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_d128_projected_all_train_sampling43_zscore_clip50_monitor/seed_42/20261202T200950_ac7cc312/monitoring/channels/epoch_070.npz",
+          "estimator": "mean across probes of per-probe population channel variance",
+          "top1": 95,
+          "top2": 28,
+          "channel_95_rank": 1,
+          "channel_95_share": 0.7368941470598879,
+          "top1_share": 0.7368941470598879,
+          "saved_epoch_no": 70,
+          "checkpoint_epoch_no": 69,
+          "same_epoch_as_checkpoint": false
+        },
+        "element_count": 93470880.0,
+        "variance_share_sum": 1.0
+      },
+      "groups": [
+        {
+          "channel_index": 95,
+          "roles": [
+            "top1",
+            "channel_95"
+          ]
+        },
+        {
+          "channel_index": 28,
+          "roles": [
+            "top2"
+          ]
+        },
+        {
+          "channel_index": 77,
+          "roles": [
+            "ordinary"
+          ]
+        }
+      ],
+      "math_sdp": false,
+      "dry_run": {
+        "ok": true,
+        "temporal_shape": [
+          32,
+          12,
+          1406,
+          128
+        ],
+        "out_proj_shape": [
+          44992,
+          12,
+          128
+        ],
+        "hook_calls_during_forward": 1,
+        "hook_calls_after_removal": 1,
+        "indexed_axis": "last",
+        "channel_index_base": 0,
+        "control_channel": 95,
+        "eval_dropout_is_identity": true,
+        "repeated_forward_max_abs": 0.0,
+        "math_sdp": false,
+        "alpha1_one_batch_max_abs": 2.86102294921875e-06,
+        "alpha0_channel_equals_mu": true,
+        "alpha0_untouched_channel_max_abs": 0.0,
+        "identity_tolerance_max_abs_pred": 0.001,
+        "identity_tolerance_max_abs_inflow_mae": 1e-05,
+        "stored_replay_tolerance_inflow_mae": 0.0001,
+        "muted_prediction_max_abs_vs_repeat": 3.7637319564819336
+      }
+    },
+    {
+      "period": "1h",
+      "run_id": "20261202T200950_f48640b8",
+      "checkpoint_sha256": "ccb1db3918d84cb2263a328372bd99fd44e695bf7c2121825c0d9ea9eb2339d6",
+      "state_dict_sha256": "f60df575e80bd2b8ad637d52810c830b01ff9fc058b132fb2c06d4737f641a67",
+      "config_sha256": "d472027d85e573f508d37da7ede3d350c0c928d391ee4e9276ff484124e28b5f",
+      "data_file_sha256": "8f4abd78d5898dc6bfd4f0c6e0fbdc4c13296b59523d265a735649c840bfc7d4",
+      "normalization_sha256": "b974994fed8e5beb33846150d7cbccaf2aa302b14739ffa7404ec84adb98332a",
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "checkpoint_selection": {
+        "rule": "earliest minimum of validation inflow MAE; historical file best_checkpoint.pt",
+        "selection_rule_field": null,
+        "epoch_index": 72,
+        "epoch_no": 73,
+        "best_metric": 2.2123225046108588,
+        "tied_epoch_indexes": [
+          72
+        ],
+        "history_rows": 100
+      },
+      "coverage": {
+        "train_windows": 5540,
+        "validation_windows_per_seed": 1108,
+        "train_dates": [
+          "2023_04_01",
+          "2023_04_02",
+          "2023_04_03",
+          "2023_04_04",
+          "2023_04_05",
+          "2023_04_06",
+          "2023_04_07",
+          "2023_04_08",
+          "2023_04_10",
+          "2023_04_11",
+          "2023_04_12",
+          "2023_04_13",
+          "2023_04_14",
+          "2023_04_15",
+          "2023_04_16",
+          "2023_04_17",
+          "2023_04_18",
+          "2023_04_19",
+          "2023_04_20",
+          "2023_04_21"
+        ],
+        "validation_dates": [
+          "2023_04_22",
+          "2023_04_23",
+          "2023_04_24",
+          "2023_04_25"
+        ]
+      },
+      "qc": {
+        "hook_dry_run_ok": true,
+        "identity_ok": true,
+        "identity_max_abs_pred": 8.392333984375e-05,
+        "baseline_matches_stored": true,
+        "stored_inflow_mae_gap": 0.0,
+        "variance_share_sums_to_one": true,
+        "element_count_ok": true,
+        "slice_reconstruction_ok": true,
+        "label_alignment_ok": true,
+        "selection_uses_train_only": true,
+        "interventions_use_validation_only": true,
+        "eval_mode": true,
+        "parameters_unchanged": true,
+        "run_directory_unchanged": true,
+        "inflow_other_bin_count": 0,
+        "math_sdp": false
+      },
+      "selection": {
+        "top1": 95,
+        "top2": 28,
+        "ordinary": 84,
+        "channel_95": 95,
+        "top1_share": 0.7354178713109688,
+        "top2_share": 0.1518507009804119,
+        "ordinary_share": 0.0004427173001029035,
+        "ordinary_rank": 64,
+        "channel_95_share": 0.7354178713109688,
+        "channel_95_rank": 1,
+        "epoch100_probe_top1": 95,
+        "epoch100_probe_top2": 28,
+        "epoch100_probe_channel_95_rank": 1,
+        "epoch100_probe_channel_95_share": 0.7456991661204365,
+        "epoch100_probe_top1_share": 0.7456991661204365,
+        "best_population_rank_differs_from_epoch100_probe": false,
+        "nearest_saved_probe": {
+          "path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_d128_projected_all_train_sampling43_zscore_clip50_monitor/seed_42/20261202T200950_f48640b8/monitoring/channels/epoch_075.npz",
+          "estimator": "mean across probes of per-probe population channel variance",
+          "top1": 95,
+          "top2": 28,
+          "channel_95_rank": 1,
+          "channel_95_share": 0.7403300705047728,
+          "top1_share": 0.7403300705047728,
+          "saved_epoch_no": 75,
+          "checkpoint_epoch_no": 73,
+          "same_epoch_as_checkpoint": false
+        },
+        "element_count": 93470880.0,
+        "variance_share_sum": 1.0
+      },
+      "groups": [
+        {
+          "channel_index": 95,
+          "roles": [
+            "top1",
+            "channel_95"
+          ]
+        },
+        {
+          "channel_index": 28,
+          "roles": [
+            "top2"
+          ]
+        },
+        {
+          "channel_index": 84,
+          "roles": [
+            "ordinary"
+          ]
+        }
+      ],
+      "math_sdp": false,
+      "dry_run": {
+        "ok": true,
+        "temporal_shape": [
+          32,
+          12,
+          1406,
+          128
+        ],
+        "out_proj_shape": [
+          44992,
+          12,
+          128
+        ],
+        "hook_calls_during_forward": 1,
+        "hook_calls_after_removal": 1,
+        "indexed_axis": "last",
+        "channel_index_base": 0,
+        "control_channel": 95,
+        "eval_dropout_is_identity": true,
+        "repeated_forward_max_abs": 0.0,
+        "math_sdp": false,
+        "alpha1_one_batch_max_abs": 2.86102294921875e-06,
+        "alpha0_channel_equals_mu": true,
+        "alpha0_untouched_channel_max_abs": 0.0,
+        "identity_tolerance_max_abs_pred": 0.001,
+        "identity_tolerance_max_abs_inflow_mae": 1e-05,
+        "stored_replay_tolerance_inflow_mae": 0.0001,
+        "muted_prediction_max_abs_vs_repeat": 1.742347240447998
+      }
+    },
+    {
+      "period": "2h",
+      "run_id": "20261202T200950_ccb0c0f9",
+      "checkpoint_sha256": "b99c2d6e26ddc2ff7b00bd4a9382b35dc16be2d84bdb480ae0045af56e68e87d",
+      "state_dict_sha256": "2a0b0618217896a9ee61b486a508d7a1d084d0671e2be9931774ad30b5eb9ae0",
+      "config_sha256": "306cce782639fe0fb54d37524bfa999cd02c74bbfc5621d9dad0e526e073bbc8",
+      "data_file_sha256": "5878a08fef961e46227f3ae54ae64639b6e640af192687ec088a8f62e34adadd",
+      "normalization_sha256": "e1db2705bb100a2ec9f5b28a93a8275178ee4f995cd77304ad5e6d41db5c3bbf",
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "checkpoint_selection": {
+        "rule": "earliest minimum of validation inflow MAE; historical file best_checkpoint.pt",
+        "selection_rule_field": null,
+        "epoch_index": 60,
+        "epoch_no": 61,
+        "best_metric": 2.256427845553566,
+        "tied_epoch_indexes": [
+          60
+        ],
+        "history_rows": 100
+      },
+      "coverage": {
+        "train_windows": 5540,
+        "validation_windows_per_seed": 1108,
+        "train_dates": [
+          "2023_04_01",
+          "2023_04_02",
+          "2023_04_03",
+          "2023_04_04",
+          "2023_04_05",
+          "2023_04_06",
+          "2023_04_07",
+          "2023_04_08",
+          "2023_04_10",
+          "2023_04_11",
+          "2023_04_12",
+          "2023_04_13",
+          "2023_04_14",
+          "2023_04_15",
+          "2023_04_16",
+          "2023_04_17",
+          "2023_04_18",
+          "2023_04_19",
+          "2023_04_20",
+          "2023_04_21"
+        ],
+        "validation_dates": [
+          "2023_04_22",
+          "2023_04_23",
+          "2023_04_24",
+          "2023_04_25"
+        ]
+      },
+      "qc": {
+        "hook_dry_run_ok": true,
+        "identity_ok": true,
+        "identity_max_abs_pred": 9.1552734375e-05,
+        "baseline_matches_stored": true,
+        "stored_inflow_mae_gap": 0.0,
+        "variance_share_sums_to_one": true,
+        "element_count_ok": true,
+        "slice_reconstruction_ok": true,
+        "label_alignment_ok": true,
+        "selection_uses_train_only": true,
+        "interventions_use_validation_only": true,
+        "eval_mode": true,
+        "parameters_unchanged": true,
+        "run_directory_unchanged": true,
+        "inflow_other_bin_count": 0,
+        "math_sdp": false
+      },
+      "selection": {
+        "top1": 95,
+        "top2": 28,
+        "ordinary": 119,
+        "channel_95": 95,
+        "top1_share": 0.7677213844485749,
+        "top2_share": 0.09619781249384547,
+        "ordinary_share": 0.00033902988907883586,
+        "ordinary_rank": 64,
+        "channel_95_share": 0.7677213844485749,
+        "channel_95_rank": 1,
+        "epoch100_probe_top1": 95,
+        "epoch100_probe_top2": 28,
+        "epoch100_probe_channel_95_rank": 1,
+        "epoch100_probe_channel_95_share": 0.7814378749570351,
+        "epoch100_probe_top1_share": 0.7814378749570351,
+        "best_population_rank_differs_from_epoch100_probe": false,
+        "nearest_saved_probe": {
+          "path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_d128_projected_all_train_sampling43_zscore_clip50_monitor/seed_42/20261202T200950_ccb0c0f9/monitoring/channels/epoch_060.npz",
+          "estimator": "mean across probes of per-probe population channel variance",
+          "top1": 95,
+          "top2": 28,
+          "channel_95_rank": 1,
+          "channel_95_share": 0.7746983553876061,
+          "top1_share": 0.7746983553876061,
+          "saved_epoch_no": 60,
+          "checkpoint_epoch_no": 61,
+          "same_epoch_as_checkpoint": false
+        },
+        "element_count": 93470880.0,
+        "variance_share_sum": 1.0
+      },
+      "groups": [
+        {
+          "channel_index": 95,
+          "roles": [
+            "top1",
+            "channel_95"
+          ]
+        },
+        {
+          "channel_index": 28,
+          "roles": [
+            "top2"
+          ]
+        },
+        {
+          "channel_index": 119,
+          "roles": [
+            "ordinary"
+          ]
+        }
+      ],
+      "math_sdp": false,
+      "dry_run": {
+        "ok": true,
+        "temporal_shape": [
+          32,
+          12,
+          1406,
+          128
+        ],
+        "out_proj_shape": [
+          44992,
+          12,
+          128
+        ],
+        "hook_calls_during_forward": 1,
+        "hook_calls_after_removal": 1,
+        "indexed_axis": "last",
+        "channel_index_base": 0,
+        "control_channel": 95,
+        "eval_dropout_is_identity": true,
+        "repeated_forward_max_abs": 0.0,
+        "math_sdp": false,
+        "alpha1_one_batch_max_abs": 2.86102294921875e-06,
+        "alpha0_channel_equals_mu": true,
+        "alpha0_untouched_channel_max_abs": 0.0,
+        "identity_tolerance_max_abs_pred": 0.001,
+        "identity_tolerance_max_abs_inflow_mae": 1e-05,
+        "stored_replay_tolerance_inflow_mae": 0.0001,
+        "muted_prediction_max_abs_vs_repeat": 3.8522987365722656
+      }
+    },
+    {
+      "period": "day",
+      "run_id": "20261202T200950_898c20e8",
+      "checkpoint_sha256": "4c214f3b4fc501c93614c91f5ddccb0550a5a2bc72449da7e16f0141c75d821d",
+      "state_dict_sha256": "a329b53bb563137f4c01d1d8d24740d62f5c4083dcdbe8346f1266ce4f55e66f",
+      "config_sha256": "300c40d04f6472667f333d76a8c5df6d3b80ca4a7166dce91b34ebe54784206a",
+      "data_file_sha256": "48d5d86a118e833bb2b7ab82b1d4183a65db9b74bb137e1a273de3381d0331dc",
+      "normalization_sha256": "78c6d68c2e1c9c2ad6e2aa5c27d075634142d2862a8a6125f9c66f972cd52426",
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "checkpoint_selection": {
+        "rule": "earliest minimum of validation inflow MAE; historical file best_checkpoint.pt",
+        "selection_rule_field": null,
+        "epoch_index": 49,
+        "epoch_no": 50,
+        "best_metric": 2.207503574191442,
+        "tied_epoch_indexes": [
+          49
+        ],
+        "history_rows": 100
+      },
+      "coverage": {
+        "train_windows": 5540,
+        "validation_windows_per_seed": 1108,
+        "train_dates": [
+          "2023_04_01",
+          "2023_04_02",
+          "2023_04_03",
+          "2023_04_04",
+          "2023_04_05",
+          "2023_04_06",
+          "2023_04_07",
+          "2023_04_08",
+          "2023_04_10",
+          "2023_04_11",
+          "2023_04_12",
+          "2023_04_13",
+          "2023_04_14",
+          "2023_04_15",
+          "2023_04_16",
+          "2023_04_17",
+          "2023_04_18",
+          "2023_04_19",
+          "2023_04_20",
+          "2023_04_21"
+        ],
+        "validation_dates": [
+          "2023_04_22",
+          "2023_04_23",
+          "2023_04_24",
+          "2023_04_25"
+        ]
+      },
+      "qc": {
+        "hook_dry_run_ok": true,
+        "identity_ok": true,
+        "identity_max_abs_pred": 9.1552734375e-05,
+        "baseline_matches_stored": true,
+        "stored_inflow_mae_gap": 0.0,
+        "variance_share_sums_to_one": true,
+        "element_count_ok": true,
+        "slice_reconstruction_ok": true,
+        "label_alignment_ok": true,
+        "selection_uses_train_only": true,
+        "interventions_use_validation_only": true,
+        "eval_mode": true,
+        "parameters_unchanged": true,
+        "run_directory_unchanged": true,
+        "inflow_other_bin_count": 0,
+        "math_sdp": false
+      },
+      "selection": {
+        "top1": 95,
+        "top2": 28,
+        "ordinary": 113,
+        "channel_95": 95,
+        "top1_share": 0.8021748021538402,
+        "top2_share": 0.1004079821182053,
+        "ordinary_share": 0.00039655990222268035,
+        "ordinary_rank": 64,
+        "channel_95_share": 0.8021748021538402,
+        "channel_95_rank": 1,
+        "epoch100_probe_top1": 95,
+        "epoch100_probe_top2": 28,
+        "epoch100_probe_channel_95_rank": 1,
+        "epoch100_probe_channel_95_share": 0.8001652313344955,
+        "epoch100_probe_top1_share": 0.8001652313344955,
+        "best_population_rank_differs_from_epoch100_probe": false,
+        "nearest_saved_probe": {
+          "path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_d128_projected_all_train_sampling43_zscore_clip50_monitor/seed_42/20261202T200950_898c20e8/monitoring/channels/epoch_050.npz",
+          "estimator": "mean across probes of per-probe population channel variance",
+          "top1": 95,
+          "top2": 28,
+          "channel_95_rank": 1,
+          "channel_95_share": 0.8082423910181468,
+          "top1_share": 0.8082423910181468,
+          "saved_epoch_no": 50,
+          "checkpoint_epoch_no": 50,
+          "same_epoch_as_checkpoint": true
+        },
+        "element_count": 93470880.0,
+        "variance_share_sum": 0.9999999999999999
+      },
+      "groups": [
+        {
+          "channel_index": 95,
+          "roles": [
+            "top1",
+            "channel_95"
+          ]
+        },
+        {
+          "channel_index": 28,
+          "roles": [
+            "top2"
+          ]
+        },
+        {
+          "channel_index": 113,
+          "roles": [
+            "ordinary"
+          ]
+        }
+      ],
+      "math_sdp": false,
+      "dry_run": {
+        "ok": true,
+        "temporal_shape": [
+          32,
+          12,
+          1406,
+          128
+        ],
+        "out_proj_shape": [
+          44992,
+          12,
+          128
+        ],
+        "hook_calls_during_forward": 1,
+        "hook_calls_after_removal": 1,
+        "indexed_axis": "last",
+        "channel_index_base": 0,
+        "control_channel": 95,
+        "eval_dropout_is_identity": true,
+        "repeated_forward_max_abs": 0.0,
+        "math_sdp": false,
+        "alpha1_one_batch_max_abs": 2.86102294921875e-06,
+        "alpha0_channel_equals_mu": true,
+        "alpha0_untouched_channel_max_abs": 0.0,
+        "identity_tolerance_max_abs_pred": 0.001,
+        "identity_tolerance_max_abs_inflow_mae": 1e-05,
+        "stored_replay_tolerance_inflow_mae": 0.0001,
+        "muted_prediction_max_abs_vs_repeat": 3.545112133026123
+      }
+    }
+  ],
+  "fixed_divisor_runs_observed": [
+    {
+      "dataset_id": "variable_1h_p5_p15",
+      "run_id": "20261203T015104_51792868",
+      "state": "best_checkpoint.pt present, run_metadata.json absent"
+    },
+    {
+      "dataset_id": "variable_2h_p5_p15",
+      "run_id": "20261203T015105_878d1414",
+      "state": "best_checkpoint.pt present, run_metadata.json absent"
+    },
+    {
+      "dataset_id": "variable_30min_p5_p15",
+      "run_id": "20261203T015103_c042916d",
+      "state": "best_checkpoint.pt present, run_metadata.json absent"
+    },
+    {
+      "dataset_id": "variable_day_p5_p15",
+      "run_id": "20261203T015106_4787c4ce",
+      "state": "best_checkpoint.pt present, run_metadata.json absent"
+    }
+  ],
+  "control_runs": [
+    {
+      "period": "30min",
+      "run_id": "20261202T200950_ac7cc312"
+    },
+    {
+      "period": "1h",
+      "run_id": "20261202T200950_f48640b8"
+    },
+    {
+      "period": "2h",
+      "run_id": "20261202T200950_ccb0c0f9"
+    },
+    {
+      "period": "day",
+      "run_id": "20261202T200950_898c20e8"
+    }
+  ]
+}
