@@ -72,7 +72,11 @@ dropout stay on their own outputs. A saved config or checkpoint that
 omits the field is `base`, and the weight keys do not change. Conservation still
 corrects the four outputs and does not treat `g` as a physical quantity.
 Experiment id `state_aux_gate_d128_projected_all`. Do not resume it from a
-four-channel checkpoint.
+four-channel checkpoint. `state_aux_gate_independent_mlp` keeps that gate
+multiplication and replaces only the auxiliary map: separate `Linear(1,8)→SiLU→Linear(8,8)`
+MLPs for speed and count, then one zero-initialized `Linear(16,32)`. It is
+not the removed `state_aux_gate_split_mlp` path. `state_aux_gate_split_mlp`
+configs stay rejected.
 
 `conservation_mode` is `none`, `soft`, or `projected`. Soft and projected
 are All2All or AllSpC2All losses, not extra backbone branches. Projected

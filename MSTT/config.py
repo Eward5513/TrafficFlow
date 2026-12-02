@@ -329,7 +329,12 @@ _CHOICES = {
     "spatial_direction": ("forward", "backward", "bidirectional"),
     "head_type": ("flatten",),
     "embedding_fusion": ("add", "concat"),
-    "value_embedding_mode": ("joint_linear", "separate_mlp", "state_aux_gate"),
+    "value_embedding_mode": (
+        "joint_linear",
+        "separate_mlp",
+        "state_aux_gate",
+        "state_aux_gate_independent_mlp",
+    ),
     "embedding_dropout_scope": ("base", "value_only", "full"),
     "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
@@ -459,7 +464,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
         value_dim = int(config.get("value_embedding_dim", 0))
         if value_dim < 1:
             raise ValueError("value_embedding_mode=separate_mlp requires a positive value_embedding_dim")
-    elif value_mode == "state_aux_gate":
+    elif value_mode in {"state_aux_gate", "state_aux_gate_independent_mlp"}:
         if str(config.get("embedding_fusion", "add")) != "concat":
             raise ValueError(f"value_embedding_mode={value_mode} requires embedding_fusion=concat")
         if int(config.get("value_embedding_dim", 0)) != 32:
@@ -540,7 +545,7 @@ def validate_conservation_task(config: Mapping[str, Any], task: TaskSpec) -> Non
 def validate_value_embedding_task(config: Mapping[str, Any], task: TaskSpec) -> None:
     """Channel count and order are known once the task is. Fusion stays in ``validate_config``."""
     mode = str(config.get("value_embedding_mode", "joint_linear"))
-    if mode == "state_aux_gate":
+    if mode in {"state_aux_gate", "state_aux_gate_independent_mlp"}:
         if task.input_channels != ALL_SP_C_CHANNELS:
             raise ValueError(
                 f"value_embedding_mode={mode} requires input channels "

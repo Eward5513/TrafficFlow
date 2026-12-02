@@ -171,7 +171,7 @@ def _effective_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
     """``add`` fusion ignores the concat widths, so they do not distinguish two ``add`` runs.
 
     ``value_embedding_mode`` stays in the compared dict. ``joint_linear``,
-    ``separate_mlp``, and ``state_aux_gate`` build different value modules, so
+    ``separate_mlp``, ``state_aux_gate``, and ``state_aux_gate_independent_mlp`` build different value modules, so
     a run directory or checkpoint from one cannot be reused for another.
     ``projection_mlp_hidden_dim`` is inactive unless conservation is projected.
     """

@@ -60,8 +60,12 @@ g = 2 * sigmoid(Linear(32, 32)(SiLU(Linear(2, 32)(aux))))
 ```
 
 `g` starts at 1 and multiplies the 32-d state embedding before the road,
-TOD, and DOW tables. The same JSON is reused for another frequency or
-penetration by passing that dataset id and its observation key.
+TOD, and DOW tables. `configs/all_sp_c_state_aux_gate_independent_mlp_d128_projected_all.json`
+keeps that multiplication and replaces only the auxiliary map: separate
+`Linear(1, 8) → SiLU → Linear(8, 8)` MLPs for speed and count, concatenated
+to 16, then one zero-initialized `Linear(16, 32)`. The same JSON is reused
+for another frequency or penetration by passing that dataset id and its
+observation key.
 `bash MSTT/run_all_sp_c_state_aux_gate.sh GPU [GPU ...]` launches the four
 `p10_p20` datasets.
 
