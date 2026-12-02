@@ -16,6 +16,7 @@ from torch import nn
 
 from MSTT.model.adaptive_embedding import AdaptiveEmbedding
 from MSTT.model.embedding import InputEmbedding, resolve_embedding_dims
+from MSTT.model.inflow_statistics_embedding import InflowStatisticsEmbedding
 from MSTT.model.graph import SpatialGraph
 from MSTT.model.ffn import SwiGLU
 from MSTT.model.head import PredictionHead
@@ -61,6 +62,9 @@ class MSTTConfig:
     base_embedding_dim: int | None = 64
     adaptive_embedding_dim: int | None = 64
     adaptive_embedding_fusion: str = "concat"
+    use_inflow_statistics_embedding: bool = False
+    daily_statistics_embedding_dim: int = 0
+    hourly_statistics_embedding_dim: int = 0
     ffn_placement: str = "after_spatial"
     attention_order: str = "TS"
     attention_layout: str = "factorized_ts"
@@ -82,7 +86,15 @@ class MSTTConfig:
 
 
 class MSTT(nn.Module):
-    def __init__(self, config: MSTTConfig, graph: SpatialGraph | None, *, target_mean=None, target_std=None) -> None:
+    def __init__(
+        self,
+        config: MSTTConfig,
+        graph: SpatialGraph | None,
+        *,
+        target_mean=None,
+        target_std=None,
+        inflow_statistics: Mapping[str, Any] | None = None,
+    ) -> None:
         super().__init__()
         self.config = config
         if config.conservation_mode not in ("none", "soft", "projected"):
@@ -102,9 +114,13 @@ class MSTT(nn.Module):
             raise ValueError("MSTT needs a SpatialGraph to check the node count")
         if int(graph.num_nodes) != int(config.num_nodes):
             raise ValueError(f"graph has {graph.num_nodes} nodes, config {config.num_nodes}")
+        statistics_dim = 0
+        if config.use_inflow_statistics_embedding:
+            statistics_dim = int(config.daily_statistics_embedding_dim) + int(config.hourly_statistics_embedding_dim)
         base_dim, adaptive_dim = resolve_embedding_dims(
             config.d_model, config.base_embedding_dim, config.adaptive_embedding_dim,
             adaptive=config.use_adaptive_embedding, fusion=config.adaptive_embedding_fusion,
+            extra_concat_dim=statistics_dim,
         )
         if config.num_layers != 1:
             raise ValueError("MSTT has exactly one block")
@@ -153,6 +169,7 @@ class MSTT(nn.Module):
             if config.use_adaptive_embedding
             else None
         )
+        self.inflow_statistics = self._build_inflow_statistics(config, inflow_statistics)
         self.projection = None
         if config.conservation_mode == "projected":
             if target_mean is None or target_std is None:
@@ -160,6 +177,33 @@ class MSTT(nn.Module):
             self.projection = ConservationProjection(
                 config.d_model, config.projection_mlp_hidden_dim, target_mean, target_std,
             )
+
+    def _build_inflow_statistics(self, config: MSTTConfig, payload: Mapping[str, Any] | None):
+        enabled = bool(config.use_inflow_statistics_embedding)
+        if not enabled:
+            if payload is not None:
+                raise ValueError("inflow statistics were passed while the module is disabled")
+            return None
+        if payload is None:
+            raise ValueError("inflow statistics embedding requires the normalized train tables")
+        if int(config.daily_statistics_embedding_dim) < 1 or int(config.hourly_statistics_embedding_dim) < 1:
+            raise ValueError("enabled inflow statistics embeddings need positive widths")
+        if not config.use_adaptive_embedding or config.adaptive_embedding_fusion != "concat":
+            raise ValueError("inflow statistics embedding requires a concatenated adaptive embedding")
+        if config.embedding_fusion != "concat" or not config.use_tod:
+            raise ValueError("inflow statistics embedding requires concat fusion and time of day")
+        module = InflowStatisticsEmbedding(
+            payload["daily_normalized"],
+            payload["hourly_normalized"],
+            daily_dim=int(config.daily_statistics_embedding_dim),
+            hourly_dim=int(config.hourly_statistics_embedding_dim),
+            steps_per_day=int(config.steps_per_day),
+        )
+        if int(module.num_nodes) != int(config.num_nodes):
+            raise ValueError(
+                f"inflow statistics cover {module.num_nodes} roads, config has {config.num_nodes}"
+            )
+        return module
 
     def forward(
         self,
@@ -193,8 +237,19 @@ class MSTT(nn.Module):
         hidden = self.embedding(values, time_of_day, day_of_week)
         if self.adaptive is not None:
             hidden = self.adaptive(hidden)
+        if self.inflow_statistics is not None:
+            if time_of_day is None:
+                raise ValueError("inflow statistics embedding requires time_of_day")
+            daily, hourly = self.inflow_statistics(
+                time_of_day, batch=int(hidden.shape[0]), steps=int(hidden.shape[1]),
+            )
+            hidden = torch.cat((hidden, daily, hourly), dim=-1)
         if self.embedding.dropout_scope == "full":
             hidden = self.embedding.dropout(hidden)
+        if int(hidden.shape[-1]) != int(self.config.d_model):
+            raise RuntimeError(
+                f"backbone input width {int(hidden.shape[-1])} != d_model {int(self.config.d_model)}"
+            )
         return hidden
 
     def _encode(self, x, time_of_day=None, day_of_week=None) -> torch.Tensor:
@@ -273,6 +328,22 @@ class MSTT(nn.Module):
     def embedding_summary(self) -> dict[str, Any]:
         """Fusion mode and the widths actually built (``add`` uses ``d_model`` for every part)."""
         embedding = self.embedding
+        adaptive_on = self.adaptive is not None
+        statistics = self.inflow_statistics
+        order = ["value", "node", "tod", "dow"]
+        widths = {
+            "value": int(embedding.widths["value"]),
+            "node": int(embedding.widths["node"]),
+            "tod": int(embedding.widths["tod"]),
+            "dow": int(embedding.widths["dow"]),
+        }
+        if adaptive_on:
+            order.append("adaptive")
+            widths["adaptive"] = int(self.adaptive.d_model)
+        if statistics is not None:
+            order.extend(("daily_inflow_statistics", "hourly_inflow_statistics"))
+            widths["daily_inflow_statistics"] = int(statistics.daily_dim)
+            widths["hourly_inflow_statistics"] = int(statistics.hourly_dim)
         return {
             "backbone_mode": "shared",
             "fusion": embedding.fusion,
@@ -286,14 +357,24 @@ class MSTT(nn.Module):
             },
             "output_dim": int(self.config.d_model),
             "base_output_dim": embedding.d_model,
+            "concat_order": order,
+            "concat_widths": widths,
             "adaptive": {
-                "enabled": self.adaptive is not None,
+                "enabled": adaptive_on,
+                "status": "enabled" if adaptive_on else "disabled",
                 "fusion": (
-                    f"{self.config.adaptive_embedding_fusion}_before_embedding_dropout"
-                    if embedding.dropout_scope == "full"
-                    else f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout"
+                    None if not adaptive_on else (
+                        f"{self.config.adaptive_embedding_fusion}_before_embedding_dropout"
+                        if embedding.dropout_scope == "full"
+                        else f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout"
+                    )
                 ),
-                "shape": None if self.adaptive is None else list(self.adaptive.adaptive_embedding.shape),
-                "parameters": 0 if self.adaptive is None else int(self.adaptive.adaptive_embedding.numel()),
+                "shape": None if not adaptive_on else list(self.adaptive.adaptive_embedding.shape),
+                "parameters": 0 if not adaptive_on else int(self.adaptive.adaptive_embedding.numel()),
             },
+            "inflow_statistics": (
+                {"enabled": False, "status": "disabled", "daily_parameters": 0, "hourly_parameters": 0}
+                if statistics is None
+                else statistics.summary()
+            ),
         }

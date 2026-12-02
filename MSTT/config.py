@@ -135,6 +135,9 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "base_embedding_dim": None,
     "adaptive_embedding_dim": None,
     "adaptive_embedding_fusion": "add",
+    "use_inflow_statistics_embedding": False,
+    "daily_statistics_embedding_dim": 0,
+    "hourly_statistics_embedding_dim": 0,
     "ffn_placement": "after_spatial",
     "attention_order": "TS",
     "attention_layout": "factorized_ts",
@@ -158,6 +161,9 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "base_embedding_dim": None, "adaptive_embedding_dim": None,
     "adaptive_embedding_fusion": "add", "ffn_placement": "after_spatial",
     "embedding_fusion": "add", "use_adaptive_embedding": False,
+    "use_inflow_statistics_embedding": False,
+    "daily_statistics_embedding_dim": 0,
+    "hourly_statistics_embedding_dim": 0,
     "value_embedding_mode": "joint_linear",
     "embedding_dropout_scope": "base",
     "conservation_mode": "none", "projection_mlp_hidden_dim": 32,
@@ -227,6 +233,8 @@ DATA_DEFAULTS: dict[str, Any] = {
     "output_root": xuancheng26_model_results_3s_dir("MSTT").as_posix(),
     "num_nodes": 1406,
     "target_mode": "last-observed-step",
+    "inflow_statistics_path": "",
+    "inflow_statistics_sha256": "",
 }
 
 
@@ -402,6 +410,33 @@ def resolve_ffn_hidden_dim(d_model: int, value: int | None) -> int:
     return ((hidden + 7) // 8) * 8
 
 
+def _statistics_extra_dim(config: Mapping[str, Any]) -> int:
+    """Concatenated statistics width. Disabled runs stay at zero and skip the file."""
+    enabled = bool(config.get("use_inflow_statistics_embedding", False))
+    daily = int(config.get("daily_statistics_embedding_dim") or 0)
+    hourly = int(config.get("hourly_statistics_embedding_dim") or 0)
+    path = str(config.get("inflow_statistics_path") or "")
+    digest = str(config.get("inflow_statistics_sha256") or "")
+    if not enabled:
+        if daily != 0 or hourly != 0:
+            raise ValueError("statistics embedding dimensions must be 0 when the module is off")
+        if path or digest:
+            raise ValueError("inflow statistics path and sha256 must be empty when the module is off")
+        return 0
+    if daily < 1 or hourly < 1:
+        raise ValueError("inflow statistics embedding requires positive daily and hourly widths")
+    if str(config.get("embedding_fusion", "add")) != "concat" or str(config.get("adaptive_embedding_fusion", "add")) != "concat":
+        raise ValueError("inflow statistics embedding requires concat base and adaptive fusion")
+    if not bool(config.get("use_adaptive_embedding", False)):
+        raise ValueError("inflow statistics embedding requires use_adaptive_embedding")
+    if not bool(config.get("use_tod", False)):
+        raise ValueError("inflow statistics embedding requires use_tod")
+    from MSTT.data.inflow_statistics import verify_configured_statistics
+
+    verify_configured_statistics(config)
+    return daily + hourly
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
     if int(config["num_layers"]) != 1:
@@ -475,9 +510,11 @@ def validate_config(config: Mapping[str, Any]) -> None:
             raise ValueError(f"value_embedding_mode={value_mode} requires value_embedding_dim=32")
     from MSTT.model.embedding import resolve_embedding_dims
 
+    statistics_extra = _statistics_extra_dim(config)
     base_dim, _ = resolve_embedding_dims(
         config["d_model"], config.get("base_embedding_dim"), config.get("adaptive_embedding_dim"),
         adaptive=config["use_adaptive_embedding"], fusion=config.get("adaptive_embedding_fusion", "add"),
+        extra_concat_dim=statistics_extra,
     )
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths

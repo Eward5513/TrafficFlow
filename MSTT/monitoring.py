@@ -385,6 +385,68 @@ def _choose_probes(spans: list[dict[str, Any]], size: int, *, split: str, sampli
     return chosen
 
 
+def _embedding_part_report(model: nn.Module, hidden: torch.Tensor) -> dict[str, Any]:
+    """Norms of the concatenated pieces that enter temporal attention."""
+    summary = model.embedding_summary()
+    order = list(summary.get("concat_order") or [])
+    widths = dict(summary.get("concat_widths") or {})
+    if not order or sum(int(widths[name]) for name in order) != int(hidden.shape[-1]):
+        return {"applicable": False, "reason": "embedding concat widths do not match the attention input"}
+    start = 0
+    parts = {}
+    for name in order:
+        width = int(widths[name])
+        parts[name] = _tensor_summary(hidden[..., start:start + width])
+        parts[name]["width"] = width
+        start += width
+    return {"applicable": True, "order": order, "parts": parts}
+
+
+def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tensor | None]]) -> dict[str, Any]:
+    """Cosines of the four state losses on each statistics MLP. Absent when the module is off."""
+    if not names:
+        return {"applicable": False, "reason": "inflow statistics embedding is disabled"}
+    groups = {"inflow_statistics.daily_mlp": [], "inflow_statistics.hourly_mlp": []}
+    for name in names:
+        if name.startswith("inflow_statistics.daily_mlp"):
+            groups["inflow_statistics.daily_mlp"].append(name)
+        elif name.startswith("inflow_statistics.hourly_mlp"):
+            groups["inflow_statistics.hourly_mlp"].append(name)
+    name_index = {name: index for index, name in enumerate(names)}
+    report = {"applicable": True}
+    for group, group_names in groups.items():
+        vectors = []
+        for task in range(4):
+            pieces = []
+            missing = False
+            for name in group_names:
+                grad = per_task[task][name_index[name]]
+                if grad is None:
+                    missing = True
+                    break
+                pieces.append(grad)
+            if missing or not pieces:
+                vectors.append(None)
+            else:
+                vectors.append(torch.cat(pieces))
+        norms = [None if vector is None else float(vector.norm()) for vector in vectors]
+        rms = [
+            None if vector is None or int(vector.numel()) == 0 else float(vector.square().mean().sqrt())
+            for vector in vectors
+        ]
+        pairs = []
+        for left in range(4):
+            for right in range(left + 1, 4):
+                first, second = vectors[left], vectors[right]
+                if first is None or second is None or float(first.norm()) == 0.0 or float(second.norm()) == 0.0:
+                    cosine = None
+                else:
+                    cosine = float(torch.dot(first, second) / (first.norm() * second.norm()))
+                pairs.append({"states": [STATE_CHANNELS[left], STATE_CHANNELS[right]], "cosine": cosine})
+        report[group] = {"grad_norms": {STATE_CHANNELS[index]: norms[index] for index in range(4)}, "grad_rms": {STATE_CHANNELS[index]: rms[index] for index in range(4)}, "cosines": pairs}
+    return report
+
+
 def _logical_module(name: str) -> str:
     prefixes = (
         "embedding.value_mlps.0",
@@ -396,6 +458,8 @@ def _logical_module(name: str) -> str:
         "embedding.node_embedding",
         "embedding.tod_embedding",
         "embedding.dow_embedding",
+        "inflow_statistics.daily_mlp",
+        "inflow_statistics.hourly_mlp",
         "adaptive",
         "blocks.0.temporal",
         "blocks.0.spatial",
@@ -1461,6 +1525,8 @@ class RunMonitor:
             "embedding.node_embedding": "embedding.node_embedding.weight" in dict(self.model.named_parameters()),
             "embedding.tod_embedding": "embedding.tod_embedding.weight" in dict(self.model.named_parameters()),
             "embedding.dow_embedding": "embedding.dow_embedding.weight" in dict(self.model.named_parameters()),
+            "inflow_statistics.daily_mlp": any(name.startswith("inflow_statistics.daily_mlp") for name in present),
+            "inflow_statistics.hourly_mlp": any(name.startswith("inflow_statistics.hourly_mlp") for name in present),
             "adaptive": any(name.startswith("adaptive.") or name == "adaptive" for name in present),
             "blocks.0.temporal": any(name.startswith("blocks.0.temporal") for name in present),
             "blocks.0.spatial": any(name.startswith("blocks.0.spatial") for name in present),
@@ -1919,6 +1985,7 @@ class RunMonitor:
         self._accept_hooks = True
         try:
             hidden = self.model._embed_shared(moved["x"], tod, dow)
+            embedding_parts = _embedding_part_report(self.model, hidden)
             block = self.model.blocks[0]
             temporal_in = block.temporal_norm(hidden)
             temporal_out = block.temporal(temporal_in)
@@ -1942,6 +2009,7 @@ class RunMonitor:
             "date": probe["date"],
             "sample_index": probe["sample_index"],
             "target_slot": probe["target_slot"],
+            "embedding_parts": embedding_parts,
         }
         if mechanisms or return_arrays:
             detail.update(
@@ -2127,6 +2195,13 @@ class RunMonitor:
         if name not in params:
             return {"applicable": False, "reason": f"{name} is not in this model"}
         param = params[name]
+        statistic_names = [
+            parameter_name
+            for parameter_name in params
+            if parameter_name.startswith("inflow_statistics.daily_mlp")
+            or parameter_name.startswith("inflow_statistics.hourly_mlp")
+        ]
+        statistic_params = [params[parameter_name] for parameter_name in statistic_names]
         witness = None if param.grad is None else param.grad.detach().flatten()[:8].cpu().clone()
         was_training = self.model.training
         batch = self._probe_batch(probe)
@@ -2142,15 +2217,25 @@ class RunMonitor:
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
                 grads = []
+                statistic_grads = []
                 losses = []
                 for index in range(4):
                     task_loss = (final[..., index] - truth[..., index]).abs().mean() + coefficient * (
                         raw[..., index] - truth[..., index]
                     ).abs().mean()
                     losses.append(float(task_loss.detach()))
-                    grad = torch.autograd.grad(task_loss, param, retain_graph=index < 3, allow_unused=True)[0]
+                    differentiated = torch.autograd.grad(
+                        task_loss, [param, *statistic_params], retain_graph=index < 3, allow_unused=True,
+                    )
+                    grad = differentiated[0]
                     grads.append(None if grad is None else grad.detach().float().reshape(-1).cpu())
-                    del grad, task_loss
+                    statistic_grads.append(
+                        [
+                            None if item is None else item.detach().float().reshape(-1).cpu()
+                            for item in differentiated[1:]
+                        ]
+                    )
+                    del grad, differentiated, task_loss
                 del outputs, final, raw
         finally:
             self.model.train(was_training)
@@ -2188,6 +2273,7 @@ class RunMonitor:
             "grad_norms": {STATE_CHANNELS[index]: norms[index] for index in range(4)},
             "cosines": pairs,
             "null_cosine_count": nulls,
+            "statistics_mlp": _statistics_gradient_report(statistic_names, statistic_grads),
             "note": "one fixed training probe and one shared parameter; gradients were not written back",
         }
 
