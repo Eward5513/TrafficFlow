@@ -4,8 +4,10 @@ One learnable ``[T, N, D]`` table shared by every sample: ``T`` is the
 relative history position 0 .. input_window-1, ``N`` the road in R-graph
 order, ``D`` the hidden width. It does not depend on the input values or on
 the calendar, so it is neither the TOD/DOW nor the node embedding.
-MSTT supports addition (legacy default) or independent concatenation after
-the base embedding dropout. Initialization follows STAEformer
+MSTT supports addition (legacy default) or independent concatenation.
+``base`` and ``value_only`` drop before this module. ``full`` concatenates
+first and drops the joined tensor in ``MSTT._embed_shared``. Initialization
+follows STAEformer
 (``xavier_uniform_``).
 """
 
