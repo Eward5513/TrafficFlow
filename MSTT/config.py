@@ -202,6 +202,8 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "monitor_module_interval": 5,
     "monitor_mechanism_epochs": [1, 5, 20, 50, 100],
     "monitor_probe_size": 4,
+    # Detail gradient and AdamW rows. This is not a second monitoring switch.
+    "monitor_update_sample_interval": 25,
     # Stored NPZ Z-score. mixed_sqrt_log_zscore rebuilds all_sp_c from x_raw.
     "input_normalization_mode": "zscore",
     "input_normalization_parameters": "",
@@ -503,6 +505,11 @@ def validate_config(config: Mapping[str, Any]) -> None:
         raise ValueError(f"monitor_mechanism_epochs must be positive, got {mechanism_epochs!r}")
     if int(config.get("monitor_probe_size", 4)) < 1:
         raise ValueError("monitor_probe_size must be a positive integer")
+    sample_interval = config.get("monitor_update_sample_interval", 25)
+    if isinstance(sample_interval, bool) or int(sample_interval) < 1:
+        raise ValueError(
+            f"monitor_update_sample_interval must be a positive integer, got {sample_interval!r}"
+        )
 
 
 def attention_head_count(config: Mapping[str, Any], key: str) -> int:
