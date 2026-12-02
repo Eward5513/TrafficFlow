@@ -87,7 +87,7 @@ python MSTT/train.py --config MSTT/configs/all_sp_c_state_aux_gate_d128_projecte
   --task AllSpC2All --dataset-id variable_30min_p5_p15 --penetration p5_p15 --gpu 0
 python MSTT/train.py --config MSTT/configs/all_sp_c_state_aux_gate_d128_projected_mixed_norm_e.json \
   --task AllSpC2All --dataset-id variable_30min_p5_p15 --penetration p5_p15 \
-  --train-sampling-seed 43 --monitor-level 4 --gpu 0
+  --train-sampling-seed 43 --monitor-enabled true --gpu 0
 python MSTT/evaluate.py --run-dir <run directory> --splits validation test
 ```
 
