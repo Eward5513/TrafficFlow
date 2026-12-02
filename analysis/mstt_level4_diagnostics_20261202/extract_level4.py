@@ -12,12 +12,18 @@ import csv
 import hashlib
 import json
 import math
+import os
 import sys
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 import numpy as np
+
+_PROJECT = Path(__file__).resolve().parents[2]
+if str(_PROJECT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT))
 
 RESULTS = Path("/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s")
 OUT = Path("/home/tzhang174/TrafficFlow/analysis/mstt_level4_diagnostics_20261202")
@@ -45,6 +51,26 @@ MODULE_EPOCHS = tuple([0] + list(range(4, 100, 5)))
 MECHANISM_EPOCHS = (0, 4, 19, 49, 99)
 
 
+def active_experiment() -> str:
+    return os.environ.get("MSTT_AUDIT_EXPERIMENT", EXPERIMENT)
+
+
+def active_out() -> Path:
+    return Path(os.environ.get("MSTT_AUDIT_OUT", str(OUT)))
+
+
+def active_runs() -> tuple[tuple[str, str], ...]:
+    raw = os.environ.get("MSTT_AUDIT_RUNS", "").strip()
+    if raw:
+        runs = tuple(tuple(part.split("=", 1)) for part in raw.split(","))
+    else:
+        runs = RUNS
+    only = os.environ.get("MSTT_AUDIT_ONLY", "").strip()
+    if only:
+        runs = tuple(item for item in runs if item[0] == only)
+    return runs
+
+
 def run_dir(period: str, run_id: str) -> Path:
     return (
         RESULTS
@@ -54,7 +80,7 @@ def run_dir(period: str, run_id: str) -> Path:
         / "MSTT"
         / "in_all_sp_c__out_all"
         / "p5_p15"
-        / EXPERIMENT
+        / active_experiment()
         / "seed_42"
         / run_id
     )
@@ -771,6 +797,7 @@ def scan_inputs(period: str, run_id: str, config: Mapping[str, Any], qc: list[di
             "detail": f"{split} seed {seed} windows {got}, expected {expected_windows}",
             "source": rel(root),
         })
+    _append_mixed_model_input(period, run_id, config, rows, qc)
     return rows
 
 
@@ -840,7 +867,143 @@ def channel_rows(period: str, run_id: str, path: Path) -> tuple[list[dict[str, A
     return summary, values, notes
 
 
+def _mixed_day(task: tuple[str, tuple[tuple[str, str, float, float], ...]]) -> dict[str, Any]:
+    """One training-day summary of the mixed model input. Exact moments, small quantile sample."""
+    path_text, channels = task
+    path = Path(path_text)
+    with np.load(path, mmap_mode="r") as payload:
+        raw = np.asarray(payload["x_raw"], dtype=np.float32)
+        stored = np.asarray(payload["x"][:2], dtype=np.float64) if "x" in payload.files else None
+        raw_probe = np.asarray(payload["x_raw"][:2], dtype=np.float64) if stored is not None else None
+    flat = np.asarray(raw, dtype=np.float64).reshape(-1, 6)
+    columns = []
+    mixed_probe = None
+    if raw_probe is not None:
+        mixed_probe = np.empty_like(raw_probe)
+    for index, (name, kind, offset, scale) in enumerate(channels):
+        column = flat[:, index]
+        if kind == "sqrt_affine":
+            values = np.sqrt(column)
+        elif kind == "log1p_affine":
+            values = np.log1p(column)
+        elif kind == "affine":
+            values = column
+        else:
+            raise RuntimeError(f"unknown mixed kind {kind} for {name}")
+        mixed = (values - offset) / scale
+        finite = np.isfinite(mixed)
+        data = mixed[finite]
+        sample_count = min(65536, int(data.size))
+        generator = np.random.Generator(np.random.PCG64(mix_seed("mixed", path.name, name)))
+        sample = data if data.size <= sample_count else generator.choice(data, size=sample_count, replace=False)
+        columns.append({
+            "n": int(data.size),
+            "nonfinite": int(mixed.size - data.size),
+            "sum": float(data.sum()) if data.size else 0.0,
+            "sumsq": float(np.dot(data, data)) if data.size else 0.0,
+            "min": float(data.min()) if data.size else None,
+            "max": float(data.max()) if data.size else None,
+            "n_zero_raw": int(np.count_nonzero(column == 0.0)),
+            "gt3": int(np.count_nonzero(np.abs(data) > 3.0)),
+            "gt5": int(np.count_nonzero(np.abs(data) > 5.0)),
+            "gt10": int(np.count_nonzero(np.abs(data) > 10.0)),
+            "sample": sample.astype(np.float32),
+        })
+        if mixed_probe is not None:
+            probe_column = np.asarray(raw_probe[..., index], dtype=np.float64)
+            if kind == "sqrt_affine":
+                probe_values = np.sqrt(probe_column)
+            elif kind == "log1p_affine":
+                probe_values = np.log1p(probe_column)
+            else:
+                probe_values = probe_column
+            mixed_probe[..., index] = (probe_values - offset) / scale
+    differ = None if stored is None or mixed_probe is None else float(np.max(np.abs(mixed_probe - stored)))
+    return {"windows": int(raw.shape[0]), "differ": differ, "columns": columns}
+
+
+def _append_mixed_model_input(period: str, run_id: str, config: Mapping[str, Any], rows: list[dict[str, Any]], qc: list[dict[str, Any]]) -> None:
+    mode = str(config.get("input_normalization_mode") or "zscore")
+    if mode != "mixed_sqrt_log_zscore":
+        return
+    project = Path(__file__).resolve().parents[2]
+    if str(project) not in sys.path:
+        sys.path.insert(0, str(project))
+    from MSTT.config import task_spec
+    from MSTT.data.input_normalization import load_input_normalization
+
+    spec = load_input_normalization(config, task=task_spec("AllSpC2All"), data_root=Path(config["data_root"]), rate="p5_p15")
+    channels = tuple((channel.name, channel.kind, float(channel.offset), float(channel.scale)) for channel in spec.channels)
+    manifest = load_json(Path(config["data_root"]) / "split_manifest.json")
+    sampling_root = Path(config["sampling_root"])
+    days = [str(day) for day in manifest["train"]]
+    root = sampling_root / "seed_43" / "flow" / "window_data" / "p5_p15" / "train"
+    tasks = [(str(root / day / "all_sp_c.npz"), channels) for day in days]
+    workers = max(1, int(os.environ.get("MSTT_AUDIT_DAY_WORKERS", "8")))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        parts = list(pool.map(_mixed_day, tasks, chunksize=1))
+    differs = [part["differ"] for part in parts if part["differ"] is not None]
+    max_differ = max(differs) if differs else None
+    qc.append({
+        "check_id": "mixed_input_differs_from_stored_zscore",
+        "period": period,
+        "status": "pass" if max_differ is not None and max_differ > 1e-3 else "fail",
+        "detail": f"max abs(mixed-stored x) on first two windows of each train day={max_differ}",
+        "source": str(root),
+    })
+    qc.append({
+        "check_id": "mixed_parameter_sha",
+        "period": period,
+        "status": "pass" if spec.parameter_sha256 and spec.parameter_sha256 == config.get("input_normalization_sha256") else "fail",
+        "detail": f"config={config.get('input_normalization_sha256')} file={spec.parameter_sha256}",
+        "source": str(spec.parameter_file),
+    })
+    for index, (name, kind, offset, scale) in enumerate(channels):
+        total_n = sum(part["columns"][index]["n"] for part in parts)
+        total_sum = sum(part["columns"][index]["sum"] for part in parts)
+        total_sumsq = sum(part["columns"][index]["sumsq"] for part in parts)
+        lows = [part["columns"][index]["min"] for part in parts if part["columns"][index]["min"] is not None]
+        highs = [part["columns"][index]["max"] for part in parts if part["columns"][index]["max"] is not None]
+        mean = total_sum / total_n if total_n else None
+        variance = (total_sumsq / total_n - mean * mean) if total_n and mean is not None else None
+        sample = np.concatenate([part["columns"][index]["sample"] for part in parts]) if parts else np.asarray([])
+        quantiles = np.quantile(sample, [0.05, 0.50, 0.95]) if sample.size else [None, None, None]
+        rows.append({
+            "period": period,
+            "run_id": run_id,
+            "split": "train",
+            "sampling_seed": 43,
+            "scope": "all_history_steps",
+            "channel": name,
+            "representation": "mixed_sqrt_log_zscore",
+            "unit": "model input after the published mixed transform",
+            "n": total_n,
+            "n_windows": sum(part["windows"] for part in parts),
+            "n_files": len(parts),
+            "mean": mean,
+            "std_population": None if variance is None else math.sqrt(max(variance, 0.0)),
+            "min": min(lows) if lows else None,
+            "max": max(highs) if highs else None,
+            "p05": None if sample.size == 0 else float(quantiles[0]),
+            "p50": None if sample.size == 0 else float(quantiles[1]),
+            "p95": None if sample.size == 0 else float(quantiles[2]),
+            "zero_fraction": None if total_n == 0 else sum(part["columns"][index]["n_zero_raw"] for part in parts) / total_n,
+            "abs_gt_3_fraction": None if total_n == 0 else sum(part["columns"][index]["gt3"] for part in parts) / total_n,
+            "abs_gt_5_fraction": None if total_n == 0 else sum(part["columns"][index]["gt5"] for part in parts) / total_n,
+            "abs_gt_10_fraction": None if total_n == 0 else sum(part["columns"][index]["gt10"] for part in parts) / total_n,
+            "quantile_method": "per-day reservoir of 65536 finite values, concatenated, NumPy linear quantile; not the full-population quantile",
+            "scaler_mean": offset,
+            "scaler_std": scale,
+            "source_file": f"{rel(root)}/<date>/all_sp_c.npz",
+            "note": f"kind={kind}. This is the tensor MSTT reads. zero_fraction is the physical raw zero rate, not a zero in the mixed value. Stored NPZ x remains the Z-score and is a different representation.",
+        })
+
+
 def main() -> int:
+    global OUT, EXPERIMENT, RUNS
+    EXPERIMENT = active_experiment()
+    OUT = active_out()
+    RUNS = active_runs()
     OUT.mkdir(parents=True, exist_ok=True)
     qc: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
@@ -894,6 +1057,8 @@ def main() -> int:
             "learning_rate": config.get("learning_rate"),
             "weight_decay": config.get("weight_decay"),
             "clip_grad_norm": config.get("clip_grad_norm"),
+            "input_normalization_mode": config.get("input_normalization_mode", "zscore"),
+            "input_normalization_sha256": config.get("input_normalization_sha256", ""),
             "lr_scheduler": config.get("lr_scheduler"),
             "lr_warmup_epochs": config.get("lr_warmup_epochs"),
             "lr_min": config.get("lr_min"),
