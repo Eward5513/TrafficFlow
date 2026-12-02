@@ -170,7 +170,7 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
     lines = [
         "# MSTT Adaptive Embedding 阶段性审计",
         "",
-        "这是冻结 checkpoint 干预的阶段结果。30min 和 Day 的核心测试五种子干预已经写完。1h 和 2h 的核心推理仍在进行，梯度与统计子空间移除尚未全部结束。没有完成的格子写 pending，不补数值。",
+        "四个频率的核心测试干预都已写完：每个 JSONL 100 条，含 identity 和 99 项干预，五颗采样种子，指标有限。1h 和 2h 在核心推理结束后，用旧的道路掩码代码跑梯度时退出；那两份梯度没有重跑，也不编进下面的表。统计子空间移除、连续缩放和局部道路干预仍然 pending。",
         "",
         "## 完成状态",
         "",
@@ -254,7 +254,8 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
             else:
                 cells.append(f"{value:.4f} ({value - base:+.4f})")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
-    lines.extend(["", "1h 和 2h 的同一批干预 pending。", ""])
+    missing = [period for period in PERIODS if period not in complete]
+    lines.extend(["", ("未完成频率：" + "、".join(missing) + "。") if missing else "四个频率都在上表。", ""])
     lines.append("## 低秩重构")
     lines.append("")
     lines.append("隐藏维保留的是中心化后方差最大的主成分，再投回 64 维。时间秩是把 `[12, 1406×64]` 做 SVD 后保留前若干时间方向。相对退化是 `(干预 MAE − identity MAE) / identity MAE`。")
@@ -287,7 +288,7 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
     lines.extend(
         [
             "",
-            "这些秩是数学重构后仍送入原模型的配置，不是已经减少的 GPU 显存或推理耗时。1h 和 2h pending。",
+            "这些秩是数学重构后仍送入原模型的配置，不是已经减少的 GPU 显存或推理耗时。",
             "",
             "## 统计特征对 A 的交叉拟合",
             "",
@@ -298,7 +299,7 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
         ]
     )
     for row in recon:
-        if row["period"] in {"30min", "day"} and row["feature_set"] in {"G1a_inflow", "G1b_four_means", "G1d_static", "G1f_static_topology", "G1g_all"}:
+        if row["feature_set"] in {"G1a_inflow", "G1b_four_means", "G1d_static", "G1f_static_topology", "G1g_all"}:
             lines.append(
                 f"| {row['period']} | {row['feature_set']} | {float(row['prediction_energy_share']):.4f} | {float(row['cross_term']):.4f} | {float(row['mean_dimension_r2']):.4f} |"
             )
@@ -323,10 +324,10 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
             "",
             "## 仍 pending 的部分",
             "",
-            "- 1h、2h 的核心测试五种子干预还在 GPU 5 和 GPU 6 上写 JSONL，不在这张表里。",
+            "- 1h 和 2h 的核心干预已完成。它们随后在旧代码的梯度阶段退出，本次没有重跑这两份梯度。",
+            "- 30min 和 Day 的梯度与一次注意力对照在数据盘，没有改权重，也没有收进上表。",
             "- 统计子空间的保留、移除和同秩随机对照还没有跑。",
-            "- 成分连续缩放、局部道路干预和空间跳数传播属于筛查阶段，还没有跑。",
-            "- 30min 和 Day 的梯度与一次注意力对照已经写入数据盘，没有改权重。共享模块的分组梯度余弦还没有收进这张阶段表。",
+            "- 成分连续缩放、局部道路干预和空间跳数传播还没有跑。",
             "- 道路长度、车道数、限速、道路类型和信号控制在 `r_graph.npz` 里没有对齐字段，物理属性探针不能做。拓扑只用了入度、出度、邻居流量和谱中心性。",
             "",
             "参数能量高的交互项 C，和删掉它造成的误差，不是同一件事。上面的消融表把两列分开。冻结模型上的压缩也不能直接当成重新训练低维 Adaptive 的结果。",
