@@ -1,0 +1,13 @@
+status,check_id,detail
+pass,summary_key_unique,duplicate summary keys=0
+pass,same_raw_sample_count_across_methods,every method in a channel uses the same raw sample count
+pass,seed43_uses_seed42_parameters,each frequency has one parameter id on every analysis seed
+pass,affine_variance_share_invariant,"max absolute share gap among affine equivalents=1.6653345369377348e-15, comparisons=144"
+pass,affine_skewness_invariant,max absolute skewness gap among affine equivalents=1.3913092899997537e-10
+pass,zscore_fit_scope_mean0_std1,fit-scope seed-42 z-score methods are standardized
+pass,stored_x_matches_float32_zscore,float32 generator formula matches stored x exactly
+pass,float64_formula_near_stored_x,largest max abs float64-vs-stored is 5.58957762564205e-06 at 2h speed_observation_count
+pass,count_zero_implies_speed_zero,violations=0
+pass,applicable_transforms_monotone,all applicable transforms are nondecreasing on the fit range
+pass,robust_iqr_zero_not_epsilon_scaled,IQR=0 channels stay not_applicable and are not divided by an epsilon
+pass,figures_written,42 figures

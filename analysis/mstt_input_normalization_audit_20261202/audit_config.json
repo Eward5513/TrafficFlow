@@ -1,0 +1,41 @@
+{
+  "command": "python3 analysis/mstt_input_normalization_audit_20261202/audit_input_normalization.py --workers 32 --analyze-workers 8 --chunk-windows 64 --sample-seed 42",
+  "workers": 32,
+  "analyze_workers": 8,
+  "chunk_windows": 64,
+  "frequencies": [
+    "30min",
+    "1h",
+    "2h",
+    "day"
+  ],
+  "penetration": "p5_p15",
+  "fit_seed": 42,
+  "analysis_seeds": [
+    42,
+    43
+  ],
+  "scopes": [
+    "all_history_steps",
+    "last_observed_step",
+    "unique_road_time_bins"
+  ],
+  "methods": [
+    "M0_raw",
+    "M1_existing_zscore",
+    "M2_minmax",
+    "M3_log1p_zscore",
+    "M4_sqrt_zscore",
+    "M5_robust",
+    "M6_log1p_minmax"
+  ],
+  "sample_seed": 42,
+  "elapsed_seconds": 1585.463,
+  "git": {
+    "commit": "b1e5eb7e4715cd8b7e05a198f53783af5f715fc6",
+    "dirty_count": 1,
+    "dirty_paths": [
+      "?? analysis/mstt_input_normalization_audit_20261202/"
+    ]
+  }
+}
