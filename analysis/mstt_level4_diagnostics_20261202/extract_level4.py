@@ -59,6 +59,11 @@ def active_out() -> Path:
     return Path(os.environ.get("MSTT_AUDIT_OUT", str(OUT)))
 
 
+def audit_train_seed() -> int:
+    """Training split scanned for input rows. Seed-43 audits leave this unset."""
+    return int(os.environ.get("MSTT_AUDIT_TRAIN_SEED", "43"))
+
+
 def active_runs() -> tuple[tuple[str, str], ...]:
     raw = os.environ.get("MSTT_AUDIT_RUNS", "").strip()
     if raw:
@@ -419,8 +424,12 @@ def tensor_schema_rows() -> list[dict[str, Any]]:
         "code_revision_described": "5082b980119bdf7d44a38888d2620a39fcb073f9",
         "dropout_training_only": "eval probes and the final prediction forward disable dropout",
     }
+    train_seed = audit_train_seed()
+    raw_input_note = "train seed 43 and eval seeds 42-46 were scanned for this audit; not an activation hook"
+    if train_seed != 43:
+        raw_input_note = f"train seed {train_seed} and eval seeds 42-46 were scanned for this audit; not an activation hook"
     stages = [
-        ("01_raw_input", "dataset window x_raw", "reimplementation/common/data/state_windows.py", "[B,12,1406,6]", "[B,12,1406,6]", "none", "none", "none", "physical; states are vehicle counts, speed is km/h, count is FCD snapshots", "no", "no", "external_input_files", "train seed 43 and eval seeds 42-46 were scanned for this audit; not an activation hook"),
+        ("01_raw_input", "dataset window x_raw", "reimplementation/common/data/state_windows.py", "[B,12,1406,6]", "[B,12,1406,6]", "none", "none", "none", "physical; states are vehicle counts, speed is km/h, count is FCD snapshots", "no", "no", "external_input_files", raw_input_note),
         ("02_standardized_input", "dataset window x", "MSTT/data/dataset.py", "[B,12,1406,6]", "[B,12,1406,6]", "per-channel z-score; four state input scalers differ from the four target scalers; speed and count use all_sp_c_normalization.json", "none", "none", "standardized input", "no", "no", "external_input_files", "affine of x_raw; spot-checked against the scaler"),
         ("03_value_mlp_linear1", "embedding.value_mlps.{0-3}.0", "MSTT/model/embedding.py", "[B,12,1406,1]", "[B,12,1406,8]", "none", "none", "none", "standardized state -> unnormalized embedding units", "no", "yes", "parameter_only", "SiLU input and derivative are not recorded"),
         ("04_value_mlp_silu", "embedding.value_mlps.{0-3}.1", "MSTT/model/embedding.py", "[B,12,1406,8]", "[B,12,1406,8]", "none", "none", "SiLU", "embedding units", "no", "no", "not_recorded", "no hook on the intermediate SiLU"),
@@ -451,6 +460,12 @@ def tensor_schema_rows() -> list[dict[str, Any]]:
         ("29_projection_mlp", "projection.mlp", "MSTT/model/conservation.py", "cat(last-step hidden 128, raw pred 4)=132", "softmax weights [B,1406,4]", "computed in fp32", "none", "SiLU then softmax", "softmax weights, not vehicle counts", "no", "yes", "parameter_and_mechanism", "module forward returns a dict, so the generic tensor hook skips it. Weight summaries exist on mechanism probes and in official per-seed metrics"),
         ("30_projection_output", "project_conservation", "MSTT/model/conservation.py", "physical raw [B,1406,4]", "physical final, then re-standardized", "target scaler, not the input scaler", "none", "none", "vehicle counts, then standardized targets", "no", "no", "mechanism_and_official_metrics", "official pred_raw is the final physical prediction; raw_pred_physical is the pre-projection head output"),
     ]
+    if os.environ.get("MSTT_AUDIT_GATE") == "independent":
+        stages[7:10] = [
+            ("08_speed_mlp", "embedding.auxiliary_gate.speed_mlp", "MSTT/model/auxiliary_gate.py", "[B,12,1406,1]", "[B,12,1406,8]", "none", "none", "SiLU between Linear(1,8) and Linear(8,8)", "embedding units", "no", "yes", "hook_on_sequential_output", "Speed has its own MLP. Its parameters are separate from the count MLP and from the four state MLPs."),
+            ("09_count_mlp", "embedding.auxiliary_gate.count_mlp", "MSTT/model/auxiliary_gate.py", "[B,12,1406,1]", "[B,12,1406,8]", "none", "none", "SiLU between Linear(1,8) and Linear(8,8)", "embedding units", "no", "yes", "hook_on_sequential_output", "Count has its own MLP. The two 8-d outputs are concatenated to 16."),
+            ("10_gate_logits", "embedding.auxiliary_gate.gate_projection", "MSTT/model/auxiliary_gate.py", "[B,12,1406,16]", "[B,12,1406,32]", "none", "none", "none", "logit", "no", "yes", "not_recorded", "Only Linear(16,32) follows the concatenation. Logits are not stored; sigmoid derivative of these logits is stored on mechanism probes."),
+        ]
     rows = []
     for item in stages:
         row = dict(common)
@@ -623,7 +638,11 @@ def scan_inputs(period: str, run_id: str, config: Mapping[str, Any], qc: list[di
     for name in INPUTS[4:]:
         means.append(float(extra["input"][name]["mean"]))
         stds.append(float(extra["input"][name]["std"]))
-        scaler_notes.append("all_sp_c_normalization.json; fit on sampling seed 42 train, not on the seed-43 training windows")
+        train_seed = audit_train_seed()
+        if train_seed == 43:
+            scaler_notes.append("all_sp_c_normalization.json; fit on sampling seed 42 train, not on the seed-43 training windows")
+        else:
+            scaler_notes.append(f"all_sp_c_normalization.json; fit on sampling seed 42 train; this audit scans training windows from sampling seed {train_seed}")
     target = state_norm["target"]
     rows: list[dict[str, Any]] = []
     for index, name in enumerate(INPUTS):
@@ -645,7 +664,7 @@ def scan_inputs(period: str, run_id: str, config: Mapping[str, Any], qc: list[di
             "scaler_fit_split": state_norm.get("fit_split"), "source_file": rel(Path(config["normalization"])),
             "note": "target scaler used to invert predictions and inside the projection; do not apply it to the six model inputs",
         })
-    jobs = [("train", 43)]
+    jobs = [("train", audit_train_seed())]
     jobs.append(("scaler_fit_train", 42))
     for seed in EVAL_SEEDS:
         jobs.append(("validation", seed))
@@ -1080,17 +1099,18 @@ def main() -> int:
             "sample_counts": metadata.get("sample_counts"),
         }
         identities.append(identity)
+        expected_train_seed = audit_train_seed()
         expected_flags = [
             identity["monitor_level"] == 4,
-            identity["train_sampling_seed"] == 43,
+            identity["train_sampling_seed"] == expected_train_seed,
             identity["model_seed"] == 42,
             list(identity["evaluation_sampling_seeds"]) == [42, 43, 44, 45, 46],
             identity["epochs"] == 100,
             identity["task"] == "AllSpC2All",
             identity["monitor_status"] == "completed",
-            manifest.get("train_sampling_seed") == 43,
+            manifest.get("train_sampling_seed") == expected_train_seed,
             best.get("config_monitor_level") == 4,
-            best.get("train_sampling_seed") == 43,
+            best.get("train_sampling_seed") == expected_train_seed,
             last.get("epoch") == 99,
         ]
         qc.append({"check_id": "identity", "period": period, "status": "pass" if all(expected_flags) else "fail", "detail": json.dumps({"flags": expected_flags, "best_epoch_index": identity["best_epoch_index"], "last_epoch_index": identity["last_checkpoint_epoch_index"]}), "source": rel(root / "resolved_config.json")})
