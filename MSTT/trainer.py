@@ -375,6 +375,14 @@ def _limited(loader, limit: int | None) -> Iterable:
     return loader if limit is None else itertools.islice(loader, int(limit))
 
 
+def effective_train_batches(loader, limit: int | None) -> int:
+    """Batches ``_limited`` will yield, including a short final batch as one step."""
+    count = len(loader)
+    if limit is None:
+        return int(count)
+    return max(0, min(int(count), int(limit)))
+
+
 class TaskRun:
     """Everything one (task, rate, seed) run needs, built once."""
 
@@ -672,16 +680,18 @@ def train_step(
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
+    observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
     capture = monitor is not None and monitor.wants_capture(epoch, step_index)
     need_norm = clip > 0.0 or (monitor is not None and monitor.active())
     norm = 0.0
     skipped = False
     scale = 1.0
-    if need_norm or capture:
+    if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
         if capture and monitor is not None:
             monitor.begin_capture(model)
+        raw_grads = monitor.hold_preclip_grads(model) if observe else None
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
             if math.isfinite(norm) and norm > 0.0:
@@ -691,9 +701,22 @@ def train_step(
             scale = 1.0
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
-    grad_scaler.step(optimizer)
-    if capture and monitor is not None:
-        monitor.finish_capture(model, skipped=skipped)
+        if observe:
+            monitor.observe_updates_before_step(
+                model, optimizer, raw_grads,
+                skipped=skipped, epoch=epoch, step_index=step_index,
+                batch_size=int(batch["y_raw"].shape[0]),
+                learning_rate=float(optimizer.param_groups[0]["lr"]),
+            )
+    try:
+        grad_scaler.step(optimizer)
+        if capture and monitor is not None:
+            monitor.finish_capture(model, skipped=skipped)
+        if observe:
+            monitor.observe_updates_after_step(model, skipped=skipped)
+    finally:
+        if observe:
+            monitor.release_update_scratch()
     grad_scaler.update()
     if monitor is not None and monitor.active():
         sample_count = int(batch["y_raw"].shape[0])
@@ -946,6 +969,7 @@ def train_task(
             model.train()
             loss_sum, loss_batches, grad_norm_max = 0.0, 0, 0.0
             component_sums, train_samples = {}, 0
+            monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,

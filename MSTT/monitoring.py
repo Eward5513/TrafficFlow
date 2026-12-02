@@ -13,6 +13,7 @@ is ``raw_pred_physical``. Inside ``forward_with_aux``, ``raw_pred`` and
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 import os
@@ -36,6 +37,28 @@ from MSTT.data.input_normalization import (
 )
 from MSTT.model.auxiliary_gate import AuxiliaryStateGate, IndependentAuxiliaryStateGate
 from MSTT.model.conservation import conservation_residual
+from MSTT.update_monitor import (
+    DEFAULT_MAX_WINDOWS,
+    DEFAULT_SAMPLE_INTERVAL,
+    LAG_FIELDS,
+    LAG_GROUP_FIELDS,
+    MOMENT_LAG_GROUPS_CSV,
+    MOMENT_LAGS_CSV,
+    MOMENT_LAGS_JSONL,
+    SEGMENT_FIELDS,
+    UPDATE_MODULE_FIELDS,
+    UPDATE_MODULES_CSV,
+    UPDATE_SAMPLE_FIELDS,
+    UPDATE_SAMPLES_CSV,
+    UPDATE_SAMPLES_JSONL,
+    UPDATE_SEGMENTS_CSV,
+    UpdateTracker,
+    clone_named_grads,
+    lag_group_rows,
+    rules_record,
+    segment_rows,
+    unfinished_windows,
+)
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_npz, atomic_write_text
 
 QUANTILE_CAP = 8192
@@ -115,8 +138,12 @@ def _append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
 
 
 def _jsonl_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """One logical record. Weight and bias of the same module stay distinct."""
-    return (
+    """One logical record. Weight and bias of the same module stay distinct.
+
+    Batch ledgers also keep every step. A lag row keeps its anchor and lag, so
+    truncating an epoch does not collapse that epoch to one line.
+    """
+    key = (
         row.get("run_id"),
         row.get("kind"),
         row.get("epoch_index"),
@@ -126,6 +153,58 @@ def _jsonl_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
         row.get("parameter"),
         row.get("probe_id") if "probe_id" in row else None,
     )
+    kind = row.get("kind")
+    if kind in {"train_step", "update_sample"}:
+        key = key + (row.get("step_index"),)
+    if kind in {"moment_lag", "window_status"}:
+        key = key + (row.get("anchor_id"), row.get("lag"), row.get("status"), row.get("step_index"))
+    return key
+
+
+def _write_monitor_csv(path: Path, rows: list[Mapping[str, Any]], fields: tuple[str, ...]) -> None:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=list(fields), lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: "" if row.get(key) is None else row.get(key) for key in fields})
+    atomic_write_text(path, buffer.getvalue())
+
+
+def _segments_from_records(
+    samples: list[Mapping[str, Any]],
+    steps: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    grouped: dict[int, dict[str, list]] = {}
+    for row in steps:
+        epoch = int(row["epoch_index"])
+        grouped.setdefault(epoch, {"light": [], "samples": []})["light"].append(
+            {
+                "step_index": int(row["step_index"]),
+                "batch_no": int(row["step_index"]) + 1,
+                "clip_triggered": bool(row.get("clip_triggered")),
+                "learning_rate": row.get("learning_rate"),
+            }
+        )
+    for row in samples:
+        epoch = int(row["epoch_index"])
+        grouped.setdefault(epoch, {"light": [], "samples": []})["samples"].append(row)
+    output: list[dict[str, Any]] = []
+    for epoch, bucket in sorted(grouped.items()):
+        planned = 0
+        if bucket["samples"]:
+            planned = int(bucket["samples"][0].get("batches_in_epoch") or 0)
+        if planned <= 0 and bucket["light"]:
+            planned = max(int(item["batch_no"]) for item in bucket["light"])
+        output.extend(
+            segment_rows(
+                bucket["samples"],
+                bucket["light"],
+                planned_batches=planned,
+                observed_batches=len(bucket["light"]),
+                epoch_index=epoch,
+            )
+        )
+    return output
 
 
 def _truncate_jsonl(path: Path, committed_epoch: int) -> int:
@@ -852,6 +931,7 @@ class RunMonitor:
         self.mechanism_epochs_done: list[int] = []
         self.anomalies: list[str] = []
         self.associations_written = False
+        self._tracker: UpdateTracker | None = None
         self._closed = False
 
     def active(self) -> bool:
@@ -882,8 +962,17 @@ class RunMonitor:
         if not self.active():
             return
         removed = 0
-        for name in ("health.jsonl", "module_stats.jsonl", "mechanisms.jsonl"):
+        for name in (
+            "health.jsonl", "module_stats.jsonl", "mechanisms.jsonl", "steps.jsonl",
+            UPDATE_SAMPLES_JSONL, MOMENT_LAGS_JSONL,
+        ):
             removed += _truncate_jsonl(self.directory / name, committed_epoch_index)
+        if self._tracker is not None:
+            self._tracker.interrupt(committed_epoch_index)
+        kept_lags = self._read_jsonl(MOMENT_LAGS_JSONL)
+        for row in unfinished_windows(kept_lags, int(committed_epoch_index)):
+            _append_jsonl(self.directory / MOMENT_LAGS_JSONL, row)
+        self._rewrite_update_tables()
         removed += self._drop_future_channels(committed_epoch_index)
         self._reload_coverage()
         self._note_coverage_gaps(committed_epoch_index)
@@ -1084,6 +1173,8 @@ class RunMonitor:
                 "unit": "global_l2",
             },
         )
+        if self._tracker is not None:
+            self._tracker.note_lightweight(step_index, triggered, learning_rate)
 
     def on_epoch_end(
         self,
@@ -1097,6 +1188,9 @@ class RunMonitor:
     ) -> None:
         if not self.active():
             return
+        if self._tracker is not None:
+            self._tracker.end_epoch()
+            self._rewrite_update_tables()
         self._health(epoch_index, row, train_seconds, val_seconds, train_samples, validation_seeds)
         module_due = self.level >= 2 and self._module_epoch(epoch_index)
         mechanism_due = self.level >= 3 and self._mechanism_epoch(epoch_index)
@@ -1130,6 +1224,10 @@ class RunMonitor:
         self.associations_written = True
 
     def finish(self, *, replay: bool = False) -> None:
+        if not replay and self._tracker is not None:
+            for row in self._tracker.finish():
+                _append_jsonl(self.directory / MOMENT_LAGS_JSONL, row)
+            self._rewrite_update_tables()
         self._reload_coverage()
         self._summary("completed", replay=replay)
 
@@ -1142,6 +1240,137 @@ class RunMonitor:
     def close(self) -> None:
         self._remove_hooks()
         self._closed = True
+
+    def begin_update_epoch(self, epoch_index: int, n_batches: int) -> None:
+        """Plan this epoch's detail batches. Inactive monitors allocate nothing."""
+        if not self.active():
+            return
+        started = time.perf_counter()
+        self._ensure_tracker().begin_epoch(int(epoch_index), int(n_batches))
+        self.monitor_seconds += time.perf_counter() - started
+
+    def begin_update_step(self, epoch_index: int, step_index: int) -> bool:
+        """True when this batch needs a gradient read beyond the existing global norm."""
+        if not self.active():
+            return False
+        return self._ensure_tracker().begin_step(int(epoch_index), int(step_index))
+
+    def hold_preclip_grads(self, model: nn.Module) -> dict[str, torch.Tensor | None] | None:
+        """Clone gradients before the run's own gradient processing. Not a new clip."""
+        tracker = self._tracker
+        if tracker is None or not tracker.capturing_grads:
+            return None
+        started = time.perf_counter()
+        cloned = clone_named_grads(model)
+        self.monitor_seconds += time.perf_counter() - started
+        return cloned
+
+    def observe_updates_before_step(
+        self,
+        model: nn.Module,
+        optimizer: torch.optim.Optimizer,
+        raw_grads: Mapping[str, torch.Tensor | None] | None,
+        *,
+        skipped: bool,
+        epoch: int,
+        step_index: int,
+        batch_size: int,
+        learning_rate: float,
+    ) -> None:
+        tracker = self._tracker
+        if tracker is None:
+            return
+        started = time.perf_counter()
+        rows = tracker.observe_before_step(
+            model, optimizer, raw_grads,
+            skipped=skipped, batch_size=batch_size, learning_rate=learning_rate,
+        )
+        for row in rows:
+            destination = MOMENT_LAGS_JSONL if row.get("anchor_id") else UPDATE_SAMPLES_JSONL
+            _append_jsonl(self.directory / destination, row)
+        if rows:
+            self._rewrite_update_tables()
+        self.monitor_seconds += time.perf_counter() - started
+        del epoch, step_index
+
+    def observe_updates_after_step(self, model: nn.Module, *, skipped: bool) -> None:
+        tracker = self._tracker
+        if tracker is None:
+            return
+        started = time.perf_counter()
+        row = tracker.observe_after_step(model, skipped=skipped)
+        if row is not None:
+            _append_jsonl(self.directory / UPDATE_SAMPLES_JSONL, row)
+            self._rewrite_update_tables()
+        self.monitor_seconds += time.perf_counter() - started
+
+    def release_update_scratch(self) -> None:
+        if self._tracker is not None:
+            self._tracker.release_scratch()
+
+    def _ensure_tracker(self) -> UpdateTracker:
+        if self._tracker is None:
+            interval = int(self.run.config.get("monitor_update_sample_interval", DEFAULT_SAMPLE_INTERVAL))
+            self._tracker = UpdateTracker(
+                run_id=self._run_id(),
+                interval=interval,
+                max_windows=DEFAULT_MAX_WINDOWS,
+            )
+        return self._tracker
+
+    def _update_monitor_manifest(self) -> dict[str, Any]:
+        if not self.active():
+            return {"status": "未采集"}
+        interval = int(self.run.config.get("monitor_update_sample_interval", DEFAULT_SAMPLE_INTERVAL))
+        record = rules_record(interval=interval, max_windows=DEFAULT_MAX_WINDOWS)
+        tracker = self._tracker
+        if tracker is None:
+            record["coverage"] = "no epoch started"
+            return record
+        record["coverage"] = {
+            "samples_written": tracker.samples_written,
+            "lags_written": tracker.lags_written,
+            "anchors_opened": tracker.anchors_opened,
+            "anchors_untracked": tracker.anchors_untracked,
+            "skipped_steps": tracker.skipped_steps,
+            "windows_capped": tracker.windows_capped,
+            "windows_interrupted": tracker.windows_interrupted,
+            "active_windows": len(tracker._active_windows()),
+            "anomalies": list(tracker.anomalies),
+        }
+        return record
+
+    def _rewrite_update_tables(self) -> None:
+        if not self.active():
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        samples = [row for row in self._read_jsonl(UPDATE_SAMPLES_JSONL) if row.get("kind") == "update_sample"]
+        modules = []
+        for row in samples:
+            for module in row.get("modules") or []:
+                if not isinstance(module, Mapping):
+                    continue
+                modules.append(
+                    {
+                        "run_id": row.get("run_id"),
+                        "epoch_index": row.get("epoch_index"),
+                        "epoch_no": row.get("epoch_no"),
+                        "step_index": row.get("step_index"),
+                        "batch_no": row.get("batch_no"),
+                        **module,
+                    }
+                )
+        lags = [row for row in self._read_jsonl(MOMENT_LAGS_JSONL) if row.get("kind") == "moment_lag"]
+        steps = [row for row in self._read_jsonl("steps.jsonl") if row.get("kind") == "train_step"]
+        _write_monitor_csv(self.directory / UPDATE_SAMPLES_CSV, samples, UPDATE_SAMPLE_FIELDS)
+        _write_monitor_csv(self.directory / UPDATE_MODULES_CSV, modules, UPDATE_MODULE_FIELDS)
+        _write_monitor_csv(self.directory / MOMENT_LAGS_CSV, lags, LAG_FIELDS)
+        _write_monitor_csv(self.directory / MOMENT_LAG_GROUPS_CSV, lag_group_rows(lags), LAG_GROUP_FIELDS)
+        _write_monitor_csv(
+            self.directory / UPDATE_SEGMENTS_CSV,
+            _segments_from_records(samples, steps),
+            SEGMENT_FIELDS,
+        )
 
     def _clock(self) -> float:
         _sync(self._device())
@@ -1296,6 +1525,8 @@ class RunMonitor:
                 "forward_with_aux.final_pred": "normalized output of forward",
                 "correction_weights": "softmax correction weights, not a traffic state",
                 "diagnostic_records": "analysis only; they do not change the optimizer or the selected checkpoint",
+                "update_samples": "measured gradients and AdamW displacements at sampled batches; modules are in the jsonl and update_modules.csv",
+                "moment_lags": "adaptive-update difference carried by AdamW moments after one anchor step; lag cap is not disappearance",
             },
             "modules_tracked": modules,
             "module_applicable": catalog,
@@ -1312,6 +1543,7 @@ class RunMonitor:
                 "3": "mechanism epochs, initialization, and the restored best checkpoint",
                 "4": "after the best checkpoint is selected and official predictions exist",
             },
+            "update_monitor": self._update_monitor_manifest(),
         }
         atomic_write_json(self.directory / "manifest.json", _py(payload))
 
@@ -2161,6 +2393,12 @@ class RunMonitor:
                 "module_stats": (self.directory / "module_stats.jsonl").is_file(),
                 "mechanisms": (self.directory / "mechanisms.jsonl").is_file(),
                 "associations": (self.directory / "associations" / "summary.json").is_file(),
+                "steps": (self.directory / "steps.jsonl").is_file(),
+                "update_samples": (self.directory / UPDATE_SAMPLES_JSONL).is_file(),
+                "update_samples_csv": (self.directory / UPDATE_SAMPLES_CSV).is_file(),
+                "update_segments_csv": (self.directory / UPDATE_SEGMENTS_CSV).is_file(),
+                "moment_lags": (self.directory / MOMENT_LAGS_JSONL).is_file(),
+                "moment_lags_csv": (self.directory / MOMENT_LAGS_CSV).is_file(),
             },
         }
         if replay:
@@ -2179,6 +2417,14 @@ class RunMonitor:
                 "monitor_seconds": self.monitor_seconds,
             }
             payload["status"] = "completed" if self.associations_written else "monitor_pending"
+            payload["update_monitor"] = prior.get("update_monitor") or {
+                "status": "未采集",
+                "note": "evaluation replay does not reconstruct training steps",
+            }
+        else:
+            payload["update_monitor"] = self._update_monitor_manifest()
+            if self.node_ids or self.probes or self.plan:
+                self._write_manifest()
         from reimplementation.common.experiment_protocol import peak_memory_mb
 
         payload.update(peak_memory_mb(self._device()))

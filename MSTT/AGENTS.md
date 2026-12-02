@@ -144,6 +144,16 @@ of 0 stays off and 1–4 turns the switch on; the resolved collection level is
 then 4, while `monitor_legacy_level` keeps the number that was requested.
 Those records are not model weights and do not select the checkpoint.
 `clip_grad_norm` 0 leaves gradients unchanged and only reads their L2 norm.
+While monitoring is on, every trained epoch also writes measured gradients and
+AdamW displacements to `monitoring/update_samples.csv` (per-module rows are in
+`update_modules.csv` and `update_samples.jsonl`) and moment-lag rows to
+`monitoring/moment_lags.csv`. Batches are taken every
+`monitor_update_sample_interval` steps starting at batch 1, always including
+the last three batches and, in epoch 1, the first 32. Each epoch also anchors
+batch 1 and the batch at `1+floor(0.75*(N-1))`. This records the run's own
+gradient processing; it does not add a clip threshold or a second switch.
+Monitoring off does not allocate those buffers or write those files.
+`steps.jsonl` remains the lightweight ledger of every batch.
 
 `input_normalization_mode` defaults to `zscore` and keeps the stored NPZ
 input. `mixed_sqrt_log_zscore` is an MSTT-only rebuild of the six `all_sp_c`
