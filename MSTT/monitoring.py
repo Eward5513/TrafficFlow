@@ -34,7 +34,7 @@ from MSTT.data.input_normalization import (
     load_probe_window,
     stored_zscore_diff,
 )
-from MSTT.model.auxiliary_gate import AuxiliaryStateGate
+from MSTT.model.auxiliary_gate import AuxiliaryStateGate, IndependentAuxiliaryStateGate
 from MSTT.model.conservation import conservation_residual
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_npz, atomic_write_text
 
@@ -1566,7 +1566,7 @@ class RunMonitor:
                 "head",
                 "projection",
             }:
-                if isinstance(module, (nn.Linear, nn.Sequential, AuxiliaryStateGate)) or name in {
+                if isinstance(module, (nn.Linear, nn.Sequential, AuxiliaryStateGate, IndependentAuxiliaryStateGate)) or name in {
                     "blocks.0.temporal",
                     "blocks.0.spatial",
                     "blocks.0.ffn",
@@ -1782,7 +1782,7 @@ class RunMonitor:
         }
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
-            logits = gate.last(gate.activation(gate.first(batch["x"][..., 4:6])))
+            logits = gate.compute_logits(batch["x"][..., 4:6])
             gate_sigmoid = torch.sigmoid(logits)
             derivative = gate_sigmoid * (1.0 - gate_sigmoid)
             report["gate_sigmoid_derivative_mean"] = float(derivative.mean())

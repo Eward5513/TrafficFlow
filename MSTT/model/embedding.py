@@ -39,11 +39,15 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from MSTT.model.auxiliary_gate import AUX_CHANNELS, AuxiliaryStateGate
+from MSTT.model.auxiliary_gate import (
+    AUX_CHANNELS,
+    AuxiliaryStateGate,
+    IndependentAuxiliaryStateGate,
+)
 
 FUSION_MODES = ("add", "concat")
 EMBEDDING_DROPOUT_SCOPES = ("base", "value_only", "full")
-AUX_GATE_MODES = ("state_aux_gate",)
+AUX_GATE_MODES = ("state_aux_gate", "state_aux_gate_independent_mlp")
 VALUE_EMBEDDING_MODES = ("joint_linear", "separate_mlp", *AUX_GATE_MODES)
 STATE_AUX_BRANCHES = 4
 STATE_AUX_VALUE_DIM = 32
@@ -106,7 +110,10 @@ class InputEmbedding(nn.Module):
         elif value_embedding_mode in AUX_GATE_MODES:
             self._require_state_aux_gate()
             self.value_mlps = self._separate_value_mlps(STATE_AUX_BRANCHES)
-            self.auxiliary_gate = AuxiliaryStateGate()
+            if value_embedding_mode == "state_aux_gate_independent_mlp":
+                self.auxiliary_gate = IndependentAuxiliaryStateGate()
+            else:
+                self.auxiliary_gate = AuxiliaryStateGate()
         else:
             self.value_projection = nn.Linear(self.in_channels, self.widths["value"])
         self.node_embedding = nn.Embedding(self.num_nodes, self.widths["node"]) if use_node_embedding else None
@@ -256,6 +263,7 @@ class InputEmbedding(nn.Module):
                 aux_channels=int(gate.aux_channels),
                 gate_output_dim=int(gate.output_dim),
                 formula=str(gate.formula),
+                gate_module=type(gate).__name__,
                 init="identity",
             )
             return summary
