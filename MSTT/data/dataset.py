@@ -6,6 +6,10 @@ takes ``x`` from ``{rate}/{split}/{date}/{input_type}.npz`` and ``y`` from the
 rewrites a file. Scalers come from ``state_normalization.json`` (fit on the
 20 training days): inputs are already z-scored per rate and channel, targets
 are inverted with the shared full-state scaler.
+
+``input_normalization_mode=zscore`` keeps that stored ``x``. ``mixed_sqrt_log_zscore``
+replaces ``x`` in memory from ``x_raw`` after the stored-Z-score check. ``x_raw``
+and the target scaler stay unchanged.
 """
 
 from __future__ import annotations
@@ -109,6 +113,7 @@ def open_task_datasets(
     sample_counts: Mapping[str, int],
     splits: tuple[str, ...] = SPLITS,
     expected_train_sampling_seed: int = 42,
+    normalization=None,
 ) -> dict[str, AlignedStateWindowDataset]:
     tag = rate_tag(rate)
     selector = {"input_type": task.input_type, "target_type": task.target_type, "num_nodes": num_nodes}
@@ -133,6 +138,12 @@ def open_task_datasets(
         probe = dataset.x[:8].astype(np.float64) * in_std + in_mean
         if float(np.max(np.abs(probe - dataset.x_raw[:8]))) > 1e-3:
             raise ReimplementationError(f"{tag}/{split} x is not z-scored with the {tag} input scaler")
+        # The identity check above sees the stored Z-score. A non-default mode
+        # then replaces x from x_raw and leaves that stored array behind.
+        if normalization is not None:
+            normalization.apply(dataset)
+            if not np.isfinite(dataset.x).all():
+                raise ReimplementationError(f"{tag}/{split} normalized x has NaN or inf")
         datasets[split] = dataset
     return datasets
 

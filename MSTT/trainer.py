@@ -52,6 +52,13 @@ from MSTT.data.dataset import (
     train_data_sha256,
     validate_state_package,
 )
+from MSTT.data.input_normalization import (
+    ZSCORE_MODE,
+    canonical_normalization_config,
+    evaluate_sampling_normalized,
+    load_input_normalization,
+    summarize_model_input,
+)
 from MSTT.data.graph import load_r_graph
 from MSTT.model import MSTT, MSTTConfig
 from MSTT.utils.device import resolve_device
@@ -226,6 +233,14 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_level = int(config.get("monitor_level", 0) or 0)
     if stored_level != requested_level:
         diff["monitor_level"] = (stored_level, requested_level)
+    stored_norm = str(stored.get("input_normalization_mode") or ZSCORE_MODE)
+    requested_norm = str(config.get("input_normalization_mode") or ZSCORE_MODE)
+    if stored_norm != requested_norm:
+        diff["input_normalization_mode"] = (stored_norm, requested_norm)
+    stored_norm_sha = str(stored.get("input_normalization_sha256") or "")
+    requested_norm_sha = str(config.get("input_normalization_sha256") or "")
+    if stored_norm_sha != requested_norm_sha:
+        diff["input_normalization_sha256"] = (stored_norm_sha, requested_norm_sha)
     if diff:
         raise ReimplementationError(
             f"{run_dir} holds a run with a different config (stored, requested): {diff}; "
@@ -389,6 +404,12 @@ class TaskRun:
             direction=str(config["spatial_direction"]),
         )
         self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
+        self.input_normalization = load_input_normalization(
+            self.config, task=self.task, data_root=self.data_root, rate=self.rate,
+        )
+        self.config["input_normalization_mode"] = self.input_normalization.mode
+        self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
+        self.config["input_normalization"] = self.input_normalization.record()
         self.datasets = open_task_datasets(
             self.data_root,
             self.rate,
@@ -398,6 +419,7 @@ class TaskRun:
             sample_counts=self.package["sample_counts"],
             splits=tuple(splits),
             expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
+            normalization=self.input_normalization,
         )
         self.loaders = {
             split: build_loader(
@@ -436,6 +458,7 @@ class TaskRun:
                 self.data_root, self.rate, self.task, n_his=self.n_his,
                 num_nodes=self.num_nodes, sample_counts=self.package["sample_counts"], splits=(split,),
                 expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
+                normalization=self.input_normalization,
             )
             self.loaders[split] = build_loader(datasets[split], batch_size=int(self.config["eval_batch_size"]),
                                                shuffle=False, seed=self.seed, num_workers=int(self.config["num_workers"]))
@@ -443,7 +466,10 @@ class TaskRun:
             metrics, packed = self._evaluate_single(model, split, loader, limit)
             packed["metrics"] = metrics
             return packed
-        packed = evaluate_sampling(self.loaders[split], one)
+        if self.input_normalization.mode == ZSCORE_MODE:
+            packed = evaluate_sampling(self.loaders[split], one)
+        else:
+            packed = evaluate_sampling_normalized(self.loaders[split], one, self.input_normalization)
         metrics = packed["metrics"]
         metrics.update(sampling_history(packed["sampling_metrics"]) if split == "validation" else {})
         return metrics, packed
@@ -719,6 +745,7 @@ def train_task(
     overwrite: bool = False,
     resume: Path | None = None,
 ) -> dict[str, Any]:
+    config = canonical_normalization_config(dict(config))
     validate_config(config)
     validate_conservation_task(config, task_spec(task))
     validate_value_embedding_task(config, task_spec(task))
@@ -745,6 +772,16 @@ def train_task(
     run_dir = run.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg = run.config
+    normalization_record = run.input_normalization.record()
+    if run.input_normalization.mode != ZSCORE_MODE:
+        normalization_record["model_input_distribution"] = {
+            "source": "dataset.x after the mixed transform; the training loader yields this tensor",
+            "split": "train",
+            "sampling_seed": int(cfg["train_sampling_seed"]),
+            "parameter_fit_seed": 42,
+            "channels": summarize_model_input(run.datasets["train"].x),
+        }
+    atomic_write_json(run_dir / "input_normalization.json", normalization_record)
     smoke = is_smoke(cfg)
     data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
     model = run.build_model()

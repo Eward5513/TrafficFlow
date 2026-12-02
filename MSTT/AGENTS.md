@@ -137,6 +137,16 @@ All2All and AllSpC2All select by the five-seed mean validation inflow MAE.
 module, mechanism, and traffic-association records under `<run_dir>/monitoring/`.
 Those records are not model weights and do not select the checkpoint.
 
+`input_normalization_mode` defaults to `zscore` and keeps the stored NPZ
+input. `mixed_sqrt_log_zscore` is an MSTT-only rebuild of the six `all_sp_c`
+channels from `x_raw`: square-root Z-score for the four states, the published
+Z-score for `average_speed_raw`, and log1p Z-score for
+`speed_observation_count`. Parameters come from one frequency block of the
+seed-42 audit file. The mode does not refit them, does not change `x_raw` or
+the target scaler, and does not enter the baseline loaders. Train, the five
+evaluation seeds, checkpoint resume, and level-4 probes call that same
+transform. The run directory records it in `input_normalization.json`.
+
 ## Rules
 
 - `MSTT/model/` must not read files or know task names. Pass the graph in.
