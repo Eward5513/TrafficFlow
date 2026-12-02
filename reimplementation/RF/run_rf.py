@@ -239,7 +239,11 @@ def main(argv: list[str] | None = None) -> int:
     experiment_id = args.experiment_id or (
         "baseline" if int(args.n_clusters) == 50 else f"clusters_{int(args.n_clusters)}"
     )
-    run_dir = model_report_dir("RF") / launch_id
+    report_root = os.environ.get("TRAFFICFLOW_RF_REPORT_ROOT", "").strip()
+    if report_root:
+        run_dir = Path(report_root).expanduser().resolve() / launch_id
+    else:
+        run_dir = model_report_dir("RF") / launch_id
     previous = run_dir / "experiment_config.json"
     if previous.is_file() and json.loads(previous.read_text()).get("evaluation_sampling_seeds") != [42,43,44,45,46]:
         raise RuntimeError(f"historical RF experiment protected: {run_dir}; use --run-id or an empty --results-root")

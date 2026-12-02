@@ -13,11 +13,18 @@ succeeds. The run keeps its metric JSON and a small ``archive_complete.json``.
 Weights and predictions are then deleted. Historical runs found by a scan stay
 complete and are not archived. Set ``TRAFFICFLOW_BASELINE_GROUP_METRICS=1`` to
 also keep test absolute-error sums by road and by target slot before deletion.
+
+``operations/<campaign>/run_mode.txt`` is the desired run mode, one line
+``start`` or ``stop``. SIGHUP re-reads it; the poll does the same if the signal
+was missed. ``stop`` reclaims this campaign's own attempts and keeps the lock.
+``start`` dispatches again after that reclaim is finished. ``max_gpus`` stays
+in ``control.json`` and ``messages.jsonl``.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import fcntl
 import importlib.util
@@ -77,8 +84,13 @@ IO_PAIRS = (
     {"input_type": "all_sp_c", "target_type": "all", "family": "ASC2A"},
 )
 POLL_SECONDS = 30
+STOP_GRACE_SECONDS = 5.0
 DEFAULT_MAX_GPUS = 4
 MAX_ATTEMPTS = 2
+RUN_MODE_FILE = "run_mode.txt"
+ATTEMPT_ENV = "TRAFFICFLOW_ATTEMPT_ID"
+RF_REPORT_ENV = "TRAFFICFLOW_RF_REPORT_ROOT"
+IN_FLIGHT = {"running", "starting", "stopping"}
 MIN_FREE_RAM_BYTES = 32 * 1024**3
 BANDS = ("p5_p15", "p5_p35")
 PERIODS = (("30min", 1800), ("1h", 3600), ("2h", 7200), ("day", 86400))
@@ -1028,6 +1040,7 @@ def apply_inventory(
     training_root: Path,
     results_root: Path,
     processes: list[dict] | None = None,
+    expected_items: int | None = None,
 ) -> dict:
     inventory_status, records, anomalies = scan_results(results_root, groups)
     datasets = dataset_report(training_root)
@@ -1125,7 +1138,8 @@ def apply_inventory(
             item["reason"] = None
         _refresh_group_status(group)
     counts = count_items(groups)
-    _expected_groups, expected_items = matrix_shape()
+    if expected_items is None:
+        _expected_groups, expected_items = matrix_shape()
     if sum(counts.values()) != expected_items:
         raise RuntimeError(f"status counts {counts} do not sum to {expected_items}")
     return {
@@ -1184,7 +1198,7 @@ def _holds_gpu(group: dict) -> bool:
     """Keep a card between this group's own items. An external active job does not reserve it."""
     if group.get("cpu") or not group.get("gpu_uuid"):
         return False
-    if any(item["status"] in {"running", "starting"} for item in group["items"]):
+    if any(item["status"] in IN_FLIGHT for item in group["items"]):
         return True
     if any(item["status"] == "active" for item in group["items"]):
         return False
@@ -1193,6 +1207,9 @@ def _holds_gpu(group: dict) -> bool:
 
 def _refresh_group_status(group: dict) -> None:
     statuses = {item["status"] for item in group["items"]}
+    if any(item["status"] == "stopping" for item in group["items"]):
+        group["status"] = "stopping"
+        return
     if any(item["status"] in {"running", "starting"} for item in group["items"]):
         group["status"] = "running"
         return
@@ -1307,8 +1324,15 @@ def output_dir_for(item: dict, results_root: Path) -> Path:
     )
 
 
-def rf_worker_path(run_id: str, observation_key: str) -> Path:
-    return model_report_dir("RF") / str(run_id) / f"worker_{observation_key}.json"
+def rf_report_dir(results_root: Path, run_id: str) -> Path:
+    """RF launch reports for this campaign root. This is not the production report root."""
+    return Path(results_root) / "reports" / "RF" / str(run_id)
+
+
+def rf_worker_path(run_id: str, observation_key: str, results_root: Path | None = None) -> Path:
+    if results_root is None:
+        return model_report_dir("RF") / str(run_id) / f"worker_{observation_key}.json"
+    return rf_report_dir(results_root, run_id) / f"worker_{observation_key}.json"
 
 
 def child_env(item: dict, gpu: dict | int | None, threads: int) -> dict[str, str]:
@@ -1548,6 +1572,23 @@ def _pid_alive(pid: int, processes: list[dict] | None) -> bool:
     return bool(LEGACY.pid_alive(int(pid)))
 
 
+def settled_operator_stops(item: dict) -> int:
+    """Distinct run ids already settled as an operator interrupt."""
+    seen: set[str] = set()
+    for row in item.get("attempt_history") or []:
+        if not isinstance(row, dict) or row.get("outcome") != "operator_stop":
+            continue
+        run_id = str(row.get("run_id") or "")
+        if run_id:
+            seen.add(run_id)
+    return len(seen)
+
+
+def failure_attempts(item: dict) -> int:
+    """Failure budget. A settled operator stop does not consume one of the two tries."""
+    return max(0, int(item.get("attempt") or 0) - settled_operator_stops(item))
+
+
 def _matching_process(item: dict, rows: list[dict]) -> dict | None:
     pid = int(item.get("pid") or 0)
     for row in rows:
@@ -1566,6 +1607,8 @@ def adopt_running(groups: list[dict], processes: list[dict] | None) -> None:
     for group in groups:
         for item in group["items"]:
             if item["status"] not in {"running", "starting", "pending"}:
+                continue
+            if _stop_open(item):
                 continue
             matched = _matching_process(item, rows) if item.get("run_id") or item.get("worker_config") else None
             if matched is not None:
@@ -1594,7 +1637,7 @@ def adopt_running(groups: list[dict], processes: list[dict] | None) -> None:
                 if _item_artifacts_complete(item):
                     item["status"] = "completed"
                     item["reason"] = "process ended; exit code unknown"
-                elif int(item.get("attempt") or 0) >= MAX_ATTEMPTS:
+                elif failure_attempts(item) >= MAX_ATTEMPTS:
                     item["status"] = "failed"
                     item["reason"] = item.get("reason") or "process disappeared"
                 else:
@@ -1631,7 +1674,7 @@ def _item_artifacts_complete(item: dict) -> bool:
 
 def next_item(group: dict) -> dict | None:
     """Do not start another item while any item in the group is still in flight."""
-    if any(item["status"] in {"running", "starting", "active"} for item in group["items"]):
+    if any(item["status"] in IN_FLIGHT or item["status"] == "active" for item in group["items"]):
         return None
     for item in group["items"]:
         if item["status"] == "pending":
@@ -1641,17 +1684,37 @@ def next_item(group: dict) -> dict | None:
 
 def group_reserved_uuid(group: dict) -> str | None:
     if _holds_gpu(group) or (
-        group.get("gpu_uuid") and any(item["status"] in {"running", "starting"} for item in group["items"])
+        group.get("gpu_uuid") and any(item["status"] in IN_FLIGHT for item in group["items"])
     ):
         return str(group["gpu_uuid"])
     return None
 
 
-def save_state(ops: Path, groups: list[dict], cap: int, report: dict | None = None) -> None:
+def _mode_fields(control: dict | None, existing: dict | None) -> dict:
+    if control is None and isinstance(existing, dict):
+        return {
+            "desired_mode": existing.get("desired_mode") or "",
+            "phase": existing.get("phase") or "",
+            "mode_error": existing.get("mode_error") or "",
+            "block_reason": existing.get("block_reason") or "",
+        }
+    source = control or {}
+    desired = source.get("desired_mode")
+    return {
+        "desired_mode": desired if desired in {"start", "stop"} else "",
+        "phase": source.get("phase") if source.get("phase") in {"running", "stopping", "paused", "waiting"} else "",
+        "mode_error": source.get("mode_error") or "",
+        "block_reason": source.get("block_reason") or "",
+    }
+
+
+def save_state(ops: Path, groups: list[dict], cap: int, report: dict | None = None, control: dict | None = None) -> None:
+    existing = read_json(ops / "groups.json")
     payload = {
         "campaign_id": CAMPAIGN_ID,
         "updated_at": stamp(),
         "max_gpus": cap,
+        **_mode_fields(control, existing if isinstance(existing, dict) else None),
         "counts": count_items(groups),
         "groups": groups,
     }
@@ -1661,14 +1724,15 @@ def save_state(ops: Path, groups: list[dict], cap: int, report: dict | None = No
         atomic_write_json(ops / "dataset_report.json", report.get("datasets") or {})
 
 
-def load_state(ops: Path) -> list[dict] | None:
+def load_state(ops: Path, *, enforce_matrix: bool = True) -> list[dict] | None:
     payload = read_json(ops / "groups.json")
     if not isinstance(payload, dict) or payload.get("campaign_id") != CAMPAIGN_ID:
         return None
     groups = payload.get("groups")
     if not isinstance(groups, list):
         raise RuntimeError("groups.json does not contain the campaign groups")
-    _assert_queue_matrix(groups)
+    if enforce_matrix:
+        _assert_queue_matrix(groups)
     return groups
 
 
@@ -1688,13 +1752,33 @@ def _archive_attempt(item: dict) -> None:
             "started_at": item.get("started_at"),
             "finished_at": item.get("finished_at"),
             "gpu_uuid": item.get("gpu_uuid"),
+            "pgid": item.get("pgid"),
+            "outcome": item.get("outcome"),
         }
     )
     item["attempt_history"] = history
 
 
-def _launch_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, cap: int) -> dict | None:
+def _record_launched_process(item: dict, proc) -> None:
+    """Store the launcher pid, kernel start token, and session immediately after Popen."""
+    pid = int(proc.pid)
+    item["pid"] = pid
+    item["launcher_pid"] = pid
+    start = process_start_id(pid)
+    item["process_start_id"] = start
+    item["launcher_start_id"] = start
+    try:
+        item["pgid"] = int(os.getpgid(pid))
+        item["sid"] = int(os.getsid(pid))
+    except ProcessLookupError:
+        item["pgid"] = None
+        item["sid"] = None
+
+
+def _launch_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, cap: int, control: dict | None = None) -> dict | None:
     """Start a new attempt. An adopted attempt is not launched again."""
+    if _stop_open(item) or item.get("status") in IN_FLIGHT:
+        return None
     if item.get("run_dir") and item.get("run_id") and _item_artifacts_complete(item):
         item["status"] = "completed"
         item["reason"] = None
@@ -1702,17 +1786,24 @@ def _launch_item(ops, groups, group, item, gpu, python, training_root, results_r
         write_summary_csv(ops, groups)
         return None
     _archive_attempt(item)
+    item["outcome"] = None
     item["run_id"] = new_attempt_id()
+    item["attempt_token"] = str(item["run_id"])
     item["run_dir"] = str(output_dir_for(item, results_root))
     item["command"] = command_for(item, python, training_root, results_root, threads)
-    item["worker_config"] = str(rf_worker_path(item["run_id"], item["observation_key"])) if item.get("cpu") else None
+    item["worker_config"] = str(rf_worker_path(item["run_id"], item["observation_key"], results_root)) if item.get("cpu") else None
     item["status"] = "starting"
     item["started_at"] = stamp()
     item["finished_at"] = None
     item["exit_code"] = None
     item["pid"] = None
+    item["pgid"] = None
+    item["sid"] = None
     item["process_start_id"] = ""
+    item["launcher_pid"] = None
+    item["launcher_start_id"] = ""
     item["tracked"] = "child"
+    item["stop_record"] = None
     item["attempt"] = int(item.get("attempt") or 0) + 1
     item["gpu_index"] = None if gpu is None else int(gpu.get("index"))
     item["gpu_uuid"] = None if gpu is None else str(gpu.get("uuid"))
@@ -1721,6 +1812,10 @@ def _launch_item(ops, groups, group, item, gpu, python, training_root, results_r
         group["gpu_uuid"] = str(gpu["uuid"])
         group["status"] = "running"
     env = child_env(item, gpu, threads)
+    env[ATTEMPT_ENV] = str(item["run_id"])
+    if item.get("cpu"):
+        env[RF_REPORT_ENV] = str(rf_report_dir(results_root, item["run_id"]).parent)
+    item["child_env"] = env
     item["launch_env"] = {
         "CUDA_VISIBLE_DEVICES": env.get("CUDA_VISIBLE_DEVICES", ""),
         "TRAFFICFLOW_PHYSICAL_GPU_INDEX": env.get("TRAFFICFLOW_PHYSICAL_GPU_INDEX", ""),
@@ -1739,13 +1834,27 @@ def _launch_item(ops, groups, group, item, gpu, python, training_root, results_r
             "physical_gpu_index": item["launch_env"]["TRAFFICFLOW_PHYSICAL_GPU_INDEX"],
             "started_at": item["started_at"],
             "attempt": item["attempt"],
+            "attempt_token": item["attempt_token"],
         },
     )
-    save_state(ops, groups, cap)
+    save_state(ops, groups, cap, control=control)
     proc = launch(item, gpu, log_path)
-    item["pid"] = int(proc.pid)
+    _record_launched_process(item, proc)
     item["status"] = "running"
-    save_state(ops, groups, cap)
+    save_state(ops, groups, cap, control=control)
+    append_jsonl(
+        ops / "attempts.jsonl",
+        {
+            "event": "launched",
+            "item_id": item["item_id"],
+            "run_id": item["run_id"],
+            "pid": item.get("pid"),
+            "pgid": item.get("pgid"),
+            "sid": item.get("sid"),
+            "process_start_id": item.get("process_start_id"),
+            "attempt_token": item.get("attempt_token"),
+        },
+    )
     return {"proc": proc, "item_id": item["item_id"]}
 
 
@@ -1755,10 +1864,11 @@ def default_launch(item: dict, gpu: dict | None, log_path: Path):
     handle.write(f"start_time={stamp()}\ncommand={' '.join(item['command'])}\nrun_dir={item['run_dir']}\n")
     handle.flush()
     threads = int(os.environ.get("TRAFFICFLOW_THREADS", "1"))
+    env = item.get("child_env") or child_env(item, gpu, threads)
     proc = subprocess.Popen(
         item["command"],
         cwd=CODE,
-        env=child_env(item, gpu, threads),
+        env=env,
         stdout=handle,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
@@ -1788,13 +1898,15 @@ def _protect_live_attempts(groups: list[dict]) -> dict[str, dict]:
     protected = {}
     for group in groups:
         for item in group["items"]:
-            if item["status"] in {"running", "starting", "completed"}:
+            if item["status"] in {"running", "starting", "completed", "stopping"} or _stop_open(item):
                 protected[item["item_id"]] = {
                     key: item.get(key)
                     for key in (
                         "status", "run_id", "run_dir", "pid", "command", "log", "gpu_uuid", "gpu_index",
                         "process_start_id", "attempt", "reason", "attempt_history", "worker_config",
                         "started_at", "tracked", "reused_run_dir", "source_experiment_id", "evidence",
+                        "pgid", "sid", "launcher_pid", "launcher_start_id", "attempt_token", "stop_record",
+                        "finished_at", "exit_code", "launcher_exit_code", "metric_summary",
                     )
                 }
     return protected
@@ -1825,12 +1937,20 @@ def run_campaign(
     python: Path | None = None,
     memory_bytes: int | None = None,
     poll_seconds: float = POLL_SECONDS,
+    enforce_matrix: bool = True,
+    groups_override: list[dict] | None = None,
+    stop_grace: float = STOP_GRACE_SECONDS,
+    on_interrupt_persisted=None,
+    after_term=None,
 ) -> dict:
     """Run until the matrix is finished or a test asks the loop to stop.
 
     Polling rechecks the driver. It is not an atomic claim against programs
-    that ignore this campaign lock.
+    that ignore this campaign lock. ``run_mode.txt`` can pause dispatch without
+    exiting. SIGTERM and SIGINT still exit.
     """
+    SIGNALS.reload = False
+    SIGNALS.stop = False
     lock = acquire_lock(ops)
     if install_signals:
         signal.signal(signal.SIGHUP, _request_reload)
@@ -1855,7 +1975,9 @@ def run_campaign(
     control_path = ops / "control.json"
     if not control_path.is_file():
         atomic_write_json(control_path, {"max_gpus": DEFAULT_MAX_GPUS if saved_cap is None else saved_cap})
-    groups = load_state(ops)
+    control = _control_from_payload(saved_payload)
+    _read_mode(ops, control)
+    groups = load_state(ops, enforce_matrix=enforce_matrix)
     created = groups is None
     root_problem = _roots_problem(training_root, results_root)
     if root_problem:
@@ -1864,20 +1986,58 @@ def run_campaign(
         lock.truncate()
         lock.close()
         raise SystemExit(root_problem)
-    if groups is None:
-        groups = build_groups()
-        report = apply_inventory(groups, training_root=training_root, results_root=results_root, processes=current_processes())
-    else:
-        protected = _protect_live_attempts(groups)
-        report = apply_inventory(groups, training_root=training_root, results_root=results_root, processes=current_processes())
-        _restore_protected(groups, protected)
-    adopt_running(groups, current_processes())
     procs: dict[str, object] = {}
     cap = refresh_cap(ops, DEFAULT_MAX_GPUS if saved_cap is None else saved_cap)
-    log_line(ops, f"scheduler start campaign={CAMPAIGN_ID} created={created} counts={count_items(groups)}")
+
+    def reclaim() -> None:
+        reclaim_campaign(
+            ops,
+            groups,
+            procs,
+            results_root,
+            control,
+            cap,
+            grace=stop_grace,
+            on_interrupt_persisted=on_interrupt_persisted,
+            after_term=after_term,
+        )
+
+    if groups is not None and _needs_reclaim(groups, control):
+        reclaim()
+        _sync_phase(control, groups)
+    if groups is None:
+        groups = copy.deepcopy(groups_override) if groups_override is not None else build_groups()
+    expected_items = None if enforce_matrix else sum(len(group["items"]) for group in groups)
+    if created:
+        report = apply_inventory(
+            groups,
+            training_root=training_root,
+            results_root=results_root,
+            processes=current_processes(),
+            expected_items=expected_items,
+        )
+    else:
+        protected = _protect_live_attempts(groups)
+        report = apply_inventory(
+            groups,
+            training_root=training_root,
+            results_root=results_root,
+            processes=current_processes(),
+            expected_items=expected_items,
+        )
+        _restore_protected(groups, protected)
+    adopt_running(groups, current_processes())
+    if _needs_reclaim(groups, control):
+        reclaim()
+        _sync_phase(control, groups)
+    log_line(
+        ops,
+        f"scheduler start campaign={CAMPAIGN_ID} created={created} phase={control.get('phase')} "
+        f"desired={control.get('desired_mode')} counts={count_items(groups)}",
+    )
     _compact_completed(ops, groups)
     write_summary_csv(ops, groups)
-    save_state(ops, groups, cap, report if created else None)
+    save_state(ops, groups, cap, report if created else None, control)
     polls = 0
     try:
         while not SIGNALS.stop:
@@ -1885,6 +2045,7 @@ def run_campaign(
                 SIGNALS.reload = False
                 log_line(ops, "SIGHUP reload")
             cap = refresh_cap(ops, cap)
+            _read_mode(ops, control)
             try:
                 cards = query()
             except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
@@ -1893,80 +2054,163 @@ def run_campaign(
             for card in cards:
                 if card.get("occupancy") == "unknown":
                     log_line(ops, f"skip GPU index={card.get('index')} uuid={card.get('uuid')}: {card.get('reason')}")
-            snapshot = current_processes()
-            finished = _reap(ops, groups, procs, snapshot)
-            refreshed = _refresh_active(groups, snapshot, results_root)
-            if finished or refreshed:
-                write_summary_csv(ops, groups)
-            reserved = {uuid for group in groups if (uuid := group_reserved_uuid(group))}
-            pool = [card for card in allowed_cards(cards, gpu_indexes, gpu_uuids) if card_is_free(card) and card["uuid"] not in reserved]
-            available_ram = LEGACY.mem_available_bytes() if memory_bytes is None else int(memory_bytes)
-            ram_ok = available_ram >= MIN_FREE_RAM_BYTES
-            threads = LEGACY.thread_budget(cap)
-            os.environ["TRAFFICFLOW_THREADS"] = str(threads)
-            holders = [group for group in groups if _holds_gpu(group)]
-            cpu_running = [
-                group for group in groups
-                if group["cpu"] and any(item["status"] in {"running", "starting"} for item in group["items"])
-            ]
-            for group in holders:
-                item = next_item(group)
-                if item is None:
-                    continue
-                card = _card_by_uuid(cards, group.get("gpu_uuid"))
-                if card is None or not card_is_free(card) or not _recheck_free(query, str(group.get("gpu_uuid")), gpu_indexes, gpu_uuids):
-                    group["status"] = "waiting_external"
-                    log_line(ops, f"WAIT external process on reserved {group.get('gpu_uuid')} {group['group_id']}")
-                    continue
-                group["status"] = "running"
-                _start_group_item(ops, groups, group, item, card, python, training_root, results_root, threads, launch, procs, cap)
-            if ram_ok and not cpu_running:
-                rf_group = next((group for group in groups if group["cpu"] and next_item(group) is not None), None)
-                if rf_group is not None:
-                    item = next_item(rf_group)
-                    if item is not None:
-                        _start_group_item(ops, groups, rf_group, item, None, python, training_root, results_root, threads, launch, procs, cap)
-            elif not ram_ok:
-                log_line(ops, f"skip CPU launch MemAvailable below {MIN_FREE_RAM_BYTES}")
-            if cap > 0 and len(holders) < cap:
-                for group in groups:
-                    if sum(_holds_gpu(row) for row in groups) >= cap:
-                        break
-                    if group["cpu"] or _holds_gpu(group) or group["status"] in {"completed", "waiting_external"}:
-                        continue
+
+            def launch_gate() -> str | None:
+                nonlocal cap
+                if SIGNALS.stop:
+                    return "exit"
+                if SIGNALS.reload:
+                    SIGNALS.reload = False
+                    log_line(ops, "SIGHUP reload")
+                    cap = refresh_cap(ops, cap)
+                    _read_mode(ops, control)
+                    _sync_phase(control, groups)
+                if control.get("desired_mode") == "start" and control.get("phase") == "running":
+                    return None
+                return "exit" if SIGNALS.stop else "stop"
+
+            def dispatch(cards: list[dict]) -> str:
+                gate = launch_gate()
+                if gate:
+                    return gate
+                snapshot = current_processes()
+                finished = _reap(ops, groups, procs, snapshot)
+                refreshed = _refresh_active(groups, snapshot, results_root)
+                if finished or refreshed:
+                    write_summary_csv(ops, groups)
+                blocked = launch_gate()
+                if blocked:
+                    return blocked
+                reserved = {uuid for group in groups if (uuid := group_reserved_uuid(group))}
+                pool = [card for card in allowed_cards(cards, gpu_indexes, gpu_uuids) if card_is_free(card) and card["uuid"] not in reserved]
+                available_ram = LEGACY.mem_available_bytes() if memory_bytes is None else int(memory_bytes)
+                ram_ok = available_ram >= MIN_FREE_RAM_BYTES
+                threads = LEGACY.thread_budget(cap)
+                os.environ["TRAFFICFLOW_THREADS"] = str(threads)
+                holders = [group for group in groups if _holds_gpu(group)]
+                cpu_running = [
+                    group for group in groups
+                    if group["cpu"] and any(item["status"] in IN_FLIGHT for item in group["items"])
+                ]
+                for group in holders:
+                    if launch_gate():
+                        return "stop" if not SIGNALS.stop else "exit"
                     item = next_item(group)
                     if item is None:
-                        _refresh_group_status(group)
                         continue
-                    if not pool:
+                    card = _card_by_uuid(cards, group.get("gpu_uuid"))
+                    if card is None or not card_is_free(card) or not _recheck_free(query, str(group.get("gpu_uuid")), gpu_indexes, gpu_uuids):
+                        group["status"] = "waiting_external"
+                        log_line(ops, f"WAIT external process on reserved {group.get('gpu_uuid')} {group['group_id']}")
+                        continue
+                    if launch_gate():
+                        return "stop" if not SIGNALS.stop else "exit"
+                    group["status"] = "running"
+                    _start_group_item(ops, groups, group, item, card, python, training_root, results_root, threads, launch, procs, cap, control)
+                    if launch_gate():
+                        return "stop" if not SIGNALS.stop else "exit"
+                if launch_gate():
+                    return "stop" if not SIGNALS.stop else "exit"
+                if ram_ok and not cpu_running:
+                    rf_group = next((group for group in groups if group["cpu"] and next_item(group) is not None), None)
+                    if rf_group is not None:
+                        item = next_item(rf_group)
+                        if item is not None and launch_gate() is None:
+                            _start_group_item(ops, groups, rf_group, item, None, python, training_root, results_root, threads, launch, procs, cap, control)
+                            if launch_gate():
+                                return "stop" if not SIGNALS.stop else "exit"
+                elif not ram_ok:
+                    log_line(ops, f"skip CPU launch MemAvailable below {MIN_FREE_RAM_BYTES}")
+                if launch_gate():
+                    return "stop" if not SIGNALS.stop else "exit"
+                if cap > 0 and len(holders) < cap:
+                    for group in groups:
+                        if launch_gate():
+                            return "stop" if not SIGNALS.stop else "exit"
+                        if sum(_holds_gpu(row) for row in groups) >= cap:
+                            break
+                        if group["cpu"] or _holds_gpu(group) or group["status"] in {"completed", "waiting_external", "stopping"}:
+                            continue
+                        item = next_item(group)
+                        if item is None:
+                            _refresh_group_status(group)
+                            continue
+                        if not pool:
+                            break
+                        card = pool.pop(0)
+                        if card["uuid"] in reserved or not _recheck_free(query, card["uuid"], gpu_indexes, gpu_uuids):
+                            log_line(ops, f"GPU {card['index']} was taken before launch")
+                            continue
+                        if launch_gate():
+                            return "stop" if not SIGNALS.stop else "exit"
+                        group["gpu_uuid"] = card["uuid"]
+                        group["gpu_index"] = card["index"]
+                        reserved.add(card["uuid"])
+                        _start_group_item(ops, groups, group, item, card, python, training_root, results_root, threads, launch, procs, cap, control)
+                        if launch_gate():
+                            return "stop" if not SIGNALS.stop else "exit"
+                elif cap == 0:
+                    log_line(ops, "max_gpus=0; not dispatching a new GPU group")
+                return "ok"
+
+            for _pass in range(3):
+                del _pass
+                if SIGNALS.stop:
+                    break
+                snapshot = current_processes()
+                _refresh_active(groups, snapshot, results_root)
+                if _needs_reclaim(groups, control):
+                    reclaim()
+                    _sync_phase(control, groups)
+                    if control.get("phase") == "paused":
+                        _release_paused_reservations(groups)
+                    continue
+                _sync_phase(control, groups)
+                if control.get("desired_mode") == "start" and control.get("phase") == "running":
+                    outcome = dispatch(cards)
+                    if outcome == "exit":
                         break
-                    card = pool.pop(0)
-                    if card["uuid"] in reserved or not _recheck_free(query, card["uuid"], gpu_indexes, gpu_uuids):
-                        log_line(ops, f"GPU {card['index']} was taken before launch")
+                    if outcome == "stop":
                         continue
-                    group["gpu_uuid"] = card["uuid"]
-                    group["gpu_index"] = card["index"]
-                    reserved.add(card["uuid"])
-                    _start_group_item(ops, groups, group, item, card, python, training_root, results_root, threads, launch, procs, cap)
-            elif cap == 0:
-                log_line(ops, "max_gpus=0; not dispatching a new GPU group")
+                    break
+                if control.get("phase") == "paused":
+                    _release_paused_reservations(groups)
+                break
             for group in groups:
                 _refresh_group_status(group)
-            save_state(ops, groups, cap)
+            if control.get("phase") == "paused":
+                _release_paused_reservations(groups)
+            save_state(ops, groups, cap, control=control)
             pending = sum(item["status"] == "pending" for group in groups for item in group["items"])
-            running = sum(item["status"] in {"running", "starting"} for group in groups for item in group["items"])
+            running = sum(
+                item["status"] in {"running", "starting"} and item.get("tracked") != "external"
+                for group in groups
+                for item in group["items"]
+            )
             active = sum(item["status"] == "active" for group in groups for item in group["items"])
-            log_line(ops, f"poll max={cap} running_items={running} queued_items={pending} active_items={active}")
-            if pending == 0 and running == 0 and active == 0:
+            cleanup = sum(_stop_open(item) or item["status"] == "stopping" for group in groups for item in group["items"])
+            log_line(
+                ops,
+                f"poll phase={control.get('phase')} desired={control.get('desired_mode')} max={cap} "
+                f"running_items={running} queued_items={pending} active_items={active} cleanup_items={cleanup}",
+            )
+            if (
+                control.get("desired_mode") == "start"
+                and control.get("phase") == "running"
+                and pending == 0
+                and running == 0
+                and active == 0
+                and cleanup == 0
+            ):
                 break
             polls += 1
             if max_polls is not None and polls >= max_polls:
                 break
             sleep(poll_seconds)
         write_summary_csv(ops, groups)
-        save_state(ops, groups, cap)
+        save_state(ops, groups, cap, control=control)
         log_line(ops, f"scheduler stop counts={count_items(groups)}")
-        return {"counts": count_items(groups), "max_gpus": cap}
+        return {"counts": count_items(groups), "max_gpus": cap, "phase": control.get("phase"), "desired_mode": control.get("desired_mode")}
     finally:
         lock.seek(0)
         lock.truncate()
@@ -1991,9 +2235,9 @@ def _recheck_free(query, uuid_value: str, gpu_indexes, gpu_uuids) -> bool:
     return card is not None and card_is_free(card)
 
 
-def _start_group_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, procs, cap: int) -> None:
+def _start_group_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, procs, cap: int, control: dict | None = None) -> None:
     try:
-        handle = _launch_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, cap)
+        handle = _launch_item(ops, groups, group, item, gpu, python, training_root, results_root, threads, launch, cap, control)
     except Exception as exc:
         item["status"] = "failed"
         item["error"] = f"launch failed: {exc}"
@@ -2090,25 +2334,372 @@ def _finish_attempt(item: dict, code: int | None, *, known: bool, reason: str) -
     item["reason"] = reason if not known else f"exit {code}"
 
 
+def _iter_items(groups: list[dict]):
+    for group in groups:
+        for item in group["items"]:
+            yield item
+
+
+def _stop_open(item: dict) -> bool:
+    record = item.get("stop_record")
+    return isinstance(record, dict) and bool(record) and record.get("phase") != "done"
+
+
+def _parse_mode_file(ops: Path, previous: str | None) -> tuple[str | None, str]:
+    """Return the desired mode and a reason. None waits for a legal file."""
+    path = ops / RUN_MODE_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if previous in {"start", "stop"}:
+            return previous, "run_mode.txt missing; keeping last mode"
+        return "start", ""
+    except UnicodeDecodeError:
+        if previous in {"start", "stop"}:
+            return previous, "run_mode.txt is not utf-8; keeping last mode"
+        return None, "run_mode.txt is not utf-8"
+    except OSError as exc:
+        if previous in {"start", "stop"}:
+            return previous, f"run_mode.txt unreadable ({exc}); keeping last mode"
+        return None, f"run_mode.txt unreadable ({exc})"
+    body = text[:-2] if text.endswith("\r\n") else text[:-1] if text.endswith("\n") else text
+    if body in {"start", "stop"} and "\n" not in body and "\r" not in body:
+        return body, ""
+    if previous in {"start", "stop"}:
+        return previous, f"run_mode.txt rejected {text!r}; keeping last mode"
+    return None, f"run_mode.txt rejected {text!r}"
+
+
+def _control_from_payload(payload: object) -> dict:
+    source = payload if isinstance(payload, dict) else {}
+    desired = source.get("desired_mode")
+    if desired not in {"start", "stop"}:
+        desired = None
+    phase = source.get("phase")
+    if phase not in {"running", "stopping", "paused", "waiting"}:
+        phase = "paused" if desired == "stop" else "running"
+    if phase in {"paused", "stopping"} and desired is None:
+        desired = "stop"
+    return {
+        "desired_mode": desired,
+        "phase": phase,
+        "mode_error": str(source.get("mode_error") or ""),
+        "block_reason": str(source.get("block_reason") or ""),
+        "_logged_mode_error": "",
+    }
+
+
+def _read_mode(ops: Path, control: dict) -> None:
+    desired, error = _parse_mode_file(ops, control.get("desired_mode"))
+    previous_error = str(control.get("_logged_mode_error") or "")
+    control["mode_error"] = error or ""
+    if error and error != previous_error:
+        log_line(ops, f"RUN_MODE {error}")
+        control["_logged_mode_error"] = error
+    elif not error and previous_error:
+        log_line(ops, f"RUN_MODE accepted {desired}")
+        control["_logged_mode_error"] = ""
+    if desired != control.get("desired_mode"):
+        log_line(ops, f"RUN_MODE desired={desired if desired is not None else 'waiting'}")
+    control["desired_mode"] = desired
+
+
+def _int_or_zero(value: object) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _attempt_desc(item: dict) -> dict:
+    record = item.get("stop_record") if isinstance(item.get("stop_record"), dict) else {}
+    run_id = str(record.get("run_id") or item.get("run_id") or "")
+    token = str(record.get("attempt_token") or item.get("attempt_token") or run_id)
+    launcher_pid = _int_or_zero(record.get("launcher_pid") or item.get("launcher_pid") or item.get("pid"))
+    return {
+        "run_id": run_id,
+        "token": token,
+        "pid": launcher_pid,
+        "start_id": str(record.get("launcher_start_id") or item.get("launcher_start_id") or item.get("process_start_id") or ""),
+        "pgid": _int_or_zero(record.get("pgid") or item.get("pgid")),
+        "sid": _int_or_zero(record.get("sid") or item.get("sid")),
+        "worker": str(record.get("worker_config") or item.get("worker_config") or ""),
+        "current_pid": _int_or_zero(record.get("pid") or item.get("pid")),
+        "current_start": str(record.get("process_start_id") or item.get("process_start_id") or ""),
+    }
+
+
+def _proc_fields(pid: int) -> dict | None:
+    if int(pid) <= 1:
+        return None
+    try:
+        text = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
+        rest = text[text.rfind(")") + 1 :].split()
+        state = rest[0]
+        if state in {"Z", "X"}:
+            return None
+        return {
+            "pid": int(pid),
+            "ppid": int(rest[1]),
+            "pgid": int(rest[2]),
+            "sid": int(rest[3]),
+            "start_id": rest[19],
+        }
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _environ_token(pid: int, token: str) -> str:
+    """Return yes, no, or denied."""
+    if not token or int(pid) <= 1:
+        return "no"
+    needle = b"\0" + f"{ATTEMPT_ENV}={token}".encode() + b"\0"
+    try:
+        data = Path(f"/proc/{int(pid)}/environ").read_bytes()
+    except PermissionError:
+        return "denied"
+    except OSError:
+        return "no"
+    padded = b"\0" + data
+    if not padded.endswith(b"\0"):
+        padded += b"\0"
+    return "yes" if needle in padded else "no"
+
+
+def _cmdline(pid: int) -> list[str] | None:
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except PermissionError:
+        return None
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+
+
+def _argv_identifies(argv: list[str], desc: dict) -> bool:
+    run_id = str(desc.get("run_id") or "")
+    if run_id and (run_id in argv or run_id in _flag_values(argv, "--run-id")):
+        return True
+    worker = str(desc.get("worker") or "")
+    return bool(worker and worker in argv)
+
+
+def _in_recorded_group(fields: dict, desc: dict) -> bool:
+    if desc["pgid"] and int(fields["pgid"]) == int(desc["pgid"]):
+        return True
+    if desc["sid"] and int(fields["sid"]) == int(desc["sid"]):
+        return True
+    return False
+
+
+def _scan_proc(result: dict, desc: dict) -> None:
+    proc = Path("/proc")
+    if not proc.is_dir():
+        result["denied"].append(0)
+        return
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        result["denied"].append(0)
+        return
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        fields = _proc_fields(int(entry.name))
+        if fields is None:
+            continue
+        _classify_process(result, fields, desc)
+
+
+def inspect_attempt(item: dict) -> dict:
+    """Find live processes that belong to one attempt.
+
+    A bare pid, a stale process-group id, or a model name is not ownership.
+    When the recorded launcher is still that same process, every process in
+    its process group belongs to the attempt. That covers RF spawn workers,
+    whose argv does not contain the run id. ``denied`` means a candidate in
+    this session could not be read. ``reused`` means the recorded launcher
+    pid now identifies a different process.
+    """
+    desc = dict(_attempt_desc(item))
+    result = {"desc": desc, "members": [], "denied": [], "strangers": [], "reused": False}
+    if desc["pid"]:
+        fields = _proc_fields(desc["pid"])
+        if fields is not None:
+            _classify_process(result, fields, desc)
+            launcher = next((member for member in result["members"] if int(member["pid"]) == int(desc["pid"])), None)
+            if launcher is not None:
+                desc["pgid"] = int(launcher["pgid"])
+                desc["sid"] = int(launcher["sid"])
+                desc["start_id"] = str(launcher["start_id"])
+                desc["leader_verified"] = True
+                result["members"] = []
+                result["strangers"] = []
+                result["denied"] = []
+    if not desc.get("leader_verified") and not desc["run_id"] and not desc["token"]:
+        return result
+    _scan_proc(result, desc)
+    if desc.get("leader_verified") and int(desc.get("pgid") or 0) > 1:
+        kept = []
+        for pid in result["strangers"]:
+            fields = _proc_fields(pid)
+            if fields is not None and int(fields["pgid"]) == int(desc["pgid"]):
+                result["members"].append({**fields, "token": False})
+            else:
+                kept.append(pid)
+        result["strangers"] = kept
+    return result
+
+
+def _classify_process(result: dict, fields: dict, desc: dict) -> None:
+    pid = int(fields["pid"])
+    launcher = pid == int(desc["pid"]) or (desc["current_pid"] and pid == int(desc["current_pid"]))
+    in_group = _in_recorded_group(fields, desc)
+    token_state = _environ_token(pid, desc["token"]) if desc["token"] else "no"
+    need_argv = launcher or in_group or token_state == "yes" or not desc["pid"]
+    argv = _cmdline(pid) if need_argv else []
+    argv_known = argv is not None
+    identified = token_state == "yes" or (argv_known and _argv_identifies(argv or [], desc))
+    start_matches = bool(desc["start_id"]) and fields["start_id"] == desc["start_id"]
+    start_mismatch = bool(desc["start_id"]) and fields["start_id"] != desc["start_id"]
+    if launcher and start_mismatch and token_state != "yes":
+        result["reused"] = True
+        return
+    if identified or (launcher and start_matches):
+        result["members"].append({**fields, "token": token_state == "yes"})
+        return
+    if not in_group and not launcher:
+        if token_state == "yes":
+            result["members"].append({**fields, "token": True})
+        return
+    if token_state == "denied" or argv is None:
+        result["denied"].append(pid)
+        return
+    result["strangers"].append(pid)
+
+
+def _signal_targets(inspection: dict) -> tuple[str, list[int]]:
+    """Choose killpg or individual pids. Block when evidence is incomplete."""
+    if inspection["denied"]:
+        return "blocked", []
+    members = inspection["members"]
+    if not members:
+        return "none", []
+    desc = inspection["desc"]
+    pgid = int(desc["pgid"] or 0)
+    member_pids = {int(member["pid"]) for member in members}
+    exclusive = pgid > 1 and not inspection["strangers"] and all(int(member["pgid"]) == pgid for member in members)
+    if not exclusive:
+        return "pids", sorted(member_pids)
+    leader = _proc_fields(pgid)
+    if leader is not None and int(leader["pid"]) not in member_pids and not leader.get("token"):
+        token_state = _environ_token(pgid, desc["token"]) if desc["token"] else "no"
+        if token_state != "yes":
+            return "pids", sorted(member_pids)
+    if leader is not None and desc["start_id"] and int(leader["pid"]) == int(desc["pid"]) and leader["start_id"] != desc["start_id"]:
+        return "pids", sorted(member_pids)
+    return "group", [pgid]
+
+
+def _signal_inspection(inspection: dict, sig: int) -> str | None:
+    kind, targets = _signal_targets(inspection)
+    if kind == "blocked":
+        return "insufficient process evidence"
+    if kind == "none":
+        return None
+    if kind == "group":
+        pgid = int(targets[0])
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return None
+        except PermissionError as exc:
+            return f"cannot signal process group {pgid}: {exc}"
+        return None
+    problem = None
+    for pid in targets:
+        current = _proc_fields(pid)
+        if current is None:
+            continue
+        previous = next(member for member in inspection["members"] if int(member["pid"]) == pid)
+        if previous.get("start_id") and current["start_id"] != previous["start_id"]:
+            continue
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            continue
+        except PermissionError as exc:
+            problem = f"cannot signal pid {pid}: {exc}"
+    return problem
+
+
+def _living_descendant(item: dict) -> dict | None:
+    """A still-live member after the launcher pid is gone, or an uncertain marker."""
+    if item.get("tracked") == "external" or item.get("status") == "active":
+        return None
+    if not (item.get("run_id") or item.get("attempt_token") or item.get("pgid") or item.get("pid")):
+        return None
+    inspection = inspect_attempt(item)
+    if inspection["denied"]:
+        return {"pid": 0, "start_id": "", "uncertain": True}
+    launcher = _int_or_zero(item.get("launcher_pid") or item.get("pid"))
+    alive = []
+    for member in inspection["members"]:
+        if _proc_fields(int(member["pid"])) is not None:
+            alive.append(member)
+    if not alive:
+        return None
+    if len(alive) == 1 and launcher and int(alive[0]["pid"]) == launcher:
+        return None
+    chosen = next((member for member in alive if int(member["pid"]) != launcher), alive[0])
+    return {"pid": int(chosen["pid"]), "start_id": str(chosen.get("start_id") or ""), "uncertain": False}
+
+
+def _remember_worker(item: dict, worker: dict) -> None:
+    if not item.get("launcher_pid"):
+        item["launcher_pid"] = item.get("pid")
+        item["launcher_start_id"] = item.get("process_start_id") or ""
+    item["pid"] = int(worker["pid"])
+    item["process_start_id"] = str(worker.get("start_id") or "")
+    item["tracked"] = "worker"
+
+
+def _reap_child_exit(item: dict, proc, code: int, rows: list[dict]) -> str:
+    """Return 'worker' when a descendant is still alive, else 'finished'."""
+    worker = _living_worker(item, rows)
+    if worker is None:
+        worker = _living_descendant(item)
+    if worker is None:
+        return "finished"
+    if worker.get("uncertain"):
+        item["reason"] = "process evidence is incomplete"
+        return "uncertain"
+    try:
+        proc.wait(timeout=0)
+    except (subprocess.TimeoutExpired, AttributeError):
+        pass
+    item["launcher_exit_code"] = code
+    _remember_worker(item, worker)
+    return "worker"
+
+
 def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[dict]) -> bool:
     """Finish child processes and adopted processes. Adopted exits have no wait status."""
     changed = False
     for group in groups:
         for item in group["items"]:
-            if item["status"] not in {"running", "starting"}:
+            if _stop_open(item) or item["status"] not in {"running", "starting"}:
                 continue
             proc = procs.get(item["item_id"])
             if proc is not None:
                 code = proc.poll()
                 if code is None:
                     continue
-                worker = _living_worker(item, rows)
-                if worker is not None:
+                outcome = _reap_child_exit(item, proc, code, rows)
+                if outcome == "worker":
                     procs.pop(item["item_id"], None)
-                    item["pid"] = int(worker["pid"])
-                    item["process_start_id"] = str(worker.get("start_id") or "")
-                    item["tracked"] = "worker"
-                    item["launcher_exit_code"] = code
+                    continue
+                if outcome == "uncertain":
                     continue
                 _finish_attempt(item, code, known=True, reason=f"exit {code}")
                 if item["status"] == "completed":
@@ -2118,26 +2709,45 @@ def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[di
                 changed = True
                 continue
             pid = int(item.get("pid") or 0)
+            fields = _proc_fields(pid) if pid else None
             same_pid = next((row for row in rows if int(row.get("pid") or 0) == pid), None) if pid else None
-            if same_pid is not None:
-                start = str(same_pid.get("start_id") or "")
+            if fields is not None:
+                start = str(fields["start_id"])
                 recorded = str(item.get("process_start_id") or "")
-                if recorded and start and recorded != start:
+                token = str(item.get("attempt_token") or item.get("run_id") or "")
+                token_state = _environ_token(pid, token) if token else "no"
+                argv = _cmdline(pid)
+                identified = token_state == "yes" or (argv is not None and _argv_identifies(argv, _attempt_desc(item)))
+                row_match = same_pid is not None and _process_matches_attempt(same_pid, item)
+                if recorded and start and recorded != start and token_state != "yes":
                     _finish_attempt(item, None, known=False, reason="pid reused")
                     if item["status"] == "completed":
                         _compact_item(ops, item)
                     log_line(ops, f"PID REUSED {item['item_id']} pid={pid}")
                     changed = True
                     continue
-                if _process_matches_attempt(same_pid, item):
+                if identified or row_match or (recorded and start and recorded == start and token_state != "no"):
                     if start and not recorded:
                         item["process_start_id"] = start
+                    if not item.get("pgid"):
+                        item["pgid"] = int(fields["pgid"])
+                        item["sid"] = int(fields["sid"])
+                    continue
+                if token_state == "denied" or argv is None:
+                    item["reason"] = "process evidence is incomplete"
                     continue
                 _finish_attempt(item, None, known=False, reason="pid reused")
                 if item["status"] == "completed":
                     _compact_item(ops, item)
                 log_line(ops, f"PID REUSED {item['item_id']} pid={pid}")
                 changed = True
+                continue
+            descendant = _living_descendant(item)
+            if descendant is not None:
+                if descendant.get("uncertain"):
+                    item["reason"] = "process evidence is incomplete"
+                    continue
+                _remember_worker(item, descendant)
                 continue
             _finish_attempt(item, None, known=False, reason="process ended; exit code unknown")
             if item["status"] == "completed":
@@ -2146,6 +2756,459 @@ def _reap(ops: Path, groups: list[dict], procs: dict[str, object], rows: list[di
             changed = True
         _refresh_group_status(group)
     return changed
+
+
+def _own_live(groups: list[dict]) -> bool:
+    return any(
+        item.get("status") in {"running", "starting"} and item.get("tracked") != "external"
+        for item in _iter_items(groups)
+    )
+
+
+def _cleanup_blocked(groups: list[dict]) -> bool:
+    return any(_stop_open(item) or item.get("status") == "stopping" for item in _iter_items(groups))
+
+
+def _needs_reclaim(groups: list[dict], control: dict) -> bool:
+    if _cleanup_blocked(groups):
+        return True
+    if control.get("desired_mode") != "stop":
+        return False
+    return control.get("phase") != "paused" or _own_live(groups)
+
+
+def _sync_phase(control: dict, groups: list[dict]) -> None:
+    desired = control.get("desired_mode")
+    blocked = _cleanup_blocked(groups) or (desired == "stop" and _own_live(groups))
+    if desired is None:
+        control["phase"] = "waiting"
+        control["block_reason"] = control.get("mode_error") or "run_mode.txt is not start or stop"
+        return
+    if blocked:
+        control["phase"] = "stopping"
+        if not control.get("block_reason"):
+            control["block_reason"] = "waiting for owned attempts to stop"
+        return
+    if desired == "stop":
+        control["phase"] = "paused"
+        control["block_reason"] = ""
+        return
+    control["phase"] = "running"
+    control["block_reason"] = ""
+
+
+def _release_paused_reservations(groups: list[dict]) -> None:
+    """Drop cards held only for a later item in the group. A live attempt keeps its card."""
+    for group in groups:
+        if any(item.get("status") in IN_FLIGHT for item in group["items"]):
+            _refresh_group_status(group)
+            continue
+        group["gpu_uuid"] = None
+        group["gpu_index"] = None
+        _refresh_group_status(group)
+
+
+def _safe_run_id(run_id: str) -> bool:
+    return bool(run_id) and run_id not in {".", ".."} and "/" not in run_id and "\\" not in run_id and "\x00" not in run_id
+
+
+def _lexical_path(path: Path) -> Path | None:
+    parts: list[str] = []
+    for part in Path(path).parts:
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if len(parts) <= 1:
+                return None
+            parts.pop()
+            continue
+        parts.append(part)
+    if not parts:
+        return None
+    return Path(*parts)
+
+
+def _trusted_leaf(root: Path, expected: Path, persisted: object) -> str | None:
+    """Return an error when the leaf is not the one directory this attempt may delete."""
+    if not _safe_run_id(expected.name):
+        return "run_id is not a single path component"
+    root_norm = _lexical_path(Path(os.path.abspath(root)))
+    expected_norm = _lexical_path(Path(os.path.abspath(expected)))
+    persisted_norm = _lexical_path(Path(os.path.abspath(str(persisted or ""))))
+    if root_norm is None or expected_norm is None or persisted_norm is None:
+        return "path escapes the trusted root"
+    if expected_norm != persisted_norm:
+        return "persisted path does not match the attempt directory"
+    try:
+        relative = expected_norm.relative_to(root_norm)
+    except ValueError:
+        return "path escapes the trusted root"
+    if not relative.parts or expected_norm == root_norm:
+        return "path escapes the trusted root"
+    current = root_norm
+    for index, part in enumerate(relative.parts):
+        current = current / part
+        if current.is_symlink():
+            return "symlink"
+        if not current.exists():
+            return None
+        if not current.is_dir():
+            return "leaf is not a directory" if index == len(relative.parts) - 1 else "parent is not a directory"
+    return None
+
+
+def _path_matches_item(path: Path, item: dict, run_id: str) -> str | None:
+    if path.name != run_id:
+        return "run_id mismatch"
+    parsed = _path_identity(path)
+    if not parsed:
+        return "path is not a campaign run directory"
+    for key in ("model", "dataset_id", "input_type", "target_type", "observation_key"):
+        if str(parsed.get(key) or "") != str(item.get(key) or ""):
+            return f"{key} mismatch"
+    if str(parsed.get("run_id") or "") != run_id:
+        return "run_id mismatch"
+    if str(parsed.get("model_seed") or "") != str(item.get("model_seed") or ""):
+        return "model_seed mismatch"
+    return None
+
+
+def _delete_leaf(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError(f"refusing to delete symlink {path}")
+    if not path.exists():
+        return
+    if not path.is_dir():
+        raise OSError(f"refusing to delete non-directory {path}")
+    for child in list(path.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            child.unlink()
+        else:
+            _delete_leaf(child)
+    path.rmdir()
+
+
+def _cleanup_tree(root: Path, expected: Path, persisted: object) -> tuple[str | None, str]:
+    """Delete one trusted leaf. Missing directories are an idempotent success."""
+    problem = _trusted_leaf(root, expected, persisted)
+    if problem:
+        return problem, ""
+    if not Path(expected).exists():
+        return None, "absent"
+    try:
+        _delete_leaf(Path(expected))
+    except OSError as exc:
+        return str(exc), ""
+    return None, "removed"
+
+
+def _cleanup_attempt_files(item: dict, results_root: Path) -> tuple[str | None, str]:
+    record = item.get("stop_record") if isinstance(item.get("stop_record"), dict) else {}
+    run_id = str(record.get("run_id") or item.get("run_id") or "")
+    if not _safe_run_id(run_id):
+        return "run_id is not a single path component", ""
+    probe = dict(item)
+    probe["run_id"] = run_id
+    expected = output_dir_for(probe, results_root)
+    identity = _path_matches_item(expected, item, run_id)
+    if identity:
+        return identity, ""
+    problem, outcome = _cleanup_tree(results_root, expected, record.get("run_dir") or item.get("run_dir"))
+    if problem:
+        return problem, ""
+    if item.get("cpu") or record.get("rf_report_dir"):
+        report = rf_report_dir(results_root, run_id)
+        report_problem, report_outcome = _cleanup_tree(results_root, report, record.get("rf_report_dir") or str(report))
+        if report_problem:
+            return report_problem, ""
+        if outcome == "absent":
+            outcome = report_outcome or outcome
+    return None, outcome or "absent"
+
+
+def _record_operator_stop(ops: Path, item: dict, cleanup: str) -> None:
+    record = item.get("stop_record") if isinstance(item.get("stop_record"), dict) else {}
+    run_id = str(record.get("run_id") or item.get("run_id") or "")
+    history = list(item.get("attempt_history") or [])
+    if any(isinstance(row, dict) and str(row.get("run_id") or "") == run_id and row.get("outcome") == "operator_stop" for row in history):
+        item["attempt_history"] = history
+        return
+    entry = {
+        "run_id": run_id,
+        "run_dir": record.get("run_dir") or item.get("run_dir"),
+        "pid": record.get("pid") if record.get("pid") is not None else item.get("pid"),
+        "pgid": record.get("pgid") if record.get("pgid") is not None else item.get("pgid"),
+        "process_start_id": record.get("process_start_id") or item.get("process_start_id") or "",
+        "command": list(record.get("command") or item.get("command") or []),
+        "log": item.get("log"),
+        "reason": "operator_stop",
+        "outcome": "operator_stop",
+        "exit_code": item.get("exit_code"),
+        "started_at": item.get("started_at"),
+        "finished_at": stamp(),
+        "gpu_uuid": record.get("gpu_uuid") if "gpu_uuid" in record else item.get("gpu_uuid"),
+        "gpu_index": record.get("gpu_index") if "gpu_index" in record else item.get("gpu_index"),
+        "cleanup": cleanup,
+    }
+    history.append(entry)
+    item["attempt_history"] = history
+    append_jsonl(ops / "attempts.jsonl", {"event": "operator_stop", "item_id": item["item_id"], **entry})
+    log_line(ops, f"OPERATOR_STOP {item['item_id']} run_id={run_id} cleanup={cleanup}")
+
+
+def _detach_attempt(item: dict) -> None:
+    item["stop_record"] = None
+    item["outcome"] = None
+    item["run_id"] = None
+    item["run_dir"] = None
+    item["pid"] = None
+    item["pgid"] = None
+    item["sid"] = None
+    item["process_start_id"] = ""
+    item["launcher_pid"] = None
+    item["launcher_start_id"] = ""
+    item["attempt_token"] = None
+    item["worker_config"] = None
+    item["tracked"] = None
+    item["command"] = []
+    item["gpu_uuid"] = None
+    item["gpu_index"] = None
+    item["log"] = None
+    item["exit_code"] = None
+    item["launch_env"] = None
+    item["child_env"] = None
+    item["launcher_exit_code"] = None
+    item["metric_summary"] = None
+    item["started_at"] = None
+    item["finished_at"] = None
+    item["reused_run_dir"] = None
+    item["source_experiment_id"] = None
+    item["evidence"] = None
+    item["status"] = "pending"
+    item["reason"] = None
+
+
+def _arm_stop_record(item: dict, results_root: Path) -> None:
+    if item.get("tracked") == "external" or item.get("status") == "active":
+        return
+    run_id = str(item.get("run_id") or "")
+    if _stop_open(item):
+        record = item["stop_record"]
+        record.setdefault("run_id", run_id)
+        record.setdefault("run_dir", item.get("run_dir"))
+        record.setdefault("attempt_token", item.get("attempt_token") or run_id)
+        item["status"] = "stopping"
+        return
+    item["stop_record"] = {
+        "phase": "intent",
+        "reason": "operator_stop",
+        "run_id": run_id,
+        "run_dir": item.get("run_dir"),
+        "rf_report_dir": str(rf_report_dir(results_root, run_id)) if item.get("cpu") and run_id else None,
+        "pid": item.get("pid"),
+        "pgid": item.get("pgid"),
+        "sid": item.get("sid"),
+        "process_start_id": item.get("process_start_id") or "",
+        "launcher_pid": item.get("launcher_pid") or item.get("pid"),
+        "launcher_start_id": item.get("launcher_start_id") or item.get("process_start_id") or "",
+        "attempt_token": item.get("attempt_token") or run_id,
+        "worker_config": item.get("worker_config"),
+        "tracked": item.get("tracked"),
+        "command": list(item.get("command") or []),
+        "gpu_uuid": item.get("gpu_uuid"),
+        "gpu_index": item.get("gpu_index"),
+        "signaled": False,
+        "cleanup_error": "",
+    }
+    item["status"] = "stopping"
+
+
+def _hydrate_attempt(item: dict) -> None:
+    if item.get("tracked") == "external":
+        return
+    if item.get("pid") and item.get("process_start_id") and item.get("pgid"):
+        return
+    inspection = inspect_attempt(item)
+    desc = inspection["desc"]
+    if desc.get("leader_verified"):
+        item["pid"] = int(desc["pid"])
+        item["launcher_pid"] = int(desc["pid"])
+        item["process_start_id"] = str(desc["start_id"])
+        item["launcher_start_id"] = str(desc["start_id"])
+        item["pgid"] = int(desc["pgid"])
+        item["sid"] = int(desc["sid"])
+        if not item.get("attempt_token"):
+            item["attempt_token"] = str(item.get("run_id") or "")
+        return
+    members = [
+        member for member in inspection["members"]
+        if member.get("token") or _argv_identifies(_cmdline(int(member["pid"])) or [], desc)
+    ]
+    if not members:
+        return
+    leader = next((member for member in members if int(member["pid"]) == int(member["pgid"])), members[0])
+    if not item.get("pid"):
+        item["pid"] = int(leader["pid"])
+        item["launcher_pid"] = int(leader["pid"])
+    if not item.get("process_start_id"):
+        item["process_start_id"] = str(leader["start_id"])
+        item["launcher_start_id"] = str(leader["start_id"])
+    if not item.get("pgid"):
+        item["pgid"] = int(leader["pgid"])
+        item["sid"] = int(leader["sid"])
+    if not item.get("attempt_token"):
+        item["attempt_token"] = str(item.get("run_id") or "")
+
+
+def _interrupt_targets(groups: list[dict]) -> list[dict]:
+    chosen = []
+    for item in _iter_items(groups):
+        if item.get("tracked") == "external" or item.get("status") == "active":
+            continue
+        if _stop_open(item) or item.get("status") in {"running", "starting"}:
+            chosen.append(item)
+    return chosen
+
+
+def _block_attempt(item: dict, control: dict, reason: str) -> None:
+    record = item.setdefault("stop_record", {})
+    if not isinstance(record, dict):
+        record = {}
+        item["stop_record"] = record
+    record["phase"] = "blocked"
+    record["cleanup_error"] = reason
+    item["status"] = "stopping"
+    item["reason"] = reason
+    control["block_reason"] = reason
+    control["phase"] = "stopping"
+
+
+def _wait_for_members(items: list[dict], grace: float) -> None:
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while True:
+        alive = False
+        for item in items:
+            if not _stop_open(item):
+                continue
+            inspection = inspect_attempt(item)
+            if inspection["members"] or inspection["denied"]:
+                alive = True
+                break
+        if not alive:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
+
+
+def _signal_targets_now(items: list[dict], control: dict, sig: int) -> None:
+    for item in items:
+        if not _stop_open(item):
+            continue
+        inspection = inspect_attempt(item)
+        if inspection["denied"]:
+            _block_attempt(item, control, "insufficient process evidence")
+            continue
+        if not inspection["members"]:
+            continue
+        problem = _signal_inspection(inspection, sig)
+        record = item.get("stop_record") or {}
+        if problem:
+            _block_attempt(item, control, problem)
+            continue
+        record["signaled"] = True
+        record["phase"] = "signaled"
+        record["cleanup_error"] = ""
+
+
+def _settle_attempt(ops: Path, item: dict, results_root: Path, procs: dict[str, object], control: dict) -> None:
+    if item.get("tracked") == "external" or item.get("status") == "active":
+        return
+    if not _stop_open(item) and item.get("status") not in {"running", "starting", "stopping"}:
+        return
+    proc = procs.get(item["item_id"])
+    exit_code = None
+    if proc is not None:
+        exit_code = proc.poll()
+        if exit_code is not None:
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            procs.pop(item["item_id"], None)
+    inspection = inspect_attempt(item)
+    if inspection["denied"]:
+        _block_attempt(item, control, "insufficient process evidence")
+        return
+    if inspection["members"]:
+        _block_attempt(item, control, "owned process is still running")
+        return
+    record = item.get("stop_record") if isinstance(item.get("stop_record"), dict) else {}
+    if item.get("run_dir") and item.get("run_id") and _item_artifacts_complete(item):
+        item["stop_record"] = None
+        known = exit_code is not None
+        _finish_attempt(item, exit_code if known else None, known=known, reason="process ended; exit code unknown")
+        if item["status"] == "completed":
+            _compact_item(ops, item)
+            log_line(ops, f"COMPLETED {item['item_id']} kept during stop")
+        return
+    if not record.get("signaled"):
+        item["stop_record"] = None
+        if item.get("status") in {"running", "starting", "stopping"}:
+            _finish_attempt(item, exit_code, known=exit_code is not None, reason="process ended; exit code unknown")
+            if item["status"] == "completed":
+                _compact_item(ops, item)
+            log_line(ops, f"{item['status'].upper()} {item['item_id']} exit={exit_code if exit_code is not None else 'unknown'}")
+        return
+    problem, outcome = _cleanup_attempt_files(item, results_root)
+    if problem:
+        _block_attempt(item, control, problem)
+        log_line(ops, f"CLEANUP REFUSED {item['item_id']} {problem}")
+        return
+    _record_operator_stop(ops, item, outcome or "absent")
+    _detach_attempt(item)
+
+
+def reclaim_campaign(
+    ops: Path,
+    groups: list[dict],
+    procs: dict[str, object],
+    results_root: Path,
+    control: dict,
+    cap: int,
+    *,
+    grace: float = STOP_GRACE_SECONDS,
+    on_interrupt_persisted=None,
+    after_term=None,
+) -> None:
+    """Stop owned attempts. Natural completions stay on the existing success path."""
+    _reap(ops, groups, procs, [])
+    targets = _interrupt_targets(groups)
+    for item in targets:
+        _hydrate_attempt(item)
+        _arm_stop_record(item, results_root)
+    for group in groups:
+        _refresh_group_status(group)
+    if not targets:
+        return
+    control["phase"] = "stopping"
+    save_state(ops, groups, cap, control=control)
+    if on_interrupt_persisted is not None:
+        on_interrupt_persisted(groups)
+    _signal_targets_now(targets, control, signal.SIGTERM)
+    save_state(ops, groups, cap, control=control)
+    if after_term is not None:
+        after_term(groups)
+    _wait_for_members(targets, grace)
+    _signal_targets_now(targets, control, signal.SIGKILL)
+    _wait_for_members(targets, min(0.2, float(grace)))
+    for item in targets:
+        _settle_attempt(ops, item, results_root, procs, control)
+    for group in groups:
+        _refresh_group_status(group)
+    _read_mode(ops, control)
+    save_state(ops, groups, cap, control=control)
 
 
 def _refresh_active(groups: list[dict], rows: list[dict], results_root: Path) -> bool:
@@ -2244,7 +3307,7 @@ def requeue_failed(ops: Path) -> int:
                     item["reason"] = None
                     _compact_item(ops, item)
                     continue
-                if int(item.get("attempt") or 0) >= MAX_ATTEMPTS:
+                if failure_attempts(item) >= MAX_ATTEMPTS:
                     continue
                 _archive_attempt(item)
                 item["status"] = "pending"
@@ -2267,6 +3330,59 @@ def requeue_failed(ops: Path) -> int:
         lock.seek(0)
         lock.truncate()
         lock.close()
+
+
+def status_counts(groups: list[dict]) -> dict[str, int]:
+    own_active = pending_cleanup = pending_run = 0
+    for item in _iter_items(groups):
+        if item.get("status") == "stopping" or _stop_open(item):
+            pending_cleanup += 1
+        elif item.get("status") in {"running", "starting"} and item.get("tracked") != "external":
+            own_active += 1
+        elif item.get("status") == "pending":
+            pending_run += 1
+    return {"own_active": own_active, "pending_cleanup": pending_cleanup, "pending_run": pending_run}
+
+
+def format_status(ops: Path) -> str:
+    """Scheduler view: mode file, lock, desired mode, phase, cap, and queue counts."""
+    payload = read_json(ops / "groups.json") if (ops / "groups.json").is_file() else None
+    control_path = ops / "control.json"
+    lock_path = ops / "scheduler.lock"
+    try:
+        pid = lock_path.read_text(encoding="utf-8").strip() if lock_path.is_file() else ""
+    except OSError as exc:
+        pid = f"unreadable ({exc})"
+    lines = [
+        f"campaign={CAMPAIGN_ID}",
+        f"run_mode={(ops / RUN_MODE_FILE).resolve()}",
+        f"lock={lock_path.resolve()}",
+        f"lock_pid={pid}",
+        f"control={control_path.resolve()}",
+        f"messages={(ops / 'messages.jsonl').resolve()}",
+        f"log={(ops / 'scheduler.log').resolve()}",
+    ]
+    if not isinstance(payload, dict):
+        lines.append("no saved queue")
+        return "\n".join(lines)
+    counts = status_counts(payload.get("groups") or [])
+    lines.extend(
+        [
+            f"desired_mode={payload.get('desired_mode') or ''}",
+            f"phase={payload.get('phase') or ''}",
+            f"max_gpus={payload.get('max_gpus')}",
+            f"block_reason={payload.get('block_reason') or ''}",
+            f"mode_error={payload.get('mode_error') or ''}",
+            f"own_active={counts['own_active']}",
+            f"pending_cleanup={counts['pending_cleanup']}",
+            f"pending_run={counts['pending_run']}",
+            f"counts={payload.get('counts')}",
+        ]
+    )
+    for group in payload.get("groups") or []:
+        if group.get("status") in {"running", "waiting_external", "stopping"}:
+            lines.append(f"{group['status']} {group['group_id']} gpu={group.get('gpu_uuid')}")
+    return "\n".join(lines)
 
 
 def format_plan(groups: list[dict], report: dict) -> str:
@@ -2397,22 +3513,7 @@ def main(argv: list[str] | None = None) -> int:
         print(format_plan(groups, report))
         return 0
     if args.command == "status":
-        payload = read_json(ops / "groups.json")
-        control = read_json(ops / "control.json") if (ops / "control.json").is_file() else None
-        print(f"campaign={CAMPAIGN_ID}")
-        print(f"control={ops / 'control.json'}")
-        print(f"lock={ops / 'scheduler.lock'}")
-        print(f"messages={ops / 'messages.jsonl'}")
-        print(f"log={ops / 'scheduler.log'}")
-        if isinstance(control, dict):
-            print(f"max_gpus={control.get('max_gpus')}")
-        if not isinstance(payload, dict):
-            print("no saved queue")
-            return 0
-        print(f"counts={payload.get('counts')}")
-        for group in payload.get("groups") or []:
-            if group.get("status") in {"running", "waiting_external"}:
-                print(f"{group['status']} {group['group_id']} gpu={group.get('gpu_uuid')}")
+        print(format_status(ops))
         return 0
     if args.command == "requeue-failed":
         print(f"requeued {requeue_failed(ops)}")

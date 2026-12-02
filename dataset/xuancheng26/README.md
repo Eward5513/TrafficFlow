@@ -354,6 +354,10 @@ python3 dataset/xuancheng26/grouped_baselines.py status
 # --gpus 是物理卡号，省略时用当前可见的卡。改并发：写 control.json 的 max_gpus，
 # 或追加 messages.jsonl 的 {"max_gpus": N}，
 # 再 kill -HUP $(cat <operations>/scheduler.lock)。0 停止派发新的 GPU 组。
+# 暂停本 campaign 的派发和自有任务：run_mode.txt 只写一行 stop 或 start。
+# 用同目录临时文件原子替换，确认 lock 里的 pid 属于这次调度器后再发 SIGHUP。
+# status 里 phase=paused 表示回收和清理已经结束，调度器仍持锁等待。
+# 已经在跑的旧进程不认识这个文件，需要停掉后用原参数启动新进程来接管 groups.json。
 # python3 dataset/xuancheng26/grouped_baselines.py run --gpus 0,1,2,3
 # python3 dataset/xuancheng26/grouped_baselines.py requeue-failed
 ```
