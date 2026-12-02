@@ -65,6 +65,7 @@ from MSTT.model import MSTT, MSTTConfig
 from MSTT.utils.device import resolve_device
 from MSTT.utils.losses import (
     RawScaleLoss,
+    _objective_part_keys,
     conservation_objective,
     objective_description,
 )
@@ -93,7 +94,20 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 BATCH_KEYS = (
     "x", "y", "y_raw", "day_index", "window_start_slot", "target_slot", "sample_index",
 )
-REQUIRED_OUTPUTS = ("best_checkpoint.pt", "last_checkpoint.pt", "training_history.json", "validation_sampling_metrics.json", "test_sampling_metrics.json")
+CHECKPOINT_FORMAT = 2
+BEST_BY_INFLOW_FILE = "best_checkpoint.pt"
+BEST_BY_LOSS_FILE = "best_by_loss_checkpoint.pt"
+PENDING_INFLOW_FILE = "best_checkpoint.pending.pt"
+PENDING_LOSS_FILE = "best_by_loss_checkpoint.pt".replace(".pt", ".pending.pt")
+LEGACY_REQUIRED_OUTPUTS = (
+    "best_checkpoint.pt", "last_checkpoint.pt", "training_history.json",
+    "validation_sampling_metrics.json", "test_sampling_metrics.json",
+)
+FORMAT2_REQUIRED_OUTPUTS = (
+    "best_checkpoint.pt", "best_by_loss_checkpoint.pt", "training_history.json",
+    "validation_sampling_metrics.json", "test_sampling_metrics.json", "checkpoint_comparison.json",
+)
+REQUIRED_OUTPUTS = LEGACY_REQUIRED_OUTPUTS
 
 
 def run_directory(output_root: Path, rate: str, task: str, seed: int, config: Mapping[str, Any] | None = None) -> Path:
@@ -144,12 +158,18 @@ def model_reports(model: MSTT) -> dict[str, Any]:
 
 
 def run_is_complete(run_dir: Path) -> bool:
-    meta = Path(run_dir) / "run_metadata.json"
-    if not meta.is_file():
+    meta_path = Path(run_dir) / "run_metadata.json"
+    if not meta_path.is_file():
         return False
-    if json.loads(meta.read_text(encoding="utf-8")).get("status") != "completed":
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("status") != "completed":
         return False
-    return all((Path(run_dir) / name).is_file() for name in REQUIRED_OUTPUTS)
+    if int(meta.get("checkpoint_format", 1)) >= CHECKPOINT_FORMAT:
+        if not all((Path(run_dir) / name).is_file() for name in FORMAT2_REQUIRED_OUTPUTS):
+            return False
+        comparison = json.loads((Path(run_dir) / "checkpoint_comparison.json").read_text(encoding="utf-8"))
+        return comparison.get("status") == "complete"
+    return all((Path(run_dir) / name).is_file() for name in LEGACY_REQUIRED_OUTPUTS)
 
 
 def model_config(config: Mapping[str, Any], task: TaskSpec) -> MSTTConfig:
@@ -511,14 +531,29 @@ class TaskRun:
         metrics.update(diagnostics)
         metrics["conservation_mode"] = self.config.get("conservation_mode", "none")
         with torch.no_grad():
-            loss = self.criterion(
-                torch.from_numpy(packed["y_pred_normalized"]).to(self.device),
-                torch.from_numpy(packed["y_raw"]).to(self.device),
+            final = torch.from_numpy(packed["y_pred_normalized"]).to(self.device)
+            target = torch.from_numpy(packed["y_raw"]).to(self.device)
+            loss = self.criterion(final, target)
+            if "raw_pred_normalized" in packed:
+                raw = torch.from_numpy(packed["raw_pred_normalized"]).to(self.device)
+            else:
+                raw = final
+            total, parts = conservation_objective(
+                self.criterion, {"final_pred": final, "raw_pred": raw}, target, self.config,
             )
-        # Criterion on the projected prediction. Checkpoint selection reads inflow MAE.
-        # Conservation diagnostics, including raw_mae, stay absolute errors.
+        # ``loss`` stays the final-prediction criterion. ``objective_loss`` is the
+        # training objective, including a pre-projection term only when that mode uses one.
+        supervised_key, raw_key = _objective_part_keys(self.criterion)
         metrics["loss"] = float(loss)
         metrics["loss_name"] = self.criterion.describe()
+        metrics["objective_loss"] = float(total.detach())
+        metrics["objective_final"] = float(parts[supervised_key].detach())
+        metrics["objective_raw"] = float(parts[raw_key].detach()) if raw_key in parts else 0.0
+        metrics["objective_raw_weight"] = (
+            float(self.config.get("projection_raw_loss_weight", 0.5))
+            if self.config.get("conservation_mode", "none") == "projected"
+            else 0.0
+        )
         metrics["sample_count"] = int(packed["pred_raw"].shape[0])
         metrics["split"] = split
         return metrics, packed
@@ -599,41 +634,202 @@ def validation_seed_report(packed: Mapping[str, Any]) -> dict[str, dict[str, Any
     return extracted
 
 
-def commit_epoch_checkpoints(run_dir: Path, payload: Mapping[str, Any], *, improved: bool) -> None:
-    """Persist the last checkpoint only after the caller has stored this epoch's monitor rows.
+def commit_epoch_checkpoints(
+    run_dir: Path,
+    payload: Mapping[str, Any],
+    *,
+    improved: bool = False,
+    inflow_payload: Mapping[str, Any] | None = None,
+    loss_payload: Mapping[str, Any] | None = None,
+) -> None:
+    """Persist last only after this epoch's monitor rows exist, then install refreshed winners.
 
-    The best weights are staged and replace the previous best only after that last checkpoint
-    is on disk, so a crash cannot leave an uncommitted epoch as the selected checkpoint.
+    ``improved`` remains the legacy inflow flag. A winner is staged first and replaces the
+    published file only after ``last_checkpoint.pt`` is on disk.
     """
     run_dir = Path(run_dir)
-    pending = run_dir / "best_checkpoint.pending.pt"
-    if improved:
-        save_checkpoint(pending, payload)
+    if improved and inflow_payload is None:
+        inflow_payload = payload
+    staged: list[tuple[Path, Mapping[str, Any]]] = []
+    if inflow_payload is not None:
+        staged.append((run_dir / PENDING_INFLOW_FILE, inflow_payload))
+    if loss_payload is not None:
+        staged.append((run_dir / PENDING_LOSS_FILE, loss_payload))
+    for path, body in staged:
+        save_checkpoint(path, body)
     save_checkpoint(run_dir / "last_checkpoint.pt", payload)
-    if improved:
-        os.replace(pending, run_dir / "best_checkpoint.pt")
+    if inflow_payload is not None:
+        os.replace(run_dir / PENDING_INFLOW_FILE, run_dir / BEST_BY_INFLOW_FILE)
+    if loss_payload is not None:
+        os.replace(run_dir / PENDING_LOSS_FILE, run_dir / BEST_BY_LOSS_FILE)
 
 
-def recover_uncommitted_best(run_dir: Path) -> str | None:
-    """Drop or install a staged best checkpoint according to the committed last checkpoint."""
-    run_dir = Path(run_dir)
-    pending = run_dir / "best_checkpoint.pending.pt"
+def _recover_pending(run_dir: Path, pending_name: str, installed_name: str, epoch_field: str) -> str | None:
+    pending = run_dir / pending_name
     if not pending.is_file():
         return None
     last_path = run_dir / "last_checkpoint.pt"
     if not last_path.is_file():
         pending.unlink()
-        return "removed staged best checkpoint because no committed last checkpoint exists"
+        return f"removed staged {pending_name} because no committed last checkpoint exists"
     last = load_checkpoint(last_path, map_location="cpu")
     staged = load_checkpoint(pending, map_location="cpu")
     if int(staged.get("epoch", -1)) > int(last.get("epoch", -1)):
         pending.unlink()
-        return "removed staged best checkpoint from an uncommitted epoch"
-    if int(staged.get("epoch", -1)) == int(last.get("best_epoch", -2)):
-        os.replace(pending, run_dir / "best_checkpoint.pt")
-        return "installed staged best checkpoint matching the committed epoch"
+        return f"removed staged {pending_name} from an uncommitted epoch"
+    if int(staged.get("epoch", -1)) == int(last.get(epoch_field, -2)):
+        os.replace(pending, run_dir / installed_name)
+        return f"installed staged {installed_name} matching the committed epoch"
     pending.unlink()
-    return "removed staged best checkpoint that does not match the committed selection"
+    return f"removed staged {pending_name} that does not match the committed selection"
+
+
+def recover_uncommitted_best(run_dir: Path) -> str | None:
+    """Drop or install staged winners according to the committed last checkpoint."""
+    run_dir = Path(run_dir)
+    notes = [
+        _recover_pending(run_dir, PENDING_INFLOW_FILE, BEST_BY_INFLOW_FILE, "best_epoch"),
+        _recover_pending(run_dir, PENDING_LOSS_FILE, BEST_BY_LOSS_FILE, "best_by_loss_epoch"),
+    ]
+    kept = [note for note in notes if note]
+    return "; ".join(kept) if kept else None
+
+
+def earliest_minimum(rows: list[Mapping[str, Any]], key: str) -> Mapping[str, Any]:
+    """Smallest finite value, then the earliest epoch."""
+    finite = [row for row in rows if row.get(key) is not None and math.isfinite(float(row[key]))]
+    if not finite:
+        raise ReimplementationError(f"history has no finite {key}")
+    return min(finite, key=lambda row: (float(row[key]), int(row["epoch"])))
+
+
+def _check_reloaded_metric(name: str, observed: float, expected: float) -> None:
+    tolerance = 1e-4 * max(1.0, abs(float(expected)))
+    if abs(float(observed) - float(expected)) > tolerance:
+        raise ReimplementationError(f"reloaded checkpoint {name} {observed} != history {expected}")
+
+
+def release_resume_files(run_dir: Path) -> None:
+    """A finished format-2 directory keeps the two winners and drops the resume file."""
+    for name in ("last_checkpoint.pt", PENDING_INFLOW_FILE, PENDING_LOSS_FILE):
+        path = Path(run_dir) / name
+        if path.is_file():
+            path.unlink()
+
+
+_COMPARISON_FIELDS = (
+    "inflow_mae", "mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae",
+    "objective_loss", "rmse", "wape", "sample_count",
+)
+
+
+def _comparison_numbers(metrics: Mapping[str, Any], packed: Mapping[str, Any]) -> dict[str, Any]:
+    report = packed.get("sampling_metrics") if isinstance(packed, Mapping) else None
+    mean = report.get("mean") if isinstance(report, Mapping) else {}
+    std = report.get("std") if isinstance(report, Mapping) else {}
+    per_seed = report.get("per_seed") if isinstance(report, Mapping) else {}
+    fields = [key for key in _COMPARISON_FIELDS if key in metrics or (isinstance(mean, Mapping) and key in mean)]
+    return {
+        "mean": {key: float(metrics.get(key, mean.get(key))) for key in fields},
+        "std": {key: None if not isinstance(std, Mapping) or std.get(key) is None else float(std[key]) for key in fields},
+        "per_seed": {
+            str(seed): {key: float(row[key]) for key in fields if isinstance(row, Mapping) and key in row}
+            for seed, row in (per_seed or {}).items()
+        },
+        "sample_count": None if metrics.get("sample_count") is None else float(metrics["sample_count"]),
+    }
+
+
+def write_checkpoint_comparison(
+    run_dir: Path,
+    *,
+    history: list[Mapping[str, Any]],
+    inflow_applicable: bool,
+    inflow_validation: Mapping[str, Any],
+    loss_validation: Mapping[str, Any],
+    inflow_test: Mapping[str, Any],
+    loss_test: Mapping[str, Any],
+    inflow_test_packed: Mapping[str, Any],
+    loss_test_packed: Mapping[str, Any],
+    same_epoch: bool,
+) -> None:
+    """Test comparison after both winners are known. Deltas are loss minus inflow."""
+    inflow_row = earliest_minimum(list(history), "selection_value")
+    loss_row = earliest_minimum(list(history), "val_objective_loss")
+    inflow_numbers = _comparison_numbers(inflow_test, inflow_test_packed)
+    loss_numbers = _comparison_numbers(loss_test, loss_test_packed)
+    if set(inflow_numbers["per_seed"]) != set(loss_numbers["per_seed"]):
+        raise ReimplementationError("loss and inflow test seeds differ")
+    for seed in inflow_numbers["per_seed"]:
+        left = inflow_numbers["per_seed"][seed].get("sample_count")
+        right = loss_numbers["per_seed"][seed].get("sample_count")
+        if left != right:
+            raise ReimplementationError(f"test sample count differs for seed {seed}: {left} vs {right}")
+    shared = [key for key in inflow_numbers["mean"] if key in loss_numbers["mean"]]
+    delta = {key: loss_numbers["mean"][key] - inflow_numbers["mean"][key] for key in shared}
+    per_seed_delta = {
+        seed: {
+            key: loss_numbers["per_seed"][seed][key] - inflow_numbers["per_seed"][seed][key]
+            for key in shared
+            if key in loss_numbers["per_seed"][seed] and key in inflow_numbers["per_seed"][seed]
+        }
+        for seed in inflow_numbers["per_seed"]
+    }
+    payload = {
+        "status": "complete",
+        "same_epoch": bool(same_epoch),
+        "inflow_rule": "applicable" if inflow_applicable else "not_applicable",
+        "best_by_inflow": {
+            "epoch_index": None if not inflow_applicable else int(inflow_row["epoch"]),
+            "epoch_no": None if not inflow_applicable else int(inflow_row["epoch"]) + 1,
+            "validation_inflow_mae": None if not inflow_applicable else float(inflow_row["selection_value"]),
+            "validation_objective_loss": None if not inflow_applicable else float(inflow_row["val_objective_loss"]),
+            "reloaded_validation_inflow_mae": None if not inflow_applicable else float(inflow_validation["inflow_mae"]),
+            "test": None if not inflow_applicable else inflow_numbers,
+        },
+        "best_by_loss": {
+            "epoch_index": int(loss_row["epoch"]),
+            "epoch_no": int(loss_row["epoch"]) + 1,
+            "validation_inflow_mae": None if "val_inflow_mae" not in loss_row else float(loss_row["val_inflow_mae"]),
+            "validation_objective_loss": float(loss_row["val_objective_loss"]),
+            "reloaded_validation_objective_loss": float(loss_validation["objective_loss"]),
+            "test": loss_numbers,
+        },
+        "delta_loss_minus_inflow": delta,
+        "per_seed_delta_loss_minus_inflow": per_seed_delta,
+    }
+    atomic_write_json(Path(run_dir) / "checkpoint_comparison.json", payload)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow([
+        "rule", "epoch_index", "validation_objective_loss", "validation_inflow_mae",
+        "test_inflow_mae", "test_mae", "test_objective_loss",
+    ])
+    def cell(block, key):
+        if not block or not block.get("test"):
+            return ""
+        value = block["test"]["mean"].get(key)
+        return "" if value is None else value
+    for rule, block in (("best_by_inflow", payload["best_by_inflow"]), ("best_by_loss", payload["best_by_loss"])):
+        writer.writerow([
+            rule, block["epoch_index"], block["validation_objective_loss"], block["validation_inflow_mae"],
+            cell(block, "inflow_mae"), cell(block, "mae"), cell(block, "objective_loss"),
+        ])
+    writer.writerow([
+        "loss_minus_inflow", "", "", "",
+        delta.get("inflow_mae", ""), delta.get("mae", ""), delta.get("objective_loss", ""),
+    ])
+    atomic_write_text(Path(run_dir) / "checkpoint_comparison.csv", buffer.getvalue())
+
+
+def stamp_checkpoint(payload: Mapping[str, Any], rule: str, value: float | None) -> dict[str, Any]:
+    stamped = dict(payload)
+    epoch = int(payload["epoch"])
+    stamped["selection_rule"] = rule
+    stamped["selection_metric_value"] = None if value is None else float(value)
+    stamped["epoch_index"] = epoch
+    stamped["epoch_no"] = epoch + 1
+    return stamped
 
 
 def global_grad_l2(parameters) -> float:
@@ -761,16 +957,30 @@ def _branch_metric_keys(metrics: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _save_split(run: TaskRun, split: str, metrics: dict[str, Any], packed: Mapping[str, np.ndarray], save_predictions: bool) -> None:
-    save_sampling_outputs(run.run_dir, split, packed)
-    atomic_write_json(run.run_dir / f"{split}_metrics.json", metrics)
+def _save_split(
+    run: TaskRun,
+    split: str,
+    metrics: dict[str, Any],
+    packed: Mapping[str, np.ndarray],
+    save_predictions: bool,
+    *,
+    output_dir: Path | None = None,
+    seed_archives: bool = True,
+) -> None:
+    root = Path(output_dir) if output_dir is not None else run.run_dir
+    report = packed.get("sampling_metrics") if isinstance(packed, Mapping) else None
+    if seed_archives:
+        save_sampling_outputs(root, split, packed)
+    elif isinstance(report, Mapping):
+        atomic_write_json(root / f"{split}_sampling_metrics.json", report)
+    atomic_write_json(root / f"{split}_metrics.json", metrics)
     report = packed.get("sampling_metrics") if isinstance(packed, Mapping) else None
     if isinstance(report, Mapping) and isinstance(report.get("mean"), Mapping):
         keys = [key for key in _branch_metric_keys(report["mean"]) if key.startswith(("branch_", "gate_", "raw_"))]
         keys.extend(key for key in ("inflow_mae",) if key in report["mean"] and key not in keys)
         if any(key.startswith("branch_") for key in keys):
             atomic_write_json(
-                run.run_dir / f"{split}_branch_metrics.json",
+                root / f"{split}_branch_metrics.json",
                 {
                     "mean": {key: report["mean"][key] for key in keys},
                     "std": {key: report["std"][key] for key in keys},
@@ -783,7 +993,7 @@ def _save_split(run: TaskRun, split: str, metrics: dict[str, Any], packed: Mappi
         stage_keys = [key for key in _STAGE_INFLOW_KEYS if key in report["mean"]]
         if "stage1_last_inflow_mae" in stage_keys:
             atomic_write_json(
-                run.run_dir / f"{split}_stage_inflow.json",
+                root / f"{split}_stage_inflow.json",
                 {
                     "mean": {key: report["mean"][key] for key in stage_keys},
                     "std": {key: report["std"][key] for key in stage_keys},
@@ -794,7 +1004,7 @@ def _save_split(run: TaskRun, split: str, metrics: dict[str, Any], packed: Mappi
                 },
             )
     if save_predictions:
-        save_mstt_predictions(run.run_dir / f"{split}_predictions.npz", packed)
+        save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
 def train_task(
@@ -822,6 +1032,7 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
+        release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
     clock = ExperimentClock()
@@ -836,10 +1047,10 @@ def train_task(
     normalization_record = run.input_normalization.record()
     if run.input_normalization.mode != ZSCORE_MODE:
         normalization_record["model_input_distribution"] = {
-            "source": "dataset.x after the mixed transform; the training loader yields this tensor",
+            "source": f"dataset.x after {run.input_normalization.mode}; the training loader yields this tensor",
             "split": "train",
             "sampling_seed": int(cfg["train_sampling_seed"]),
-            "parameter_fit_seed": 42,
+            "parameter_fit_seed": None if run.input_normalization.mode == "fixed_divisor" else 42,
             "channels": summarize_model_input(run.datasets["train"].x),
         }
     atomic_write_json(run_dir / "input_normalization.json", normalization_record)
@@ -867,6 +1078,8 @@ def train_task(
     train_loader = run.loaders["train"]
     history: list[dict[str, Any]] = []
     start_epoch, best_value, best_epoch, wait = 0, float("inf"), -1, 0
+    best_loss_value, best_loss_epoch = float("inf"), -1
+    inflow_applicable = selects_inflow_mae(run.task)
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
@@ -903,6 +1116,20 @@ def train_task(
         best_value = float(payload["best_metric"])
         best_epoch = int(payload.get("best_epoch", -1))
         wait = int(payload.get("wait", 0))
+        if "best_by_loss_epoch" in payload:
+            best_loss_epoch = int(payload.get("best_by_loss_epoch", -1))
+            best_loss_value = float(payload.get("best_by_loss_metric", float("inf")))
+        saved_input = payload.get("config") if isinstance(payload.get("config"), Mapping) else {}
+        saved_input_mode = str(saved_input.get("input_normalization_mode") or ZSCORE_MODE)
+        requested_input_mode = str(cfg.get("input_normalization_mode") or ZSCORE_MODE)
+        if saved_input_mode != requested_input_mode:
+            raise ReimplementationError(
+                f"checkpoint input_normalization_mode={saved_input_mode} != requested {requested_input_mode}"
+            )
+        saved_divisors = [float(item) for item in (saved_input.get("input_scale_divisors") or [])]
+        requested_divisors = [float(item) for item in (cfg.get("input_scale_divisors") or [])]
+        if saved_divisors != requested_divisors or str(saved_input.get("input_normalization_sha256") or "") != str(cfg.get("input_normalization_sha256") or ""):
+            raise ReimplementationError("checkpoint input normalization divisors or identity differ from this run")
         history = list(payload.get("history", []))
         previous_wall_seconds = float(payload.get("cumulative_wall_seconds", sum(row["epoch_total_seconds"] for row in history)))
         _restore_rng(payload["rng_state"], train_loader)
@@ -927,6 +1154,9 @@ def train_task(
             "epoch": epoch,
             "best_metric": best_value,
             "best_epoch": best_epoch,
+            "best_by_loss_metric": best_loss_value,
+            "best_by_loss_epoch": best_loss_epoch,
+            "inflow_rule": "applicable" if inflow_applicable else "not_applicable",
             "wait": wait,
             "history": history,
             "cumulative_wall_seconds": previous_wall_seconds + time.perf_counter() - process_start,
@@ -996,13 +1226,18 @@ def train_task(
                     del val_packed[packed_key]
             del val_packed
             value = run.selection_value(val_metrics)
-            if not np.isfinite(value):
-                raise ReimplementationError(f"non-finite validation {cfg['selection_metric']} at epoch {epoch}")
+            objective_value = float(val_metrics["objective_loss"])
+            if not np.isfinite(value) or not np.isfinite(objective_value):
+                raise ReimplementationError(f"non-finite validation selection at epoch {epoch}")
+            inflow_value = float(val_metrics["inflow_mae"]) if inflow_applicable and "inflow_mae" in val_metrics else None
             improved = value < best_value
             if improved:
                 best_value, best_epoch, wait = value, epoch, 0
             else:
                 wait += 1
+            loss_improved = objective_value < best_loss_value
+            if loss_improved:
+                best_loss_value, best_loss_epoch = objective_value, epoch
             row = {
                 "epoch": epoch,
                 "learning_rate": lr,
@@ -1011,6 +1246,17 @@ def train_task(
                 **{f"train_{key}": value / max(train_samples, 1) for key, value in component_sums.items()},
                 "grad_norm_max": grad_norm_max,
                 "val_loss": val_metrics["loss"],
+                "val_objective_loss": objective_value,
+                "val_objective_final": float(val_metrics["objective_final"]),
+                "val_objective_raw": float(val_metrics["objective_raw"]),
+                "val_objective_raw_weight": float(val_metrics["objective_raw_weight"]),
+                "best_by_inflow_epoch": best_epoch if inflow_applicable else None,
+                "best_by_inflow_value": best_value if inflow_applicable else None,
+                "inflow_improved": bool(improved) if inflow_applicable else False,
+                "inflow_rule": "applicable" if inflow_applicable else "not_applicable",
+                "best_by_loss_epoch": best_loss_epoch,
+                "best_by_loss_value": best_loss_value,
+                "loss_improved": loss_improved,
                 **{k: v for k, v in val_metrics.items() if k.startswith(("mean_validation_", "std_validation_", "validation_seed_"))},
                 **{f"val_{key}": val_metrics[key] for key in CORE + ("scaled_mae",)},
                 **{f"val_{name}_mae": val_metrics[f"{name}_mae"] for name in run.channel_names},
@@ -1048,11 +1294,21 @@ def train_task(
                 )
             print(
                 f"[MSTT] {run.task.name} {run.rate} epoch={epoch} lr={lr:.2e} train={row['train_loss']:.5f} "
-                f"val_loss={row['val_loss']:.5f} val_mae={row['val_mae']:.5f}{inflow_text}{temporal_text}{aux_text} "
-                f"{'*' if improved else ''} {row['epoch_total_seconds']:.1f}s",
+                f"val_loss={row['val_loss']:.5f} val_objective={objective_value:.5f} "
+                f"val_mae={row['val_mae']:.5f}{inflow_text}{temporal_text}{aux_text} "
+                f"{'*' if improved else ''}{'L' if loss_improved else ''} {row['epoch_total_seconds']:.1f}s",
                 flush=True,
             )
-            commit_epoch_checkpoints(run_dir, checkpoint_payload(epoch), improved=improved)
+            current_payload = checkpoint_payload(epoch)
+            inflow_body = None
+            loss_body = stamp_checkpoint(current_payload, "best_by_loss", objective_value) if loss_improved else None
+            if inflow_applicable and improved:
+                inflow_body = stamp_checkpoint(current_payload, "best_by_inflow", inflow_value)
+            elif not inflow_applicable and loss_improved:
+                inflow_body = stamp_checkpoint(current_payload, "best_by_loss", objective_value)
+            commit_epoch_checkpoints(
+                run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
+            )
             if patience is not None and wait >= int(patience):
                 early_stopped = True
                 break
@@ -1061,15 +1317,30 @@ def train_task(
             raise ReimplementationError("no epochs were run")
         if patience is None and [row["epoch"] for row in history] != list(range(epochs)):
             raise ReimplementationError("early stopping disabled but the complete epoch history is missing")
-        expected_best = min(history, key=lambda item: (item["selection_value"], item["epoch"]))["epoch"]
-        payload = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
-        if int(payload["epoch"]) != int(expected_best):
-            raise ReimplementationError(f"best checkpoint epoch {payload['epoch']} != history best {expected_best}")
-        model.load_state_dict(payload["model_state_dict"])
+        expected_inflow = earliest_minimum(history, "selection_value")
+        expected_loss = earliest_minimum(history, "val_objective_loss")
+        inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
+        loss_ckpt = load_checkpoint(run_dir / BEST_BY_LOSS_FILE, map_location=run.device)
+        if int(loss_ckpt["epoch"]) != int(expected_loss["epoch"]):
+            raise ReimplementationError(
+                f"loss checkpoint epoch {loss_ckpt['epoch']} != history {expected_loss['epoch']}"
+            )
+        if inflow_applicable and int(inflow_ckpt["epoch"]) != int(expected_inflow["epoch"]):
+            raise ReimplementationError(
+                f"inflow checkpoint epoch {inflow_ckpt['epoch']} != history {expected_inflow['epoch']}"
+            )
+        if not inflow_applicable and int(inflow_ckpt["epoch"]) != int(expected_loss["epoch"]):
+            raise ReimplementationError(
+                f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
+            )
         limit = cfg.get("max_eval_batches")
+        same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"])
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
-        if abs(run.selection_value(val_metrics) - float(payload["best_metric"])) > 1e-4 * max(1.0, abs(best_value)):
-            raise ReimplementationError("reloaded best checkpoint does not reproduce its validation metric")
+        if inflow_applicable:
+            _check_reloaded_metric(
+                "inflow_mae", float(val_metrics["inflow_mae"]), float(expected_inflow["selection_value"]),
+            )
         _save_split(run, "validation", val_metrics, val_packed, bool(cfg["save_validation_predictions"]))
         expected_validation = int(run.package["sample_counts"]["validation"])
         if not smoke and val_metrics["sample_count"] != expected_validation:
@@ -1078,6 +1349,46 @@ def train_task(
             )
         test_metrics, test_packed = run.evaluate(model, "test", limit)
         _save_split(run, "test", test_metrics, test_packed, bool(cfg["save_test_predictions"]))
+        if same_epoch:
+            loss_val_metrics, loss_val_packed = val_metrics, val_packed
+            loss_test_metrics, loss_test_packed = test_metrics, test_packed
+            _check_reloaded_metric(
+                "objective_loss", float(loss_val_metrics["objective_loss"]),
+                float(expected_loss["val_objective_loss"]),
+            )
+        else:
+            model.load_state_dict(loss_ckpt["model_state_dict"])
+            loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
+            _check_reloaded_metric(
+                "objective_loss", float(loss_val_metrics["objective_loss"]),
+                float(expected_loss["val_objective_loss"]),
+            )
+            loss_test_metrics, loss_test_packed = run.evaluate(model, "test", limit)
+        loss_dir = run_dir / "by_loss"
+        _save_split(
+            run, "validation", loss_val_metrics, loss_val_packed,
+            bool(cfg["save_validation_predictions"]) and not same_epoch,
+            output_dir=loss_dir, seed_archives=not same_epoch,
+        )
+        _save_split(
+            run, "test", loss_test_metrics, loss_test_packed,
+            bool(cfg["save_test_predictions"]) and not same_epoch,
+            output_dir=loss_dir, seed_archives=not same_epoch,
+        )
+        # Root predictions and the monitor stay on the inflow checkpoint.
+        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        write_checkpoint_comparison(
+            run_dir,
+            history=history,
+            inflow_applicable=inflow_applicable,
+            inflow_validation=val_metrics,
+            loss_validation=loss_val_metrics,
+            inflow_test=test_metrics,
+            loss_test=loss_test_metrics,
+            inflow_test_packed=test_packed,
+            loss_test_packed=loss_test_packed,
+            same_epoch=same_epoch,
+        )
         clock.mark_experiment_end()
         metadata = build_run_metadata(
             model=MODEL_NAME,
@@ -1099,6 +1410,7 @@ def train_task(
             clock=clock,
             extra={
                 "status": "completed",
+                "checkpoint_format": CHECKPOINT_FORMAT,
                 "task": run.task.name,
                 "input_type": run.task.input_type,
                 "target_type": run.task.target_type,
@@ -1135,6 +1447,7 @@ def train_task(
             metadata[key] = max([metadata.get(key) or 0.0] + [row.get(key) or 0.0 for row in history])
         atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
+        release_resume_files(run_dir)
         if monitor.active():
             try:
                 if monitor.level >= 3:

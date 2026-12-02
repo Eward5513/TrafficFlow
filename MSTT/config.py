@@ -208,6 +208,8 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "input_normalization_mode": "zscore",
     "input_normalization_parameters": "",
     "input_normalization_sha256": "",
+    # Positive per-channel divisors for input_normalization_mode=fixed_divisor.
+    "input_scale_divisors": [],
 }
 
 DATA_DEFAULTS: dict[str, Any] = {
@@ -338,7 +340,7 @@ _CHOICES = {
         "state_aux_gate_independent_mlp",
     ),
     "embedding_dropout_scope": ("base", "value_only", "full"),
-    "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore"),
+    "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore", "fixed_divisor"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
     "selection_metric": ("mean_validation_mae",),
@@ -510,6 +512,14 @@ def validate_config(config: Mapping[str, Any]) -> None:
         raise ValueError(
             f"monitor_update_sample_interval must be a positive integer, got {sample_interval!r}"
         )
+    mode = str(config.get("input_normalization_mode") or "zscore")
+    divisors = config.get("input_scale_divisors") or []
+    if mode == "fixed_divisor":
+        from MSTT.data.input_normalization import parse_scale_divisors
+
+        parse_scale_divisors(divisors)
+    elif divisors:
+        raise ValueError(f"input_scale_divisors is only used by fixed_divisor, got {divisors!r}")
 
 
 def attention_head_count(config: Mapping[str, Any], key: str) -> int:

@@ -70,7 +70,13 @@ def main(argv=None) -> dict:
     # --run-dir is the stored run. TaskRun may allocate a new id when the historical
     # dataset label is not one of the current manifests.
     run.run_dir = run_dir
-    checkpoint = load_checkpoint(args.checkpoint or run_dir / "best_checkpoint.pt", map_location=run.device)
+    checkpoint_path = args.checkpoint or run_dir / "best_checkpoint.pt"
+    checkpoint = load_checkpoint(checkpoint_path, map_location=run.device)
+    loss_role = (
+        checkpoint.get("selection_rule") == "best_by_loss"
+        or Path(checkpoint_path).name == "best_by_loss_checkpoint.pt"
+    )
+    reeval_dir = run_dir / ("reeval_by_loss" if loss_role else "reeval")
     assert_conservation_checkpoint(checkpoint, config, normalization_sha256=run.package["state_normalization_sha256"])
     if checkpoint.get("task") != run.task.name or checkpoint.get("penetration_rate") != run.rate:
         raise SystemExit("checkpoint task/penetration does not match the run directory")
@@ -85,12 +91,13 @@ def main(argv=None) -> dict:
     report = {"run_dir": run_dir.as_posix(), "checkpoint_epoch": int(checkpoint["epoch"]), "splits": {}}
     for split in args.splits:
         metrics, packed = run.evaluate(model, split, config.get("max_eval_batches"))
-        save_sampling_outputs(run_dir / "reeval", split, packed)
-        atomic_write_json(run_dir / "reeval" / f"{split}_metrics.json", metrics)
+        save_sampling_outputs(reeval_dir, split, packed)
+        atomic_write_json(reeval_dir / f"{split}_metrics.json", metrics)
         if args.save_predictions:
-            save_mstt_predictions(run_dir / "reeval" / f"{split}_predictions.npz", packed)
-        stored_path = run_dir / f"{split}_metrics.json"
+            save_mstt_predictions(reeval_dir / f"{split}_predictions.npz", packed)
+        stored_path = (run_dir / "by_loss" / f"{split}_metrics.json") if loss_role else (run_dir / f"{split}_metrics.json")
         entry = {key: metrics[key] for key in ("mae", "rmse", "mape_nonzero", "wape", "sample_count")}
+        entry["role"] = "best_by_loss" if loss_role else "best_by_inflow"
         if stored_path.is_file():
             stored = json.loads(stored_path.read_text(encoding="utf-8"))
             entry["max_abs_diff_vs_stored"] = max(abs(float(metrics[key]) - float(stored[key])) for key in ("mae", "rmse", "mape_nonzero", "wape"))
