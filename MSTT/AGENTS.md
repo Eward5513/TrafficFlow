@@ -65,7 +65,10 @@ The last linear layer is zero-initialized, so `g = 1` at the start and the
 product is applied before the road, TOD, and DOW concat.
 `embedding_dropout_scope=base` then drops that whole concatenation once.
 `value_only` drops only the gated value and leaves the road, TOD, and DOW
-embeddings intact; it requires concat. A saved config or checkpoint that
+embeddings intact; it requires concat. `full` leaves that concatenation
+undropped, appends the adaptive embedding, and applies the same dropout once
+to the joined tensor before temporal attention. Attention and residual
+dropout stay on their own outputs. A saved config or checkpoint that
 omits the field is `base`, and the weight keys do not change. Conservation still
 corrects the four outputs and does not treat `g` as a physical quantity.
 Experiment id `state_aux_gate_d128_projected_all`. Do not resume it from a

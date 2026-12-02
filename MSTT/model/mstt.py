@@ -184,10 +184,17 @@ class MSTT(nn.Module):
         return self.projection(hidden, raw)
 
     def _embed_shared(self, values, time_of_day=None, day_of_week=None) -> torch.Tensor:
-        """One embedding call: value MLP, road, TOD, DOW, then adaptive."""
+        """One embedding call: value MLP, road, TOD, DOW, then adaptive.
+
+        ``embedding_dropout_scope="full"`` skips dropout inside the base
+        embedding and applies that same module once here, after adaptive
+        concatenation, on the tensor that enters temporal attention.
+        """
         hidden = self.embedding(values, time_of_day, day_of_week)
         if self.adaptive is not None:
             hidden = self.adaptive(hidden)
+        if self.embedding.dropout_scope == "full":
+            hidden = self.embedding.dropout(hidden)
         return hidden
 
     def _encode(self, x, time_of_day=None, day_of_week=None) -> torch.Tensor:
@@ -281,7 +288,11 @@ class MSTT(nn.Module):
             "base_output_dim": embedding.d_model,
             "adaptive": {
                 "enabled": self.adaptive is not None,
-                "fusion": f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout",
+                "fusion": (
+                    f"{self.config.adaptive_embedding_fusion}_before_embedding_dropout"
+                    if embedding.dropout_scope == "full"
+                    else f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout"
+                ),
                 "shape": None if self.adaptive is None else list(self.adaptive.adaptive_embedding.shape),
                 "parameters": 0 if self.adaptive is None else int(self.adaptive.adaptive_embedding.numel()),
             },

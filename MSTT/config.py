@@ -266,7 +266,7 @@ _CHOICES = {
     "head_type": ("flatten",),
     "embedding_fusion": ("add", "concat"),
     "value_embedding_mode": ("joint_linear", "separate_mlp", "state_aux_gate"),
-    "embedding_dropout_scope": ("base", "value_only"),
+    "embedding_dropout_scope": ("base", "value_only", "full"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
     "selection_metric": ("mean_validation_mae",),
