@@ -15,6 +15,7 @@ import fcntl
 import io
 import itertools
 import json
+import math
 import os
 import random
 import time
@@ -229,10 +230,14 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_eval = [int(item) for item in config.get("evaluation_sampling_seeds", [42, 43, 44, 45, 46])]
     if stored_eval != requested_eval:
         diff["evaluation_sampling_seeds"] = (stored_eval, requested_eval)
-    stored_level = int(stored.get("monitor_level", 0) or 0)
-    requested_level = int(config.get("monitor_level", 0) or 0)
-    if stored_level != requested_level:
-        diff["monitor_level"] = (stored_level, requested_level)
+    stored_enabled = bool(stored.get("monitor_enabled", int(stored.get("monitor_level", 0) or 0) > 0))
+    requested_enabled = bool(config.get("monitor_enabled", False))
+    if stored_enabled != requested_enabled:
+        diff["monitor_enabled"] = (stored_enabled, requested_enabled)
+    stored_clip = float(stored.get("clip_grad_norm", 5.0) or 0.0)
+    requested_clip = float(config.get("clip_grad_norm", 5.0) or 0.0)
+    if stored_clip != requested_clip:
+        diff["clip_grad_norm"] = (stored_clip, requested_clip)
     stored_norm = str(stored.get("input_normalization_mode") or ZSCORE_MODE)
     requested_norm = str(config.get("input_normalization_mode") or ZSCORE_MODE)
     if stored_norm != requested_norm:
@@ -623,6 +628,22 @@ def recover_uncommitted_best(run_dir: Path) -> str | None:
     return "removed staged best checkpoint that does not match the committed selection"
 
 
+def global_grad_l2(parameters) -> float:
+    """Read the global L2 gradient norm without changing any gradient."""
+    squares = []
+    for parameter in parameters:
+        gradient = parameter.grad
+        if gradient is None:
+            continue
+        values = gradient.detach()
+        if not torch.isfinite(values).all():
+            return float("nan")
+        squares.append(torch.sum(values.float() * values.float()))
+    if not squares:
+        return 0.0
+    return float(torch.sqrt(torch.stack(squares).sum()).item())
+
+
 def train_step(
     run: TaskRun,
     model: MSTT,
@@ -652,9 +673,10 @@ def train_step(
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
     capture = monitor is not None and monitor.wants_capture(epoch, step_index)
-    need_norm = clip > 0.0 or (monitor is not None and monitor.level >= 1)
+    need_norm = clip > 0.0 or (monitor is not None and monitor.active())
     norm = 0.0
     skipped = False
+    scale = 1.0
     if need_norm or capture:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
@@ -662,16 +684,32 @@ def train_step(
             monitor.begin_capture(model)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
-        elif need_norm:
-            norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), float("inf")))
+            if math.isfinite(norm) and norm > 0.0:
+                scale = min(1.0, float(clip) / (norm + 1e-6))
+        else:
+            norm = global_grad_l2(model.parameters())
+            scale = 1.0
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
     grad_scaler.step(optimizer)
     if capture and monitor is not None:
         monitor.finish_capture(model, skipped=skipped)
     grad_scaler.update()
-    if monitor is not None and monitor.level >= 1:
-        monitor.note_train_step(norm, clip, skipped)
+    if monitor is not None and monitor.active():
+        sample_count = int(batch["y_raw"].shape[0])
+        learning_rate = float(optimizer.param_groups[0]["lr"])
+        monitor.note_train_step(
+            norm,
+            clip,
+            skipped,
+            scale=scale,
+            sample_count=sample_count,
+            loss=float(loss.detach()),
+            parts={key: float(value.detach()) for key, value in parts.items()},
+            learning_rate=learning_rate,
+            epoch=epoch,
+            step_index=step_index,
+        )
     run.last_train_components = {key: float(value.detach()) for key, value in parts.items()}
     return float(loss.detach()), norm
 
@@ -854,7 +892,7 @@ def train_task(
     param_count = model.parameter_count()
     epochs = int(cfg["epochs"])
     patience = cfg.get("early_stop_patience")
-    clip = float(cfg["clip_grad_norm"]) if cfg.get("clip_grad_norm") else 0.0
+    clip = float(cfg["clip_grad_norm"])
     logger = JsonlLogger(run_dir / "training_log.jsonl")
 
     def checkpoint_payload(epoch: int) -> dict[str, Any]:

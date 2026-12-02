@@ -11,6 +11,7 @@ import argparse
 import copy
 import json
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -191,9 +192,13 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "save_validation_predictions": False,
     "max_train_batches": None,
     "max_eval_batches": None,
-    # 0 keeps the historical logs. Levels accumulate: 1 health, 2 modules,
-    # 3 mechanisms, 4 traffic associations. Not part of the model state.
+    # False keeps the historical logs. True collects the full monitoring suite
+    # (former levels 1–4 together). monitor_level remains a legacy input.
+    "monitor_enabled": False,
     "monitor_level": 0,
+    "monitor_schema_version": 2,
+    "monitor_source": "default",
+    "monitor_legacy_level": None,
     "monitor_module_interval": 5,
     "monitor_mechanism_epochs": [1, 5, 20, 50, 100],
     "monitor_probe_size": 4,
@@ -230,6 +235,59 @@ def default_config() -> dict[str, Any]:
     return copy.deepcopy({**DATA_DEFAULTS, **MODEL_DEFAULTS, **TRAIN_DEFAULTS})
 
 
+def _legacy_monitor_enabled(level: object) -> bool:
+    if isinstance(level, bool):
+        raise ValueError(f"monitor_level must be an integer 0–4, got {level!r}")
+    value = int(level)
+    if value not in (0, 1, 2, 3, 4):
+        raise ValueError(f"monitor_level must be an integer 0–4, got {level!r}")
+    return value > 0
+
+
+def _reject_monitor_conflict(payload: Mapping[str, Any], source: str) -> None:
+    if "monitor_enabled" not in payload or "monitor_level" not in payload:
+        return
+    enabled = payload["monitor_enabled"]
+    if isinstance(enabled, str):
+        enabled = _parse_bool(enabled)
+    if bool(enabled) != _legacy_monitor_enabled(payload["monitor_level"]):
+        raise ValueError(
+            f"{source} sets conflicting monitor_enabled={payload['monitor_enabled']!r} "
+            f"and monitor_level={payload['monitor_level']!r}"
+        )
+
+
+def finalize_monitor(config: dict[str, Any], explicit: Mapping[str, Any]) -> None:
+    """Turn the legacy level into the boolean switch.
+
+    A new enabled run collects the whole former level-4 suite. The stored
+    legacy level is kept as history and is not rewritten on old result files.
+    """
+    if "monitor_enabled" in explicit:
+        enabled = bool(config["monitor_enabled"])
+        source = "monitor_enabled"
+        legacy = int(explicit["monitor_level"]) if "monitor_level" in explicit else None
+    elif "monitor_level" in explicit:
+        legacy = int(config["monitor_level"])
+        enabled = _legacy_monitor_enabled(legacy)
+        source = "legacy_monitor_level"
+        print(
+            f"[MSTT] monitor_level={legacy} is a legacy input; using monitor_enabled={str(enabled).lower()}",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        enabled = bool(config.get("monitor_enabled", False))
+        source = str(config.get("monitor_source") or "default")
+        legacy = config.get("monitor_legacy_level")
+    config["monitor_enabled"] = enabled
+    config["monitor_source"] = source
+    config["monitor_legacy_level"] = legacy
+    config["monitor_schema_version"] = 2
+    # Effective collection depth. Enabled means every former level, not level 1.
+    config["monitor_level"] = 4 if enabled else 0
+
+
 def load_config(path: Path | None) -> dict[str, Any]:
     config = default_config()
     if path is not None:
@@ -238,7 +296,9 @@ def load_config(path: Path | None) -> dict[str, Any]:
         unknown = sorted(set(payload) - set(config))
         if unknown:
             raise ValueError(f"unknown config keys in {path}: {unknown}")
+        _reject_monitor_conflict(payload, f"config file {path}")
         config.update(payload)
+        finalize_monitor(config, payload)
     return config
 
 
@@ -307,8 +367,12 @@ def add_config_arguments(parser: argparse.ArgumentParser) -> None:
 
 def overlay_args(config: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     passed = [key for key in default_config() if hasattr(args, key)]
+    cli_monitor = {key: getattr(args, key) for key in ("monitor_enabled", "monitor_level") if key in passed}
+    _reject_monitor_conflict(cli_monitor, "CLI")
     for key in passed:
         config[key] = getattr(args, key)
+    if cli_monitor:
+        finalize_monitor(config, cli_monitor)
     config["explicit_path_keys"] = [key for key in passed if key in {"dataset_id", "sampling_root"}]
     if hasattr(args, "seed") and not hasattr(args, "model_seed"):
         config["model_seed"] = args.seed
@@ -418,8 +482,13 @@ def validate_config(config: Mapping[str, Any]) -> None:
             config["dow_embedding_dim"],
         )
     level = config.get("monitor_level", 0)
-    if isinstance(level, bool) or int(level) not in (0, 1, 2, 3, 4):
-        raise ValueError(f"monitor_level must be an integer 0–4, got {level!r}")
+    if isinstance(level, bool) or int(level) not in (0, 4):
+        raise ValueError(f"resolved monitor_level must be 0 or 4, got {level!r}")
+    if bool(config.get("monitor_enabled", False)) != (int(level) == 4):
+        raise ValueError("monitor_enabled and the resolved monitor collection level disagree")
+    clip_value = config.get("clip_grad_norm", 5.0)
+    if isinstance(clip_value, bool) or not math.isfinite(float(clip_value)) or float(clip_value) < 0.0:
+        raise ValueError(f"clip_grad_norm must be a finite value >= 0, got {clip_value!r}")
     if int(config.get("monitor_module_interval", 5)) < 1:
         raise ValueError("monitor_module_interval must be a positive integer")
     mechanism_epochs = config.get("monitor_mechanism_epochs", [1, 5, 20, 50, 100])

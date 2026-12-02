@@ -820,7 +820,9 @@ class RunMonitor:
         self.run = run
         self.model = model
         self.train_data_sha256 = train_data_sha256
-        self.level = int(run.config.get("monitor_level", 0) or 0)
+        enabled = bool(run.config.get("monitor_enabled", int(run.config.get("monitor_level", 0) or 0) > 0))
+        self.enabled = enabled
+        self.level = 4 if enabled else 0
         self.interval = int(run.config.get("monitor_module_interval", 5))
         self.mechanism_epochs = [int(item) for item in run.config.get("monitor_mechanism_epochs", [1, 5, 20, 50, 100])]
         self.probe_size = int(run.config.get("monitor_probe_size", 4))
@@ -834,7 +836,11 @@ class RunMonitor:
         self._pending: list[dict[str, Any]] | None = None
         self._channel: dict[str, np.ndarray] = {}
         self._norms: list[float] = []
+        self._scales: list[float] = []
         self._over_clip = 0
+        self._reference_over = 0
+        self._finite_norms = 0
+        self._updates = 0
         self._skipped = 0
         self._hooks: list[Any] = []
         self._accept_hooks = False
@@ -1015,14 +1021,69 @@ class RunMonitor:
         self._pending = records
         self.monitor_seconds += self._clock() - started
 
-    def note_train_step(self, grad_norm: float, clip: float, skipped: bool) -> None:
+    def note_train_step(
+        self,
+        grad_norm: float,
+        clip: float,
+        skipped: bool,
+        *,
+        scale: float = 1.0,
+        sample_count: int = 0,
+        loss: float | None = None,
+        parts: Mapping[str, float] | None = None,
+        learning_rate: float | None = None,
+        epoch: int = 0,
+        step_index: int = 0,
+    ) -> None:
         if self.level < 1:
             return
-        self._norms.append(float(grad_norm))
-        if clip > 0.0 and float(grad_norm) > float(clip):
+        norm = float(grad_norm)
+        applied_scale = float(scale)
+        finite = math.isfinite(norm)
+        triggered = bool(clip > 0.0 and finite and applied_scale < 1.0)
+        reference = bool(finite and norm > 5.0)
+        reference_scale = (5.0 / (norm + 1e-6)) if reference else 1.0
+        post_norm = norm * applied_scale if finite else None
+        self._norms.append(norm)
+        self._scales.append(applied_scale)
+        if finite:
+            self._finite_norms += 1
+        if triggered:
             self._over_clip += 1
+        if reference:
+            self._reference_over += 1
         if skipped:
             self._skipped += 1
+        else:
+            self._updates += 1
+        _append_jsonl(
+            self.directory / "steps.jsonl",
+            {
+                "kind": "train_step",
+                "run_id": self._run_id(),
+                "epoch_index": int(epoch),
+                "epoch_no": int(epoch) + 1,
+                "step_index": int(step_index),
+                "phase": "train",
+                "split": "train",
+                "sample_count": int(sample_count),
+                "loss": loss,
+                "loss_parts": parts or {},
+                "learning_rate": learning_rate,
+                "grad_norm_pre": None if not finite else norm,
+                "grad_norm_post": post_norm,
+                "post_norm_source": "scaled_from_pre_clip_norm",
+                "clip_grad_norm": float(clip),
+                "clip_scale": applied_scale,
+                "clip_triggered": triggered,
+                "reference_threshold": 5.0,
+                "reference_triggered": reference,
+                "reference_scale": reference_scale,
+                "nonfinite": not finite,
+                "optimizer_step_skipped": bool(skipped),
+                "unit": "global_l2",
+            },
+        )
 
     def on_epoch_end(
         self,
@@ -1046,7 +1107,11 @@ class RunMonitor:
             if mechanism_due:
                 self._mechanisms(epoch_index, phase="epoch", cached=activation)
         self._norms = []
+        self._scales = []
         self._over_clip = 0
+        self._reference_over = 0
+        self._finite_norms = 0
+        self._updates = 0
         self._skipped = 0
         self._pending = None
         self._channel = {}
@@ -1177,7 +1242,12 @@ class RunMonitor:
             "run_id": self._run_id(),
             "code_version": CODE_VERSION,
             "git_revision": _git_revision(),
+            "monitor_enabled": self.enabled,
+            "monitor_schema_version": int(config.get("monitor_schema_version", 2)),
+            "monitor_source": config.get("monitor_source"),
+            "monitor_legacy_level": config.get("monitor_legacy_level"),
             "monitor_level": self.level,
+            "monitor_collection": "full_former_levels_1_to_4" if self.enabled else "off",
             "monitor_module_interval": self.interval,
             "monitor_mechanism_epochs": self.mechanism_epochs,
             "monitor_probe_size": self.probe_size,
@@ -1278,7 +1348,13 @@ class RunMonitor:
             else:
                 state_mae[name] = None
                 missing.append(key)
-        norms = np.asarray(self._norms, dtype=np.float64)
+        norms = np.asarray([value for value in self._norms if math.isfinite(value)], dtype=np.float64)
+        scales = np.asarray(self._scales, dtype=np.float64)
+        def _quantile(values: np.ndarray, probability: float) -> float | None:
+            if values.size == 0:
+                return None
+            return float(np.quantile(values, probability))
+        step_count = len(self._norms)
         record = {
             "kind": "health",
             "run_id": self._run_id(),
@@ -1294,7 +1370,16 @@ class RunMonitor:
             },
             "grad_norm_mean": None if norms.size == 0 else float(norms.mean()),
             "grad_norm_max": None if norms.size == 0 else float(norms.max()),
-            "grad_norm_over_clip_fraction": None if norms.size == 0 else self._over_clip / max(len(self._norms), 1),
+            "grad_norm_p50": _quantile(norms, 0.50),
+            "grad_norm_p90": _quantile(norms, 0.90),
+            "grad_norm_p95": _quantile(norms, 0.95),
+            "grad_norm_p99": _quantile(norms, 0.99),
+            "grad_norm_finite_count": int(self._finite_norms),
+            "train_step_count": int(step_count),
+            "optimizer_updates": int(self._updates),
+            "grad_norm_over_clip_fraction": None if step_count == 0 else self._over_clip / step_count,
+            "reference_over_5_fraction": None if step_count == 0 else self._reference_over / step_count,
+            "clip_scale_mean": None if scales.size == 0 else float(scales.mean()),
             "optimizer_steps_skipped": self._skipped,
             "clip_grad_norm": self.run.config.get("clip_grad_norm"),
             "train_seconds": float(train_seconds),
@@ -2061,6 +2146,7 @@ class RunMonitor:
         payload = {
             "status": status,
             "run_id": self._run_id(),
+            "monitor_enabled": self.enabled,
             "monitor_level": self.level,
             "health_epochs": list(self.health_epochs),
             "module_epochs": list(self.module_epochs),

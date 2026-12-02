@@ -133,9 +133,13 @@ scores validation seeds 42–46 separately on raw-scale MAE and selects
 after that checkpoint is restored, with per-seed metrics, the mean, and the
 sample standard deviation (`ddof=1`). Test never selects the checkpoint.
 All2All and AllSpC2All select by the five-seed mean validation inflow MAE.
-`monitor_level` 0 leaves the historical logs. Levels 1–4 accumulate health,
-module, mechanism, and traffic-association records under `<run_dir>/monitoring/`.
+`monitor_enabled` is the monitoring switch. False leaves the historical logs.
+True collects the former levels 1–4 together under `<run_dir>/monitoring/`,
+including a per-step clip ledger in `steps.jsonl`. A legacy `monitor_level`
+of 0 stays off and 1–4 turns the switch on; the resolved collection level is
+then 4, while `monitor_legacy_level` keeps the number that was requested.
 Those records are not model weights and do not select the checkpoint.
+`clip_grad_norm` 0 leaves gradients unchanged and only reads their L2 norm.
 
 `input_normalization_mode` defaults to `zscore` and keeps the stored NPZ
 input. `mixed_sqrt_log_zscore` is an MSTT-only rebuild of the six `all_sp_c`
