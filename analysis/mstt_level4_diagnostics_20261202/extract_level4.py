@@ -1133,10 +1133,15 @@ def main() -> int:
                 "grad_norm_mean": row.get("grad_norm_mean"), "grad_norm_max": row.get("grad_norm_max"),
                 "grad_norm_over_clip_fraction": row.get("grad_norm_over_clip_fraction"),
                 "optimizer_steps_skipped": row.get("optimizer_steps_skipped"), "clip_grad_norm": row.get("clip_grad_norm"),
+                "grad_norm_p50": row.get("grad_norm_p50"), "grad_norm_p90": row.get("grad_norm_p90"),
+                "grad_norm_p95": row.get("grad_norm_p95"), "grad_norm_p99": row.get("grad_norm_p99"),
+                "reference_over_5_fraction": row.get("reference_over_5_fraction"),
+                "clip_scale_mean": row.get("clip_scale_mean"),
+                "train_step_count": row.get("train_step_count"), "optimizer_updates": row.get("optimizer_updates"),
                 "train_samples": row.get("train_samples"), "selection_value": row.get("selection_value"),
                 "val_seed_count": row.get("val_seed_count"), "val_windows": row.get("val_windows"),
                 "missing_fields": row.get("missing"), "source_file": rel(root / "monitoring" / "health.jsonl"),
-                "note": "grad_norm is the global pre-clip norm returned by clip_grad_norm_; over_clip means that norm exceeded 5. Sampled parameter gradients are a different statistic.",
+                "note": "grad_norm is the global L2 before any clip. grad_norm_over_clip_fraction is the fraction of steps whose gradient was actually scaled. When clip_grad_norm is 0 that fraction is 0. reference_over_5_fraction counts steps with G>5 and does not mean they were clipped. Sampled parameter gradients are a different statistic.",
             }
             for key, value in components.items():
                 item[f"component_{key}"] = value
