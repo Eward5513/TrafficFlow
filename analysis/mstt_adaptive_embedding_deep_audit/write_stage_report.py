@@ -163,6 +163,91 @@ def main() -> None:
     print("wrote stage report", {row["period"]: row["complete"] for row in validations})
 
 
+def gradient_section() -> list[str]:
+    summary = []
+    conflict_rows = []
+    attention_rows = []
+    missing = []
+    for period in PERIODS:
+        grad_path = CACHE / f"{period}_gradients.json"
+        attn_path = CACHE / f"{period}_attention.json"
+        if not grad_path.is_file():
+            missing.append(period)
+            continue
+        payload = json.loads(grad_path.read_text(encoding="utf-8"))
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        for row in payload["rows"]:
+            grouped.setdefault((row["loss"], row["mask"]), []).append(row)
+        for (loss, mask), items in grouped.items():
+            cosines = {name: float(np.mean([item["component_cosine"][name] for item in items])) for name in ("G", "A", "B", "C")}
+            summary.append(
+                {
+                    "period": period,
+                    "loss": loss,
+                    "mask": mask,
+                    "batch_count": len(items),
+                    "grad_rms_mean": float(np.mean([item["grad_rms"] for item in items])),
+                    "product_rms_mean": float(np.mean([item["product_rms"] for item in items])),
+                    **{f"cosine_{name}": cosines[name] for name in cosines},
+                }
+            )
+        for row in payload["conflict"]:
+            conflict_rows.append({"period": period, **row})
+        if attn_path.is_file():
+            attention = json.loads(attn_path.read_text(encoding="utf-8"))
+            for condition, stats in attention.items():
+                attention_rows.append(
+                    {
+                        "period": period,
+                        "condition": condition,
+                        "temporal_attention_entropy": stats["temporal_attention_entropy"],
+                        "spatial_attention_entropy_sampled_queries": stats["spatial_attention_entropy_sampled_queries"],
+                        "qkv_output_rms": stats["qkv_output_rms"],
+                        "pre_norm_adaptive_rms": stats["pre_norm_adaptive_rms"],
+                        "qkv_weight_energy_share_adaptive": stats["qkv_weight_energy_share_adaptive"],
+                    }
+                )
+    write_csv(CODE / "adaptive_gradient_summary.csv", summary)
+    write_csv(CODE / "distribution_gradient_conflict.csv", conflict_rows)
+    write_csv(CODE / "attention_change_summary.csv", attention_rows)
+    lines = ["", "## 梯度与注意力对照", ""]
+    if missing:
+        lines.append("缺梯度文件的频率：" + "、".join(missing) + "。这些频率不填数。")
+        lines.append("")
+    lines.append("梯度在 eval 模式下反传，没有 optimizer step。道路掩码作用在 `[B, 1, N, 4]` 的道路轴。余弦是同一形状的 `[12, 1406, 64]` 梯度与对应 ANOVA 成分的对齐，两个 batch 取平均。")
+    lines.append("")
+    lines.append("| 频率 | 损失 | 梯度 RMS | G | A | B | C |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- |")
+    for row in summary:
+        if row["loss"] == "training_objective" and row["mask"] == "all":
+            lines.append(
+                f"| {row['period']} | 训练目标 | {row['grad_rms_mean']:.3e} | {row['cosine_G']:.3f} | {row['cosine_A']:.3f} | {row['cosine_B']:.3f} | {row['cosine_C']:.3f} |"
+            )
+        elif row["loss"] == "inflow_mae" and row["mask"] == "all":
+            lines.append(
+                f"| {row['period']} | inflow MAE | {row['grad_rms_mean']:.3e} | {row['cosine_G']:.3f} | {row['cosine_A']:.3f} | {row['cosine_B']:.3f} | {row['cosine_C']:.3f} |"
+            )
+    lines.extend(["", "共享模块上，分组损失梯度与全体损失梯度的余弦。低流量道路的参数支持集和全体不同，负值表示方向相反，不是索引结构造成的零点积。", ""])
+    lines.append("| 频率 | 模块 | 高流量 | 低流量 | 高波动 | 低波动 |")
+    lines.append("| --- | --- | --- | --- | --- | --- |")
+    by_key = {(row["period"], row["module"], row["mask"]): row["cosine_with_all"] for row in conflict_rows}
+    for period in PERIODS:
+        for module in ("value_mlp", "temporal", "spatial", "ffn", "head"):
+            if (period, module, "high_flow") not in by_key:
+                continue
+            cells = [f"{float(by_key[(period, module, mask)]):.3f}" for mask in ("high_flow", "low_flow", "high_volatility", "low_volatility")]
+            lines.append(f"| {period} | {module} | " + " | ".join(cells) + " |")
+    if attention_rows:
+        lines.extend(["", "把 Adaptive 置零后，同一批验证窗口上的注意力摘要。QKV 权重能量占比是投影矩阵里对应输入列的平方和，RMSNorm 已经把各嵌入混在一起，所以这不是完整因果贡献。", ""])
+        lines.append("| 频率 | 条件 | 时间注意力熵 | 抽样空间注意力熵 | Adaptive 的 QKV 权重能量占比 |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for row in attention_rows:
+            lines.append(
+                f"| {row['period']} | {row['condition']} | {float(row['temporal_attention_entropy']):.4f} | {float(row['spatial_attention_entropy_sampled_queries']):.4f} | {float(row['qkv_weight_energy_share_adaptive']):.4f} |"
+            )
+    return lines
+
+
 def render(validations: list[dict], complete: dict[str, dict]) -> str:
     energy = list(csv.DictReader((CODE / "adaptive_energy_decomposition.csv").open(encoding="utf-8")))
     params = list(csv.DictReader((CODE / "parameter_summary.csv").open(encoding="utf-8")))
@@ -170,7 +255,7 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
     lines = [
         "# MSTT Adaptive Embedding 阶段性审计",
         "",
-        "四个频率的核心测试干预都已写完：每个 JSONL 100 条，含 identity 和 99 项干预，五颗采样种子，指标有限。1h 和 2h 在核心推理结束后，用旧的道路掩码代码跑梯度时退出；那两份梯度没有重跑，也不编进下面的表。统计子空间移除、连续缩放和局部道路干预仍然 pending。",
+        "四个频率的核心测试干预都已写完：每个 JSONL 100 条，含 identity 和 99 项干预，五颗采样种子，指标有限。梯度用道路轴掩码重跑；缺文件的频率在梯度一节标出。统计子空间移除、连续缩放和局部道路干预仍然 pending。",
         "",
         "## 完成状态",
         "",
@@ -319,13 +404,12 @@ def render(validations: list[dict], complete: dict[str, dict]) -> str:
             value = lookup(records, name)
             cells.append("pending" if value is None else f"{value:.4f} ({value - base:+.4f})")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    lines.extend(gradient_section())
     lines.extend(
         [
             "",
             "## 仍 pending 的部分",
             "",
-            "- 1h 和 2h 的核心干预已完成。它们随后在旧代码的梯度阶段退出，本次没有重跑这两份梯度。",
-            "- 30min 和 Day 的梯度与一次注意力对照在数据盘，没有改权重，也没有收进上表。",
             "- 统计子空间的保留、移除和同秩随机对照还没有跑。",
             "- 成分连续缩放、局部道路干预和空间跳数传播还没有跑。",
             "- 道路长度、车道数、限速、道路类型和信号控制在 `r_graph.npz` 里没有对齐字段，物理属性探针不能做。拓扑只用了入度、出度、邻居流量和谱中心性。",
