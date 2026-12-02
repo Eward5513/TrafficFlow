@@ -1,0 +1,313 @@
+{
+  "statistics": {
+    "path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/shared/inflow_statistics/daily_hourly_inflow_stats_v1.npz",
+    "sha256": "9aa2f1c45fa75580ad1b3aab1eaa3756689e4561ff8b68c256209c6110f031ce",
+    "manifest": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/shared/inflow_statistics/daily_hourly_inflow_stats_v1_manifest.json",
+    "train_days": [
+      "2023_04_01",
+      "2023_04_02",
+      "2023_04_03",
+      "2023_04_04",
+      "2023_04_05",
+      "2023_04_06",
+      "2023_04_07",
+      "2023_04_08",
+      "2023_04_10",
+      "2023_04_11",
+      "2023_04_12",
+      "2023_04_13",
+      "2023_04_14",
+      "2023_04_15",
+      "2023_04_16",
+      "2023_04_17",
+      "2023_04_18",
+      "2023_04_19",
+      "2023_04_20",
+      "2023_04_21"
+    ],
+    "daily_sample_count": 5760,
+    "hourly_sample_count": 240,
+    "inflow_channel_index": 0,
+    "dataset_node_mapping_sha256": {
+      "variable_30min_p5_p15": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+      "variable_1h_p5_p15": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+      "variable_2h_p5_p15": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+      "variable_day_p5_p15": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe"
+    }
+  },
+  "reference_runs": {
+    "30min": "20261117T144759_1e0955e2",
+    "1h": "20261117T144759_4361df93",
+    "2h": "20261117T144759_12c97223",
+    "day": "20261117T144759_c9a19f09"
+  },
+  "engineering_differences": {
+    "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+    "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+    "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+    "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+  },
+  "groups": [
+    {
+      "group": "A",
+      "experiment_id": "state_aux_gate_adaptive0_projected_all_monitor",
+      "adaptive_dim": null,
+      "d_model": 64,
+      "head_dim": 16,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 0,
+      "statistics_parameters": 0,
+      "total_parameters": 98656,
+      "adaptive_status": "disabled",
+      "statistics_status": "disabled",
+      "config_sha256": "b2bb5d00767158c98c4ced7dcb600b6fb7c1ae2a0107ca9519fd91da4a24171d",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive0.json"
+    },
+    {
+      "group": "B",
+      "experiment_id": "state_aux_gate_adaptive8_projected_all_monitor",
+      "adaptive_dim": 8,
+      "d_model": 72,
+      "head_dim": 18,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 134976,
+      "statistics_parameters": 0,
+      "total_parameters": 247240,
+      "adaptive_status": "enabled",
+      "statistics_status": "disabled",
+      "config_sha256": "4c10a48d9158584c4c383ddd655efe82933024610433068557df0a3caefd3f0c",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive8.json"
+    },
+    {
+      "group": "C",
+      "experiment_id": "state_aux_gate_adaptive16_projected_all_monitor",
+      "adaptive_dim": 16,
+      "d_model": 80,
+      "head_dim": 20,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 269952,
+      "statistics_parameters": 0,
+      "total_parameters": 396848,
+      "adaptive_status": "enabled",
+      "statistics_status": "disabled",
+      "config_sha256": "7cbe624ea3e27d24caf8bd2d0efa1e182c8c564f1c95a11aa22d1f7af8ac9774",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive16.json"
+    },
+    {
+      "group": "D",
+      "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+      "adaptive_dim": 32,
+      "d_model": 96,
+      "head_dim": 24,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 539904,
+      "statistics_parameters": 0,
+      "total_parameters": 699136,
+      "adaptive_status": "enabled",
+      "statistics_status": "disabled",
+      "config_sha256": "499755ec9afdbf9b6868c627f4617ca8c8dedc4c3a043721effc43a6dff18445",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
+    },
+    {
+      "group": "E",
+      "experiment_id": "state_aux_gate_adaptive128_projected_all_monitor",
+      "adaptive_dim": 128,
+      "d_model": 192,
+      "head_dim": 48,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 2159616,
+      "statistics_parameters": 0,
+      "total_parameters": 2598880,
+      "adaptive_status": "enabled",
+      "statistics_status": "disabled",
+      "config_sha256": "491b26e54c923f86f2334b2060a6726a4b887cd58aa31c8f4faac2eb4f3daad6",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive128.json"
+    },
+    {
+      "group": "F",
+      "experiment_id": "state_aux_gate_adaptive32_inflow_heterogeneity32_projected_all_monitor",
+      "adaptive_dim": 32,
+      "d_model": 128,
+      "head_dim": 32,
+      "ffn_hidden_dim": 176,
+      "adaptive_parameters": 539904,
+      "statistics_parameters": 640,
+      "total_parameters": 776736,
+      "adaptive_status": "enabled",
+      "statistics_status": "enabled",
+      "config_sha256": "9bf693b99679af336605b1cce00c5defd21d38d181e81535e25283cc3286ae34",
+      "config_path": "/home/tzhang174/TrafficFlow/MSTT/configs/adaptive_capacity_heterogeneity/adaptive32_inflow_heterogeneity32.json"
+    }
+  ],
+  "historical_checkpoint": {
+    "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_d128_projected_all/seed_42/20261117T144759_1e0955e2",
+    "strict_load": true,
+    "statistics_module": true,
+    "key_difference": [],
+    "prediction_repeat_max_abs": 0.0,
+    "prediction_finite": true,
+    "loss_selected_checkpoint": false
+  },
+  "structures": {
+    "A": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": null,
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8
+      }
+    },
+    "B": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": [
+        12,
+        1406,
+        8
+      ],
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow",
+        "adaptive"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8,
+        "adaptive": 8
+      }
+    },
+    "C": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": [
+        12,
+        1406,
+        16
+      ],
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow",
+        "adaptive"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8,
+        "adaptive": 16
+      }
+    },
+    "D": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": [
+        12,
+        1406,
+        32
+      ],
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow",
+        "adaptive"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8,
+        "adaptive": 32
+      }
+    },
+    "E": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": [
+        12,
+        1406,
+        128
+      ],
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow",
+        "adaptive"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8,
+        "adaptive": 128
+      }
+    },
+    "F": {
+      "authorized_notes": {
+        "monitor_enabled": "The reference runs predate monitor_enabled. This round turns the existing full monitor on. It does not change the loss or the inflow checkpoint rule.",
+        "input_normalization_mode": "The reference resolved configs omitted the field. The loader treats that omission as zscore, and these configs set zscore explicitly.",
+        "embedding_dropout_scope": "The reference resolved configs omitted the field. Legacy loading uses base, and these configs set base explicitly.",
+        "best_by_loss_checkpoint": "The current trainer also keeps the validation-objective checkpoint. Primary results stay on best_checkpoint.pt, selected by mean validation inflow MAE. The reference runs have no loss-selected checkpoint; that comparison is N/A."
+      },
+      "adaptive_shape": [
+        12,
+        1406,
+        32
+      ],
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "dow",
+        "adaptive",
+        "daily_inflow_statistics",
+        "hourly_inflow_statistics"
+      ],
+      "concat_widths": {
+        "value": 32,
+        "node": 16,
+        "tod": 8,
+        "dow": 8,
+        "adaptive": 32,
+        "daily_inflow_statistics": 16,
+        "hourly_inflow_statistics": 16
+      }
+    }
+  }
+}

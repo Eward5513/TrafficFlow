@@ -53,15 +53,38 @@ STATE_AUX_BRANCHES = 4
 STATE_AUX_VALUE_DIM = 32
 
 
-def resolve_embedding_dims(d_model, base_dim=None, adaptive_dim=None, *, adaptive=False, fusion="add"):
-    """Resolve base/table/backbone widths without changing legacy additive models."""
+def resolve_embedding_dims(
+    d_model,
+    base_dim=None,
+    adaptive_dim=None,
+    *,
+    adaptive=False,
+    fusion="add",
+    extra_concat_dim=0,
+):
+    """Resolve base/table/backbone widths without changing legacy additive models.
+
+    ``extra_concat_dim`` is appended after an active concatenated adaptive
+    table. Omitting it, or passing 0, keeps the previous widths. A disabled
+    adaptive table still needs a positive inactive width so the old check
+    holds; that width is not instantiated.
+    """
     if fusion not in FUSION_MODES:
         raise ValueError(f"unknown adaptive fusion {fusion!r}")
+    extra = int(extra_concat_dim)
+    if extra < 0:
+        raise ValueError(f"extra concat width must be non-negative, got {extra}")
     base = int(d_model if base_dim is None else base_dim)
     table = int(base if adaptive_dim is None else adaptive_dim)
-    output = base + table if adaptive and fusion == "concat" else base
+    active_table = table if adaptive and fusion == "concat" else 0
+    if extra and active_table == 0:
+        raise ValueError("extra concat width requires an active concatenated adaptive embedding")
+    output = base + active_table + extra
     if base < 1 or table < 1 or output != int(d_model):
-        raise ValueError(f"embedding base={base}, adaptive={table}, fusion={fusion}, enabled={adaptive} != backbone={d_model}")
+        raise ValueError(
+            f"embedding base={base}, adaptive={table}, extra={extra}, fusion={fusion}, "
+            f"enabled={adaptive} != backbone={d_model}"
+        )
     if adaptive and fusion == "add" and base != table:
         raise ValueError("add adaptive embedding requires equal base and table widths")
     return base, table

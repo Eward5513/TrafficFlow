@@ -64,6 +64,13 @@ g = 2 * sigmoid(Linear(32, 32)(SiLU(Linear(2, 32)(aux))))
 The last linear layer is zero-initialized, so `g = 1` at the start and the
 product is applied before the road, TOD, and DOW concat.
 `embedding_dropout_scope=base` then drops that whole concatenation once.
+The capacity configs under `configs/adaptive_capacity_heterogeneity/` keep that
+gate and change only the adaptive width, `d_model`, and, for
+`state_aux_gate_adaptive32_inflow_heterogeneity32_projected_all_monitor`, a
+train-only inflow statistics embedding. Daily and hourly inflow mean/std are
+read from `training_data_3s/shared/inflow_statistics/`. The module is off unless
+the config turns it on, so older checkpoints still load with `strict=True`.
+`ffn_hidden_dim` stays 176.
 `value_only` drops only the gated value and leaves the road, TOD, and DOW
 embeddings intact; it requires concat. `full` leaves that concatenation
 undropped, appends the adaptive embedding, and applies the same dropout once

@@ -36,7 +36,13 @@ def main(argv=None) -> dict:
 
     apply_thread_cap()
     args = parse_args(argv)
-    from MSTT.trainer import TaskRun, assert_conservation_checkpoint, assert_model_checkpoint_matches, run_directory
+    from MSTT.trainer import (
+        TaskRun,
+        assert_conservation_checkpoint,
+        assert_model_checkpoint_matches,
+        assert_statistics_checkpoint,
+        run_directory,
+    )
     from reimplementation.common.errors import ReimplementationError
     from reimplementation.common.sampling_evaluation import save_sampling_outputs
     from MSTT.utils.conservation_evaluation import save_mstt_predictions
@@ -87,7 +93,8 @@ def main(argv=None) -> dict:
     except (ReimplementationError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
     model = run.build_model()
-    model.load_state_dict(checkpoint["model_state_dict"])
+    assert_statistics_checkpoint(checkpoint, run)
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     report = {"run_dir": run_dir.as_posix(), "checkpoint_epoch": int(checkpoint["epoch"]), "splits": {}}
     for split in args.splits:
         metrics, packed = run.evaluate(model, split, config.get("max_eval_batches"))

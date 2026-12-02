@@ -147,6 +147,24 @@ def is_smoke(config: Mapping[str, Any]) -> bool:
     return config.get("max_train_batches") is not None or config.get("max_eval_batches") is not None
 
 
+def _write_adaptive_initial_spectrum(model: MSTT, path: Path) -> None:
+    """Record the initialization spectrum before any optimizer step."""
+    from MSTT.model.adaptive_spectrum import summarize_adaptive_table
+
+    if model.adaptive is None:
+        payload = {
+            "status": "absent",
+            "reason": "adaptive embedding disabled",
+            "parameter_count": 0,
+            "shape": None,
+        }
+    else:
+        table = model.adaptive.adaptive_embedding.detach().float().cpu().numpy()
+        payload = summarize_adaptive_table(table)
+        payload["phase"] = "initialization"
+    atomic_write_json(Path(path), payload)
+
+
 def model_reports(model: MSTT) -> dict[str, Any]:
     """Summaries written into the resolved config."""
     architecture = model.architecture_summary()
@@ -266,6 +284,10 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_norm_sha = str(config.get("input_normalization_sha256") or "")
     if stored_norm_sha != requested_norm_sha:
         diff["input_normalization_sha256"] = (stored_norm_sha, requested_norm_sha)
+    stored_stats_sha = str(stored.get("inflow_statistics_sha256") or "")
+    requested_stats_sha = str(config.get("inflow_statistics_sha256") or "")
+    if stored_stats_sha != requested_stats_sha:
+        diff["inflow_statistics_sha256"] = (stored_stats_sha, requested_stats_sha)
     if diff:
         raise ReimplementationError(
             f"{run_dir} holds a run with a different config (stored, requested): {diff}; "
@@ -365,6 +387,33 @@ def checkpoint_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
         return model_config_from_saved(config)
     except ValueError as exc:
         raise ReimplementationError(str(exc)) from exc
+
+
+def assert_statistics_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> None:
+    """Refuse a resume whose statistics file, manifest identity, or buffers changed."""
+    requested = str(run.config.get("inflow_statistics_sha256") or "")
+    saved_config = payload.get("config") if isinstance(payload.get("config"), Mapping) else {}
+    saved = str(payload.get("inflow_statistics_sha256") or saved_config.get("inflow_statistics_sha256") or "")
+    enabled = bool(run.config.get("use_inflow_statistics_embedding", False))
+    if saved != requested:
+        raise ReimplementationError(
+            f"checkpoint inflow_statistics_sha256={saved or '<empty>'} != requested {requested or '<empty>'}"
+        )
+    state = payload.get("model_state_dict")
+    if not isinstance(state, Mapping):
+        raise ReimplementationError("checkpoint has no model_state_dict")
+    has_daily = "inflow_statistics.daily_stats" in state
+    has_hourly = "inflow_statistics.hourly_stats" in state
+    if enabled != (has_daily and has_hourly) or has_daily != has_hourly:
+        raise ReimplementationError("checkpoint statistics buffers do not match the requested module")
+    if not enabled:
+        return
+    expected_daily = torch.as_tensor(run.inflow_statistics["daily_normalized"], dtype=torch.float32)
+    expected_hourly = torch.as_tensor(run.inflow_statistics["hourly_normalized"], dtype=torch.float32)
+    saved_daily = state["inflow_statistics.daily_stats"].detach().cpu()
+    saved_hourly = state["inflow_statistics.hourly_stats"].detach().cpu()
+    if not torch.equal(saved_daily, expected_daily) or not torch.equal(saved_hourly, expected_hourly):
+        raise ReimplementationError("checkpoint statistics buffers differ from the declared train-only file")
 
 
 def assert_model_checkpoint_matches(payload: Mapping[str, Any], requested_model_config: Mapping[str, Any]) -> None:
@@ -472,6 +521,19 @@ class TaskRun:
             channel_balance=str(config["channel_balance"]),
         ).to(self.device)
         self.model_config = model_config(config, self.task)
+        self.inflow_statistics = None
+        if bool(self.config.get("use_inflow_statistics_embedding", False)):
+            from MSTT.data.inflow_statistics import load_statistics
+
+            loaded = load_statistics(
+                self.config["inflow_statistics_path"],
+                expected_sha256=str(self.config.get("inflow_statistics_sha256") or ""),
+            )
+            if loaded["road_ids"] != [str(item) for item in self.graph_info["node_ids"]]:
+                raise ReimplementationError("inflow statistics road order differs from this run's node mapping")
+            self.inflow_statistics = loaded
+            self.config["inflow_statistics_path"] = loaded["path"]
+            self.config["inflow_statistics_sha256"] = loaded["sha256"]
 
     @property
     def channel_names(self) -> tuple[str, ...]:
@@ -483,7 +545,19 @@ class TaskRun:
         return self.mean_y, self.std_y
 
     def build_model(self) -> MSTT:
-        return MSTT(self.model_config, self.graph, target_mean=self.mean_y, target_std=self.std_y).to(self.device)
+        statistics = None
+        if self.inflow_statistics is not None:
+            statistics = {
+                "daily_normalized": self.inflow_statistics["daily_normalized"],
+                "hourly_normalized": self.inflow_statistics["hourly_normalized"],
+            }
+        return MSTT(
+            self.model_config,
+            self.graph,
+            target_mean=self.mean_y,
+            target_std=self.std_y,
+            inflow_statistics=statistics,
+        ).to(self.device)
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
         if split not in self.loaders:
@@ -1057,6 +1131,11 @@ def train_task(
     smoke = is_smoke(cfg)
     data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
     model = run.build_model()
+    resume_path = resume
+    if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
+        resume_path = run_dir / "last_checkpoint.pt"
+    if resume_path is None and not (run_dir / "adaptive_initial_spectrum.json").is_file():
+        _write_adaptive_initial_spectrum(model, run_dir / "adaptive_initial_spectrum.json")
     saved_config = {
         **cfg,
         "task": run.task.name,
@@ -1080,9 +1159,6 @@ def train_task(
     start_epoch, best_value, best_epoch, wait = 0, float("inf"), -1, 0
     best_loss_value, best_loss_epoch = float("inf"), -1
     inflow_applicable = selects_inflow_mae(run.task)
-    resume_path = resume
-    if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
-        resume_path = run_dir / "last_checkpoint.pt"
     if resume_path is not None:
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
         assert_conservation_checkpoint(payload, cfg, normalization_sha256=run.package["state_normalization_sha256"])
@@ -1106,7 +1182,8 @@ def train_task(
                 f"checkpoint train_sampling_seed={checkpoint_train_seed} != requested "
                 f"{int(cfg['train_sampling_seed'])}; refusing to continue a different training sample"
             )
-        model.load_state_dict(payload["model_state_dict"])
+        assert_statistics_checkpoint(payload, run)
+        model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
             scheduler.load_state_dict(payload["scheduler_state_dict"])
@@ -1175,6 +1252,8 @@ def train_task(
             "train_sampling_seed": int(cfg["train_sampling_seed"]),
             "model_seed": int(cfg["model_seed"]),
             "evaluation_sampling_seeds": [int(item) for item in cfg["evaluation_sampling_seeds"]],
+            "inflow_statistics_sha256": str(cfg.get("inflow_statistics_sha256") or ""),
+            "inflow_statistics_path": str(cfg.get("inflow_statistics_path") or ""),
         }
 
     from MSTT.monitoring import RunMonitor
