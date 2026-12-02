@@ -10,6 +10,7 @@ Baselines do not import this module. Their loaders keep using stored ``x``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +29,8 @@ from reimplementation.common.utils.hashing import sha256_file
 
 ZSCORE_MODE = "zscore"
 MIXED_MODE = "mixed_sqrt_log_zscore"
-INPUT_NORMALIZATION_MODES = (ZSCORE_MODE, MIXED_MODE)
+FIXED_DIVISOR_MODE = "fixed_divisor"
+INPUT_NORMALIZATION_MODES = (ZSCORE_MODE, MIXED_MODE, FIXED_DIVISOR_MODE)
 
 # all_sp_c order. Each frequency block in the audit file has its own numbers.
 MIXED_CHANNEL_METHODS = (
@@ -90,6 +92,13 @@ def canonical_normalization_config(config: dict[str, Any]) -> dict[str, Any]:
         )
     config["input_normalization_mode"] = mode
     if mode == ZSCORE_MODE:
+        config["input_scale_divisors"] = []
+        return config
+    if mode == FIXED_DIVISOR_MODE:
+        divisors = parse_scale_divisors(config.get("input_scale_divisors"))
+        config["input_scale_divisors"] = divisors
+        config["input_normalization_parameters"] = ""
+        config["input_normalization_sha256"] = divisor_identity(divisors)
         return config
     path = resolve_parameter_path(str(config.get("input_normalization_parameters") or ""))
     if not path.is_file():
@@ -155,11 +164,14 @@ class InputNormalization:
     target_mean: tuple[float, ...] = ()
     target_std: tuple[float, ...] = ()
     target_scaler_sha256: str | None = None
+    divisors: tuple[float, ...] = ()
 
     def transform(self, x_raw: np.ndarray, *, out_dtype: np.dtype | type = np.float32) -> np.ndarray:
         """Map physical ``x_raw`` to the model input. Stored Z-score is not an input."""
+        if self.mode == FIXED_DIVISOR_MODE:
+            return divide_raw(x_raw, self.divisors, out_dtype=out_dtype)
         if self.mode != MIXED_MODE:
-            raise ReimplementationError("transform() is only defined for mixed_sqrt_log_zscore")
+            raise ReimplementationError(f"transform() is not defined for {self.mode}")
         raw = np.asarray(x_raw)
         if raw.shape[-1] != len(self.channels):
             raise ReimplementationError(
@@ -211,7 +223,13 @@ class InputNormalization:
     def record(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "mode": self.mode,
-            "model_input": "stored NPZ x (published per-channel Z-score)" if self.mode == ZSCORE_MODE else "transform(x_raw)",
+            "model_input": (
+                "stored NPZ x (published per-channel Z-score)"
+                if self.mode == ZSCORE_MODE
+                else "x_raw / fixed_divisors"
+                if self.mode == FIXED_DIVISOR_MODE
+                else "transform(x_raw)"
+            ),
             "x_raw_preserved": True,
             "target_scaler_modified": False,
             "fit_seed": None if self.mode == ZSCORE_MODE else FIT_SEED,
@@ -229,6 +247,27 @@ class InputNormalization:
                 }
                 for index, name in enumerate(ALL_SP_C_CHANNELS)
             ]
+            return payload
+        if self.mode == FIXED_DIVISOR_MODE:
+            payload.update(
+                {
+                    "channel_order": list(ALL_SP_C_CHANNELS),
+                    "divisors": list(self.divisors),
+                    "parameter_sha256": self.parameter_sha256,
+                    "channels": [
+                        {
+                            "channel": name,
+                            "index": index,
+                            "method": "fixed_divisor",
+                            "kind": "divide",
+                            "formula": "x_raw / divisor",
+                            "divisor": float(self.divisors[index]),
+                            "note": "no z-score, centering, clip, or nonlinear transform",
+                        }
+                        for index, name in enumerate(ALL_SP_C_CHANNELS)
+                    ],
+                }
+            )
             return payload
         payload.update(
             {
@@ -256,6 +295,57 @@ class InputNormalization:
 
 def zscore_normalization() -> InputNormalization:
     return InputNormalization(mode=ZSCORE_MODE)
+
+
+def parse_scale_divisors(value: Any) -> list[float]:
+    """Six positive divisors in ``ALL_SP_C_CHANNELS`` order."""
+    if isinstance(value, str):
+        text = value.strip()
+        value = [] if text == "" else [part.strip() for part in text.split(",")]
+    if not isinstance(value, (list, tuple)) or len(value) != len(ALL_SP_C_CHANNELS):
+        raise ValueError(
+            f"fixed_divisor requires {len(ALL_SP_C_CHANNELS)} divisors in {list(ALL_SP_C_CHANNELS)} order, got {value!r}"
+        )
+    divisors: list[float] = []
+    for name, item in zip(ALL_SP_C_CHANNELS, value):
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not np.isfinite(item) or float(item) <= 0.0:
+            raise ValueError(f"{name} divisor must be a positive finite number, got {item!r}")
+        divisors.append(float(item))
+    return divisors
+
+
+def divisor_identity(divisors: list[float] | tuple[float, ...]) -> str:
+    payload = json.dumps(
+        {"mode": FIXED_DIVISOR_MODE, "channels": list(ALL_SP_C_CHANNELS), "divisors": [float(item) for item in divisors]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def divide_raw(x_raw: np.ndarray, divisors: tuple[float, ...] | list[float], *, out_dtype: np.dtype | type = np.float32) -> np.ndarray:
+    """``x_raw / divisors`` into a new array. ``x_raw`` is not modified."""
+    raw = np.asarray(x_raw)
+    if raw.shape[-1] != len(divisors):
+        raise ReimplementationError(
+            f"x_raw has {raw.shape[-1]} channels, fixed divisors cover {len(divisors)}"
+        )
+    if not np.isfinite(np.asarray(raw, dtype=np.float64)).all():
+        raise ReimplementationError("x_raw has NaN or inf")
+    scale = np.asarray(divisors, dtype=np.float64)
+    scaled = np.asarray(raw, dtype=np.float64) / scale
+    if not np.isfinite(scaled).all():
+        raise ReimplementationError("fixed divisor input has NaN or inf")
+    return scaled.astype(np.dtype(out_dtype), copy=False)
+
+
+def fixed_divisor_normalization(divisors: list[float] | tuple[float, ...]) -> InputNormalization:
+    values = parse_scale_divisors(list(divisors))
+    return InputNormalization(
+        mode=FIXED_DIVISOR_MODE,
+        divisors=tuple(values),
+        parameter_sha256=divisor_identity(values),
+    )
 
 
 def select_model_input(
@@ -487,6 +577,18 @@ def load_input_normalization(
     mode = str(config.get("input_normalization_mode") or ZSCORE_MODE)
     if mode == ZSCORE_MODE:
         return zscore_normalization()
+    if mode == FIXED_DIVISOR_MODE:
+        if tuple(task.input_channels) != ALL_SP_C_CHANNELS:
+            raise ReimplementationError(
+                f"{FIXED_DIVISOR_MODE} requires input channels {list(ALL_SP_C_CHANNELS)}, got {list(task.input_channels)}"
+            )
+        spec = fixed_divisor_normalization(config.get("input_scale_divisors"))
+        digest = str(config.get("input_normalization_sha256") or "")
+        if digest and digest != spec.parameter_sha256:
+            raise ReimplementationError(
+                f"fixed divisor identity changed: config {digest} computed {spec.parameter_sha256}"
+            )
+        return spec
     if mode != MIXED_MODE:
         raise ReimplementationError(f"unknown input_normalization_mode {mode!r}")
     if tuple(task.input_channels) != ALL_SP_C_CHANNELS:

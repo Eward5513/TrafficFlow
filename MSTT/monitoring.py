@@ -30,6 +30,7 @@ from MSTT import CODE_VERSION
 from MSTT.config import STATE_CHANNELS
 from MSTT.data.dataset import time_features
 from MSTT.data.input_normalization import (
+    FIXED_DIVISOR_MODE,
     MIXED_MODE,
     assert_mixed_differs_from_stored_zscore,
     load_probe_window,
@@ -953,7 +954,7 @@ class RunMonitor:
             self._select_train_val_probes()
         if rewrite_manifest:
             self._write_manifest()
-        if self._mixed_input():
+        if self._mixed_input() or self._fixed_input():
             self._write_model_input_audit()
         if snapshot_init and self.level >= 3 and any(self.probes.values()):
             self._mechanisms(epoch_index=None, phase="init")
@@ -1491,11 +1492,14 @@ class RunMonitor:
                 {
                     "input_normalization": self.run.input_normalization.record(),
                     "model_input_note": (
-                        "Probe batches and the training loader pass the mixed normalization of x_raw. "
+                        "Probe batches and the training loader pass x_raw divided by the fixed channel divisors. "
+                        "The stored NPZ Z-score is not fed to the model."
+                        if self._fixed_input()
+                        else "Probe batches and the training loader pass the mixed normalization of x_raw. "
                         "The stored NPZ Z-score is checked, then not fed to the model."
                     ),
                 }
-                if self._mixed_input()
+                if self._mixed_input() or self._fixed_input()
                 else {}
             ),
             "normalization_sha256": self.run.package.get("state_normalization_sha256"),
@@ -1694,12 +1698,21 @@ class RunMonitor:
             atomic_write_npz(self.directory / "channels" / f"epoch_{epoch_no:03d}.npz", **arrays)
         self.module_epochs.append(int(epoch_index))
 
-    def _mixed_input(self) -> bool:
+    def _input_mode(self) -> str:
         spec = getattr(self.run, "input_normalization", None)
-        return spec is not None and getattr(spec, "mode", "") == MIXED_MODE
+        return str(getattr(spec, "mode", "") or "")
+
+    def _mixed_input(self) -> bool:
+        return self._input_mode() == MIXED_MODE
+
+    def _fixed_input(self) -> bool:
+        return self._input_mode() == FIXED_DIVISOR_MODE
 
     def _write_model_input_audit(self) -> None:
-        """Prove probe tensors are the mixed input, not the stored NPZ Z-score."""
+        """Prove probe tensors are the model input, not an untouched stored Z-score."""
+        if self._fixed_input():
+            self._write_fixed_divisor_audit()
+            return
         spec = self.run.input_normalization
         if not any(self.probes.values()):
             raise RuntimeError("mixed normalization monitoring has no probes")
@@ -1732,6 +1745,55 @@ class RunMonitor:
         atomic_write_json(
             self.directory / "model_input_audit.json",
             {"mode": spec.mode, "parameter_id": spec.parameter_id, "probes": rows},
+        )
+
+    def _write_fixed_divisor_audit(self) -> None:
+        """Check probe ``x`` is ``x_raw / divisors`` and was not rewritten in place."""
+        spec = self.run.input_normalization
+        divisors = np.asarray(spec.divisors, dtype=np.float64)
+        if not any(self.probes.values()):
+            raise RuntimeError("fixed divisor monitoring has no probes")
+        rows = []
+        max_error = 0.0
+        for split, probes in self.probes.items():
+            root = Path(self.run.data_root) if split == "train" else Path(self._val_root)
+            for probe in probes:
+                incoming = root / self.run.rate / split / str(probe["date"]) / f"{self.run.task.input_type}.npz"
+                outgoing = root / self.run.rate / split / str(probe["date"]) / f"{self.run.task.target_type}.npz"
+                loaded = load_probe_window(incoming, outgoing, int(probe["local_index"]), spec)
+                raw = np.asarray(loaded["x_raw"], dtype=np.float64)
+                model = np.asarray(loaded["x"], dtype=np.float64)
+                error = float(np.max(np.abs(model - raw / divisors)))
+                max_error = max(max_error, error)
+                if error > 1e-5:
+                    raise RuntimeError(f"{probe['probe_id']} fixed divisor error {error}")
+                if split == "train":
+                    item = self.run.datasets["train"][int(probe["sample_index"])]
+                    model_x = item["x"].detach().cpu().numpy()
+                    item_raw = item["x_raw"].detach().cpu().numpy()
+                    if float(np.max(np.abs(model_x.astype(np.float64) - model))) > 1e-5:
+                        raise RuntimeError(f"{probe['probe_id']} training batch is not x_raw / divisors")
+                    if float(np.max(np.abs(item_raw.astype(np.float64) - raw))) > 0.0:
+                        raise RuntimeError(f"{probe['probe_id']} training x_raw was replaced")
+                rows.append(
+                    {
+                        "probe_id": probe["probe_id"],
+                        "split": split,
+                        "sampling_seed": int(probe["sampling_seed"]),
+                        "source": "tensor_passed_to_model",
+                        "max_abs_divisor_error": error,
+                        "channels": list(self.run.task.input_channels),
+                        "divisors": [float(item) for item in spec.divisors],
+                    }
+                )
+        atomic_write_json(
+            self.directory / "model_input_audit.json",
+            {
+                "mode": spec.mode,
+                "divisors": [float(item) for item in spec.divisors],
+                "max_abs_divisor_error": max_error,
+                "probes": rows,
+            },
         )
 
     def _probe_batch(self, probe: Mapping[str, Any]) -> dict[str, torch.Tensor]:
@@ -1909,7 +1971,7 @@ class RunMonitor:
                 "gate_mean": gate_mean,
                 "gate_abs_deviation": gate_abs_deviation,
             }
-        if self._mixed_input():
+        if self._mixed_input() or self._fixed_input():
             values = moved["x"].detach().float()
             detail["model_input"] = {
                 "source": "tensor_passed_to_model",

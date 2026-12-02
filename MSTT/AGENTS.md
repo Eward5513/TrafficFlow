@@ -164,6 +164,16 @@ seed-42 audit file. The mode does not refit them, does not change `x_raw` or
 the target scaler, and does not enter the baseline loaders. Train, the five
 evaluation seeds, checkpoint resume, and level-4 probes call that same
 transform. The run directory records it in `input_normalization.json`.
+`fixed_divisor` replaces the model input with `x_raw / input_scale_divisors`
+in `ALL_SP_C_CHANNELS` order. The divisors are an identity, not a fitted file.
+Targets, `x_raw`, and the projection scaler stay unchanged.
+
+Every new training run keeps two winners from the same validation pass.
+`best_checkpoint.pt` is the lowest validation inflow MAE when the task predicts
+inflow. `best_by_loss_checkpoint.pt` is the lowest validation training
+objective (`val_objective_loss`). `val_loss` remains the final-prediction
+criterion. A finished run writes `checkpoint_comparison.json` and then removes
+`last_checkpoint.pt`. Older completed runs stay on the previous file set.
 
 ## Rules
 
