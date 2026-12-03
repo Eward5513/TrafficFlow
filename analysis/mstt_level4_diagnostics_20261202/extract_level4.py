@@ -634,15 +634,21 @@ def scan_inputs(period: str, run_id: str, config: Mapping[str, Any], qc: list[di
     for name in STATES:
         means.append(float(input_table[name]["mean"]))
         stds.append(float(input_table[name]["std"]))
-        scaler_notes.append("state_normalization.json input.p5_p15; this is the model input scaler, not the target scaler")
+        if str(config.get("input_normalization_mode") or "zscore") == "fixed_divisor":
+            scaler_notes.append("state_normalization.json input.p5_p15; stored NPZ x uses this z-score. This run's model input is x_raw divided by fixed channel divisors")
+        else:
+            scaler_notes.append("state_normalization.json input.p5_p15; this is the model input scaler, not the target scaler")
     for name in INPUTS[4:]:
         means.append(float(extra["input"][name]["mean"]))
         stds.append(float(extra["input"][name]["std"]))
         train_seed = audit_train_seed()
         if train_seed == 43:
-            scaler_notes.append("all_sp_c_normalization.json; fit on sampling seed 42 train, not on the seed-43 training windows")
+            speed_note = "all_sp_c_normalization.json; fit on sampling seed 42 train, not on the seed-43 training windows"
         else:
-            scaler_notes.append(f"all_sp_c_normalization.json; fit on sampling seed 42 train; this audit scans training windows from sampling seed {train_seed}")
+            speed_note = f"all_sp_c_normalization.json; fit on sampling seed 42 train; this audit scans training windows from sampling seed {train_seed}"
+        if str(config.get("input_normalization_mode") or "zscore") == "fixed_divisor":
+            speed_note += "; stored NPZ x uses this z-score. This run's model input is x_raw divided by fixed channel divisors"
+        scaler_notes.append(speed_note)
     target = state_norm["target"]
     rows: list[dict[str, Any]] = []
     for index, name in enumerate(INPUTS):
@@ -817,6 +823,7 @@ def scan_inputs(period: str, run_id: str, config: Mapping[str, Any], qc: list[di
             "source": rel(root),
         })
     _append_mixed_model_input(period, run_id, config, rows, qc)
+    _append_fixed_divisor_audit(period, run_id, config, rows, qc)
     return rows
 
 
@@ -941,6 +948,50 @@ def _mixed_day(task: tuple[str, tuple[tuple[str, str, float, float], ...]]) -> d
     return {"windows": int(raw.shape[0]), "differ": differ, "columns": columns}
 
 
+def _append_fixed_divisor_audit(period: str, run_id: str, config: Mapping[str, Any], rows: list[dict[str, Any]], qc: list[dict[str, Any]]) -> None:
+    mode = str(config.get("input_normalization_mode") or "zscore")
+    if mode != "fixed_divisor":
+        return
+    path = run_dir(period, run_id) / "monitoring" / "model_input_audit.json"
+    payload = load_json(path) if path.is_file() else None
+    expected = [1.0, 1.0, 1.0, 1.0, 2.0, 300.0]
+    configured = [float(item) for item in (config.get("input_scale_divisors") or [])]
+    recorded = [] if payload is None else [float(item) for item in (payload.get("divisors") or [])]
+    error = None if payload is None else payload.get("max_abs_divisor_error")
+    probes = [] if payload is None else list(payload.get("probes") or [])
+    ok = (
+        payload is not None
+        and payload.get("mode") == "fixed_divisor"
+        and configured == expected
+        and recorded == expected
+        and error is not None
+        and float(error) <= 1e-5
+        and len(probes) > 0
+    )
+    qc.append({
+        "check_id": "fixed_divisor_model_input",
+        "period": period,
+        "status": "pass" if ok else "fail",
+        "detail": f"mode={None if payload is None else payload.get('mode')} configured={configured} recorded={recorded} max_abs_error={error} probes={len(probes)}",
+        "source": rel(path),
+    })
+    channels = ("inflow", "outflow", "accumulation_start", "accumulation_end", "average_speed_raw", "speed_observation_count")
+    for name, divisor in zip(channels, expected):
+        rows.append({
+            "period": period,
+            "run_id": run_id,
+            "split": "model_input",
+            "sampling_seed": config.get("train_sampling_seed"),
+            "scope": "fixed_divisor",
+            "channel": name,
+            "representation": "fixed_divisor",
+            "unit": "model input = physical x_raw / divisor",
+            "divisor": divisor,
+            "source_file": rel(path),
+            "note": "No centering and no z-score. The stored window x remains the dataset z-score and is not the tensor this run trains on.",
+        })
+
+
 def _append_mixed_model_input(period: str, run_id: str, config: Mapping[str, Any], rows: list[dict[str, Any]], qc: list[dict[str, Any]]) -> None:
     mode = str(config.get("input_normalization_mode") or "zscore")
     if mode != "mixed_sqrt_log_zscore":
@@ -1054,7 +1105,13 @@ def main() -> int:
         summary = load_json(root / "monitoring" / "summary.json")
         metadata = load_json(root / "run_metadata.json")
         best = checkpoint_meta(root / "best_checkpoint.pt")
-        last = checkpoint_meta(root / "last_checkpoint.pt")
+        last_path = root / "last_checkpoint.pt"
+        if last_path.is_file():
+            last = checkpoint_meta(last_path)
+            finished_through_epoch_99 = last.get("epoch") == 99
+        else:
+            last = {"epoch": None}
+            finished_through_epoch_99 = metadata.get("status") == "completed" and int(metadata.get("epochs_executed") or 0) == 100
         identity = {
             "period": period,
             "run_id": run_id,
@@ -1089,6 +1146,8 @@ def main() -> int:
             "best_epoch_no": None if best.get("best_epoch") is None else int(best["best_epoch"]) + 1,
             "best_metric": best.get("best_metric"),
             "last_checkpoint_epoch_index": last.get("epoch"),
+            "last_checkpoint_released": not last_path.is_file(),
+            "epochs_executed": metadata.get("epochs_executed"),
             "git_revision": manifest.get("git_revision"),
             "code_version": manifest.get("code_version"),
             "monitor_status": summary.get("status"),
@@ -1111,7 +1170,7 @@ def main() -> int:
             manifest.get("train_sampling_seed") == expected_train_seed,
             best.get("config_monitor_level") == 4,
             best.get("train_sampling_seed") == expected_train_seed,
-            last.get("epoch") == 99,
+            finished_through_epoch_99,
         ]
         qc.append({"check_id": "identity", "period": period, "status": "pass" if all(expected_flags) else "fail", "detail": json.dumps({"flags": expected_flags, "best_epoch_index": identity["best_epoch_index"], "last_epoch_index": identity["last_checkpoint_epoch_index"]}), "source": rel(root / "resolved_config.json")})
 
