@@ -1,0 +1,22 @@
+{
+  "device": "cpu",
+  "training": false,
+  "primary_checkpoint": "best_by_inflow",
+  "loss_checkpoint": "reported when a separate prediction file exists; identical epochs alias the same predictions",
+  "wape": "100 * sum(|error|) / sum(|truth|), matching traffic_metrics; undefined when the denominator is 0",
+  "std_across_seeds": "ddof=1 and only for the unweighted mean of per-seed metrics",
+  "within_seed_variance": "ddof=0",
+  "exact_atol": 0.0001,
+  "serious_negative": 0.001,
+  "std_floor": 1e-08,
+  "low_support": 2000,
+  "penetration_bins": "[0.05,0.075), [0.075,0.10), [0.10,0.125), [0.125,0.15]",
+  "observation_count_definition": "speed_observation_count is the number of 1-second FCD snapshots in the 5-minute bin, including repeated snapshots of one vehicle. It is not a unique-vehicle count.",
+  "penetration_definition": "segment draw in penetration_schedule.json. Not a realized vehicle ratio and not an input feature.",
+  "historical_fit": "sequence_targets_12step/train only",
+  "physical_change_thresholds": {
+    "flat_abs_lt": 1.0,
+    "move_abs_ge": 5.0
+  },
+  "fusion_alpha": "validation seed 42 grid 0,0.05,...,1, then frozen"
+}
