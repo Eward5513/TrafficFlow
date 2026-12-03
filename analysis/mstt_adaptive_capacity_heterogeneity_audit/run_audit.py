@@ -258,7 +258,7 @@ def spectrum_rows(jobs: list[dict]) -> list[dict]:
     return rows
 
 
-def write_report(jobs: list[dict], experiments: list[dict], references: list[dict]) -> None:
+def write_report(jobs: list[dict], experiments: list[dict], references: list[dict], destination: Path) -> None:
     finished = [job for job in jobs if job.get("status") == "completed"]
     lines = [
         "# MSTT Adaptive 容量与 inflow 异质性实验",
@@ -293,11 +293,11 @@ def write_report(jobs: list[dict], experiments: list[dict], references: list[dic
             "",
             "## 还不能从训练结果回答的问题",
             "",
-            "在 24 个任务和监控审计完成之前，容量曲线、参数效率、过拟合、梯度裁剪差异、F 与 64 维的精度差、统计先验对非典型流量的影响都还没有完整实测。冻结 64 维压缩不能代替本轮从头训练。",
+            "这一页只转写调度器看到的测试 inflow MAE。已完成组的监控、误差切片和谱在目录根部的 REPORT.md。未完成组保持 pending，不补造。",
             "",
         ]
     )
-    (OUT / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (destination / "STATUS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> int:
@@ -308,16 +308,20 @@ def main() -> int:
     jobs = load_state_jobs()
     references = reference_rows()
     experiments = experiment_rows(jobs)
-    write_csv(OUT / "reference_baseline_summary.csv", references)
-    write_csv(OUT / "test_metrics_summary.csv", experiments)
-    write_csv(OUT / "experiment_summary.csv", experiments)
+    # Live refreshes stay beside the finished-group audit so a completing
+    # B or C run does not replace REPORT.md or the published tables.
+    dest = OUT / "incremental"
+    dest.mkdir(parents=True, exist_ok=True)
+    write_csv(dest / "reference_baseline_summary.csv", references)
+    write_csv(dest / "test_metrics_summary.csv", experiments)
+    write_csv(dest / "experiment_summary.csv", experiments)
     preflight = _read_json(OUT / "preflight_manifest.json") or {}
-    write_csv(OUT / "parameter_summary.csv", list(preflight.get("groups", [])))
+    write_csv(dest / "parameter_summary.csv", list(preflight.get("groups", [])))
     if args.finalize or args.incremental:
-        write_csv(OUT / "gradient_clipping_summary.csv", monitoring_rows(jobs))
+        write_csv(dest / "gradient_clipping_summary.csv", monitoring_rows(jobs))
     if args.finalize:
-        write_csv(OUT / "adaptive_energy_decomposition.csv", spectrum_rows(jobs))
-    write_report(jobs, experiments, references)
+        write_csv(dest / "adaptive_energy_decomposition.csv", spectrum_rows(jobs))
+    write_report(jobs, experiments, references, dest)
     qc = {
         "jobs": len(jobs),
         "completed": sum(1 for job in jobs if job.get("status") == "completed"),
@@ -326,8 +330,8 @@ def main() -> int:
         "smoke_runs_included": False,
         "metrics_invented": False,
     }
-    (OUT / "qc.json").write_text(json.dumps(qc, indent=2) + "\n", encoding="utf-8")
-    (OUT / "manifest.json").write_text(
+    (dest / "qc.json").write_text(json.dumps(qc, indent=2) + "\n", encoding="utf-8")
+    (dest / "manifest.json").write_text(
         json.dumps({"reference_runs": REFERENCE_RUNS, "groups": {key: value["experiment_id"] for key, value in GROUPS.items()}}, indent=2) + "\n",
         encoding="utf-8",
     )

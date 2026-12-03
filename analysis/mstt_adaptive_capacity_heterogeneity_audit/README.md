@@ -7,6 +7,11 @@ Train-only inflow statistics live on the data disk:
 
 `training_data_3s/shared/inflow_statistics/daily_hourly_inflow_stats_v1.npz`
 
-`run_audit.py --incremental` refreshes summaries from completed runs.
-`run_audit.py --finalize` adds adaptive-table spectra after the checkpoints
-exist. Missing test metrics stay pending.
+`audit_completed.py` scores every scheduler job whose status is `completed`,
+plus the 64-d reference. It reads saved metrics, monitoring logs, checkpoints,
+and test predictions. It does not train and does not launch frozen
+interventions while other groups are still using the GPUs.
+
+`run_audit.py --incremental` writes a live status snapshot under
+`incremental/`. That snapshot is not the published audit, and the scheduler
+refresh does not replace `REPORT.md`.

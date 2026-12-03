@@ -1,8 +1,8 @@
-"""Audit the finished adaptive-capacity runs without touching live training.
+"""Audit finished adaptive-capacity runs without touching live training.
 
-D and F are scored from their saved metrics, monitors, checkpoints, and test
-predictions. Unfinished groups stay pending. Frozen interventions are not run
-while every GPU is already training.
+Completed groups are scored from saved metrics, monitors, checkpoints, and
+test predictions. Unfinished groups stay pending. Frozen interventions are
+not run while the remaining groups are still training.
 """
 
 from __future__ import annotations
@@ -35,7 +35,15 @@ METRIC_KEYS = (
     "accumulation_start_mae", "accumulation_end_mae",
     "mae", "rmse", "wape", "conservation_mae", "inflow_negative_prediction_fraction",
 )
-FOCUS = ("D", "F", "reference64")
+FOCUS = ("A", "D", "E", "F", "reference64")
+CAPACITY = (("A", 0), ("D", 32), ("reference64", 64), ("E", 128))
+COLORS = {
+    "A": "#e45756",
+    "D": "#f58518",
+    "E": "#b279a2",
+    "F": "#54a24b",
+    "reference64": "#4c78a8",
+}
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
@@ -85,7 +93,7 @@ def jobs() -> list[dict]:
     state = json.loads((OPS / "state.json").read_text(encoding="utf-8"))
     rows = []
     for job in state["jobs"]:
-        if job["group"] not in {"D", "F"}:
+        if job.get("status") != "completed":
             continue
         rows.append(
             {
@@ -673,30 +681,47 @@ def _pair_rows(summaries: list[dict]) -> list[dict]:
         if row.get("status") == "complete"
     }
     rows = []
+
+    def add(name: str, first: dict | None, second: dict | None, frequency: str) -> None:
+        if not first or not second:
+            return
+        base_mae = float(second["inflow_mae_mean"])
+        delta = float(first["inflow_mae_mean"]) - base_mae
+        rows.append(
+            {
+                "comparison": name,
+                "frequency": frequency,
+                "checkpoint_type": "best_by_inflow",
+                "left_inflow_mae": first["inflow_mae_mean"],
+                "right_inflow_mae": second["inflow_mae_mean"],
+                "delta_inflow_mae": delta,
+                "relative_percent": 100.0 * delta / base_mae if base_mae else "",
+                "left_parameters": first.get("parameter_count", ""),
+                "right_parameters": second.get("parameter_count", ""),
+                "note": "negative delta means the left model has lower inflow MAE",
+            }
+        )
+
+    groups = sorted({row["group"] for row in summaries if row.get("group") not in {None, "reference64"}})
     for frequency in FREQUENCIES:
-        left = index.get(("F", frequency, "best_by_inflow"))
-        right = index.get(("reference64", frequency, "best_by_inflow"))
-        other = index.get(("D", frequency, "best_by_inflow"))
-        for name, first, second in (("F_minus_reference64", left, right), ("D_minus_reference64", other, right), ("F_minus_D", left, other)):
-            if not first or not second:
-                continue
-            base_mae = float(second["inflow_mae_mean"])
-            delta = float(first["inflow_mae_mean"]) - base_mae
-            rows.append(
-                {
-                    "comparison": name,
-                    "frequency": frequency,
-                    "checkpoint_type": "best_by_inflow",
-                    "left_inflow_mae": first["inflow_mae_mean"],
-                    "right_inflow_mae": second["inflow_mae_mean"],
-                    "delta_inflow_mae": delta,
-                    "relative_percent": 100.0 * delta / base_mae if base_mae else "",
-                    "left_parameters": first.get("parameter_count", ""),
-                    "right_parameters": second.get("parameter_count", ""),
-                    "note": "negative delta means the left model has lower inflow MAE",
-                }
-            )
+        reference = index.get(("reference64", frequency, "best_by_inflow"))
+        for group in groups:
+            add(f"{group}_minus_reference64", index.get((group, frequency, "best_by_inflow")), reference, frequency)
+        add(
+            "F_minus_D",
+            index.get(("F", frequency, "best_by_inflow")),
+            index.get(("D", frequency, "best_by_inflow")),
+            frequency,
+        )
     return rows
+
+
+def _complete_groups(summaries: list[dict]) -> list[str]:
+    present = []
+    for group in ("A", "D", "reference64", "E", "F"):
+        if any(row["group"] == group and row.get("status") == "complete" and row.get("checkpoint_type") == "best_by_inflow" for row in summaries):
+            present.append(group)
+    return present
 
 
 def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> None:
@@ -706,31 +731,45 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
 
     figure_dir = OUT / "figures"
     figure_dir.mkdir(parents=True, exist_ok=True)
-    colors = {"reference64": "#4c78a8", "D": "#f58518", "F": "#54a24b"}
+    plotted = _complete_groups(summaries)
 
     def series(group, frequency):
-        return next(row for row in summaries if row["group"] == group and row["frequency"] == frequency and row["checkpoint_type"] == "best_by_inflow" and row["status"] == "complete")
+        return next(
+            (
+                row for row in summaries
+                if row["group"] == group and row["frequency"] == frequency and row["checkpoint_type"] == "best_by_inflow" and row["status"] == "complete"
+            ),
+            None,
+        )
 
-    fig, ax = plt.subplots(figsize=(6.5, 4))
-    for group, dim in (("D", 32), ("reference64", 64)):
-        ys = [float(series(group, frequency)["inflow_mae_mean"]) for frequency in FREQUENCIES]
-        ax.plot([dim] * 4, ys, "o", label=group, color=colors[group])
+    fig, ax = plt.subplots(figsize=(6.8, 4.2))
+    for frequency in FREQUENCIES:
+        xs, ys = [], []
+        for group, dim in CAPACITY:
+            row = series(group, frequency)
+            if row is None:
+                continue
+            xs.append(dim)
+            ys.append(float(row["inflow_mae_mean"]))
+        ax.plot(xs, ys, "o-", label=frequency)
     ax.set_xlabel("Adaptive dimension")
     ax.set_ylabel("Test inflow MAE")
-    ax.set_title("Available capacity points")
+    ax.set_title("A 0, D 32, reference 64, E 128")
     ax.legend()
     fig.tight_layout()
     fig.savefig(figure_dir / "capacity_inflow_mae.png", dpi=140)
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(6.5, 4))
-    for group in ("D", "F", "reference64"):
+    fig, ax = plt.subplots(figsize=(6.8, 4.2))
+    for group in plotted:
         xs, ys = [], []
         for frequency in FREQUENCIES:
             row = series(group, frequency)
+            if row is None or row.get("parameter_count") in ("", None):
+                continue
             xs.append(float(row["parameter_count"]))
             ys.append(float(row["inflow_mae_mean"]))
-        ax.scatter(xs, ys, label=group, color=colors[group])
+        ax.scatter(xs, ys, label=group, color=COLORS[group])
     ax.set_xlabel("Trainable parameters")
     ax.set_ylabel("Test inflow MAE")
     ax.legend()
@@ -738,23 +777,25 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "parameter_inflow_mae.png", dpi=140)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.4), sharey=True)
+    labels = {"A": "A", "D": "D", "reference64": "64", "E": "E", "F": "F"}
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), sharey=True)
     for ax, frequency in zip(axes, FREQUENCIES):
-        labels = ["D", "64", "F"]
-        keys = ["D", "reference64", "F"]
+        keys = [group for group in plotted if series(group, frequency) is not None]
         vals = [float(series(key, frequency)["inflow_mae_mean"]) for key in keys]
-        ax.bar(labels, vals, color=[colors[key] for key in keys])
+        ax.bar([labels[key] for key in keys], vals, color=[COLORS[key] for key in keys])
         ax.set_title(frequency)
     axes[0].set_ylabel("Test inflow MAE")
     fig.tight_layout()
     fig.savefig(figure_dir / "heterogeneity_comparison.png", dpi=140)
     plt.close(fig)
 
-    fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True)
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
     for ax, frequency in zip(axes.ravel(), FREQUENCIES):
-        for group in ("reference64", "D", "F"):
-            match = next(row for row in curves if row["group"] == group and row["frequency"] == frequency)
-            ax.plot(match["val_inflow"], label=group, color=colors[group], lw=1.2)
+        for group in plotted:
+            match = next((row for row in curves if row["group"] == group and row["frequency"] == frequency and row.get("val_inflow")), None)
+            if match is None:
+                continue
+            ax.plot(match["val_inflow"], label=group, color=COLORS[group], lw=1.1)
         ax.set_title(frequency)
         ax.set_xlabel("Epoch")
         ax.set_ylabel("Validation inflow MAE")
@@ -763,12 +804,16 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "training_curves.png", dpi=140)
     plt.close(fig)
 
-    fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True)
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
     for ax, frequency in zip(axes.ravel(), FREQUENCIES):
-        for group in ("D", "F"):
-            rows = [row for row in health if row["group"] == group and row["frequency"] == frequency]
+        for group in plotted:
+            if group == "reference64":
+                continue
+            rows = [row for row in health if row["group"] == group and row["frequency"] == frequency and row.get("clip_fraction") not in ("", None)]
+            if not rows:
+                continue
             rows.sort(key=lambda item: int(item["epoch_no"]))
-            ax.plot([int(row["epoch_no"]) for row in rows], [float(row["clip_fraction"]) for row in rows], label=group, color=colors[group])
+            ax.plot([int(row["epoch_no"]) for row in rows], [float(row["clip_fraction"]) for row in rows], label=group, color=COLORS[group])
         ax.set_title(frequency)
         ax.set_ylabel("Clip fraction")
         ax.set_xlabel("Epoch")
@@ -781,15 +826,16 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
         "adaptive", "blocks.0.ffn", "blocks.0.temporal", "blocks.0.spatial", "head",
         "inflow_statistics.daily_mlp", "inflow_statistics.hourly_mlp",
     ]
-    fig, ax = plt.subplots(figsize=(9, 4.2))
-    width = 0.35
+    monitored = [group for group in plotted if group != "reference64"]
+    fig, ax = plt.subplots(figsize=(10, 4.4))
+    width = 0.8 / max(len(monitored), 1)
     positions = np.arange(len(wanted))
-    for offset, group in ((-width / 2, "D"), (width / 2, "F")):
+    for index, group in enumerate(monitored):
         values = []
         for module in wanted:
             chosen = [float(row["grad_rms"]) for row in modules if row["group"] == group and row["module"] == module and row["phase"] == "late"]
-            values.append(float(np.mean(chosen)) if chosen else 0.0)
-        ax.bar(positions + offset, values, width=width, label=group, color=colors[group])
+            values.append(float(np.mean(chosen)) if chosen else np.nan)
+        ax.bar(positions + (index - (len(monitored) - 1) / 2) * width, values, width=width, label=group, color=COLORS[group])
     ax.set_xticks(positions, wanted, rotation=30, ha="right")
     ax.set_ylabel("Late-epoch gradient RMS")
     ax.legend()
@@ -797,25 +843,36 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "module_grad_rms.png", dpi=140)
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(7, 4))
-    for group in ("D", "F", "reference64"):
-        ratios = [float(row["full_effective_rank_ratio"]) for row in spectra if row["group"] == group and row.get("phase") == "best_by_inflow"]
-        ax.plot(FREQUENCIES, ratios, "o-", label=group, color=colors[group])
+    fig, ax = plt.subplots(figsize=(7.2, 4))
+    for group in plotted:
+        ratios = [
+            float(row["full_effective_rank_ratio"])
+            for row in spectra
+            if row["group"] == group and row.get("phase") == "best_by_inflow" and row.get("status") == "complete" and row.get("full_effective_rank_ratio") not in ("", None)
+        ]
+        if len(ratios) != len(FREQUENCIES):
+            continue
+        ax.plot(FREQUENCIES, ratios, "o-", label=group, color=COLORS[group])
     ax.set_ylabel("Effective rank / feature dimension")
     ax.legend()
     fig.tight_layout()
     fig.savefig(figure_dir / "effective_rank.png", dpi=140)
     plt.close(fig)
 
-    fig, ax = plt.subplots(figsize=(8, 4))
+    fig, ax = plt.subplots(figsize=(8.4, 4.2))
     components = ("G_share", "A_share", "B_share", "C_share")
+    ranked = [
+        group for group in plotted
+        if any(row["group"] == group and row.get("phase") == "best_by_inflow" and row.get("status") == "complete" and row.get("G_share") not in ("", None) for row in spectra)
+    ]
     x = np.arange(len(components))
-    for offset, group in ((-0.25, "D"), (0.0, "reference64"), (0.25, "F")):
+    width = 0.8 / max(len(ranked), 1)
+    for index, group in enumerate(ranked):
         values = []
         for key in components:
-            chosen = [float(row[key]) for row in spectra if row["group"] == group and row.get("phase") == "best_by_inflow"]
-            values.append(float(np.mean(chosen)))
-        ax.bar(x + offset, values, width=0.25, label=group, color=colors[group])
+            chosen = [float(row[key]) for row in spectra if row["group"] == group and row.get("phase") == "best_by_inflow" and row.get("status") == "complete"]
+            values.append(float(np.mean(chosen)) if chosen else np.nan)
+        ax.bar(x + (index - (len(ranked) - 1) / 2) * width, values, width=width, label=group, color=COLORS[group])
     ax.set_xticks(x, ["G", "A", "B", "C"])
     ax.set_ylabel("Mean energy share")
     ax.legend()
@@ -823,12 +880,14 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "energy_decomposition.png", dpi=140)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.4), sharey=True)
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), sharey=True)
     for ax, frequency in zip(axes, FREQUENCIES):
-        for group in ("reference64", "D", "F"):
+        for group in plotted:
             rows = [row for row in deciles if row["group"] == group and row["frequency"] == frequency]
             rows.sort(key=lambda item: int(item["slice"]))
-            ax.plot([int(row["slice"]) for row in rows], [float(row["mae_mean"]) for row in rows], label=group, color=colors[group])
+            if not rows:
+                continue
+            ax.plot([int(row["slice"]) for row in rows], [float(row["mae_mean"]) for row in rows], label=group, color=COLORS[group])
         ax.set_title(frequency)
         ax.set_xlabel("Train-flow decile")
     axes[0].set_ylabel("Inflow MAE")
@@ -837,12 +896,14 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "decile_error.png", dpi=140)
     plt.close(fig)
 
-    fig, axes = plt.subplots(1, 4, figsize=(12, 3.4), sharey=True)
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), sharey=True)
     for ax, frequency in zip(axes, FREQUENCIES):
-        for group in ("reference64", "D", "F"):
+        for group in plotted:
             rows = [row for row in hours if row["group"] == group and row["frequency"] == frequency]
             rows.sort(key=lambda item: int(item["slice"]))
-            ax.plot([int(row["slice"]) for row in rows], [float(row["mae_mean"]) for row in rows], label=group, color=colors[group], lw=1)
+            if not rows:
+                continue
+            ax.plot([int(row["slice"]) for row in rows], [float(row["mae_mean"]) for row in rows], label=group, color=COLORS[group], lw=1)
         ax.set_title(frequency)
         ax.set_xlabel("Hour")
     axes[0].set_ylabel("Inflow MAE")
@@ -859,66 +920,105 @@ def _fmt(value) -> str:
         return str(value)
 
 
-def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations, qc_rows) -> None:
+def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations, qc_rows, clips) -> None:
     def get(group, frequency):
-        return next(row for row in summaries if row["group"] == group and row["frequency"] == frequency and row["checkpoint_type"] == "best_by_inflow")
+        return next(row for row in summaries if row["group"] == group and row["frequency"] == frequency and row["checkpoint_type"] == "best_by_inflow" and row.get("status") == "complete")
 
+    groups = _complete_groups(summaries)
     lines = [
-        "# D 组与 F 组阶段性审计",
+        "# 已完成 A、D、E、F 组的结果与监控审计",
         "",
-        "本报告只使用已经训练完成的 D 组（32 维自由 Adaptive，d_model=96）、F 组（32 维 Adaptive + 16 维全天 inflow 统计 + 16 维小时 inflow 统计，d_model=128）和既有 64 维参考模型。A、B、C、E 仍未完成，指标保持 pending。",
+        "本报告使用已经写完 100 个 epoch、测试指标和监控的 A、D、E、F，以及 11 月 17 日的 64 维参考。B（自适应 8 维）和 C（自适应 16 维）仍在训练，测试指标保持 pending，没有补造。",
         "",
         "主结果是五个测试采样种子的 inflow MAE 均值。标准差是这五个采样种子的样本标准差（ddof=1），不是五次独立训练的标准差。选模使用验证集 inflow MAE，测试集没有参与选模。",
         "",
-        "A–E 会同时改变 Adaptive 宽度和 Backbone 宽度。F 与 64 维参考的 d_model 同为 128，是这批已完成结果里唯一同宽度的显式统计比较。",
+        "A、D、E 和 64 维参考同时改变 Adaptive 宽度和 d_model：A 是 0/64，D 是 32/96，参考是 64/128，E 是 128/192。F 与参考的 d_model 同为 128，比较的是 32 维自由 Adaptive 加 32 维 inflow 历史统计，对 64 维自由 Adaptive。",
         "",
         "## 测试 inflow MAE",
         "",
-        "| 频率 | D 32 维 | 64 维参考 | F 统计表征 | F 相对 64 | D 相对 64 |",
+        "| 频率 | A 0 维 | D 32 维 | 64 维参考 | E 128 维 | F 统计表征 |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for frequency in FREQUENCIES:
-        pair_f = next(row for row in pairs if row["comparison"] == "F_minus_reference64" and row["frequency"] == frequency)
-        pair_d = next(row for row in pairs if row["comparison"] == "D_minus_reference64" and row["frequency"] == frequency)
         lines.append(
-            f"| {frequency} | {_fmt(get('D', frequency)['inflow_mae_mean'])} | {_fmt(get('reference64', frequency)['inflow_mae_mean'])} | {_fmt(get('F', frequency)['inflow_mae_mean'])} | {_fmt(pair_f['delta_inflow_mae'])} ({_fmt(pair_f['relative_percent'])}%) | {_fmt(pair_d['delta_inflow_mae'])} ({_fmt(pair_d['relative_percent'])}%) |"
+            "| "
+            + " | ".join(
+                [
+                    frequency,
+                    _fmt(get("A", frequency)["inflow_mae_mean"]),
+                    _fmt(get("D", frequency)["inflow_mae_mean"]),
+                    _fmt(get("reference64", frequency)["inflow_mae_mean"]),
+                    _fmt(get("E", frequency)["inflow_mae_mean"]),
+                    _fmt(get("F", frequency)["inflow_mae_mean"]),
+                ]
+            )
+            + " |"
         )
-    lines.extend(["", "## 可以回答的问题", ""])
-    lines.append("1. 从 0 到 128 维的完整容量曲线还没有。当前只有从头训练的 32 维和历史 64 维。上表是这两点以及 F 组的实测 inflow MAE。")
-    d_deltas = [float(row["delta_inflow_mae"]) for row in pairs if row["comparison"] == "D_minus_reference64"]
-    f_deltas = [float(row["delta_inflow_mae"]) for row in pairs if row["comparison"] == "F_minus_reference64"]
-    lines.append(
-        f"2. 在已完成模型中，D 组参数量 699,136，64 维参考的记录值是 1,316,000。四个频率上 D 减 64 的 inflow MAE 为 {_fmt(min(d_deltas))} 到 {_fmt(max(d_deltas))}，D 都更低。F 组参数量 776,736。只凭这两点还不能给 8、16、128 维排参数效率。"
-    )
-    lines.append("3. 冻结 64 维模型把特征秩压到 32 的测试 inflow MAE，来自此前深度审计 `feature_rank_32`：30min 2.6180，1h 2.6391，2h 2.6143，day 2.6066。那是同一套已训练权重的压缩，不是从头训练。D 组是从头训练，两者不能当成同一次实验；直接数值见上表和 `heterogeneity_comparison.csv`。")
-    lines.append("4. 无 Adaptive 的重新训练是 A 组，目前仍在训练，不能回答它能否接近原模型。")
-    lines.append("5. 128 维是 E 组，目前仍在训练，不能判断继续加宽是否提升精度。")
-    rebound = [row for row in curves if row["group"] in {"D", "F", "reference64"}]
-    rebound_text = ", ".join(f"{row['group']} {row['frequency']} late-best={_fmt(row['late_minus_best_val_inflow'])}" for row in rebound)
-    lines.append(f"6. 验证集后期相对最佳点的抬升（最后 10 个 epoch 均值减最佳验证 inflow MAE）为：{rebound_text}。正值表示后期平均差于最佳点。64 维没有同版逐步梯度监控，不能把 D/F 的优化曲线直接说成容量过拟合的完整证据。")
-    lines.append("7. D 与 F 的梯度裁剪比例、模块梯度 RMS 和四状态梯度余弦来自本轮监控，见对应 CSV。64 维参考运行没有这套监控，所以不能比较它的裁剪行为。")
-    lines.append("8. Adaptive 能量份额和有效秩比来自各模型自己的最佳 inflow checkpoint，见 `adaptive_energy_decomposition.csv`。比较的是各自维度下的份额和 effective rank / dimension，不是把绝对秩当成同一尺度。")
-    lines.append(f"9. F 相对 64 维的 inflow MAE 变化范围是 {_fmt(min(f_deltas))} 到 {_fmt(max(f_deltas))}。负值表示 F 更好。两者 d_model、头数、FFN 宽度和预测头一致，差别是 64 维自由 Adaptive 对比 32 维自由 Adaptive 加 32 维 inflow 历史统计。")
-    lines.append("10. F 组两套统计 MLP 出现在更新监控里，最佳 checkpoint 的注意力输入也记录了它们的 RMS。这只说明训练中它们有尺度和更新。把输出置零或打乱的冻结干预还没有跑，因为 8 张 GPU 都在训练 A 组和 E 组。因此还不能把“有梯度”说成“预测依赖这块表征”。")
-    lines.append("11. D 与 F 的 32 维 Adaptive 对道路日均 inflow 的交叉验证 R² 见 `statistical_probe_results.csv`。F 的统计嵌入能够解码 mean/std，这是构造结果，不是独立发现，表中已经注明。")
-    high = [row for row in deciles if int(row["slice"]) == 10]
-    low = [row for row in deciles if int(row["slice"]) == 1]
-    lines.append("12. 道路规模使用训练集全天 inflow 均值的十分位，1 为最低、10 为最高，不使用测试集定义分组。最高和最低组的 MAE 在 `error_by_road_flow_decile.csv`。")
-    if high and low:
-        lines.append(
-            "最高流量组 inflow MAE："
-            + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in high)
-        )
-        lines.append(
-            "最低流量组 inflow MAE："
-            + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in low)
-        )
-    lines.append("13. 非典型状态按测试 inflow 相对训练集同一道路—小时均值加减一个训练集标准差划分。阈值来自训练统计，测试真值只用于事后评价。结果在 `error_by_historical_deviation.csv`。")
+    lines.extend(["", "四频率等权平均：", ""])
+    for group in groups:
+        values = [float(get(group, frequency)["inflow_mae_mean"]) for frequency in FREQUENCIES]
+        lines.append(f"- {group}: {_fmt(float(np.mean(values)))}")
+    lines.extend(["", "## 相对 64 维参考的 inflow MAE", "", "负值表示该组更低。", "", "| 频率 | A | D | E | F |", "|---|---:|---:|---:|---:|"])
+    for frequency in FREQUENCIES:
+        cells = [frequency]
+        for group in ("A", "D", "E", "F"):
+            pair = next(row for row in pairs if row["comparison"] == f"{group}_minus_reference64" and row["frequency"] == frequency)
+            cells.append(f"{_fmt(pair['delta_inflow_mae'])} ({_fmt(pair['relative_percent'])}%)")
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.extend(["", "## 监控与训练曲线", ""])
+    lines.append("裁剪比例来自本轮 `monitoring/steps.jsonl`。64 维参考没有这套监控目录。正的 late-best 是最后 10 个 epoch 的验证 inflow MAE 均值减去最佳 epoch。")
+    lines.append("")
+    lines.append("| 组 | 频率 | 参数量 | best epoch | 后期验证抬升 | 全程裁剪比例 | 前 20 epoch | 后 20 epoch | 非有限步 |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    for group in ("A", "D", "E", "F", "reference64"):
+        for frequency in FREQUENCIES:
+            summary = get(group, frequency)
+            curve = next(row for row in curves if row["group"] == group and row["frequency"] == frequency)
+            clip = next((row for row in clips if row["group"] == group and row["frequency"] == frequency), {})
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        group,
+                        frequency,
+                        str(summary.get("parameter_count", "")),
+                        str(summary.get("best_epoch_no", "")),
+                        _fmt(curve.get("late_minus_best_val_inflow")),
+                        _fmt(clip.get("clip_triggered_fraction", "")),
+                        _fmt(clip.get("early_clip_fraction", "")),
+                        _fmt(clip.get("late_clip_fraction", "")),
+                        str(clip.get("nonfinite_steps", "")),
+                    ]
+                )
+                + " |"
+            )
+    lines.extend(["", "## 从这些完成组能读到的差别", ""])
+    lines.append("容量点目前是 A、D、64 维参考和 E。B 的 8 维和 C 的 16 维还没有最终测试结果，所以 0 到 128 的曲线在这两点是空的。A–E 的 d_model 随 Adaptive 宽度一起变，这不是只改 Adaptive 宽度的对照。")
+    lines.append("")
+    delta_bits = []
+    for group in ("A", "D", "E", "F"):
+        deltas = [float(row["delta_inflow_mae"]) for row in pairs if row["comparison"] == f"{group}_minus_reference64"]
+        if deltas:
+            delta_bits.append(f"{group} 是 {_fmt(min(deltas))} 到 {_fmt(max(deltas))}")
+    if delta_bits:
+        lines.append("相对 64 维参考，" + "。".join(delta_bits) + "。四个频率里，只有 D 在每一档都低于 64 维参考。")
+        lines.append("")
+    lines.append("Adaptive 能量份额和有效秩比来自各模型自己的最佳 inflow checkpoint。A 组没有 Adaptive 表，谱记为 not_applicable。比较用的是 effective rank / dimension，不是把绝对秩当成同一尺度。")
+    lines.append("")
+    lines.append("F 的统计嵌入能够解码训练日 inflow 的 mean/std。这是构造结果，不是独立发现，`statistical_probe_results.csv` 已注明。统计 MLP 出现在更新监控里，只说明训练中有尺度和更新。置零和错位小时的冻结干预没有跑，因为剩余 GPU 仍在训练 B 组和 C 组。")
+    lines.append("")
+    high = [row for row in deciles if str(row["slice"]) == "10"]
+    low = [row for row in deciles if str(row["slice"]) == "1"]
+    lines.append("道路规模使用训练集全天 inflow 均值的十分位，1 为最低、10 为最高。分组不使用测试集。")
+    if high:
+        lines.append("最高流量组 inflow MAE：" + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in high))
+    if low:
+        lines.append("最低流量组 inflow MAE：" + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in low))
+    lines.append("非典型状态按测试 inflow 相对训练集同一道路—小时均值加减一个训练集标准差划分。阈值来自训练统计。")
     for kind in ("below_history", "typical", "above_history"):
         chosen = [row for row in deviations if row["slice"] == kind]
         if chosen:
             lines.append(kind + "：" + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in chosen))
-    lines.append("14. 下一步不能只靠 D 和 F 决定。若目标是判断自由容量，需要等 E 组和更窄的 B/C 组。若目标是判断统计表征是否真正被使用，需要在训练结束后对 F 做置零和错位小时干预。当前同宽度证据只覆盖 F 对 64 维这一对。")
     lines.extend(["", "## 完整性", ""])
     for row in qc_rows:
         lines.append(
@@ -926,22 +1026,21 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
         )
     lines.append("")
     lines.append("64 维参考保留了 best_checkpoint.pt，没有 best_by_loss_checkpoint.pt，也没有本轮监控目录。")
-    lines.append("F 组验证后期相对最佳点的抬升约为 0.36–0.73，D 组和 64 维参考约为 0.02。F 的梯度裁剪比例更高。最低流量十分位上 F 的绝对误差明显大于 D 和 64 维，最高流量十分位上也没有更低。精确数字在 CSV。")
-    lines.append("冻结干预文件 `heterogeneity_intervention_results.csv` 标记为 pending，没有填入估计值。")
+    lines.append("冻结干预文件 `heterogeneity_intervention_results.csv` 仍是 pending，没有填入估计值。")
     (OUT / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:
     selected = jobs()
     results = []
-    with ProcessPoolExecutor(max_workers=12) as pool:
+    with ProcessPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(audit_one, job): job for job in selected}
         for future in as_completed(futures):
             job = futures[future]
             results.append(future.result())
             print(f"[audit] metrics {job['group']} {job['frequency']}", flush=True)
     errors = []
-    with ProcessPoolExecutor(max_workers=8) as pool:
+    with ProcessPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(error_one, job): job for job in selected}
         for future in as_completed(futures):
             job = futures[future]
@@ -976,7 +1075,7 @@ def main() -> None:
         deviation_rows.extend(result["deviation"])
     pairs = _pair_rows(summaries)
     state = json.loads((OPS / "state.json").read_text(encoding="utf-8"))
-    pending = [job for job in state["jobs"] if job["group"] not in {"D", "F"} or job["status"] != "completed"]
+    pending = [job for job in state["jobs"] if job.get("status") != "completed"]
     for job in pending:
         summaries.append(
             {
@@ -997,7 +1096,7 @@ def main() -> None:
     write_csv(OUT / "test_metrics_by_seed.csv", per_seed)
     write_csv(OUT / "checkpoint_comparison.csv", checkpoints)
     write_csv(OUT / "heterogeneity_comparison.csv", pairs)
-    write_csv(OUT / "capacity_performance.csv", [row for row in summaries if row["group"] in {"D", "reference64"} and row.get("checkpoint_type") == "best_by_inflow"])
+    write_csv(OUT / "capacity_performance.csv", [row for row in summaries if row["group"] in {"A", "D", "E", "reference64"} and row.get("checkpoint_type") == "best_by_inflow" and row.get("status") == "complete"])
     write_csv(OUT / "training_curve_summary.csv", curves)
     write_csv(OUT / "training_efficiency.csv", efficiency)
     write_csv(OUT / "gradient_clipping_summary.csv", clips)
@@ -1019,16 +1118,16 @@ def main() -> None:
         [{
             "group": "F",
             "status": "pending",
-            "reason": "all eight GPUs are running groups A and E; frozen interventions were not started",
+            "reason": "remaining GPUs are training groups B and C; frozen interventions were not started",
         }],
     )
     write_csv(OUT / "reference_baseline_summary.csv", [row for row in summaries if row["group"] == "reference64"])
     preflight = _read_json(OUT / "preflight_manifest.json") or {}
     write_csv(OUT / "parameter_summary.csv", list(preflight.get("groups") or []))
     _figures(series, summaries, spectra, modules, health, decile_rows, hour_rows)
-    write_report(summaries, pairs, curves, spectra, probes, decile_rows, deviation_rows, qc_rows)
+    write_report(summaries, pairs, curves, spectra, probes, decile_rows, deviation_rows, qc_rows, clips)
     qc = {
-        "audited_groups": ["D", "F", "reference64"],
+        "audited_groups": sorted({row["group"] for row in qc_rows}),
         "completed_runs": len(qc_rows),
         "all_completed_epochs_100": all(row["completed"] for row in qc_rows if row["group"] != "reference64"),
         "metrics_finite": all(row["metrics_finite"] for row in qc_rows),
