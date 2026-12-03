@@ -178,7 +178,14 @@ def time_features(
     slots = start[:, None] + offsets[None, :]
     if bool((slots < 0).any()) or bool((slots >= int(steps_per_day)).any()):
         raise ReimplementationError("history slots leave the day; windows must not cross midnight")
-    if not torch.equal(slots[:, -1], batch["target_slot"].long().reshape(-1)):
+    if "history_end_slot" in batch:
+        history_end = batch["history_end_slot"].long().reshape(-1)
+        target = batch["target_slot"].long().reshape(-1)
+        if not torch.equal(slots[:, -1], history_end):
+            raise ReimplementationError("history_end_slot is not the last input slot")
+        if not torch.equal(target, history_end + 1):
+            raise ReimplementationError("forecast target_slot must be the slot after the history")
+    elif not torch.equal(slots[:, -1], batch["target_slot"].long().reshape(-1)):
         raise ReimplementationError("target_slot must be the last history slot")
     weekday = batch["day_index"].long().reshape(-1)
     if bool((weekday < 0).any()):

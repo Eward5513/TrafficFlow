@@ -1469,11 +1469,11 @@ class RunMonitor:
         expected = f"seed_{int(self.run.config['train_sampling_seed'])}"
         if train_root.parent.parent.name != expected:
             raise RuntimeError(f"monitor training probes expected {expected}, found {train_root.parent.parent.name}")
-        train_spans = _day_spans(train_root, self.run.rate, "train", self.run.task.target_type)
+        train_spans = self._observation_spans(train_root, "train")
         if "train" in self.run.datasets and sum(span["count"] for span in train_spans) != len(self.run.datasets["train"]):
             raise RuntimeError("training probe day spans do not match the open training dataset")
         val_root = sampling_window_root(sampling_root, VAL_PROBE_SEED)
-        val_spans = _day_spans(val_root, self.run.rate, "validation", self.run.task.target_type)
+        val_spans = self._observation_spans(val_root, "validation")
         self.probes = {
             "train": _choose_probes(
                 train_spans,
@@ -1862,17 +1862,27 @@ class RunMonitor:
             },
         )
 
+    def _observation_spans(self, window_root: Path, split: str) -> list[dict[str, Any]]:
+        if int(self.run.config.get("forecast_horizon") or 0) == 1:
+            from MSTT.data.forecast import forecast_index_spans
+
+            return forecast_index_spans(
+                window_root, self.run.rate, split, str(self.run.config["forecast_sample_protocol"]),
+            )
+        return _day_spans(window_root, self.run.rate, split, self.run.task.target_type)
+
     def _probe_batch(self, probe: Mapping[str, Any]) -> dict[str, torch.Tensor]:
         inline = probe.get("batch")
         if inline is not None:
             return {key: value.clone() if torch.is_tensor(value) else value for key, value in inline.items()}
         split = str(probe["split"])
-        if split == "train":
-            item = self.run.datasets["train"][int(probe["sample_index"])]
+        forecast = int(self.run.config.get("forecast_horizon") or 0) == 1
+        if split == "train" or (forecast and split in getattr(self.run, "datasets", {})):
+            item = self.run.datasets[split][int(probe["sample_index"])]
             batch = {}
             for key, value in item.items():
                 tensor = value if torch.is_tensor(value) else torch.tensor(value)
-                if key in {"day_index", "window_start_slot", "target_slot", "sample_index"}:
+                if key in {"day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index"}:
                     batch[key] = tensor.reshape(1).long()
                 else:
                     batch[key] = tensor.unsqueeze(0)
@@ -2353,7 +2363,7 @@ class RunMonitor:
         if len(position) != int(sample_index.shape[0]):
             raise RuntimeError(f"{split} seed {seed} prediction sample_index values are not unique")
         window = sampling_window_root(sampling_root_from_window(self.run.data_root), seed)
-        spans = _day_spans(window, self.run.rate, split, self.run.task.target_type)
+        spans = self._observation_spans(window, split)
         tables: dict[str, dict[str, _Bucket]] = {}
         channels = tuple(self.run.channel_names)
         matched: list[int] = []
@@ -2404,7 +2414,10 @@ class RunMonitor:
                 "by_road": np.broadcast_to(road_names, (kept, nodes)),
             }
             if observed is not None:
-                kept_observed = observed[local]
+                if int(self.run.config.get("forecast_horizon") or 0) == 1:
+                    kept_observed = observed[span["window_start_slot"][local]]
+                else:
+                    kept_observed = observed[local]
                 groups["by_count"] = _count_key(kept_observed[..., 1])
                 groups["by_speed"] = _speed_key(kept_observed[..., 0], kept_observed[..., 1])
             _accumulate_into(
@@ -2433,7 +2446,7 @@ class RunMonitor:
         from data_root import sampling_root_from_window, sampling_window_root
 
         test_root = sampling_window_root(sampling_root_from_window(self.run.data_root), VAL_PROBE_SEED)
-        test_spans = _day_spans(test_root, self.run.rate, "test", self.run.task.target_type)
+        test_spans = self._observation_spans(test_root, "test")
         test_probes = _choose_probes(test_spans, self.probe_size, split="test", sampling_seed=VAL_PROBE_SEED)
         selected = list(self.probes.get("validation", [])) + test_probes
         was_training = model.training
