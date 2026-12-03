@@ -259,7 +259,7 @@ datasets/variable_<period>_p5_p15/physical_independent_fcd_v1/MSTT/
     in_all_sp_c__out_all/p5_p15/<experiment_id>/seed_42/20261203T051221_<hash>/
 ```
 
-`<period>` 是 `30min`、`1h`、`2h`、`day`。六个实验号是 `state_aux_gate_adaptive0_projected_all_monitor`（无 Adaptive，`d_model` 64）、`state_aux_gate_adaptive8_projected_all_monitor`（8 维，72）、`state_aux_gate_adaptive16_projected_all_monitor`（16 维，80）、`state_aux_gate_adaptive32_projected_all_monitor`（32 维，96）、`state_aux_gate_adaptive128_projected_all_monitor`（128 维，192）、`state_aux_gate_adaptive32_inflow_heterogeneity32_projected_all_monitor`（32 维 Adaptive，另加日统计 16 维和小时统计 16 维，`d_model` 128）。最后这一组读上面的 `shared/inflow_statistics/`。调度状态在 `operations/mstt_adaptive_capacity_heterogeneity/`，2026-12-03 15:48 是 396K，只有 `state.json` 和日志，没有权重。已完成组的测试指标和监控摘录在代码树 `analysis/mstt_adaptive_capacity_heterogeneity_audit/`。8 维和 16 维当时仍在训练，摘录里保持 pending。
+`<period>` 是 `30min`、`1h`、`2h`、`day`。六个实验号是 `state_aux_gate_adaptive0_projected_all_monitor`（无 Adaptive，`d_model` 64）、`state_aux_gate_adaptive8_projected_all_monitor`（8 维，72）、`state_aux_gate_adaptive16_projected_all_monitor`（16 维，80）、`state_aux_gate_adaptive32_projected_all_monitor`（32 维，96）、`state_aux_gate_adaptive128_projected_all_monitor`（128 维，192）、`state_aux_gate_adaptive32_inflow_heterogeneity32_projected_all_monitor`（32 维 Adaptive，另加日统计 16 维和小时统计 16 维，`d_model` 128）。最后这一组读上面的 `shared/inflow_statistics/`。调度状态在 `operations/mstt_adaptive_capacity_heterogeneity/`。24 个正式任务都已完成。测试指标、监控摘录、误差切片和 Adaptive 谱在代码树 `analysis/mstt_adaptive_capacity_heterogeneity_audit/`。权重仍在上面的结果目录，不进代码树。
 
 ### 2026-11-10 快照：`variable_*_p10_p20` / `physical_independent_fcd_v1`
 
