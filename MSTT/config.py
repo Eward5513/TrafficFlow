@@ -146,6 +146,10 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "head_type": "flatten",
     "conservation_mode": "none",
     "projection_mlp_hidden_dim": 32,
+    "tsf_io_gate": False,
+    "tsf_io_gate_hidden_dim": 32,
+    "tsf_io_gate_init": "zero_last_sigmoid_half",
+    "joint_obs_lower_bound": False,
 }
 
 # Meaning of keys that older run directories never stored: v0.1 predates
@@ -167,6 +171,10 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "value_embedding_mode": "joint_linear",
     "embedding_dropout_scope": "base",
     "conservation_mode": "none", "projection_mlp_hidden_dim": 32,
+    "tsf_io_gate": False,
+    "tsf_io_gate_hidden_dim": 32,
+    "tsf_io_gate_init": "zero_last_sigmoid_half",
+    "joint_obs_lower_bound": False,
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -239,6 +247,7 @@ DATA_DEFAULTS: dict[str, Any] = {
     "forecast_sample_protocol": "",
     "forecast_input_source": "",
     "reconstructor_run_id": "",
+    "reference_config_path": "",
 }
 
 
@@ -499,6 +508,15 @@ def validate_config(config: Mapping[str, Any]) -> None:
                 raise ValueError("frozen reconstruction requires reconstructor_run_id")
             if str(config.get("value_embedding_mode")) != "separate_mlp":
                 raise ValueError("the reconstruction predictor uses separate_mlp on four reconstructed states")
+    if bool(config.get("tsf_io_gate", False)):
+        if int(config.get("tsf_io_gate_hidden_dim", 32)) < 1:
+            raise ValueError("tsf_io_gate_hidden_dim must be positive")
+        if str(config.get("tsf_io_gate_init") or "") != "zero_last_sigmoid_half":
+            raise ValueError("tsf_io_gate_init must be zero_last_sigmoid_half")
+    elif str(config.get("tsf_io_gate_init") or "zero_last_sigmoid_half") != "zero_last_sigmoid_half":
+        raise ValueError("tsf_io_gate_init is only changed while tsf_io_gate is enabled")
+    if bool(config.get("joint_obs_lower_bound", False)) and str(config.get("conservation_mode", "none")) != "projected":
+        raise ValueError("joint_obs_lower_bound requires conservation_mode=projected")
     if int(config["d_model"]) % int(config["num_heads"]) != 0:
         raise ValueError("d_model must be divisible by num_heads")
     if bool(config["use_rope"]) and (int(config["d_model"]) // int(config["num_heads"])) % 2 != 0:
@@ -715,6 +733,7 @@ def conservation_settings(config: Mapping[str, Any]) -> dict[str, Any]:
     return {key: config.get(key, default_config()[key]) for key in (
         "conservation_mode", "conservation_lambda", "projection_raw_loss_weight",
         "projection_consistency_weight", "projection_supervision", "projection_mlp_hidden_dim",
+        "joint_obs_lower_bound",
     )}
 
 

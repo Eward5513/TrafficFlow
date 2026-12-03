@@ -92,7 +92,7 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 
 
 BATCH_KEYS = (
-    "x", "y", "y_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
+    "x", "y", "y_raw", "x_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
 )
 CHECKPOINT_FORMAT = 2
 BEST_BY_INFLOW_FILE = "best_checkpoint.pt"
@@ -219,6 +219,9 @@ def _effective_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
     if result.get("embedding_fusion") == "add":
         for key in _CONCAT_WIDTH_KEYS:
             result.pop(key, None)
+    if not bool(result.get("tsf_io_gate", False)):
+        result.pop("tsf_io_gate_hidden_dim", None)
+        result.pop("tsf_io_gate_init", None)
     return result
 
 
@@ -342,7 +345,7 @@ def predict(model: MSTT, batch: Mapping[str, torch.Tensor], *, amp: str, device:
     """Normalized prediction shaped like ``batch['y']``: ``[B, 1, N, C_out]``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
-        output = model(batch["x"], tod, dow)
+        output = model(batch["x"], tod, dow, observed_raw=batch.get("x_raw"))
     return output.float().unsqueeze(1)
 
 
@@ -350,8 +353,8 @@ def predict_with_aux(model, batch, *, amp, device):
     """Projected and raw predictions with a step axis, matching ``batch['y']``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
-        outputs = model.forward_with_aux(batch["x"], tod, dow)
-    return {key: value.float().unsqueeze(1) for key, value in outputs.items()}
+        outputs = model.forward_with_aux(batch["x"], tod, dow, observed_raw=batch.get("x_raw"))
+    return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
 
 def assert_conservation_checkpoint(payload, config, *, normalization_sha256=None):
@@ -1110,6 +1113,40 @@ def _save_split(
         save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
+def _write_reference_config_diff(run_dir: Path, saved: Mapping[str, Any]) -> None:
+    """Record how the resolved run differs from the named baseline config."""
+    import hashlib
+
+    raw_path = str(saved.get("reference_config_path") or "")
+    if not raw_path:
+        return
+    path = Path(raw_path)
+    if not path.is_file():
+        path = Path(__file__).resolve().parents[1] / raw_path
+    if not path.is_file():
+        raise ReimplementationError(f"reference config {raw_path} does not exist")
+    reference = json.loads(path.read_text(encoding="utf-8"))
+    skip = {"model_config", "architecture", "embedding", "spatial", "smoke"}
+    changes = []
+    for key in sorted(set(reference) | set(k for k in saved if k not in skip)):
+        if key in skip:
+            continue
+        if key not in reference:
+            changes.append({"key": key, "reference": None, "actual": saved.get(key), "status": "added"})
+        elif key not in saved:
+            changes.append({"key": key, "reference": reference.get(key), "actual": None, "status": "removed"})
+        elif reference.get(key) != saved.get(key):
+            changes.append({"key": key, "reference": reference.get(key), "actual": saved.get(key), "status": "changed"})
+    atomic_write_json(
+        run_dir / "config_diff_vs_reference.json",
+        {
+            "reference_config_path": path.as_posix(),
+            "reference_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "changes": changes,
+        },
+    )
+
+
 def train_task(
     config: Mapping[str, Any],
     *,
@@ -1245,6 +1282,7 @@ def train_task(
     if recovery_note:
         print(f"[MSTT] {recovery_note}", flush=True)
     atomic_write_json(run_dir / "resolved_config.json", saved_config)
+    _write_reference_config_diff(run_dir, saved_config)
     param_count = model.parameter_count()
     epochs = int(cfg["epochs"])
     patience = cfg.get("early_stop_patience")

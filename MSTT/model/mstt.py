@@ -21,6 +21,7 @@ from MSTT.model.graph import SpatialGraph
 from MSTT.model.ffn import SwiGLU
 from MSTT.model.head import PredictionHead
 from MSTT.model.conservation import ConservationProjection
+from MSTT.model.io_gate import TSFInputOutputGate
 from MSTT.model.transformer_block import build_factorized_block
 
 
@@ -73,6 +74,10 @@ class MSTTConfig:
     head_type: str = "flatten"
     conservation_mode: str = "none"
     projection_mlp_hidden_dim: int = 32
+    tsf_io_gate: bool = False
+    tsf_io_gate_hidden_dim: int = 32
+    tsf_io_gate_init: str = "zero_last_sigmoid_half"
+    joint_obs_lower_bound: bool = False
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -176,7 +181,19 @@ class MSTT(nn.Module):
                 raise ValueError("projected mode requires the training-only target scaler at initialization")
             self.projection = ConservationProjection(
                 config.d_model, config.projection_mlp_hidden_dim, target_mean, target_std,
+                joint_obs_lower_bound=bool(config.joint_obs_lower_bound),
             )
+        # After every baseline module so its initialization does not consume
+        # random numbers that belong to the shared D-group weights.
+        self.io_gate = None
+        if config.tsf_io_gate:
+            from MSTT.model.io_gate import TSF_IO_GATE_INIT
+
+            if str(config.tsf_io_gate_init) != TSF_IO_GATE_INIT:
+                raise ValueError(
+                    f"tsf_io_gate_init must be {TSF_IO_GATE_INIT!r}, got {config.tsf_io_gate_init!r}"
+                )
+            self.io_gate = TSFInputOutputGate(config.d_model, int(config.tsf_io_gate_hidden_dim))
 
     def _build_inflow_statistics(self, config: MSTTConfig, payload: Mapping[str, Any] | None):
         enabled = bool(config.use_inflow_statistics_embedding)
@@ -210,12 +227,19 @@ class MSTT(nn.Module):
         x: torch.Tensor,
         time_of_day: torch.Tensor | None = None,
         day_of_week: torch.Tensor | None = None,
+        observed_raw: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.projection is not None:
-            return self.forward_with_aux(x, time_of_day, day_of_week)["final_pred"]
+            return self.forward_with_aux(x, time_of_day, day_of_week, observed_raw=observed_raw)["final_pred"]
         return self.head(self._encode(x, time_of_day, day_of_week))
 
-    def forward_with_aux(self, x, time_of_day=None, day_of_week=None) -> dict[str, torch.Tensor]:
+    def forward_with_aux(
+        self,
+        x,
+        time_of_day=None,
+        day_of_week=None,
+        observed_raw: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         """Last-step head, then the conservation projection when it is enabled.
 
         ``final_pred`` is the tensor ``forward`` returns. ``raw_pred`` is that
@@ -225,7 +249,11 @@ class MSTT(nn.Module):
         raw = self.head(hidden)
         if self.projection is None:
             return {"raw_pred": raw, "final_pred": raw}
-        return self.projection(hidden, raw)
+        if self.config.joint_obs_lower_bound and observed_raw is None:
+            raise RuntimeError(
+                "MSTT.forward_with_aux requires batch['x_raw'][:, -1, :, :4] when joint_obs_lower_bound is enabled"
+            )
+        return self.projection(hidden, raw, observed_raw=observed_raw)
 
     def _embed_shared(self, values, time_of_day=None, day_of_week=None) -> torch.Tensor:
         """One embedding call: value MLP, road, TOD, DOW, then adaptive.
@@ -258,9 +286,21 @@ class MSTT(nn.Module):
         if int(x.shape[1]) != self.config.input_window:
             raise ValueError(f"x has T={x.shape[1]}, model input_window={self.config.input_window}")
         hidden = self._embed_shared(x, time_of_day, day_of_week)
-        for block in self.blocks:
-            hidden = block(hidden)
-        return hidden
+        if self.io_gate is None:
+            for block in self.blocks:
+                hidden = block(hidden)
+            return hidden
+        if len(self.blocks) != 1:
+            raise RuntimeError("the TSF input-output gate wraps the single T→S→FFN block")
+        updated = self.blocks[0](hidden)
+        fused, _gate = self.io_gate(hidden, updated)
+        return fused
+
+    def apply_io_gate(self, embedded: torch.Tensor, block_output: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Fuse a manually replayed block with the same gate ``_encode`` uses."""
+        if self.io_gate is None:
+            return block_output, None
+        return self.io_gate(embedded, block_output)
 
     def parameter_count(self) -> int:
         return int(sum(param.numel() for param in self.parameters() if param.requires_grad))
@@ -285,7 +325,21 @@ class MSTT(nn.Module):
                 "input_dim": int(first.in_features),
                 "hidden_dim": int(first.out_features),
                 "output_dim": int(last.out_features),
+                "joint_obs_lower_bound": bool(self.projection.joint_obs_lower_bound),
             }
+        gate_parameters = 0 if self.io_gate is None else int(sum(param.numel() for param in self.io_gate.parameters()))
+        summary["tsf_io_gate"] = (
+            {"enabled": False, "parameters": 0, "parameter_increment": 0}
+            if self.io_gate is None
+            else {**self.io_gate.summary(), "parameter_increment": gate_parameters}
+        )
+        summary["joint_obs_lower_bound"] = {
+            "enabled": bool(self.config.joint_obs_lower_bound),
+            "parameters": 0,
+            "lower_bound": "max(0, x_raw[-1, :4])",
+            "state_order": ["inflow", "outflow", "accumulation_start", "accumulation_end"],
+        }
+        summary["parameter_count_without_tsf_io_gate"] = int(summary["total_parameters"]) - gate_parameters
         summary.update(
             branch_count=1,
             joint_attention_count=0,

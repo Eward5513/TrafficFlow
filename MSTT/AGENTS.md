@@ -33,7 +33,16 @@ It keeps the published reconstruction windows and reads the next full slot as
 the label. `paired_h1` scores only forecast slots 23–287 so the direct model
 and the frozen-reconstruction predictor see the same targets. The default
 horizon is 0, which leaves last-observed reconstruction unchanged.
+`ad32_tsf_io_gate` adds one shared sigmoid gate around the single TSF block,
+`Hout = H0 + G * (H1 - H0)`, with the gate off in every older config.
+`ad32_joint_obs_lower_projection` keeps that block unchanged and projects each
+road onto `a·y=0` and `y >= max(0, observed last-step states)`. The two
+switches default off, so an older checkpoint still loads without those
+parameters or the lower bound.
 `run_all_sp_c_state_aux_gate.sh` launches the four `p10_p20` datasets.
+`MSTT/run_ad32_p5_p35.py` runs the same Adaptive32 D configuration on the four
+`p5_p35` frequencies. It leaves the IO-gate queue alone and starts a job only
+after that queue has no pending launch and the chosen GPU has no compute process.
 
 ```text
 Input [B, 12, N, C]
