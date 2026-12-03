@@ -167,12 +167,17 @@ class InputEmbedding(nn.Module):
             )
         elif self.value_embedding_mode in AUX_GATE_MODES:
             # Gate after the four state MLPs, before node / TOD / DOW. Not stored.
+            # Road-class experts, when installed, replace only those four MLPs.
             states = x[..., :STATE_AUX_BRANCHES]
             aux = x[..., STATE_AUX_BRANCHES:]
-            embedded = torch.cat(
-                [mlp(states[..., channel:channel + 1]) for channel, mlp in enumerate(self.value_mlps)],
-                dim=-1,
-            )
+            value_experts = getattr(self, "value_experts", None)
+            if value_experts is not None:
+                embedded = value_experts(states)
+            else:
+                embedded = torch.cat(
+                    [mlp(states[..., channel:channel + 1]) for channel, mlp in enumerate(self.value_mlps)],
+                    dim=-1,
+                )
             value = embedded * self.auxiliary_gate(aux)
         else:
             raise ValueError(f"unknown value_embedding_mode {self.value_embedding_mode!r}")
@@ -275,12 +280,30 @@ class InputEmbedding(nn.Module):
             )
             return summary
         if self.value_embedding_mode in AUX_GATE_MODES:
+            gate = self.auxiliary_gate
+            value_experts = getattr(self, "value_experts", None)
+            if value_experts is not None:
+                mlps = list(value_experts.experts[0])
+                summary.update(
+                    input_channels=int(self.in_channels),
+                    state_branch_count=len(mlps),
+                    expert_count=len(value_experts.experts),
+                    parameter_scope="one four-state MLP set per road class; speed/count gate stays shared",
+                    branch_width=int(mlps[0][-1].out_features),
+                    value_width=int(self.widths["value"]),
+                    aux_channels=int(gate.aux_channels),
+                    gate_output_dim=int(gate.output_dim),
+                    formula=str(gate.formula),
+                    gate_module=type(gate).__name__,
+                    init="copied_from_shared_then_independent",
+                )
+                return summary
             mlps = list(self.value_mlps)
             branch_widths = [int(mlp[-1].out_features) for mlp in mlps]
-            gate = self.auxiliary_gate
             summary.update(
                 input_channels=int(self.in_channels),
                 state_branch_count=len(mlps),
+                expert_count=1,
                 branch_width=branch_widths[0] if len(set(branch_widths)) == 1 else branch_widths,
                 value_width=int(self.widths["value"]),
                 aux_channels=int(gate.aux_channels),
