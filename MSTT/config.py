@@ -150,6 +150,13 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "tsf_io_gate_hidden_dim": 32,
     "tsf_io_gate_init": "zero_last_sigmoid_half",
     "joint_obs_lower_bound": False,
+    "road_class_routing_enabled": False,
+    "road_class_count": 4,
+    "road_class_definition": "",
+    "road_class_sha256": "",
+    "road_class_expert_value": False,
+    "road_class_expert_ffn": False,
+    "road_class_expert_head": False,
 }
 
 # Meaning of keys that older run directories never stored: v0.1 predates
@@ -175,6 +182,13 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "tsf_io_gate_hidden_dim": 32,
     "tsf_io_gate_init": "zero_last_sigmoid_half",
     "joint_obs_lower_bound": False,
+    "road_class_routing_enabled": False,
+    "road_class_count": 4,
+    "road_class_definition": "",
+    "road_class_sha256": "",
+    "road_class_expert_value": False,
+    "road_class_expert_ffn": False,
+    "road_class_expert_head": False,
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -243,6 +257,7 @@ DATA_DEFAULTS: dict[str, Any] = {
     "target_mode": "last-observed-step",
     "inflow_statistics_path": "",
     "inflow_statistics_sha256": "",
+    "road_class_path": "",
     "forecast_horizon": 0,
     "forecast_sample_protocol": "",
     "forecast_input_source": "",
@@ -597,6 +612,9 @@ def validate_config(config: Mapping[str, Any]) -> None:
         parse_scale_divisors(divisors)
     elif divisors:
         raise ValueError(f"input_scale_divisors is only used by fixed_divisor, got {divisors!r}")
+    from MSTT.data.road_flow_classes import verify_configured_road_classes
+
+    verify_configured_road_classes(config)
 
 
 def attention_head_count(config: Mapping[str, Any], key: str) -> int:

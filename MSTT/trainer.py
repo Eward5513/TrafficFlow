@@ -424,6 +424,35 @@ def assert_statistics_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> No
         raise ReimplementationError("checkpoint statistics buffers differ from the declared train-only file")
 
 
+def assert_road_class_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> None:
+    """Refuse a resume whose class file or stored class ids changed."""
+    requested = str(run.config.get("road_class_sha256") or "")
+    saved_config = payload.get("config") if isinstance(payload.get("config"), Mapping) else {}
+    saved = str(payload.get("road_class_sha256") or saved_config.get("road_class_sha256") or "")
+    enabled = bool(run.config.get("road_class_routing_enabled", False))
+    if not enabled and not requested and not saved:
+        return
+    if saved != requested:
+        raise ReimplementationError(
+            f"checkpoint road_class_sha256={saved or '<empty>'} != requested {requested or '<empty>'}"
+        )
+    state = payload.get("model_state_dict")
+    if not isinstance(state, Mapping):
+        raise ReimplementationError("checkpoint has no model_state_dict")
+    class_keys = [key for key in state if str(key).endswith("class_ids")]
+    if enabled and not class_keys:
+        raise ReimplementationError("checkpoint is missing road-class index buffers")
+    if not enabled and class_keys:
+        raise ReimplementationError("checkpoint has road-class buffers while routing is off")
+    if not enabled:
+        return
+    expected = torch.as_tensor(run.road_class_ids, dtype=torch.long)
+    for key in class_keys:
+        saved_ids = state[key].detach().cpu().long().view(-1)
+        if not torch.equal(saved_ids, expected):
+            raise ReimplementationError(f"checkpoint {key} differs from the declared road class file")
+
+
 def assert_model_checkpoint_matches(payload: Mapping[str, Any], requested_model_config: Mapping[str, Any]) -> None:
     """Reject a checkpoint whose built model differs, before any weight load."""
     stored = _effective_model_config(checkpoint_model_config(payload))
@@ -518,7 +547,6 @@ class TaskRun:
             huber_delta=float(config["huber_delta"]),
             channel_balance=str(config["channel_balance"]),
         ).to(self.device)
-        self.model_config = model_config(config, self.task)
         self.inflow_statistics = None
         if bool(self.config.get("use_inflow_statistics_embedding", False)):
             from MSTT.data.inflow_statistics import load_statistics
@@ -532,6 +560,18 @@ class TaskRun:
             self.inflow_statistics = loaded
             self.config["inflow_statistics_path"] = loaded["path"]
             self.config["inflow_statistics_sha256"] = loaded["sha256"]
+        self.road_class_ids = None
+        if bool(self.config.get("road_class_routing_enabled", False)):
+            from MSTT.data.road_flow_classes import default_class_path, load_road_classes
+
+            path = Path(str(self.config.get("road_class_path") or default_class_path()))
+            loaded_classes = load_road_classes(path, expected_sha256=str(self.config.get("road_class_sha256") or ""))
+            if loaded_classes["road_ids"] != [str(item) for item in self.graph_info["node_ids"]]:
+                raise ReimplementationError("road class order differs from this run's node mapping")
+            self.road_class_ids = loaded_classes["road_class_id"]
+            self.config["road_class_path"] = loaded_classes["path"]
+            self.config["road_class_sha256"] = loaded_classes["sha256"]
+        self.model_config = model_config(self.config, self.task)
 
     @property
     def channel_names(self) -> tuple[str, ...]:
@@ -589,6 +629,7 @@ class TaskRun:
             target_mean=self.mean_y,
             target_std=self.std_y,
             inflow_statistics=statistics,
+            road_class_ids=self.road_class_ids,
         ).to(self.device)
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
@@ -994,6 +1035,8 @@ def train_step(
         if capture and monitor is not None:
             monitor.begin_capture(model)
         raw_grads = monitor.hold_preclip_grads(model) if observe else None
+        if observe and hasattr(monitor, "hold_road_expert_preclip"):
+            monitor.hold_road_expert_preclip(model)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
             if math.isfinite(norm) and norm > 0.0:
@@ -1010,12 +1053,20 @@ def train_step(
                 batch_size=int(batch["y_raw"].shape[0]),
                 learning_rate=float(optimizer.param_groups[0]["lr"]),
             )
+            if hasattr(monitor, "observe_road_expert_grads"):
+                monitor.observe_road_expert_grads(
+                    model, optimizer, epoch=epoch, step_index=step_index,
+                    batch_size=int(batch["y_raw"].shape[0]), clip_scale=scale,
+                    preclip_norm=norm, skipped=skipped,
+                )
     try:
         grad_scaler.step(optimizer)
         if capture and monitor is not None:
             monitor.finish_capture(model, skipped=skipped)
         if observe:
             monitor.observe_updates_after_step(model, skipped=skipped)
+            if hasattr(monitor, "observe_road_expert_updates"):
+                monitor.observe_road_expert_updates(model, optimizer, skipped=skipped)
     finally:
         if observe:
             monitor.release_update_scratch()
@@ -1202,6 +1253,8 @@ def train_task(
         resume_path = run_dir / "last_checkpoint.pt"
     if resume_path is None and not (run_dir / "adaptive_initial_spectrum.json").is_file():
         _write_adaptive_initial_spectrum(model, run_dir / "adaptive_initial_spectrum.json")
+    if getattr(model, "road_expert_init", {}).get("enabled") and not (run_dir / "expert_initialization.json").is_file():
+        atomic_write_json(run_dir / "expert_initialization.json", model.road_expert_init)
     saved_config = {
         **cfg,
         "task": run.task.name,
@@ -1249,6 +1302,7 @@ def train_task(
                 f"{int(cfg['train_sampling_seed'])}; refusing to continue a different training sample"
             )
         assert_statistics_checkpoint(payload, run)
+        assert_road_class_checkpoint(payload, run)
         model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
@@ -1321,10 +1375,15 @@ def train_task(
             "evaluation_sampling_seeds": [int(item) for item in cfg["evaluation_sampling_seeds"]],
             "inflow_statistics_sha256": str(cfg.get("inflow_statistics_sha256") or ""),
             "inflow_statistics_path": str(cfg.get("inflow_statistics_path") or ""),
+            "road_class_sha256": str(cfg.get("road_class_sha256") or ""),
+            "road_class_path": str(cfg.get("road_class_path") or ""),
         }
 
     from MSTT.monitoring import RunMonitor
 
+    from MSTT.model.road_experts import assert_expert_training_ready
+
+    assert_expert_training_ready(model, optimizer)
     monitor = RunMonitor(run, model, train_data_sha256=data_sha)
     training_finalized = False
     reset_peak_memory(run.device)

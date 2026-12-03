@@ -78,6 +78,13 @@ class MSTTConfig:
     tsf_io_gate_hidden_dim: int = 32
     tsf_io_gate_init: str = "zero_last_sigmoid_half"
     joint_obs_lower_bound: bool = False
+    road_class_routing_enabled: bool = False
+    road_class_count: int = 4
+    road_class_definition: str = ""
+    road_class_sha256: str = ""
+    road_class_expert_value: bool = False
+    road_class_expert_ffn: bool = False
+    road_class_expert_head: bool = False
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -99,6 +106,7 @@ class MSTT(nn.Module):
         target_mean=None,
         target_std=None,
         inflow_statistics: Mapping[str, Any] | None = None,
+        road_class_ids=None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -194,6 +202,13 @@ class MSTT(nn.Module):
                     f"tsf_io_gate_init must be {TSF_IO_GATE_INIT!r}, got {config.tsf_io_gate_init!r}"
                 )
             self.io_gate = TSFInputOutputGate(config.d_model, int(config.tsf_io_gate_hidden_dim))
+        self.road_expert_init = {"enabled": False}
+        if config.road_class_routing_enabled or config.road_class_expert_value or config.road_class_expert_ffn or config.road_class_expert_head:
+            if road_class_ids is None:
+                raise ValueError("road-class experts require the train-only class id vector")
+            from MSTT.model.road_experts import apply_road_class_experts
+
+            apply_road_class_experts(self, road_class_ids)
 
     def _build_inflow_statistics(self, config: MSTTConfig, payload: Mapping[str, Any] | None):
         enabled = bool(config.use_inflow_statistics_embedding)
@@ -340,6 +355,16 @@ class MSTT(nn.Module):
             "state_order": ["inflow", "outflow", "accumulation_start", "accumulation_end"],
         }
         summary["parameter_count_without_tsf_io_gate"] = int(summary["total_parameters"]) - gate_parameters
+        summary["tsf_block_count"] = 1
+        summary["road_class_experts"] = {
+            "enabled": bool(self.config.road_class_routing_enabled),
+            "definition": str(self.config.road_class_definition),
+            "sha256": str(self.config.road_class_sha256),
+            "value": bool(self.config.road_class_expert_value),
+            "ffn": bool(self.config.road_class_expert_ffn),
+            "head": bool(self.config.road_class_expert_head),
+            "initialization": self.road_expert_init,
+        }
         summary.update(
             branch_count=1,
             joint_attention_count=0,

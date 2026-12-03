@@ -1,0 +1,127 @@
+[
+  {
+    "item": "16 unique jobs",
+    "status": "PASS",
+    "detail": "16"
+  },
+  {
+    "item": "train-only class file",
+    "status": "PASS",
+    "detail": "774f40ce5a4234462fa029eba156fdc34868dca3c191349ab7baff85133559d5"
+  },
+  {
+    "item": "same classes for every run",
+    "status": "PASS",
+    "detail": "one shared npz"
+  },
+  {
+    "item": "1406 roads, one class each",
+    "status": "PASS",
+    "detail": "[421, 282, 281, 422]"
+  },
+  {
+    "item": "route restores road order",
+    "status": "PASS",
+    "detail": "checked when the model is constructed"
+  },
+  {
+    "item": "expert storage independent",
+    "status": "NOT_APPLICABLE",
+    "detail": "checked before training and recorded in expert_initialization.json"
+  },
+  {
+    "item": "experts enter AdamW",
+    "status": "NOT_APPLICABLE",
+    "detail": "startup assertion"
+  },
+  {
+    "item": "experts receive gradients",
+    "status": "NOT_APPLICABLE",
+    "detail": "see expert_gradient_statistics.csv when present"
+  },
+  {
+    "item": "parameter counts match the design",
+    "status": "PASS",
+    "detail": "E1 851200, E2 712972, E3 865036, E4 866092"
+  },
+  {
+    "item": "d_model stays 96",
+    "status": "PASS",
+    "detail": "configs"
+  },
+  {
+    "item": "FFN hidden stays 176",
+    "status": "PASS",
+    "detail": "configs"
+  },
+  {
+    "item": "temporal and spatial attention stay shared",
+    "status": "PASS",
+    "detail": "one T and one S module"
+  },
+  {
+    "item": "speed gate stays shared",
+    "status": "PASS",
+    "detail": "value experts do not wrap the gate"
+  },
+  {
+    "item": "conservation projection stays shared",
+    "status": "PASS",
+    "detail": "not an expert module"
+  },
+  {
+    "item": "existing monitor remains enabled",
+    "status": "NOT_APPLICABLE",
+    "detail": "monitor_enabled true"
+  },
+  {
+    "item": "expert monitor has no standing probe failure",
+    "status": "NOT_APPLICABLE",
+    "detail": "inspect expert_routing.jsonl anomalies after training"
+  },
+  {
+    "item": "completed runs have 100 epochs",
+    "status": "NOT_APPLICABLE",
+    "detail": "confirm training_history length"
+  },
+  {
+    "item": "both checkpoints saved",
+    "status": "NOT_APPLICABLE",
+    "detail": "format-2 completion requires both"
+  },
+  {
+    "item": "five test seeds share labels",
+    "status": "NOT_APPLICABLE",
+    "detail": "loader raises if a seed label differs"
+  },
+  {
+    "item": "paired with D",
+    "status": "NOT_APPLICABLE",
+    "detail": "same truth array"
+  },
+  {
+    "item": "class contributions reconstruct global MAE",
+    "status": "NOT_APPLICABLE",
+    "detail": "identity rows"
+  },
+  {
+    "item": "normal route replays the saved prediction",
+    "status": "NOT_APPLICABLE",
+    "detail": "first test item"
+  },
+  {
+    "item": "intervention restores parameter hash",
+    "status": "NOT_APPLICABLE",
+    "detail": "mechanism status"
+  },
+  {
+    "item": "no extra training loss",
+    "status": "PASS",
+    "detail": "loss remains final MAE plus 0.5 raw MAE"
+  },
+  {
+    "item": "other running experiments were not stopped",
+    "status": "PASS",
+    "detail": "scheduler only launches on idle GPUs and withdraws on a race"
+  }
+]

@@ -37,12 +37,19 @@ class PredictionHead(nn.Module):
         if steps != self.input_window:
             raise ValueError(f"{self.head_type} head expects T={self.input_window}, got {steps}")
         flat = hidden.permute(0, 2, 1, 3).reshape(batch, nodes, steps * width)
+        expert_proj = getattr(self, "expert_proj", None)
+        if expert_proj is not None:
+            return expert_proj(flat)
         return self.proj(flat)
 
     def describe(self) -> dict[str, object]:
+        expert_proj = getattr(self, "expert_proj", None)
+        projection = self.proj if expert_proj is None else expert_proj.experts[0]
         return {
             "type": self.head_type,
             "norm": "RMSNorm",
-            "in_features": int(self.proj.in_features),
-            "out_features": int(self.proj.out_features),
+            "in_features": int(projection.in_features),
+            "out_features": int(projection.out_features),
+            "expert_count": 1 if expert_proj is None else len(expert_proj.experts),
+            "shared_norm": True,
         }

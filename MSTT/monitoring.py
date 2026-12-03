@@ -449,6 +449,11 @@ def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tens
 
 def _logical_module(name: str) -> str:
     prefixes = (
+        "embedding.value_experts.experts.0",
+        "embedding.value_experts.experts.1",
+        "embedding.value_experts.experts.2",
+        "embedding.value_experts.experts.3",
+        "embedding.value_experts",
         "embedding.value_mlps.0",
         "embedding.value_mlps.1",
         "embedding.value_mlps.2",
@@ -463,7 +468,16 @@ def _logical_module(name: str) -> str:
         "adaptive",
         "blocks.0.temporal",
         "blocks.0.spatial",
+        "blocks.0.ffn.experts.0",
+        "blocks.0.ffn.experts.1",
+        "blocks.0.ffn.experts.2",
+        "blocks.0.ffn.experts.3",
         "blocks.0.ffn",
+        "head.expert_proj.experts.0",
+        "head.expert_proj.experts.1",
+        "head.expert_proj.experts.2",
+        "head.expert_proj.experts.3",
+        "head.expert_proj",
         "head",
         "projection",
         "io_gate",
@@ -998,6 +1012,7 @@ class RunMonitor:
         self.anomalies: list[str] = []
         self.associations_written = False
         self._tracker: UpdateTracker | None = None
+        self.road_experts = None
         self._closed = False
 
     def active(self) -> bool:
@@ -1023,6 +1038,11 @@ class RunMonitor:
             self._write_model_input_audit()
         if snapshot_init and self.level >= 3 and any(self.probes.values()):
             self._mechanisms(epoch_index=None, phase="init")
+        if self.road_experts is None:
+            from MSTT.monitor_road_experts import RoadExpertMonitor
+
+            self.road_experts = RoadExpertMonitor(self.run, self.model, self.directory)
+            self.road_experts.prepare()
 
     def truncate(self, committed_epoch_index: int) -> None:
         if not self.active():
@@ -1270,6 +1290,15 @@ class RunMonitor:
             self._write_switch_epoch(epoch_index)
         except Exception as exc:
             self.anomalies.append(f"switch epoch: {exc!r}")
+        if self.road_experts is not None:
+            probe = None
+            if self._mechanism_epoch(epoch_index) and self.probes.get("train"):
+                probe = self._probe_batch(self.probes["train"][0])
+            self.road_experts.on_epoch(
+                epoch_index,
+                mechanism=self.level >= 3 and self._mechanism_epoch(epoch_index),
+                probe_batch=probe,
+            )
         self._norms = []
         self._scales = []
         self._over_clip = 0
@@ -1304,11 +1333,16 @@ class RunMonitor:
             self._rewrite_update_tables()
         self._reload_coverage()
         self._summary("completed", replay=replay)
+        if self.road_experts is not None:
+            self.road_experts.finish()
 
     def fail(self, exc: BaseException) -> None:
         if not self.active():
             return
         self.anomalies.append(repr(exc))
+        if self.road_experts is not None:
+            self.road_experts.anomalies.append(repr(exc))
+            self.road_experts.finish()
         self._summary("failed")
 
     def close(self) -> None:
@@ -1328,6 +1362,21 @@ class RunMonitor:
         if not self.active():
             return False
         return self._ensure_tracker().begin_step(int(epoch_index), int(step_index))
+
+    def hold_road_expert_preclip(self, model: nn.Module) -> None:
+        if self.road_experts is not None:
+            self.road_experts.hold_preclip(model)
+
+    def observe_road_expert_grads(self, model: nn.Module, optimizer, *, epoch: int, step_index: int, batch_size: int, clip_scale: float, preclip_norm: float, skipped: bool) -> None:
+        if self.road_experts is not None:
+            self.road_experts.record_gradients(
+                model, optimizer, epoch=epoch, step_index=step_index, batch_size=batch_size,
+                clip_scale=clip_scale, preclip_norm=preclip_norm, skipped=skipped,
+            )
+
+    def observe_road_expert_updates(self, model: nn.Module, optimizer, *, skipped: bool) -> None:
+        if self.road_experts is not None:
+            self.road_experts.record_updates(model, optimizer, skipped=skipped)
 
     def hold_preclip_grads(self, model: nn.Module) -> dict[str, torch.Tensor | None] | None:
         """Clone gradients before the run's own gradient processing. Not a new clip."""
@@ -1540,6 +1589,12 @@ class RunMonitor:
             "blocks.0.temporal": any(name.startswith("blocks.0.temporal") for name in present),
             "blocks.0.spatial": any(name.startswith("blocks.0.spatial") for name in present),
             "blocks.0.ffn": any(name.startswith("blocks.0.ffn") for name in present),
+            "blocks.0.ffn.experts.0": any(name.startswith("blocks.0.ffn.experts.0") for name in present),
+            "blocks.0.ffn.experts.1": any(name.startswith("blocks.0.ffn.experts.1") for name in present),
+            "blocks.0.ffn.experts.2": any(name.startswith("blocks.0.ffn.experts.2") for name in present),
+            "blocks.0.ffn.experts.3": any(name.startswith("blocks.0.ffn.experts.3") for name in present),
+            "embedding.value_experts": any(name.startswith("embedding.value_experts") for name in present),
+            "head.expert_proj": any(name.startswith("head.expert_proj") for name in present),
             "head": any(name.startswith("head") for name in present),
             "projection": any(name.startswith("projection") for name in present),
         }
@@ -1935,24 +1990,20 @@ class RunMonitor:
 
             return hook
 
+        tracked_roots = {
+            "embedding.auxiliary_gate",
+            "blocks.0.temporal",
+            "blocks.0.spatial",
+            "blocks.0.ffn",
+            "head",
+            "head.expert_proj",
+            "embedding.value_experts",
+            "projection",
+        }
         for name, module in self.model.named_modules():
             tracked = _logical_module(name)
-            if tracked == name or name in {
-                "embedding.auxiliary_gate",
-                "blocks.0.temporal",
-                "blocks.0.spatial",
-                "blocks.0.ffn",
-                "head",
-                "projection",
-            }:
-                if isinstance(module, (nn.Linear, nn.Sequential, AuxiliaryStateGate, IndependentAuxiliaryStateGate)) or name in {
-                    "blocks.0.temporal",
-                    "blocks.0.spatial",
-                    "blocks.0.ffn",
-                    "head",
-                    "projection",
-                    "embedding.auxiliary_gate",
-                }:
+            if tracked == name or name in tracked_roots:
+                if isinstance(module, (nn.Linear, nn.Sequential, AuxiliaryStateGate, IndependentAuxiliaryStateGate)) or name in tracked_roots:
                     self._hooks.append(module.register_forward_hook(make(name)))
 
     def _remove_hooks(self) -> None:
@@ -2300,14 +2351,31 @@ class RunMonitor:
 
     def _response_report(self, ffn_in: torch.Tensor, batch) -> dict[str, Any]:
         ffn = self.model.blocks[0].ffn
-        pre = ffn.w_gate(ffn_in)
-        sigmoid = torch.sigmoid(pre)
-        silu_derivative = sigmoid * (1.0 + pre * (1.0 - sigmoid))
-        report = {
-            "silu_derivative_p50": float(torch.quantile(silu_derivative.detach().float().cpu().reshape(-1), 0.5)),
-            "fraction_silu_derivative_lt_0.01": float((silu_derivative < 0.01).float().mean()),
-            "note": SILU_DERIVATIVE_NOTE,
-        }
+
+        def _silu(pre: torch.Tensor) -> dict[str, float]:
+            pre_cpu = pre.detach().float()
+            sigmoid = torch.sigmoid(pre_cpu)
+            derivative = sigmoid * (1.0 + pre_cpu * (1.0 - sigmoid))
+            flat = derivative.reshape(-1).cpu()
+            return {
+                "silu_derivative_p50": float(torch.quantile(flat, 0.5)),
+                "fraction_silu_derivative_lt_0.01": float((derivative < 0.01).float().mean()),
+            }
+
+        if hasattr(ffn, "w_gate"):
+            report = {**_silu(ffn.w_gate(ffn_in)), "note": SILU_DERIVATIVE_NOTE, "expert_count": 1}
+        else:
+            per_expert = []
+            for class_id, expert in enumerate(ffn.experts):
+                index = getattr(ffn, f"index_{class_id}")
+                per_expert.append({"class_id": class_id, **_silu(expert.w_gate(ffn_in.index_select(2, index)))})
+            report = {
+                "expert_count": len(per_expert),
+                "experts": per_expert,
+                "silu_derivative_p50": float(np.median([row["silu_derivative_p50"] for row in per_expert])),
+                "fraction_silu_derivative_lt_0.01": float(np.mean([row["fraction_silu_derivative_lt_0.01"] for row in per_expert])),
+                "note": SILU_DERIVATIVE_NOTE + " Per-class roads use their own SwiGLU; the top-level numbers summarize those experts.",
+            }
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
             logits = gate.compute_logits(batch["x"][..., 4:6])
@@ -2356,11 +2424,19 @@ class RunMonitor:
                 "reason": "four-task gradient comparison applies only to the four output states",
                 "output_channels": list(channels),
             }
-        name = "blocks.0.ffn.w_out.weight"
         params = dict(self.model.named_parameters())
-        if name not in params:
-            return {"applicable": False, "reason": f"{name} is not in this model"}
+        if "blocks.0.ffn.w_out.weight" in params:
+            names = ["blocks.0.ffn.w_out.weight"]
+        else:
+            names = sorted(
+                name for name in params
+                if name.startswith("blocks.0.ffn.experts.") and name.endswith(".w_out.weight")
+            )
+        if not names:
+            return {"applicable": False, "reason": "blocks.0.ffn.w_out.weight is not in this model"}
+        name = names[0]
         param = params[name]
+        task_params = [params[item] for item in names]
         statistic_names = [
             parameter_name
             for parameter_name in params
@@ -2368,7 +2444,7 @@ class RunMonitor:
             or parameter_name.startswith("inflow_statistics.hourly_mlp")
         ]
         statistic_params = [params[parameter_name] for parameter_name in statistic_names]
-        witness = None if param.grad is None else param.grad.detach().flatten()[:8].cpu().clone()
+        witnesses = [None if item.grad is None else item.grad.detach().flatten()[:8].cpu().clone() for item in task_params]
         was_training = self.model.training
         batch = self._probe_batch(probe)
         device = self._device()
@@ -2391,27 +2467,32 @@ class RunMonitor:
                     ).abs().mean()
                     losses.append(float(task_loss.detach()))
                     differentiated = torch.autograd.grad(
-                        task_loss, [param, *statistic_params], retain_graph=index < 3, allow_unused=True,
+                        task_loss, [*task_params, *statistic_params], retain_graph=index < 3, allow_unused=True,
                     )
-                    grad = differentiated[0]
-                    grads.append(None if grad is None else grad.detach().float().reshape(-1).cpu())
+                    pieces = [
+                        item.detach().float().reshape(-1).cpu()
+                        for item in differentiated[:len(task_params)]
+                        if item is not None
+                    ]
+                    grads.append(torch.cat(pieces) if pieces else None)
                     statistic_grads.append(
                         [
                             None if item is None else item.detach().float().reshape(-1).cpu()
-                            for item in differentiated[1:]
+                            for item in differentiated[len(task_params):]
                         ]
                     )
-                    del grad, differentiated, task_loss
+                    del pieces, differentiated, task_loss
                 del outputs, final, raw
         finally:
             self.model.train(was_training)
-        after = None if param.grad is None else param.grad.detach().flatten()[:8].cpu()
-        if witness is None:
-            unchanged = after is None
-        else:
-            unchanged = after is not None and torch.equal(witness, after)
-        if not unchanged:
-            raise RuntimeError("diagnostic task gradient wrote into parameter.grad")
+        for item, witness in zip(task_params, witnesses):
+            after = None if item.grad is None else item.grad.detach().flatten()[:8].cpu()
+            if witness is None:
+                unchanged = after is None
+            else:
+                unchanged = after is not None and torch.equal(witness, after)
+            if not unchanged:
+                raise RuntimeError("diagnostic task gradient wrote into parameter.grad")
         norms = [None if grad is None else float(grad.norm()) for grad in grads]
         pairs = []
         nulls = 0
@@ -2430,7 +2511,7 @@ class RunMonitor:
                     )
         return {
             "applicable": True,
-            "parameter": name,
+            "parameter": names if len(names) > 1 else name,
             "probe_id": probe["probe_id"],
             "coefficient": coefficient,
             "units": "physical MAE",
@@ -2440,7 +2521,14 @@ class RunMonitor:
             "cosines": pairs,
             "null_cosine_count": nulls,
             "statistics_mlp": _statistics_gradient_report(statistic_names, statistic_grads),
-            "note": "one fixed training probe and one shared parameter; gradients were not written back",
+            "note": (
+                "one fixed training probe; gradients were not written back. "
+                + (
+                    "Expert w_out rows are concatenated, so the cosine compares matched expert slots rather than one shared parameter."
+                    if len(names) > 1
+                    else "The cosine is on the shared FFN output projection."
+                )
+            ),
             "switch_modules": self._switch_module_gradients(probe),
         }
 
