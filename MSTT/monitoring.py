@@ -466,6 +466,7 @@ def _logical_module(name: str) -> str:
         "blocks.0.ffn",
         "head",
         "projection",
+        "io_gate",
     )
     for prefix in prefixes:
         if name == prefix or name.startswith(prefix + "."):
@@ -1265,6 +1266,10 @@ class RunMonitor:
                 self._write_module_stats(epoch_index, activation)
             if mechanism_due:
                 self._mechanisms(epoch_index, phase="epoch", cached=activation)
+        try:
+            self._write_switch_epoch(epoch_index)
+        except Exception as exc:
+            self.anomalies.append(f"switch epoch: {exc!r}")
         self._norms = []
         self._scales = []
         self._over_clip = 0
@@ -1280,6 +1285,10 @@ class RunMonitor:
             return
         self.model = model
         self._mechanisms(epoch_index=None, phase="best")
+        try:
+            self._write_best_interventions()
+        except Exception as exc:
+            self.anomalies.append(f"best_intervention: {exc!r}")
 
     def on_predictions_ready(self, model: nn.Module) -> None:
         if self.level < 4:
@@ -1994,22 +2003,23 @@ class RunMonitor:
         tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
         self._accept_hooks = True
         try:
-            hidden = self.model._embed_shared(moved["x"], tod, dow)
-            embedding_parts = _embedding_part_report(self.model, hidden)
+            embedded = self.model._embed_shared(moved["x"], tod, dow)
+            embedding_parts = _embedding_part_report(self.model, embedded)
             block = self.model.blocks[0]
-            temporal_in = block.temporal_norm(hidden)
+            temporal_in = block.temporal_norm(embedded)
             temporal_out = block.temporal(temporal_in)
-            hidden = hidden + block.dropout(temporal_out)
+            hidden = embedded + block.dropout(temporal_out)
             spatial_in = block.spatial_norm(hidden)
             spatial_out = block.spatial(spatial_in)
             hidden = hidden + block.dropout(spatial_out)
             ffn_in = block.ffn_norm(hidden)
             ffn_out = block.ffn(ffn_in)
-            hidden = hidden + block.dropout(ffn_out)
+            block_output = hidden + block.dropout(ffn_out)
+            hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
             raw = self.model.head(hidden)
             outputs = {"raw_pred": raw, "final_pred": raw}
             if self.model.projection is not None:
-                outputs = self.model.projection(hidden, raw)
+                outputs = self.model.projection(hidden, raw, observed_raw=moved.get("x_raw"))
         finally:
             self._accept_hooks = False
         detail = {
@@ -2029,6 +2039,16 @@ class RunMonitor:
                 projection=self._projection_report(moved, outputs),
                 response=self._response_report(ffn_in, moved),
             )
+            try:
+                detail["tsf_io_gate"] = self._tsf_gate_report(embedded, block_output, tsf_gate, moved, probe)
+            except Exception as exc:
+                detail["tsf_io_gate"] = {"applicable": False, "field": "tsf_io_gate", "reason": repr(exc)}
+                self.anomalies.append(f"tsf_io_gate probe: {exc!r}")
+            try:
+                detail["joint_projection"] = self._joint_projection_report(hidden, raw, moved)
+            except Exception as exc:
+                detail["joint_projection"] = {"applicable": False, "field": "joint_obs_lower_bound", "reason": repr(exc)}
+                self.anomalies.append(f"joint_projection probe: {exc!r}")
         if return_arrays:
             final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
             raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
@@ -2065,6 +2085,142 @@ class RunMonitor:
                 ],
             }
         return detail
+
+    def _ensure_switch_context(self) -> None:
+        if getattr(self, "_switch_ready", False):
+            return
+        from data_root import data_root
+        from MSTT.monitor_io_joint import load_penetration_index, training_inflow_decile_edges
+
+        self._switch_ready = True
+        dataset_id = str(self.run.config.get("dataset_id") or "")
+        self._penetration_index = load_penetration_index(dataset_id) if dataset_id else {"available": False, "reason": "dataset_id is empty"}
+        self._decile_edges = None
+        train = self.run.datasets.get("train") if hasattr(self.run, "datasets") else None
+        if train is not None and hasattr(train, "x_raw"):
+            try:
+                self._decile_edges = training_inflow_decile_edges(train.x_raw)
+            except (OSError, ValueError, MemoryError) as exc:
+                self.anomalies.append(f"training inflow deciles unavailable: {exc!r}")
+        self._hourly_mean = None
+        stats_path = data_root() / "xuancheng26/training_data_3s/shared/inflow_statistics/daily_hourly_inflow_stats_v1.npz"
+        if stats_path.is_file():
+            try:
+                with np.load(stats_path) as payload:
+                    if "hourly_raw" in payload:
+                        self._hourly_mean = np.asarray(payload["hourly_raw"])
+            except (OSError, ValueError) as exc:
+                self.anomalies.append(f"hourly inflow statistics unavailable: {exc!r}")
+        graph = getattr(self.run, "graph", None)
+        self._graph_src = None
+        self._graph_dst = None
+        if graph is not None and hasattr(graph, "edge_type"):
+            keep = graph.edge_type != 0
+            self._graph_src = graph.src[keep].detach().cpu()
+            self._graph_dst = graph.dst[keep].detach().cpu()
+
+    def _tsf_gate_report(self, embedded, block_output, gate, batch, probe) -> dict[str, Any]:
+        if gate is None:
+            return {"applicable": False, "field": "tsf_io_gate", "reason": "tsf_io_gate is off"}
+        from MSTT.monitor_io_joint import summarize_tsf_gate
+
+        self._ensure_switch_context()
+        annotated = dict(batch)
+        annotated["date"] = probe.get("date")
+        src = None if self._graph_src is None else self._graph_src.to(gate.device)
+        dst = None if self._graph_dst is None else self._graph_dst.to(gate.device)
+        return summarize_tsf_gate(
+            embedded, block_output, gate, annotated,
+            graph_src=src, graph_dst=dst, decile_edges=self._decile_edges,
+            hourly_mean=self._hourly_mean, penetration=self._penetration_index,
+        )
+
+    def _joint_projection_report(self, hidden, raw, batch) -> dict[str, Any]:
+        projection = self.model.projection
+        if projection is None or not projection.joint_obs_lower_bound:
+            return {"applicable": False, "field": "joint_obs_lower_bound", "reason": "joint lower bound is off"}
+        if "x_raw" not in batch or "y_raw" not in batch:
+            return {"applicable": False, "field": "joint_obs_lower_bound", "reason": "probe batch is missing x_raw or y_raw"}
+        from MSTT.monitor_io_joint import summarize_joint_projection
+
+        return summarize_joint_projection(projection, hidden[:, -1], raw, batch["x_raw"], batch["y_raw"][:, -1])
+
+    def _write_switch_epoch(self, epoch_index: int) -> None:
+        gate_on = self.model.io_gate is not None
+        joint_on = self.model.projection is not None and self.model.projection.joint_obs_lower_bound
+        if not gate_on and not joint_on:
+            return
+        started = self._clock()
+        was_training = self.model.training
+        gate_rows = []
+        joint_rows = []
+        try:
+            self.model.eval()
+            with torch.no_grad():
+                for probe in self.probes.get("validation", []):
+                    batch = self._probe_batch(probe)
+                    moved = {key: value.to(self._device()) if torch.is_tensor(value) else value for key, value in batch.items()}
+                    tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
+                    embedded = self.model._embed_shared(moved["x"], tod, dow)
+                    block_output = self.model.blocks[0](embedded)
+                    hidden, gate = self.model.apply_io_gate(embedded, block_output)
+                    raw = self.model.head(hidden)
+                    record = {
+                        "epoch_index": int(epoch_index),
+                        "probe_id": probe.get("probe_id"),
+                        "date": probe.get("date"),
+                        "target_slot": probe.get("target_slot"),
+                    }
+                    if gate_on:
+                        gate_rows.append({**record, **self._tsf_gate_report(embedded, block_output, gate, moved, probe)})
+                    if joint_on:
+                        joint_rows.append({**record, **self._joint_projection_report(hidden, raw, moved)})
+        finally:
+            self.model.train(was_training)
+        for name, rows in (("tsf_io_gate_epochs.jsonl", gate_rows), ("joint_projection_epochs.jsonl", joint_rows)):
+            for row in rows:
+                _append_jsonl(self.directory / name, row)
+        self.monitor_seconds += self._clock() - started
+
+    def _write_best_interventions(self) -> None:
+        from reimplementation.common.utils.checkpoint import load_checkpoint
+        from MSTT.monitor_io_joint import replay_gate_modes, replay_joint_stages
+
+        loader = self.run.loaders.get("validation")
+        if loader is None:
+            self.anomalies.append("best_intervention: validation loader is missing")
+            return
+        if self.model.io_gate is not None:
+            _append_jsonl(self.directory / "tsf_io_gate_interventions.jsonl", replay_gate_modes(self.model, loader, self.run))
+        projection = self.model.projection
+        if projection is None or not projection.joint_obs_lower_bound:
+            return
+        _append_jsonl(
+            self.directory / "joint_projection_stages.jsonl",
+            replay_joint_stages(self.model, loader, self.run, checkpoint="best_by_inflow"),
+        )
+        loss_path = Path(self.run.run_dir) / "best_by_loss_checkpoint.pt"
+        if not loss_path.is_file():
+            self.anomalies.append("best_intervention: best_by_loss_checkpoint.pt is missing")
+            return
+        current = {key: value.detach().cpu().clone() for key, value in self.model.state_dict().items()}
+        try:
+            payload = load_checkpoint(loss_path, map_location="cpu")
+            self.model.load_state_dict(payload["model_state_dict"])
+            _append_jsonl(
+                self.directory / "joint_projection_stages.jsonl",
+                replay_joint_stages(self.model, loader, self.run, checkpoint="best_by_loss"),
+            )
+        finally:
+            self.model.load_state_dict(current)
+
+    def _switch_module_gradients(self, probe: Mapping[str, Any]) -> dict[str, Any]:
+        from MSTT.monitor_io_joint import module_grad_norms
+
+        try:
+            return module_grad_norms(self.model, self._probe_batch(probe), self.run)
+        except Exception as exc:
+            return {"applicable": False, "reason": repr(exc)}
 
     def _gate_report(self, batch, outputs) -> dict[str, Any]:
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
@@ -2222,7 +2378,7 @@ class RunMonitor:
             self.model.eval()
             with torch.enable_grad():
                 tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
-                outputs = self.model.forward_with_aux(moved["x"], tod, dow)
+                outputs = self.model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"))
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
@@ -2285,6 +2441,7 @@ class RunMonitor:
             "null_cosine_count": nulls,
             "statistics_mlp": _statistics_gradient_report(statistic_names, statistic_grads),
             "note": "one fixed training probe and one shared parameter; gradients were not written back",
+            "switch_modules": self._switch_module_gradients(probe),
         }
 
     def _write_associations(self, model: nn.Module) -> None:
