@@ -1,6 +1,6 @@
 # 数据盘目录清单
 
-更新日期：2026-11-25 15:25 +0800。体积是当时的 `du -h`，父子目录各自取整，相加不必等于上一级。代码在 `/home/tzhang174/TrafficFlow`。这一清单只统计 `/data5/tzhang174`，合计 3.8T。同一时刻 `/data5` 总容量 14T，剩余约 25G。
+更新日期：体积清单仍是 2026-11-25 15:25 +0800 的 `du -h`，父子目录各自取整，相加不必等于上一级。2026-12-03 只补记 `shared/inflow_statistics/` 和自适应容量实验的结果位置，没有重测整棵 3.8T。代码在 `/home/tzhang174/TrafficFlow`。这一清单只统计 `/data5/tzhang174`，合计 3.8T。同一时刻 `/data5` 总容量 14T，剩余约 25G。
 
 ```text
 /data5/tzhang174                                     3.8T
@@ -144,7 +144,9 @@ python3 dataset/xuancheng26/model_prep/generate_variable_penetration_datasets.py
 
 断点续跑把 `--stage` 换成 `vehicles`、`flow`、`scaler`、`windows`、`ready` 或 `models`。`--dates` 只处理列出的日期；scaler 仍用完整训练 split 和 sampling seed 42。窗口身份包含当天四个 partial CSV 的 sha256，旧身份缺这个字段时，只在本次日期范围内核对原始窗口，一致就补记身份、不重写 NPZ。只有 29 天都在参数里时才发布全量 ready。只补辅助资源用 `--stage models`。训练入口只改 `--dataset-id` 和输出目录；未传 `--rates` 时，单一观测键从该 dataset 的 manifest 读取。波动训练默认是 `p5_p15`，状态目录是 `operations/variable_p5_p15_train42_eval5/`。10%–20% 用 `run_variable_baselines.py plan --observation-key p10_p20`，状态目录仍是 `operations/variable_p10_p20_train42_eval5/`。
 
-`shared/` 有 `split_manifest.json`、`physical_definition.json`、`node_mapping.csv`、`state_normalization.json`、`target_normalization.json`、`state_window_manifest.json`、`validation_summary.json`、`sequence_targets_12step/{train,validation,test}/YYYY_MM_DD.npz` 和 `provenance/`。序列标签的 `full_raw` 是 `(288, 1406, 4)`。
+`shared/` 有 `split_manifest.json`、`physical_definition.json`、`node_mapping.csv`、`state_normalization.json`、`target_normalization.json`、`state_window_manifest.json`、`validation_summary.json`、`sequence_targets_12step/{train,validation,test}/YYYY_MM_DD.npz`、`provenance/` 和 `inflow_statistics/`。序列标签的 `full_raw` 是 `(288, 1406, 4)`。
+
+`shared/inflow_statistics/` 是 2026-12-03 05:01 写上的，目录 356K。它只给 MSTT 的 inflow 异质性嵌入用，四个 `p5_p15` 频率共用这一份，不按采样种子复制。文件是 `daily_hourly_inflow_stats_v1.npz`（348,601 字节，sha256 `9aa2f1c45fa75580ad1b3aab1eaa3756689e4561ff8b68c256209c6110f031ce`）和 `daily_hourly_inflow_stats_v1_manifest.json`。来源是 `sequence_targets_12step/train/` 里 20 个训练日的 `full_raw`，只取 inflow。验证日 04-22…04-25 和测试日 04-26…04-30 不进入拟合。`daily_raw` 是 `(1406, 2)`，两列是 5760 个 5 分钟格子的总体均值和总体标准差，`ddof=0`，不是按日合计再算标准差。`hourly_raw` 是 `(1406, 24, 2)`，每个小时用 20×12 个 5 分钟格子做同样的总体均值和标准差。`daily_normalized` 是 `(1406, 2)`，`hourly_normalized` 是 `(1406, 24, 2)`，都是 float32；最后一维按全体元素做 Z-score，中心和尺度在 `daily_feature_center`、`daily_feature_scale`、`hourly_feature_center`、`hourly_feature_scale`。`road_ids` 与 `graph/r_graph.npz` 的 `edge_ids` 同序。生成和校验在 `MSTT/data/inflow_statistics.py`。
 
 `full_flow/r-level/YYYY_MM_DD/` 是四个状态 CSV 加 `event_breakdown.json`。`m-level` 是 3877 个 movement，`mr-level` 把 R 和 M 放在一张表里。`partial_flow/` 只有 M 和 MR，没有 R 级；R 级分渗透率 CSV 在 `datasets/.../flow/partial_flow/`。
 
@@ -245,6 +247,19 @@ training_results_3s/
 ```
 
 还在训练的叶子只有 checkpoint、配置和 history，没有 `test_sampling_metrics.json`。随机森林没有 checkpoint；它的运行本体仍在 `datasets/.../RF/.../<run_id>/`，`reports/RF/<run_id>/` 是另一份启动汇总。结果根上的 `dcrnn/`、`stgcn/` 等目录没有这些叶子。
+
+2026-12-03 这一批 MSTT 叶子写完之后不再保留 `last_checkpoint.pt`。选验证 inflow MAE 的权重仍是 `best_checkpoint.pt`。同一轮训练另存验证目标损失最低的 `best_by_loss_checkpoint.pt`，测试对比在 `checkpoint_comparison.json`、`checkpoint_comparison.csv` 和 `by_loss/`。打开监控的运行还有 `monitoring/`，里面是 `steps.jsonl`、`health.jsonl`、`mechanisms.jsonl`、`module_stats.jsonl` 和按通道、关联拆开的子目录。上面的旧叶子没有这些文件。
+
+### 自适应容量，2026-12-03
+
+六组都从 `state_aux_gate_d128_projected_all` 的配置改 Adaptive 宽度和 `d_model`，任务是 AllSpC2All，观测 `p5_p15`，训练采样种子和模型种子都是 42。64 维参考不重新训练，仍是 11 月 17 日的 `state_aux_gate_d128_projected_all/seed_42/20261117T144759_*`。新运行在：
+
+```text
+datasets/variable_<period>_p5_p15/physical_independent_fcd_v1/MSTT/
+    in_all_sp_c__out_all/p5_p15/<experiment_id>/seed_42/20261203T051221_<hash>/
+```
+
+`<period>` 是 `30min`、`1h`、`2h`、`day`。六个实验号是 `state_aux_gate_adaptive0_projected_all_monitor`（无 Adaptive，`d_model` 64）、`state_aux_gate_adaptive8_projected_all_monitor`（8 维，72）、`state_aux_gate_adaptive16_projected_all_monitor`（16 维，80）、`state_aux_gate_adaptive32_projected_all_monitor`（32 维，96）、`state_aux_gate_adaptive128_projected_all_monitor`（128 维，192）、`state_aux_gate_adaptive32_inflow_heterogeneity32_projected_all_monitor`（32 维 Adaptive，另加日统计 16 维和小时统计 16 维，`d_model` 128）。最后这一组读上面的 `shared/inflow_statistics/`。调度状态在 `operations/mstt_adaptive_capacity_heterogeneity/`，2026-12-03 15:48 是 396K，只有 `state.json` 和日志，没有权重。已完成组的测试指标和监控摘录在代码树 `analysis/mstt_adaptive_capacity_heterogeneity_audit/`。8 维和 16 维当时仍在训练，摘录里保持 pending。
 
 ### 2026-11-10 快照：`variable_*_p10_p20` / `physical_independent_fcd_v1`
 
