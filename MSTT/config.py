@@ -235,6 +235,10 @@ DATA_DEFAULTS: dict[str, Any] = {
     "target_mode": "last-observed-step",
     "inflow_statistics_path": "",
     "inflow_statistics_sha256": "",
+    "forecast_horizon": 0,
+    "forecast_sample_protocol": "",
+    "forecast_input_source": "",
+    "reconstructor_run_id": "",
 }
 
 
@@ -475,8 +479,26 @@ def validate_config(config: Mapping[str, Any]) -> None:
             raise ValueError("soft/projected spatial attention must be sparse or global")
         if config["use_adaptive_embedding"] and config.get("adaptive_embedding_fusion") != "concat":
             raise ValueError("soft/projected adaptive embedding must be concatenated, not added")
-    if str(config["target_mode"]) != "last-observed-step":
-        raise ValueError("MSTT reconstructs the last observed slot; target_mode must be last-observed-step")
+    horizon = int(config.get("forecast_horizon") or 0)
+    if horizon not in (0, 1):
+        raise ValueError(f"forecast_horizon must be 0 or 1, got {horizon}")
+    if horizon == 0:
+        if str(config["target_mode"]) != "last-observed-step":
+            raise ValueError("MSTT reconstructs the last observed slot; target_mode must be last-observed-step")
+        if str(config.get("forecast_sample_protocol") or "") or str(config.get("forecast_input_source") or ""):
+            raise ValueError("forecast protocol fields require forecast_horizon=1")
+    else:
+        if str(config["target_mode"]) != "next-observed-step":
+            raise ValueError("a one-step forecast requires target_mode=next-observed-step")
+        if str(config.get("forecast_sample_protocol")) not in {"paired_h1", "base_h1"}:
+            raise ValueError("forecast_sample_protocol must be paired_h1 or base_h1")
+        if str(config.get("forecast_input_source")) not in {"partial_observation", "frozen_reconstruction"}:
+            raise ValueError("forecast_input_source must be partial_observation or frozen_reconstruction")
+        if str(config.get("forecast_input_source")) == "frozen_reconstruction":
+            if not str(config.get("reconstructor_run_id") or ""):
+                raise ValueError("frozen reconstruction requires reconstructor_run_id")
+            if str(config.get("value_embedding_mode")) != "separate_mlp":
+                raise ValueError("the reconstruction predictor uses separate_mlp on four reconstructed states")
     if int(config["d_model"]) % int(config["num_heads"]) != 0:
         raise ValueError("d_model must be divisible by num_heads")
     if bool(config["use_rope"]) and (int(config["d_model"]) // int(config["num_heads"])) % 2 != 0:

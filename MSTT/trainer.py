@@ -92,7 +92,7 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 
 
 BATCH_KEYS = (
-    "x", "y", "y_raw", "day_index", "window_start_slot", "target_slot", "sample_index",
+    "x", "y", "y_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
 )
 CHECKPOINT_FORMAT = 2
 BEST_BY_INFLOW_FILE = "best_checkpoint.pt"
@@ -288,6 +288,11 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_stats_sha = str(config.get("inflow_statistics_sha256") or "")
     if stored_stats_sha != requested_stats_sha:
         diff["inflow_statistics_sha256"] = (stored_stats_sha, requested_stats_sha)
+    for key in ("forecast_horizon", "forecast_sample_protocol", "forecast_input_source", "reconstructor_run_id"):
+        stored_value = stored.get(key, 0 if key == "forecast_horizon" else "")
+        requested_value = config.get(key, 0 if key == "forecast_horizon" else "")
+        if str(stored_value) != str(requested_value):
+            diff[key] = (stored_value, requested_value)
     if diff:
         raise ReimplementationError(
             f"{run_dir} holds a run with a different config (stored, requested): {diff}; "
@@ -492,17 +497,7 @@ class TaskRun:
         self.config["input_normalization_mode"] = self.input_normalization.mode
         self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
         self.config["input_normalization"] = self.input_normalization.record()
-        self.datasets = open_task_datasets(
-            self.data_root,
-            self.rate,
-            self.task,
-            n_his=self.n_his,
-            num_nodes=self.num_nodes,
-            sample_counts=self.package["sample_counts"],
-            splits=tuple(splits),
-            expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
-            normalization=self.input_normalization,
-        )
+        self.datasets = self._open_splits(tuple(splits))
         self.loaders = {
             split: build_loader(
                 dataset,
@@ -544,6 +539,40 @@ class TaskRun:
             return float(self.mean_y[0]), float(self.std_y[0])
         return self.mean_y, self.std_y
 
+    def _open_splits(self, splits: tuple[str, ...]):
+        from MSTT.data.forecast import RECON_SOURCE, NextStepForecastDataset, build_reconstruction_cache, forecast_enabled
+
+        if not forecast_enabled(self.config):
+            return open_task_datasets(
+                self.data_root,
+                self.rate,
+                self.task,
+                n_his=self.n_his,
+                num_nodes=self.num_nodes,
+                sample_counts=self.package["sample_counts"],
+                splits=splits,
+                expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
+                normalization=self.input_normalization,
+            )
+        if str(self.config.get("forecast_input_source")) == RECON_SOURCE and "train" in splits:
+            cache_info = build_reconstruction_cache(self.config, self.device)
+            self.config["reconstructor_checkpoint_sha256"] = cache_info["checkpoint_sha256"]
+            self.config["reconstructor_parameter_sha256"] = cache_info["parameter_sha256"]
+        datasets = {}
+        for split in splits:
+            datasets[split] = NextStepForecastDataset(
+                self.data_root,
+                self.rate,
+                split,
+                protocol=str(self.config["forecast_sample_protocol"]),
+                source=str(self.config["forecast_input_source"]),
+                num_nodes=self.num_nodes,
+                dataset_id=str(self.config.get("dataset_id") or ""),
+                reconstructor_run_id=str(self.config.get("reconstructor_run_id") or ""),
+                checkpoint_sha256=str(self.config.get("reconstructor_checkpoint_sha256") or ""),
+            )
+        return datasets
+
     def build_model(self) -> MSTT:
         statistics = None
         if self.inflow_statistics is not None:
@@ -561,12 +590,12 @@ class TaskRun:
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
         if split not in self.loaders:
-            datasets = open_task_datasets(
-                self.data_root, self.rate, self.task, n_his=self.n_his,
-                num_nodes=self.num_nodes, sample_counts=self.package["sample_counts"], splits=(split,),
-                expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
-                normalization=self.input_normalization,
-            )
+            from MSTT.data.forecast import RECON_SOURCE, ensure_test_cache, forecast_enabled
+
+            if forecast_enabled(self.config) and split == "test" and str(self.config.get("forecast_input_source")) == RECON_SOURCE:
+                ensure_test_cache(self.config, self.device)
+            datasets = self._open_splits((split,))
+            self.datasets[split] = datasets[split]
             self.loaders[split] = build_loader(datasets[split], batch_size=int(self.config["eval_batch_size"]),
                                                shuffle=False, seed=self.seed, num_workers=int(self.config["num_workers"]))
         def one(loader):

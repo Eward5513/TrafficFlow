@@ -28,6 +28,11 @@ default model, or data definition while editing them.
 The same gate config is reused across frequencies and penetrations by passing
 that dataset id and its observation key. `p5_p15` does not reuse the
 `p10_p20` scaler, vehicle lists, or checkpoints.
+`forecast_horizon=1` is the next-slot protocol in `MSTT/data/forecast.py`.
+It keeps the published reconstruction windows and reads the next full slot as
+the label. `paired_h1` scores only forecast slots 23–287 so the direct model
+and the frozen-reconstruction predictor see the same targets. The default
+horizon is 0, which leaves last-observed reconstruction unchanged.
 `run_all_sp_c_state_aux_gate.sh` launches the four `p10_p20` datasets.
 
 ```text

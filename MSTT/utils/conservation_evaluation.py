@@ -26,7 +26,7 @@ def collect_conservation_predictions(loader, predict_fn, *, criterion, device):
         payload = {
             "y_pred_normalized": final, "y_true_normalized": batch["y"],
             "pred_raw": physical, "y_raw": batch["y_raw"],
-            **{k: batch[k] for k in ("day_index", "window_start_slot", "target_slot", "sample_index")},
+            **{k: batch[k] for k in ("day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index") if k in batch},
         }
         variants = {"": physical}
         if "correction_weights" in outputs:

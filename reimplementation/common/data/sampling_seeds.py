@@ -122,11 +122,14 @@ def iter_sampling_loaders(loader):
         if path.absolute() == Path(base.data_root).absolute():
             yield seed, loader
         else:
-            dataset = AlignedStateWindowDataset(
-                path, base.rate, base.split, input_type=base.input_type, target_type=base.target_type,
-                n_his=base.x.shape[1], num_nodes=base.x.shape[2], output_steps=base.y.shape[1],
-                expected_count=len(base),
-            )
+            if hasattr(base, "reopen"):
+                dataset = base.reopen(path)
+            else:
+                dataset = AlignedStateWindowDataset(
+                    path, base.rate, base.split, input_type=base.input_type, target_type=base.target_type,
+                    n_his=base.x.shape[1], num_nodes=base.x.shape[2], output_steps=base.y.shape[1],
+                    expected_count=len(base),
+                )
             for key in ("y", "y_raw", "day_index", "window_start_slot", "target_slot"):
                 if not np.array_equal(getattr(dataset, key), getattr(base, key)):
                     raise ValueError(f"sampling seed {seed} has different labels or window indices: {key}")
