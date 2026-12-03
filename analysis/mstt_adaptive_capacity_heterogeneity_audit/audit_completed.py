@@ -2,13 +2,14 @@
 
 Completed groups are scored from saved metrics, monitors, checkpoints, and
 test predictions. Unfinished groups stay pending. Frozen interventions are
-not run while the remaining groups are still training.
+not launched by this script.
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import os
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -35,15 +36,29 @@ METRIC_KEYS = (
     "accumulation_start_mae", "accumulation_end_mae",
     "mae", "rmse", "wape", "conservation_mae", "inflow_negative_prediction_fraction",
 )
-FOCUS = ("A", "D", "E", "F", "reference64")
-CAPACITY = (("A", 0), ("D", 32), ("reference64", 64), ("E", 128))
+FOCUS = ("A", "B", "C", "D", "E", "F", "reference64")
+DISPLAY = ("A", "B", "C", "D", "reference64", "E", "F")
+CAPACITY = (("A", 0), ("B", 8), ("C", 16), ("D", 32), ("reference64", 64), ("E", 128))
+LABELS = {
+    "A": "A 0 维",
+    "B": "B 8 维",
+    "C": "C 16 维",
+    "D": "D 32 维",
+    "reference64": "64 维参考",
+    "E": "E 128 维",
+    "F": "F 统计表征",
+}
+SHORT = {"A": "A", "B": "B", "C": "C", "D": "D", "reference64": "64", "E": "E", "F": "F"}
 COLORS = {
     "A": "#e45756",
+    "B": "#72b7b2",
+    "C": "#ff9da6",
     "D": "#f58518",
     "E": "#b279a2",
     "F": "#54a24b",
     "reference64": "#4c78a8",
 }
+WORKERS = min(24, os.cpu_count() or 8)
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
@@ -718,7 +733,7 @@ def _pair_rows(summaries: list[dict]) -> list[dict]:
 
 def _complete_groups(summaries: list[dict]) -> list[str]:
     present = []
-    for group in ("A", "D", "reference64", "E", "F"):
+    for group in DISPLAY:
         if any(row["group"] == group and row.get("status") == "complete" and row.get("checkpoint_type") == "best_by_inflow" for row in summaries):
             present.append(group)
     return present
@@ -754,7 +769,7 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
         ax.plot(xs, ys, "o-", label=frequency)
     ax.set_xlabel("Adaptive dimension")
     ax.set_ylabel("Test inflow MAE")
-    ax.set_title("A 0, D 32, reference 64, E 128")
+    ax.set_title("Adaptive width 0, 8, 16, 32, 64, 128")
     ax.legend()
     fig.tight_layout()
     fig.savefig(figure_dir / "capacity_inflow_mae.png", dpi=140)
@@ -777,12 +792,11 @@ def _figures(curves, summaries, spectra, modules, health, deciles, hours) -> Non
     fig.savefig(figure_dir / "parameter_inflow_mae.png", dpi=140)
     plt.close(fig)
 
-    labels = {"A": "A", "D": "D", "reference64": "64", "E": "E", "F": "F"}
     fig, axes = plt.subplots(1, 4, figsize=(13, 3.6), sharey=True)
     for ax, frequency in zip(axes, FREQUENCIES):
         keys = [group for group in plotted if series(group, frequency) is not None]
         vals = [float(series(key, frequency)["inflow_mae_mean"]) for key in keys]
-        ax.bar([labels[key] for key in keys], vals, color=[COLORS[key] for key in keys])
+        ax.bar([SHORT[key] for key in keys], vals, color=[COLORS[key] for key in keys])
         ax.set_title(frequency)
     axes[0].set_ylabel("Test inflow MAE")
     fig.tight_layout()
@@ -925,43 +939,48 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
         return next(row for row in summaries if row["group"] == group and row["frequency"] == frequency and row["checkpoint_type"] == "best_by_inflow" and row.get("status") == "complete")
 
     groups = _complete_groups(summaries)
+    state = json.loads((OPS / "state.json").read_text(encoding="utf-8"))
+    pending = [job for job in state["jobs"] if job.get("status") != "completed"]
+    pending_text = "无" if not pending else "、".join(f"{job['group']} {job['frequency']}" for job in pending)
+    compared = [group for group in groups if group != "reference64"]
+    width_bits = [f"{group} {dim} 维" for group, dim in CAPACITY if group in groups]
     lines = [
-        "# 已完成 A、D、E、F 组的结果与监控审计",
+        "# 自适应容量与 inflow 异质性审计",
         "",
-        "本报告使用已经写完 100 个 epoch、测试指标和监控的 A、D、E、F，以及 11 月 17 日的 64 维参考。B（自适应 8 维）和 C（自适应 16 维）仍在训练，测试指标保持 pending，没有补造。",
+        "本报告写入调度器状态为 completed、并且测试指标已经落盘的组，外加 11 月 17 日的 64 维参考。未完成任务保持 pending，不补造。",
+        "",
+        f"已写入的组：{', '.join(groups)}。调度器未完成任务：{pending_text}。",
         "",
         "主结果是五个测试采样种子的 inflow MAE 均值。标准差是这五个采样种子的样本标准差（ddof=1），不是五次独立训练的标准差。选模使用验证集 inflow MAE，测试集没有参与选模。",
         "",
-        "A、D、E 和 64 维参考同时改变 Adaptive 宽度和 d_model：A 是 0/64，D 是 32/96，参考是 64/128，E 是 128/192。F 与参考的 d_model 同为 128，比较的是 32 维自由 Adaptive 加 32 维 inflow 历史统计，对 64 维自由 Adaptive。",
+        "A–E 同时改变 Adaptive 宽度和 d_model：A 是 0/64，B 是 8/72，C 是 16/80，D 是 32/96，参考是 64/128，E 是 128/192。F 与参考的 d_model 同为 128，比较的是 32 维自由 Adaptive 加 32 维 inflow 历史统计，对 64 维自由 Adaptive。",
         "",
         "## 测试 inflow MAE",
         "",
-        "| 频率 | A 0 维 | D 32 维 | 64 维参考 | E 128 维 | F 统计表征 |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| 频率 | " + " | ".join(LABELS[group] for group in groups) + " |",
+        "|" + "|".join(["---"] + ["---:" for _ in groups]) + "|",
     ]
     for frequency in FREQUENCIES:
-        lines.append(
-            "| "
-            + " | ".join(
-                [
-                    frequency,
-                    _fmt(get("A", frequency)["inflow_mae_mean"]),
-                    _fmt(get("D", frequency)["inflow_mae_mean"]),
-                    _fmt(get("reference64", frequency)["inflow_mae_mean"]),
-                    _fmt(get("E", frequency)["inflow_mae_mean"]),
-                    _fmt(get("F", frequency)["inflow_mae_mean"]),
-                ]
-            )
-            + " |"
-        )
+        cells = [frequency] + [_fmt(get(group, frequency)["inflow_mae_mean"]) for group in groups]
+        lines.append("| " + " | ".join(cells) + " |")
     lines.extend(["", "四频率等权平均：", ""])
     for group in groups:
         values = [float(get(group, frequency)["inflow_mae_mean"]) for frequency in FREQUENCIES]
         lines.append(f"- {group}: {_fmt(float(np.mean(values)))}")
-    lines.extend(["", "## 相对 64 维参考的 inflow MAE", "", "负值表示该组更低。", "", "| 频率 | A | D | E | F |", "|---|---:|---:|---:|---:|"])
+    lines.extend(
+        [
+            "",
+            "## 相对 64 维参考的 inflow MAE",
+            "",
+            "负值表示该组更低。",
+            "",
+            "| 频率 | " + " | ".join(compared) + " |",
+            "|" + "|".join(["---"] + ["---:" for _ in compared]) + "|",
+        ]
+    )
     for frequency in FREQUENCIES:
         cells = [frequency]
-        for group in ("A", "D", "E", "F"):
+        for group in compared:
             pair = next(row for row in pairs if row["comparison"] == f"{group}_minus_reference64" and row["frequency"] == frequency)
             cells.append(f"{_fmt(pair['delta_inflow_mae'])} ({_fmt(pair['relative_percent'])}%)")
         lines.append("| " + " | ".join(cells) + " |")
@@ -970,7 +989,7 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
     lines.append("")
     lines.append("| 组 | 频率 | 参数量 | best epoch | 后期验证抬升 | 全程裁剪比例 | 前 20 epoch | 后 20 epoch | 非有限步 |")
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
-    for group in ("A", "D", "E", "F", "reference64"):
+    for group in groups:
         for frequency in FREQUENCIES:
             summary = get(group, frequency)
             curve = next(row for row in curves if row["group"] == group and row["frequency"] == frequency)
@@ -993,19 +1012,26 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
                 + " |"
             )
     lines.extend(["", "## 从这些完成组能读到的差别", ""])
-    lines.append("容量点目前是 A、D、64 维参考和 E。B 的 8 维和 C 的 16 维还没有最终测试结果，所以 0 到 128 的曲线在这两点是空的。A–E 的 d_model 随 Adaptive 宽度一起变，这不是只改 Adaptive 宽度的对照。")
+    lines.append("容量点是 " + "、".join(width_bits) + "。A–E 的 d_model 随 Adaptive 宽度一起变，这不是只改 Adaptive 宽度的对照。")
     lines.append("")
     delta_bits = []
-    for group in ("A", "D", "E", "F"):
+    always_lower = []
+    for group in compared:
         deltas = [float(row["delta_inflow_mae"]) for row in pairs if row["comparison"] == f"{group}_minus_reference64"]
-        if deltas:
-            delta_bits.append(f"{group} 是 {_fmt(min(deltas))} 到 {_fmt(max(deltas))}")
+        if not deltas:
+            continue
+        delta_bits.append(f"{group} 是 {_fmt(min(deltas))} 到 {_fmt(max(deltas))}")
+        if len(deltas) == len(FREQUENCIES) and all(item < 0 for item in deltas):
+            always_lower.append(group)
     if delta_bits:
-        lines.append("相对 64 维参考，" + "。".join(delta_bits) + "。四个频率里，只有 D 在每一档都低于 64 维参考。")
+        lower_text = "、".join(always_lower) if always_lower else "没有组"
+        lines.append("相对 64 维参考，" + "。".join(delta_bits) + f"。四个频率都更低的组：{lower_text}。")
         lines.append("")
     lines.append("Adaptive 能量份额和有效秩比来自各模型自己的最佳 inflow checkpoint。A 组没有 Adaptive 表，谱记为 not_applicable。比较用的是 effective rank / dimension，不是把绝对秩当成同一尺度。")
     lines.append("")
-    lines.append("F 的统计嵌入能够解码训练日 inflow 的 mean/std。这是构造结果，不是独立发现，`statistical_probe_results.csv` 已注明。统计 MLP 出现在更新监控里，只说明训练中有尺度和更新。置零和错位小时的冻结干预没有跑，因为剩余 GPU 仍在训练 B 组和 C 组。")
+    if "F" in groups:
+        lines.append("F 的统计嵌入能够解码训练日 inflow 的 mean/std。这是构造结果，不是独立发现，`statistical_probe_results.csv` 已注明。统计 MLP 出现在更新监控里，只说明训练中有尺度和更新。")
+    lines.append("置零、道路打乱和错位小时的冻结干预没有跑。这次审计只读已保存的指标、监控、checkpoint 和测试预测，不新开评估，所以 `heterogeneity_intervention_results.csv` 仍是 pending，没有填入估计值。")
     lines.append("")
     high = [row for row in deciles if str(row["slice"]) == "10"]
     low = [row for row in deciles if str(row["slice"]) == "1"]
@@ -1020,7 +1046,8 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
         if chosen:
             lines.append(kind + "：" + ", ".join(f"{row['group']} {row['frequency']}={_fmt(row['mae_mean'])}" for row in chosen))
     lines.extend(["", "## 完整性", ""])
-    for row in qc_rows:
+    order = {group: index for index, group in enumerate(DISPLAY)}
+    for row in sorted(qc_rows, key=lambda item: (order.get(item["group"], 99), FREQUENCIES.index(item["frequency"]) if item["frequency"] in FREQUENCIES else 99)):
         lines.append(
             f"- {row['group']} {row['frequency']}: epochs={row['epochs']}, checkpoints={row['two_checkpoints']}, finite={row['metrics_finite']}, monitoring={row['monitoring']}"
         )
@@ -1033,14 +1060,14 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
 def main() -> None:
     selected = jobs()
     results = []
-    with ProcessPoolExecutor(max_workers=4) as pool:
+    with ProcessPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(audit_one, job): job for job in selected}
         for future in as_completed(futures):
             job = futures[future]
             results.append(future.result())
             print(f"[audit] metrics {job['group']} {job['frequency']}", flush=True)
     errors = []
-    with ProcessPoolExecutor(max_workers=4) as pool:
+    with ProcessPoolExecutor(max_workers=WORKERS) as pool:
         futures = {pool.submit(error_one, job): job for job in selected}
         for future in as_completed(futures):
             job = futures[future]
@@ -1096,7 +1123,7 @@ def main() -> None:
     write_csv(OUT / "test_metrics_by_seed.csv", per_seed)
     write_csv(OUT / "checkpoint_comparison.csv", checkpoints)
     write_csv(OUT / "heterogeneity_comparison.csv", pairs)
-    write_csv(OUT / "capacity_performance.csv", [row for row in summaries if row["group"] in {"A", "D", "E", "reference64"} and row.get("checkpoint_type") == "best_by_inflow" and row.get("status") == "complete"])
+    write_csv(OUT / "capacity_performance.csv", [row for row in summaries if row["group"] in {"A", "B", "C", "D", "E", "reference64"} and row.get("checkpoint_type") == "best_by_inflow" and row.get("status") == "complete"])
     write_csv(OUT / "training_curve_summary.csv", curves)
     write_csv(OUT / "training_efficiency.csv", efficiency)
     write_csv(OUT / "gradient_clipping_summary.csv", clips)
@@ -1118,7 +1145,7 @@ def main() -> None:
         [{
             "group": "F",
             "status": "pending",
-            "reason": "remaining GPUs are training groups B and C; frozen interventions were not started",
+            "reason": "audit reads saved metrics, monitors, checkpoints, and predictions; frozen interventions were not launched",
         }],
     )
     write_csv(OUT / "reference_baseline_summary.csv", [row for row in summaries if row["group"] == "reference64"])
@@ -1132,7 +1159,7 @@ def main() -> None:
         "all_completed_epochs_100": all(row["completed"] for row in qc_rows if row["group"] != "reference64"),
         "metrics_finite": all(row["metrics_finite"] for row in qc_rows),
         "smoke_included": any(row["smoke"] for row in qc_rows),
-        "interventions": "pending_gpus_busy",
+        "interventions": "pending_not_launched",
         "pending_jobs": len(pending),
         "statistics_sha_consistent": len({row["statistics_sha256"] for row in qc_rows if row["group"] == "F"}) == 1,
     }
