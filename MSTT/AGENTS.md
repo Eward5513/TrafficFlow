@@ -43,6 +43,8 @@ parameters or the lower bound.
 `MSTT/run_ad32_p5_p35.py` runs the same Adaptive32 D configuration on the four
 `p5_p35` frequencies. It leaves the IO-gate queue alone and starts a job only
 after that queue has no pending launch and the chosen GPU has no compute process.
+The four finished runs are recorded in `TRAINING_RESULTS.md` and
+`analysis/mstt_ad32_p5_p35/`.
 `MSTT/run_ad32_road_class_experts.py` trains four hard-routed road-class
 experts on the `p5_p15` frequencies. The classes come from the train-only
 inflow deciles in `shared/road_classes/road_inflow_decile4_v1.npz`. Value, FFN,
