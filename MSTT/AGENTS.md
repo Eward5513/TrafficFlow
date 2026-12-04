@@ -92,7 +92,7 @@ gate and change only the adaptive width, `d_model`, and, for
 train-only inflow statistics embedding. Daily and hourly inflow mean/std are
 read from `training_data_3s/shared/inflow_statistics/`. The module is off unless
 the config turns it on, so older checkpoints still load with `strict=True`.
-`ffn_hidden_dim` stays 176.
+`ffn_hidden_dim` stays 176 in the default and the capacity configs. The separate ablation `configs/ffn_capacity/adaptive32_ffn128.json` copies Adaptive32 and changes only that width to 128.
 `value_only` drops only the gated value and leaves the road, TOD, and DOW
 embeddings intact; it requires concat. `full` leaves that concatenation
 undropped, appends the adaptive embedding, and applies the same dropout once
