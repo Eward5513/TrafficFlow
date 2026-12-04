@@ -4,23 +4,23 @@ train-only class file,PASS,774f40ce5a4234462fa029eba156fdc34868dca3c191349ab7baf
 same classes for every run,PASS,one shared npz
 "1406 roads, one class each",PASS,"[421, 282, 281, 422]"
 route restores road order,PASS,checked when the model is constructed
-expert storage independent,NOT_APPLICABLE,checked before training and recorded in expert_initialization.json
-experts enter AdamW,NOT_APPLICABLE,startup assertion
-experts receive gradients,NOT_APPLICABLE,see expert_gradient_statistics.csv when present
+expert storage independent,PASS,checked before training and recorded in expert_initialization.json
+experts enter AdamW,PASS,startup assertion
+experts receive gradients,PASS,see expert_gradient_statistics.csv when present
 parameter counts match the design,PASS,"E1 851200, E2 712972, E3 865036, E4 866092"
 d_model stays 96,PASS,configs
 FFN hidden stays 176,PASS,configs
 temporal and spatial attention stay shared,PASS,one T and one S module
 speed gate stays shared,PASS,value experts do not wrap the gate
 conservation projection stays shared,PASS,not an expert module
-existing monitor remains enabled,NOT_APPLICABLE,monitor_enabled true
-expert monitor has no standing probe failure,NOT_APPLICABLE,inspect expert_routing.jsonl anomalies after training
-completed runs have 100 epochs,NOT_APPLICABLE,confirm training_history length
-both checkpoints saved,NOT_APPLICABLE,format-2 completion requires both
-five test seeds share labels,NOT_APPLICABLE,loader raises if a seed label differs
-paired with D,NOT_APPLICABLE,same truth array
-class contributions reconstruct global MAE,NOT_APPLICABLE,identity rows
-normal route replays the saved prediction,NOT_APPLICABLE,first test item
-intervention restores parameter hash,NOT_APPLICABLE,mechanism status
+existing monitor remains enabled,PASS,monitor_enabled true
+expert monitor has no standing probe failure,WARNING,inspect expert_routing.jsonl anomalies after training
+completed runs have 100 epochs,PASS,100 history rows
+both checkpoints saved,PASS,best_checkpoint.pt and best_by_loss_checkpoint.pt
+five test seeds share labels,PASS,loader raises if a seed label differs
+paired with D,PASS,same truth array
+class contributions reconstruct global MAE,PASS,identity rows
+normal route replays the saved prediction,PASS,first test item
+intervention restores parameter hash,PASS,mechanism status
 no extra training loss,PASS,loss remains final MAE plus 0.5 raw MAE
 other running experiments were not stopped,PASS,scheduler only launches on idle GPUs and withdraws on a race
