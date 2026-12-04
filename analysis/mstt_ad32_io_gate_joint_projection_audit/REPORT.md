@@ -13,9 +13,9 @@ D 的数字来自 `test_sampling_metrics.json` 的 `per_seed`，不用容量审�
 | A | 1h | complete | 708480 | 83 | 88 | 140.4 | 4670 | 0 | 2.4985 |
 | B | 1h | complete | 699136 | 22 | 43 | 137.1 | 4208 | 0 | 2.4779 |
 | A | 2h | complete | 708480 | 84 | 84 | 139.9 | 4670 | 0 | 2.4335 |
-| B | 2h | pending |  |  |  |  |  |  |  |
-| A | day | pending |  |  |  |  |  |  |  |
-| B | day | pending |  |  |  |  |  |  |  |
+| B | 2h | complete | 699136 | 16 | 20 | 133.3 | 4208 | 0 | 2.4704 |
+| A | day | complete | 708480 | 82 | 82 | 137.6 | 4670 | 0 | 2.6073 |
+| B | day | complete | 699136 | 87 | 87 | 174.3 | 4208 | 0 | 2.4628 |
 
 ## A−D 与 B−D 的 inflow MAE
 
@@ -24,28 +24,28 @@ D 的数字来自 `test_sampling_metrics.json` 的 `per_seed`，不用容量审�
 | A-D | best_by_inflow | 30min | 0.0306 | 0.0072 | complete |
 | A-D | best_by_inflow | 1h | 0.0550 | 0.0065 | complete |
 | A-D | best_by_inflow | 2h | 0.0165 | 0.0089 | complete |
-| A-D | best_by_inflow | day |  |  | pending |
+| A-D | best_by_inflow | day | 0.1621 | 0.0106 | complete |
 | A-D | best_by_loss | 30min | 0.0181 | 0.0064 | complete |
 | A-D | best_by_loss | 1h | 0.0590 | 0.0065 | complete |
 | A-D | best_by_loss | 2h | 0.0327 | 0.0080 | complete |
-| A-D | best_by_loss | day |  |  | pending |
+| A-D | best_by_loss | day | 0.1646 | 0.0110 | complete |
 | B-D | best_by_inflow | 30min | 0.1237 | 0.0051 | complete |
 | B-D | best_by_inflow | 1h | 0.0344 | 0.0090 | complete |
-| B-D | best_by_inflow | 2h |  |  | pending |
-| B-D | best_by_inflow | day |  |  | pending |
+| B-D | best_by_inflow | 2h | 0.0534 | 0.0063 | complete |
+| B-D | best_by_inflow | day | 0.0176 | 0.0101 | complete |
 | B-D | best_by_loss | 30min | 0.1149 | 0.0085 | complete |
 | B-D | best_by_loss | 1h | 0.0475 | 0.0086 | complete |
-| B-D | best_by_loss | 2h |  |  | pending |
-| B-D | best_by_loss | day |  |  | pending |
+| B-D | best_by_loss | 2h | 0.0413 | 0.0087 | complete |
+| B-D | best_by_loss | day | 0.0201 | 0.0101 | complete |
 
 ## 四频率等权
 
 | 对比 | checkpoint | 指标 | 等权均值 | 状态 |
 |---|---|---|---:|---|
-| A-D | best_by_inflow | inflow_mae |  | pending |
-| A-D | best_by_loss | inflow_mae |  | pending |
-| B-D | best_by_inflow | inflow_mae |  | pending |
-| B-D | best_by_loss | inflow_mae |  | pending |
+| A-D | best_by_inflow | inflow_mae | 0.0661 | complete |
+| A-D | best_by_loss | inflow_mae | 0.0686 | complete |
+| B-D | best_by_inflow | inflow_mae | 0.0573 | complete |
+| B-D | best_by_loss | inflow_mae | 0.0559 | complete |
 
 ## A 组门控干预
 
@@ -69,6 +69,11 @@ seed 42 的通道平均门是在本种子上拟合的；43–46 用 seed 42 的�
 | 30min | 44 | 2.2224 | 30.4471 | 30.9899 | 29.6115 | 4.5284 |
 | 30min | 45 | 2.2161 | 30.5203 | 30.9627 | 29.5778 | 4.5378 |
 | 30min | 46 | 2.2292 | 30.3638 | 30.9972 | 29.6211 | 4.4991 |
+| day | 42 | 2.2484 | 28.3621 | 13.4811 | 12.5467 | 3.7783 |
+| day | 43 | 2.2377 | 28.3310 | 13.4377 | 12.5104 | 3.7824 |
+| day | 44 | 2.2409 | 28.3292 | 13.4070 | 12.4783 | 3.7763 |
+| day | 45 | 2.2293 | 28.3793 | 13.4591 | 12.5119 | 3.7750 |
+| day | 46 | 2.2559 | 28.3070 | 13.4545 | 12.5217 | 3.7946 |
 
 ## B 组三阶段投影
 
@@ -97,9 +102,27 @@ seed 42 的通道平均门是在本种子上拟合的；43–46 用 seed 42 的�
 | 1h | best_by_loss | 44 | 1.5299 | 1.5379 | 1.5223 | 1557848 |
 | 1h | best_by_loss | 45 | 1.5226 | 1.5306 | 1.5150 | 1557848 |
 | 1h | best_by_loss | 46 | 1.5243 | 1.5323 | 1.5168 | 1557848 |
+| 2h | best_by_inflow | 42 | 1.6254 | 1.7014 | 1.5339 | 1557848 |
+| 2h | best_by_inflow | 43 | 1.6300 | 1.7062 | 1.5388 | 1557848 |
+| 2h | best_by_inflow | 44 | 1.6222 | 1.6985 | 1.5309 | 1557848 |
+| 2h | best_by_inflow | 45 | 1.6288 | 1.7050 | 1.5374 | 1557848 |
+| 2h | best_by_inflow | 46 | 1.6310 | 1.7072 | 1.5397 | 1557848 |
+| 2h | best_by_loss | 42 | 1.5786 | 1.5945 | 1.5374 | 1557848 |
+| 2h | best_by_loss | 43 | 1.5916 | 1.6076 | 1.5505 | 1557848 |
+| 2h | best_by_loss | 44 | 1.5830 | 1.5993 | 1.5421 | 1557848 |
+| 2h | best_by_loss | 45 | 1.5898 | 1.6058 | 1.5488 | 1557848 |
+| 2h | best_by_loss | 46 | 1.5917 | 1.6079 | 1.5507 | 1557848 |
+| day | best_by_inflow | 42 | 1.4463 | 1.4521 | 1.4380 | 1557848 |
+| day | best_by_inflow | 43 | 1.4403 | 1.4461 | 1.4321 | 1557848 |
+| day | best_by_inflow | 44 | 1.4489 | 1.4547 | 1.4407 | 1557848 |
+| day | best_by_inflow | 45 | 1.4382 | 1.4440 | 1.4300 | 1557848 |
+| day | best_by_inflow | 46 | 1.4494 | 1.4553 | 1.4412 | 1557848 |
+| day | best_by_loss | 42 | 1.4463 | 1.4521 | 1.4380 | 1557848 |
+| day | best_by_loss | 43 | 1.4403 | 1.4461 | 1.4321 | 1557848 |
+| day | best_by_loss | 44 | 1.4489 | 1.4547 | 1.4407 | 1557848 |
+| day | best_by_loss | 45 | 1.4382 | 1.4440 | 1.4300 | 1557848 |
+| day | best_by_loss | 46 | 1.4494 | 1.4553 | 1.4412 | 1557848 |
 
 ## 未完成
 
-- B 2h：pending。训练尚未结束，测试指标保持 pending
-- A day：pending。训练尚未结束，测试指标保持 pending
-- B day：pending。训练尚未结束，测试指标保持 pending
+八个任务的测试配对和本组要求的监控都已齐。
