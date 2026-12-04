@@ -15,7 +15,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from MSTT.model.road_experts import NUM_CLASSES, _expert_modules
+from MSTT.model.road_experts import NUM_CLASSES
+from MSTT.monitor_road_experts import _expert_modules
 
 
 def _sha(model: torch.nn.Module) -> str:
@@ -80,6 +81,7 @@ def run_mechanisms(run_dir: Path, destination: Path) -> dict[str, Any]:
     if marker.is_file() and cached.is_file():
         previous = json.loads(marker.read_text(encoding="utf-8"))
         if previous.get("checkpoint_sha256") == digest and previous.get("status") == "complete":
+            previous["rows"] = json.loads(cached.read_text(encoding="utf-8"))
             return previous
     try:
         payload = _compute(run_dir, checkpoint, digest)
@@ -101,7 +103,7 @@ def _compute(run_dir: Path, checkpoint: Path, digest: str) -> dict[str, Any]:
     run = TaskRun(config, task="AllSpC2All", rate=str(resolved.get("penetration") or "p5_p15"),
                   output_root=Path(resolved["output_root"]), splits=("validation", "test"))
     model = run.build_model()
-    state = torch.load(checkpoint, map_location="cpu")
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(state["model_state_dict"], strict=True)
     model.eval()
     before = _sha(model)
@@ -189,7 +191,10 @@ def _unify(run, model, batch, class_ids, rows) -> None:
     ):
         saved = []
         for module in modules:
-            states = [expert.state_dict() for expert in module.experts]
+            states = [
+                {key: value.detach().clone() for key, value in expert.state_dict().items()}
+                for expert in module.experts
+            ]
             saved.append(states)
             averaged = {}
             for key in states[0]:
