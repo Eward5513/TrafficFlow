@@ -127,6 +127,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "use_node_embedding": True,
     "pretrain_id_axis": "none",
     "identity_init_seed": 42,
+    "staged_id_stage": "none",
     "embedding_fusion": "concat",
     "value_embedding_mode": "joint_linear",
     "value_embedding_dim": 32,
@@ -193,6 +194,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "road_class_expert_head": False,
     "pretrain_id_axis": "none",
     "identity_init_seed": 42,
+    "staged_id_stage": "none",
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -267,6 +269,11 @@ DATA_DEFAULTS: dict[str, Any] = {
     "forecast_input_source": "",
     "reconstructor_run_id": "",
     "reference_config_path": "",
+    # Stage B of the staged NID -> TID run starts from stage A's selected checkpoint.
+    "staged_parent_checkpoint": "",
+    "staged_parent_sha256": "",
+    "staged_parent_run_dir": "",
+    "staged_parent_run_id": "",
 }
 
 
@@ -380,7 +387,8 @@ _CHOICES = {
         "state_aux_gate_independent_mlp",
     ),
     "embedding_dropout_scope": ("base", "value_only", "full"),
-    "pretrain_id_axis": ("none", "week", "road"),
+    "pretrain_id_axis": ("none", "week", "road", "staged_nid_tid", "road_week"),
+    "staged_id_stage": ("none", "nid", "tid"),
     "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore", "fixed_divisor"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
@@ -471,6 +479,155 @@ def _statistics_extra_dim(config: Mapping[str, Any]) -> int:
 
 
 IDENTITY_FFN_WIDTHS = (64, 96)
+STAGED_D_MODEL = 80
+STAGED_FFN_WIDTH = 160
+
+
+def _validate_staged_identity(config: Mapping[str, Any], base_dim: int) -> None:
+    """Fixed 80-d staged layout: value 32 | NID 16 | TID 16 | STID 16, d_model=80, FFN 160."""
+    from MSTT.model.embedding import STAGED_AXIS, embedding_widths
+
+    if str(config.get("pretrain_id_axis")) != STAGED_AXIS:
+        raise ValueError(f"pretrain_id_axis must be {STAGED_AXIS}")
+    stage = str(config.get("staged_id_stage") or "none")
+    if stage not in {"nid", "tid"}:
+        raise ValueError(f"staged_id_stage must be nid or tid, got {stage!r}")
+    if stage == "nid" and any(
+        str(config.get(key) or "") for key in (
+            "staged_parent_checkpoint", "staged_parent_sha256", "staged_parent_run_dir", "staged_parent_run_id",
+        )
+    ):
+        raise ValueError("stage nid trains from scratch and carries no parent checkpoint")
+    seed = config.get("identity_init_seed", 42)
+    if isinstance(seed, bool) or int(seed) < 0:
+        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
+    if str(config.get("embedding_fusion")) != "concat":
+        raise ValueError("staged identity requires embedding_fusion=concat")
+    if str(config.get("value_embedding_mode")) != "state_aux_gate":
+        raise ValueError("staged identity requires value_embedding_mode=state_aux_gate")
+    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
+        raise ValueError("staged identity requires value_embedding_dim=32 and node_embedding_dim=16")
+    if int(config["d_model"]) != STAGED_D_MODEL or int(base_dim) != STAGED_D_MODEL:
+        raise ValueError(
+            f"staged identity requires d_model=base_embedding_dim={STAGED_D_MODEL}, got {config['d_model']} / {base_dim}"
+        )
+    if config.get("ffn_hidden_dim") is None or int(config["ffn_hidden_dim"]) != STAGED_FFN_WIDTH:
+        raise ValueError(
+            f"staged identity requires an explicit ffn_hidden_dim={STAGED_FFN_WIDTH}, got {config.get('ffn_hidden_dim')!r}"
+        )
+    if int(config.get("num_heads", 0)) != 4:
+        raise ValueError("staged identity requires num_heads=4")
+    head_dim = config.get("attention_head_dim")
+    if head_dim is not None and int(head_dim) != 20:
+        raise ValueError("staged identity uses 4 heads of dimension 20; leave attention_head_dim null or set 20")
+    for key in ("temporal_num_heads", "spatial_num_heads"):
+        if config.get(key) is not None and int(config[key]) != 4:
+            raise ValueError(f"{key} must stay null or 4 for the staged layout")
+    if bool(config.get("use_adaptive_embedding", False)):
+        raise ValueError("staged identity disables the adaptive table")
+    if int(config.get("adaptive_embedding_dim") or 0) < 1:
+        raise ValueError("disabled adaptive_embedding_dim must stay a positive unused placeholder")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("staged identity disables inflow statistics")
+    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
+        raise ValueError("staged identity disables the TSF gate and the joint lower bound")
+    if bool(config.get("road_class_routing_enabled", False)) or any(
+        bool(config.get(key, False)) for key in (
+            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
+        )
+    ):
+        raise ValueError("staged identity disables road-class experts")
+    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
+        raise ValueError("staged identity disables the separate TOD and DOW tables")
+    if not bool(config.get("use_node_embedding", True)):
+        raise ValueError("staged identity keeps the road table")
+    if str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("staged identity drops the 80-d concatenation once (scope=base)")
+    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
+        raise ValueError("staged identity keeps global spatial attention and temporal RoPE")
+    if not bool(config.get("use_qk_norm", False)):
+        raise ValueError("staged identity keeps QK-Norm")
+    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
+        raise ValueError("staged identity keeps the equality projection 84->32->4")
+    if int(config.get("input_window", 0)) != 12:
+        raise ValueError("staged identity reads 12 history steps")
+    if int(config.get("steps_per_day", 288)) != 288:
+        raise ValueError("staged identity expects 288 steps per day")
+    embedding_widths(
+        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
+        identity_axis=STAGED_AXIS, identity_dim=16,
+    )
+
+
+JOINT_D_MODEL = 64
+JOINT_FFN_WIDTH = 176
+
+
+def _validate_joint_identity(config: Mapping[str, Any], base_dim: int) -> None:
+    """Free joint layout this round: Value32 | NID16 | TOW16 = 64 on the Adaptive0 backbone, Adaptive off.
+
+    The embedding itself only needs value + NID + TOW to equal the base width, so a later
+    Value32 + NID16 + TOW16 + Adaptive32 model (base 64, d_model 96) is a different config, not a
+    different embedding. This round's validator pins the Adaptive0 backbone and refuses Adaptive.
+    """
+    from MSTT.model.embedding import JOINT_AXIS, embedding_widths
+
+    if str(config.get("pretrain_id_axis")) != JOINT_AXIS:
+        raise ValueError(f"pretrain_id_axis must be {JOINT_AXIS}")
+    if str(config.get("staged_id_stage") or "none") != "none":
+        raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
+    if any(str(config.get(key) or "") for key in (
+        "staged_parent_checkpoint", "staged_parent_sha256", "staged_parent_run_dir", "staged_parent_run_id",
+    )):
+        raise ValueError("joint identity trains from scratch and carries no parent checkpoint")
+    seed = config.get("identity_init_seed", 42)
+    if isinstance(seed, bool) or int(seed) < 0:
+        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
+    if str(config.get("embedding_fusion")) != "concat":
+        raise ValueError("joint identity requires embedding_fusion=concat")
+    if str(config.get("value_embedding_mode")) != "state_aux_gate":
+        raise ValueError("joint identity keeps the Adaptive0 value_embedding_mode=state_aux_gate")
+    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
+        raise ValueError("joint identity requires value_embedding_dim=32 and node_embedding_dim=16")
+    if int(base_dim) != JOINT_D_MODEL or int(config["d_model"]) != JOINT_D_MODEL:
+        raise ValueError(f"joint identity needs base width = d_model = {JOINT_D_MODEL}, got {base_dim} / {config['d_model']}")
+    if config.get("ffn_hidden_dim") is None or int(config["ffn_hidden_dim"]) != JOINT_FFN_WIDTH:
+        raise ValueError(f"joint identity requires an explicit ffn_hidden_dim={JOINT_FFN_WIDTH}, got {config.get('ffn_hidden_dim')!r}")
+    if int(config.get("num_heads", 0)) != 4 or config.get("attention_head_dim") is not None:
+        raise ValueError("joint identity keeps 4 heads of dimension 16 (attention_head_dim null)")
+    for key in ("temporal_num_heads", "spatial_num_heads"):
+        if config.get(key) is not None and int(config[key]) != 4:
+            raise ValueError(f"{key} must stay null or 4")
+    if bool(config.get("use_adaptive_embedding", False)):
+        raise ValueError("this joint round forbids the adaptive embedding")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("joint identity disables inflow statistics")
+    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
+        raise ValueError("joint identity disables the TSF gate and the joint lower bound")
+    if bool(config.get("road_class_routing_enabled", False)) or any(
+        bool(config.get(key, False)) for key in ("road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head")
+    ):
+        raise ValueError("joint identity disables road-class experts")
+    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
+        raise ValueError("joint identity disables the separate TOD and DOW tables")
+    if not bool(config.get("use_node_embedding", True)):
+        raise ValueError("joint identity keeps the road table")
+    if str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("joint identity drops the 64-d concatenation once (scope=base)")
+    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
+        raise ValueError("joint identity keeps global spatial attention and temporal RoPE")
+    if not bool(config.get("use_qk_norm", False)):
+        raise ValueError("joint identity keeps QK-Norm")
+    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
+        raise ValueError("joint identity keeps the equality projection (hidden 32)")
+    if int(config.get("input_window", 0)) != 12:
+        raise ValueError("joint identity reads 12 history steps")
+    if int(config.get("steps_per_day", 288)) != 288:
+        raise ValueError("joint identity expects 288 steps per day")
+    embedding_widths(
+        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
+        identity_axis=JOINT_AXIS, identity_dim=16,
+    )
 
 
 def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> None:
@@ -646,6 +803,8 @@ def validate_config(config: Mapping[str, Any]) -> None:
 
         axis = str(config.get("pretrain_id_axis") or "none")
         if axis == "none":
+            if str(config.get("staged_id_stage") or "none") != "none":
+                raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
             embedding_widths(
                 "concat",
                 base_dim,
@@ -654,8 +813,18 @@ def validate_config(config: Mapping[str, Any]) -> None:
                 config["tod_embedding_dim"],
                 config["dow_embedding_dim"],
             )
+        elif axis == "staged_nid_tid":
+            _validate_staged_identity(config, base_dim)
+        elif axis == "road_week":
+            _validate_joint_identity(config, base_dim)
         else:
+            if str(config.get("staged_id_stage") or "none") != "none":
+                raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
             _validate_identity_pretrain(config, base_dim)
+    elif str(config.get("pretrain_id_axis") or "none") == "staged_nid_tid":
+        _validate_staged_identity(config, base_dim)
+    elif str(config.get("pretrain_id_axis") or "none") == "road_week":
+        raise ValueError("road_week requires embedding_fusion=concat")
     elif str(config.get("pretrain_id_axis") or "none") != "none":
         _validate_identity_pretrain(config, base_dim)
     level = config.get("monitor_level", 0)

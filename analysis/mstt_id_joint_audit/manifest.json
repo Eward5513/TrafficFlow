@@ -1,0 +1,149 @@
+{
+  "launched_from_commit": "ab95d620daff2270a738f3c798fea9bc27ca31e8",
+  "note": "working tree had uncommitted MSTT changes at launch; they are committed right after (see git log)",
+  "config": {
+    "path": "/home/tzhang174/TrafficFlow/MSTT/configs/id_joint/joint_nid16_tow16_value32_tsf64_ffn176.json",
+    "sha256": "d18c83d6724a4ae8830c7c7bdc7e729a4d9970e3f8667b2744f78a7bd582c7d6"
+  },
+  "parameters": {
+    "road": {
+      "total": 22496,
+      "trainable": 22496
+    },
+    "week": {
+      "total": 32256,
+      "trainable": 32256
+    },
+    "value": {
+      "total": 1504,
+      "trainable": 1504
+    },
+    "temporal_attention": {
+      "total": 16480,
+      "trainable": 16480
+    },
+    "spatial_attention": {
+      "total": 16480,
+      "trainable": 16480
+    },
+    "ffn": {
+      "total": 33856,
+      "trainable": 33856
+    },
+    "head": {
+      "total": 3140,
+      "trainable": 3140
+    },
+    "projection": {
+      "total": 2340,
+      "trainable": 2340
+    },
+    "other": {
+      "total": 0,
+      "trainable": 0
+    },
+    "all": {
+      "total": 128552,
+      "trainable": 128552
+    },
+    "identity_fraction_of_total": 0.42591324911319933
+  },
+  "shapes": {
+    "ffn_gate": [
+      64,
+      176
+    ],
+    "ffn_value": [
+      64,
+      176
+    ],
+    "ffn_out": [
+      176,
+      64
+    ],
+    "head": [
+      768,
+      4
+    ],
+    "projection": [
+      68,
+      32,
+      4
+    ],
+    "heads": [
+      4,
+      16
+    ],
+    "qkv": [
+      64,
+      192
+    ]
+  },
+  "jobs": [
+    {
+      "frequency": "30min",
+      "dataset_id": "variable_30min_p5_p15",
+      "experiment_id": "joint_nid16_tow16_value32_tsf64_ffn176",
+      "run_id": "20261205T223915_54b8332a",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "config_sha256": "d18c83d6724a4ae8830c7c7bdc7e729a4d9970e3f8667b2744f78a7bd582c7d6",
+      "gpu": 2,
+      "gpu_uuid": "GPU-59b879df-ca50-b108-a75e-66ad34a1dc06",
+      "pid": 1486751,
+      "start_time": "2026-12-05T22:39:17",
+      "train_status": "running",
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_joint/logs/train_30min_1.log"
+    },
+    {
+      "frequency": "1h",
+      "dataset_id": "variable_1h_p5_p15",
+      "experiment_id": "joint_nid16_tow16_value32_tsf64_ffn176",
+      "run_id": "20261205T223915_dfa0d761",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "config_sha256": "d18c83d6724a4ae8830c7c7bdc7e729a4d9970e3f8667b2744f78a7bd582c7d6",
+      "gpu": 3,
+      "gpu_uuid": "GPU-b89d6686-9a7a-c6c3-af5a-d336f658b40b",
+      "pid": 1486769,
+      "start_time": "2026-12-05T22:39:19",
+      "train_status": "running",
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_joint/logs/train_1h_1.log"
+    },
+    {
+      "frequency": "2h",
+      "dataset_id": "variable_2h_p5_p15",
+      "experiment_id": "joint_nid16_tow16_value32_tsf64_ffn176",
+      "run_id": "20261205T223915_495e79eb",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "config_sha256": "d18c83d6724a4ae8830c7c7bdc7e729a4d9970e3f8667b2744f78a7bd582c7d6",
+      "gpu": 4,
+      "gpu_uuid": "GPU-a9f25e17-198b-a5b9-b2c2-fdb0b1a2c873",
+      "pid": 1486790,
+      "start_time": "2026-12-05T22:39:22",
+      "train_status": "running",
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_joint/logs/train_2h_1.log"
+    },
+    {
+      "frequency": "day",
+      "dataset_id": "variable_day_p5_p15",
+      "experiment_id": "joint_nid16_tow16_value32_tsf64_ffn176",
+      "run_id": "20261205T223915_2f2f3d1f",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "config_sha256": "d18c83d6724a4ae8830c7c7bdc7e729a4d9970e3f8667b2744f78a7bd582c7d6",
+      "gpu": 7,
+      "gpu_uuid": "GPU-e23d7f60-da36-0b4d-0598-ae75e705f887",
+      "pid": 1486813,
+      "start_time": "2026-12-05T22:39:24",
+      "train_status": "running",
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_joint/logs/train_day_1.log"
+    }
+  ],
+  "operations_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_joint/"
+}

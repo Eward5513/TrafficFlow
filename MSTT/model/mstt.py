@@ -87,6 +87,7 @@ class MSTTConfig:
     road_class_expert_head: bool = False
     pretrain_id_axis: str = "none"
     identity_init_seed: int = 42
+    staged_id_stage: str = "none"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -171,6 +172,7 @@ class MSTT(nn.Module):
             identity_axis=config.pretrain_id_axis,
             identity_dim=config.node_embedding_dim,
             identity_init_seed=config.identity_init_seed,
+            staged_stage=config.staged_id_stage,
         )
         self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
         self.head = PredictionHead(
@@ -391,7 +393,65 @@ class MSTT(nn.Module):
             head_projection=[int(head_proj.in_features), int(head_proj.out_features)],
             trainable_parameters=self.trainable_parameter_report(),
         )
+        if getattr(self.embedding, "identity_axis", "none") == "staged_nid_tid":
+            summary["staged_parameters"] = self.staged_parameter_report()
+        if getattr(self.embedding, "identity_axis", "none") == "road_week":
+            summary["joint_parameters"] = self.joint_parameter_report()
         return summary
+
+    JOINT_PARAMETER_GROUPS = (
+        ("road", ("embedding.node_embedding.",)),
+        ("week", ("embedding.week_embedding.",)),
+        ("value", ("embedding.value_mlps.", "embedding.auxiliary_gate.", "embedding.value_experts.")),
+        ("temporal_attention", ("blocks.0.temporal_norm.", "blocks.0.temporal.")),
+        ("spatial_attention", ("blocks.0.spatial_norm.", "blocks.0.spatial.")),
+        ("ffn", ("blocks.0.ffn_norm.", "blocks.0.ffn.")),
+        ("head", ("head.",)),
+        ("projection", ("projection.",)),
+    )
+
+    def joint_parameter_group(self, name: str) -> str:
+        for group, prefixes in self.JOINT_PARAMETER_GROUPS:
+            if any(name.startswith(prefix) for prefix in prefixes):
+                return group
+        return "other"
+
+    def joint_parameter_report(self) -> dict[str, Any]:
+        """Total and trainable parameters per functional group of the joint road_week model."""
+        groups: dict[str, dict[str, int]] = {
+            name: {"total": 0, "trainable": 0} for name, _ in self.JOINT_PARAMETER_GROUPS
+        }
+        groups["other"] = {"total": 0, "trainable": 0}
+        for name, param in self.named_parameters():
+            entry = groups[self.joint_parameter_group(name)]
+            entry["total"] += int(param.numel())
+            entry["trainable"] += int(param.numel()) if param.requires_grad else 0
+        groups["all"] = {
+            "total": sum(item["total"] for key, item in groups.items() if key != "all"),
+            "trainable": sum(item["trainable"] for key, item in groups.items() if key != "all"),
+        }
+        identity = groups["road"]["total"] + groups["week"]["total"]
+        groups["identity_fraction_of_total"] = identity / max(groups["all"]["total"], 1)
+        return groups
+
+    def staged_parameter_report(self) -> dict[str, Any]:
+        """Total and trainable parameters for the shared layers, the road table, and the week table."""
+        road_name = "embedding.node_embedding.weight"
+        week_name = "embedding.week_embedding.weight"
+        groups: dict[str, dict[str, int]] = {
+            "shared": {"total": 0, "trainable": 0},
+            "road": {"total": 0, "trainable": 0},
+            "week": {"total": 0, "trainable": 0},
+        }
+        for name, param in self.named_parameters():
+            group = "road" if name == road_name else "week" if name == week_name else "shared"
+            groups[group]["total"] += int(param.numel())
+            groups[group]["trainable"] += int(param.numel()) if param.requires_grad else 0
+        groups["all"] = {
+            "total": sum(item["total"] for item in groups.values() if item is not groups.get("all")),
+            "trainable": sum(item["trainable"] for item in groups.values() if item is not groups.get("all")),
+        }
+        return {"stage": str(self.config.staged_id_stage), **groups}
 
     def spatial_summary(self) -> dict[str, Any]:
         """Which attention mixes roads, and what restricts its keys."""
@@ -432,7 +492,15 @@ class MSTT(nn.Module):
         adaptive_on = self.adaptive is not None
         statistics = self.inflow_statistics
         axis = str(getattr(embedding, "identity_axis", "none"))
-        if axis == "none":
+        if axis == "road_week":
+            order = ["value", "nid", "tow"]
+            widths = {"value": int(embedding.widths["value"]), "nid": int(embedding.widths["road"]),
+                      "tow": int(embedding.widths["week"])}
+        elif axis == "staged_nid_tid":
+            order = ["value", "nid", "tid", "stid"]
+            widths = {"value": int(embedding.widths["value"]), "nid": int(embedding.widths["road"]),
+                      "tid": int(embedding.widths["week"]), "stid": int(embedding.widths["stid"])}
+        elif axis == "none":
             order = ["value", "node", "tod", "dow"]
             widths = {
                 "value": int(embedding.widths["value"]),
