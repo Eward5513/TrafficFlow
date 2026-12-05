@@ -461,6 +461,7 @@ def _logical_module(name: str) -> str:
         "embedding.auxiliary_gate",
         "embedding.value_projection",
         "embedding.node_embedding",
+        "embedding.week_embedding",
         "embedding.tod_embedding",
         "embedding.dow_embedding",
         "inflow_statistics.daily_mlp",
@@ -2044,8 +2045,29 @@ class RunMonitor:
             }
         for name, arrays in self._hook_channels.items():
             channels[name] = np.mean(np.stack(arrays, axis=0), axis=0).astype(np.float32)
+        self._write_ffn_capacity(epoch_index, details)
         self.monitor_seconds += self._clock() - started
         return {"phase": phase, "epoch_index": epoch_index, "probes": details, "activations": activations, "channels": channels}
+
+    def _write_ffn_capacity(self, epoch_index: int | None, details: list[dict]) -> None:
+        for detail in details:
+            stats = detail.get("ffn_capacity")
+            if not isinstance(stats, dict):
+                continue
+            _append_jsonl(
+                self.directory / "ffn_capacity.jsonl",
+                {
+                    "kind": "ffn_capacity",
+                    "run_id": self._run_id(),
+                    "epoch_index": None if epoch_index is None else int(epoch_index),
+                    "epoch_no": None if epoch_index is None else int(epoch_index) + 1,
+                    "phase": "probe",
+                    "probe_id": detail.get("probe_id"),
+                    "split": detail.get("split"),
+                    "sampling_seed": detail.get("sampling_seed"),
+                    **stats,
+                },
+            )
 
     def _one_probe(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
         batch = self._probe_batch(probe)
@@ -2064,6 +2086,7 @@ class RunMonitor:
             spatial_out = block.spatial(spatial_in)
             hidden = hidden + block.dropout(spatial_out)
             ffn_in = block.ffn_norm(hidden)
+            ffn_before = hidden
             ffn_out = block.ffn(ffn_in)
             block_output = hidden + block.dropout(ffn_out)
             hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
@@ -2082,6 +2105,15 @@ class RunMonitor:
             "target_slot": probe["target_slot"],
             "embedding_parts": embedding_parts,
         }
+        try:
+            from MSTT.monitor_ffn_capacity import summarize_ffn_capacity
+
+            detail["ffn_capacity"] = summarize_ffn_capacity(
+                block.ffn, ffn_in, ffn_out, ffn_before, block_output,
+            )
+        except Exception as exc:
+            detail["ffn_capacity"] = {"applicable": False, "reason": repr(exc)}
+            self.anomalies.append(f"ffn_capacity probe: {exc!r}")
         if mechanisms or return_arrays:
             detail.update(
                 temporal=_temporal_attention(block.temporal, temporal_in, self.road_index),

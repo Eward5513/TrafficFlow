@@ -1,0 +1,30 @@
+{
+  "models": {
+    "ffn128": "state_aux_gate_adaptive32_ffn128_projected_all_monitor",
+    "ffn176": "state_aux_gate_adaptive32_projected_all_monitor",
+    "ffn256": "state_aux_gate_adaptive32_ffn256_projected_all_monitor"
+  },
+  "primary_checkpoint": "best_by_inflow",
+  "runs": {
+    "30min_ffn128": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn128_projected_all_monitor/seed_42/20261204T214927_6d28d088",
+    "30min_ffn176": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_6051f452",
+    "30min_ffn256": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn256_projected_all_monitor/seed_42/20261205T021357_ad62b1bf",
+    "1h_ffn128": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn128_projected_all_monitor/seed_42/20261204T214927_3bb34c47",
+    "1h_ffn176": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2afe5701",
+    "1h_ffn256": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn256_projected_all_monitor/seed_42/20261205T021357_82692fde",
+    "2h_ffn128": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn128_projected_all_monitor/seed_42/20261204T214927_cf5e35c1",
+    "2h_ffn176": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2e04b5d5",
+    "2h_ffn256": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn256_projected_all_monitor/seed_42/20261205T021357_6e39bb9e",
+    "day_ffn128": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn128_projected_all_monitor/seed_42/20261204T214927_37ae69fc",
+    "day_ffn176": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_8b7a9dc1",
+    "day_ffn256": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_ffn256_projected_all_monitor/seed_42/20261205T021357_fb93caae"
+  },
+  "decile_source": "train-only daily mean inflow rank, D10 highest",
+  "historical_deviation": "z=(truth-hourly mean)/hourly std from daily_hourly_inflow_stats_v1; below < -1, above > 1",
+  "observation": "last input step speed_observation_count, same test-day order as the saved predictions",
+  "train_curve_common_metric": "train_supervised_mae, four-channel raw MAE",
+  "train_inflow_online": "present for FFN256 only; train-mode final prediction, not an eval pass",
+  "frozen_activation": "one shared eval-mode train window per frequency, best checkpoint",
+  "embedding_holdout": "every fifth road; one trained model, not five training seeds",
+  "prediction_replay_max_abs_gap": 0.0
+}
