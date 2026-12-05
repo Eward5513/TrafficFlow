@@ -102,3 +102,7 @@ The four-state All2All config sets `experiment_id` to
 `separate_value_mlp_projected`. `--experiment-id` still overrides that name.
 Finished and retired runs, including the four-TSF family and the shared-TSF
 MLP head, are recorded in [TRAINING_RESULTS.md](TRAINING_RESULTS.md).
+
+## RoadDowTod32
+
+`adaptive_embedding_index_mode = road_dow_tod` (config `MSTT/configs/road_dow_tod/road_dow_tod32.json`) swaps the Adaptive32 road x relative-position table for a free road x week-slot table `[2016,N,32]`. `python MSTT/run_road_dow_tod32.py` trains the four frequencies, runs the audits in `analysis/mstt_road_dow_tod32/` and writes the Chinese report; see `MSTT/AGENTS.md` for the semantics.
