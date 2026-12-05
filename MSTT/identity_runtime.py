@@ -37,7 +37,15 @@ HISTORY_UNIT = {
 
 def identity_active(model) -> bool:
     axis = str(getattr(getattr(model, "config", None), "pretrain_id_axis", "none"))
-    return axis in {"week", "road"}
+    return axis in {"week", "road", "staged_nid_tid", "road_week"}
+
+
+def joint_active(model) -> bool:
+    return str(getattr(getattr(model, "config", None), "pretrain_id_axis", "none")) == "road_week"
+
+
+def staged_active(model) -> bool:
+    return str(getattr(getattr(model, "config", None), "pretrain_id_axis", "none")) == "staged_nid_tid"
 
 
 def identity_root(run_dir: Path) -> Path:
@@ -48,6 +56,14 @@ def save_identity_initialization(model, run_dir: Path) -> dict[str, Any]:
     """Record the construction-time table before a resume load replaces it."""
     if not identity_active(model):
         return {"enabled": False}
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.save_initialization(model, run_dir)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.save_initialization(model, run_dir)
     root = identity_root(run_dir)
     root.mkdir(parents=True, exist_ok=True)
     table_path = root / "tables" / "init.npy"
@@ -90,6 +106,14 @@ def prepare_identity_support(run, model) -> dict[str, Any]:
     """Calendar, node order, and per-row support from the training split already in memory."""
     if not identity_active(model):
         return {"enabled": False}
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.prepare_support(run, model)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.prepare_support(run, model)
     dataset = run.datasets["train"]
     manifest = json.loads((Path(dataset.data_root) / "split_manifest.json").read_text(encoding="utf-8"))
     days = [str(day) for day in manifest["train"]]
@@ -107,6 +131,14 @@ def prepare_identity_support(run, model) -> dict[str, Any]:
 
 
 def assert_first_identity_batch(run, model, batch, optimizer, loss_value: float) -> None:
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.assert_first_batch(run, model, batch, optimizer, loss_value)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.assert_first_batch(run, model, batch, optimizer, loss_value)
     embedding = model.embedding
     if not math.isfinite(float(loss_value)):
         raise ReimplementationError(f"identity first batch loss is not finite: {loss_value}")
@@ -173,7 +205,15 @@ def assert_first_identity_batch(run, model, batch, optimizer, loss_value: float)
     )
 
 
-def capture_identity_preclip(model) -> dict[str, Any]:
+def capture_identity_preclip(model, optimizer=None) -> dict[str, Any]:
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.capture_preclip(model)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.capture_preclip(model, optimizer)
     embedding = model.embedding
     parameter = embedding.identity_parameter()
     gradient = parameter.grad.detach().float()
@@ -189,6 +229,14 @@ def capture_identity_preclip(model) -> dict[str, Any]:
 
 
 def note_identity_postclip(snapshot: dict[str, Any], model) -> None:
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.note_postclip(snapshot, model)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.note_postclip(snapshot, model)
     gradient = model.embedding.identity_parameter().grad.detach().float()
     snapshot["postclip_row"] = gradient.norm(dim=1).cpu()
     snapshot["value_postclip"] = _prefixed_grad_norm(model, VALUE_PREFIXES)
@@ -196,6 +244,14 @@ def note_identity_postclip(snapshot: dict[str, Any], model) -> None:
 
 
 def record_identity_update(run, model, snapshot: Mapping[str, Any], *, epoch: int, step_index: int, skipped: bool) -> None:
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.record_update(run, model, snapshot, epoch=epoch, step_index=step_index, skipped=skipped)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.record_update(run, model, snapshot, epoch=epoch, step_index=step_index, skipped=skipped)
     parameter = model.embedding.identity_parameter()
     updated = parameter.detach().float().cpu()
     delta = updated - snapshot["weight"]
@@ -238,6 +294,14 @@ def flush_identity_epoch(run, model, epoch: int) -> None:
     The expected total is `epoch_no * per-epoch support` on the model's own identity axis.
     A shape difference is recorded and raised; nothing is truncated or broadcast.
     """
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.flush_epoch(run, model, epoch)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.flush_epoch(run, model, epoch)
     pulled = model.embedding.pull_lookup_counts()
     if pulled is None:
         raise ReimplementationError(f"identity epoch {epoch} produced no lookup counts")
@@ -320,6 +384,14 @@ def flush_identity_epoch(run, model, epoch: int) -> None:
 
 
 def save_identity_selected_tables(run, model, epoch: int, *, inflow: bool, loss: bool) -> None:
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        return staged_identity.save_selected_tables(run, model, epoch, inflow=inflow, loss=loss)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        return joint_identity.save_selected_tables(run, model, epoch, inflow=inflow, loss=loss)
     if inflow:
         save_identity_table(model, run.run_dir, "best_by_inflow", epoch=epoch)
     if loss:
@@ -632,7 +704,7 @@ def _week_slots(dataset, steps_per_day: int) -> np.ndarray:
     return slots
 
 
-def _support_arrays(run, dataset, days, per_day, slots, node_ids, axis: str) -> dict[str, Any]:
+def _support_arrays(run, dataset, days, per_day, slots, node_ids, axis: str, root: Path | None = None) -> dict[str, Any]:
     history = np.bincount(slots.reshape(-1), minlength=7 * 288).astype(np.int64)
     target = np.bincount(slots[:, -1], minlength=7 * 288).astype(np.int64)
     lookup_history = identity_history_support(
@@ -649,7 +721,8 @@ def _support_arrays(run, dataset, days, per_day, slots, node_ids, axis: str) -> 
     inflow = np.asarray(dataset.x_raw[..., 0], dtype=np.float64)
     observed = np.asarray(dataset.x_raw[..., ALL_SP_C_CHANNELS.index("speed_observation_count")], dtype=np.float64)
     truth = np.asarray(dataset.y_raw[:, 0, :, 0], dtype=np.float64)
-    root = identity_root(run.run_dir)
+    root = identity_root(run.run_dir) if root is None else Path(root)
+    root.mkdir(parents=True, exist_ok=True)
     rows = int(lookup_history.shape[0])
     expected_rows = 7 * 288 if axis == "week" else len(node_ids)
     if rows != expected_rows:

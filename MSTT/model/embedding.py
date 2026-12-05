@@ -24,6 +24,22 @@ features. ``AuxiliaryStateGate`` maps them to 32 coefficients,
 the road, TOD, and DOW parts are concatenated. The gate's last linear layer
 is zero-initialized, so ``g`` starts at 1. Forward does not store the gate.
 
+``pretrain_id_axis="staged_nid_tid"`` is the 80-d staged layout: Value32 |
+NID16 (``node_embedding``) | TID16 (``week_embedding``, row ``dow * 288 + tod``)
+| STID16 (always zero, no parameter). Both tables exist in both stages with
+identical state_dict keys. Stage ``nid`` trains the road table and feeds an
+explicit zero TID slice; stage ``tid`` freezes road and trains week. Overrides
+and lookup counts are addressed by table name (``"road"`` or ``"week"``).
+
+``pretrain_id_axis="road_week"`` is the free joint layout: Value32 | NID16
+(``node_embedding``, one row per road) | TOW16 (``week_embedding``, row
+``dow * 288 + tod`` of each history step). Both tables are trained together from
+the start, there is no stage, no frozen table, and no zero slice. The embedding
+width is the base width (value + NID + TOW); a later adaptive table is appended
+by ``MSTT`` and does not change this module. Lookups, overrides, and counts are
+addressed by table name (``"road"`` or ``"week"``) exactly as in the staged
+layout. ``override_identities(road=None, week=None)`` replaces either or both.
+
 ``fusion="add"`` (v0.1): every part maps to ``d_model`` and the parts are
 summed. ``fusion="concat"`` (v0.2 default): each part has its own width,
 is broadcast to ``[B, T, N, d_i]``, and the parts are concatenated in the
@@ -60,7 +76,14 @@ AUX_GATE_MODES = ("state_aux_gate", "state_aux_gate_independent_mlp")
 VALUE_EMBEDDING_MODES = ("joint_linear", "separate_mlp", *AUX_GATE_MODES)
 STATE_AUX_BRANCHES = 4
 STATE_AUX_VALUE_DIM = 32
-IDENTITY_AXES = ("none", "week", "road")
+STAGED_AXIS = "staged_nid_tid"
+JOINT_AXIS = "road_week"
+IDENTITY_AXES = ("none", "week", "road", STAGED_AXIS, JOINT_AXIS)
+TWO_TABLE_AXES = (STAGED_AXIS, JOINT_AXIS)
+JOINT_SEGMENTS = (("value", 0, 32), ("nid", 32, 48), ("tow", 48, 64))
+STAGED_STAGES = ("nid", "tid")
+STAGED_ID_DIM = 16
+STAGED_SEGMENTS = (("value", 0, 32), ("nid", 32, 48), ("tid", 48, 64), ("stid", 64, 80))
 IDENTITY_INIT = "trunc_normal_std_0.02_isolated_cpu_generator"
 
 
@@ -123,6 +146,7 @@ class InputEmbedding(nn.Module):
         identity_axis: str = "none",
         identity_dim: int | None = None,
         identity_init_seed: int = 42,
+        staged_stage: str = "none",
     ) -> None:
         super().__init__()
         if fusion not in FUSION_MODES:
@@ -148,8 +172,33 @@ class InputEmbedding(nn.Module):
         self.last_output_shape = None
         self._lookup_history = None
         self._lookup_target = None
+        self.staged_stage = str(staged_stage)
+        self.last_hit_masks = None
+        self._staged_counts = None
+        if self.identity_axis != STAGED_AXIS and self.staged_stage != "none":
+            raise ValueError(f"staged_stage={self.staged_stage!r} requires identity_axis={STAGED_AXIS!r}")
         if self.identity_axis == "none":
             self.widths = embedding_widths(fusion, d_model, value_dim, node_dim, tod_dim, dow_dim)
+        elif self.identity_axis == STAGED_AXIS:
+            if self.staged_stage not in STAGED_STAGES:
+                raise ValueError(f"staged_stage {self.staged_stage!r} not in {STAGED_STAGES}")
+            if dropout_scope != "base":
+                raise ValueError("staged identity requires embedding_dropout_scope=base")
+            if use_tod or use_dow or not use_node_embedding:
+                raise ValueError("staged identity keeps only the road table and disables TOD and DOW")
+            self.widths = embedding_widths(
+                fusion, d_model, value_dim, node_dim, tod_dim, dow_dim,
+                identity_axis=self.identity_axis, identity_dim=node_dim if identity_dim is None else identity_dim,
+            )
+        elif self.identity_axis == JOINT_AXIS:
+            if dropout_scope != "base":
+                raise ValueError("joint identity requires embedding_dropout_scope=base")
+            if use_tod or use_dow or not use_node_embedding:
+                raise ValueError("joint identity keeps the road and week tables and disables separate TOD and DOW")
+            self.widths = embedding_widths(
+                fusion, d_model, value_dim, node_dim, tod_dim, dow_dim,
+                identity_axis=self.identity_axis, identity_dim=node_dim if identity_dim is None else identity_dim,
+            )
         else:
             if dropout_scope != "base":
                 raise ValueError("single-axis identity pretraining requires embedding_dropout_scope=base")
@@ -177,7 +226,39 @@ class InputEmbedding(nn.Module):
                 self.auxiliary_gate = AuxiliaryStateGate()
         else:
             self.value_projection = nn.Linear(self.in_channels, self.widths["value"])
-        if self.identity_axis == "week":
+        if self.identity_axis == STAGED_AXIS:
+            if self.value_embedding_mode != "state_aux_gate":
+                raise ValueError("staged identity requires value_embedding_mode=state_aux_gate")
+            self.tod_embedding = None
+            self.dow_embedding = None
+            # Both tables exist in both stages, so A and B share one state_dict layout.
+            self.node_embedding = _isolated_identity_table(
+                self.num_nodes, self.widths["road"], seed=self.identity_init_seed,
+            )
+            self.week_embedding = _isolated_identity_table(
+                7 * self.steps_per_day, self.widths["week"], seed=self.identity_init_seed,
+            )
+            with torch.no_grad():
+                self.week_embedding.weight.zero_()
+            self.week_embedding._init_cpu = self.week_embedding.weight.detach().cpu().clone()
+            self.apply_stage_freeze()
+            self.dropout = nn.Dropout(dropout)
+        elif self.identity_axis == JOINT_AXIS:
+            if self.value_embedding_mode != "state_aux_gate":
+                raise ValueError("joint identity requires value_embedding_mode=state_aux_gate")
+            self.tod_embedding = None
+            self.dow_embedding = None
+            # Two separate Parameters, each from its own CPU generator (seed = identity_init_seed).
+            self.node_embedding = _isolated_identity_table(
+                self.num_nodes, self.widths["road"], seed=self.identity_init_seed,
+            )
+            self.week_embedding = _isolated_identity_table(
+                7 * self.steps_per_day, self.widths["week"], seed=self.identity_init_seed,
+            )
+            if self.node_embedding.weight.data_ptr() == self.week_embedding.weight.data_ptr():
+                raise RuntimeError("the road and week tables must not share storage")
+            self.dropout = nn.Dropout(dropout)
+        elif self.identity_axis == "week":
             if self.value_embedding_mode != "state_aux_gate":
                 raise ValueError("week identity pretraining requires value_embedding_mode=state_aux_gate")
             self.node_embedding = None
@@ -239,6 +320,10 @@ class InputEmbedding(nn.Module):
             value = embedded * self.auxiliary_gate(aux)
         else:
             raise ValueError(f"unknown value_embedding_mode {self.value_embedding_mode!r}")
+        if self.identity_axis == STAGED_AXIS:
+            return self._forward_staged(value, batch, steps, nodes, time_of_day, day_of_week)
+        if self.identity_axis == JOINT_AXIS:
+            return self._forward_joint(value, batch, steps, nodes, time_of_day, day_of_week)
         if self.identity_axis != "none":
             return self._forward_single_identity(value, batch, steps, nodes, time_of_day, day_of_week)
         node = tod = dow = None
@@ -274,13 +359,31 @@ class InputEmbedding(nn.Module):
             return hidden
         return self.dropout(hidden)
 
-    def identity_parameter(self) -> nn.Parameter:
+    def _staged_table(self, which: str | None) -> nn.Embedding:
+        if which not in ("road", "week"):
+            raise RuntimeError("a two-table embedding (staged or joint) is addressed as 'road' or 'week'")
+        return self.node_embedding if which == "road" else self.week_embedding
+
+    def apply_stage_freeze(self) -> None:
+        """Stage A trains road and keeps week at zero; stage B freezes road and trains week."""
+        if self.identity_axis != STAGED_AXIS:
+            raise RuntimeError("stage freezing applies to the staged embedding only")
+        train_road = self.staged_stage == "nid"
+        self.node_embedding.weight.requires_grad_(train_road)
+        self.week_embedding.weight.requires_grad_(not train_road)
+
+    def identity_parameter(self, which: str | None = None) -> nn.Parameter:
+        if self.identity_axis in TWO_TABLE_AXES:
+            return self._staged_table(which).weight
         table = self.week_embedding if self.identity_axis == "week" else self.node_embedding
         if self.identity_axis == "none" or table is None:
             raise RuntimeError("this embedding has no single-axis identity table")
         return table.weight
 
-    def identity_module_name(self) -> str:
+    def identity_module_name(self, which: str | None = None) -> str:
+        if self.identity_axis in TWO_TABLE_AXES:
+            self._staged_table(which)
+            return "embedding.node_embedding" if which == "road" else "embedding.week_embedding"
         if self.identity_axis == "week":
             return "embedding.week_embedding"
         if self.identity_axis == "road":
@@ -290,6 +393,61 @@ class InputEmbedding(nn.Module):
     def identity_report(self) -> dict[str, object]:
         if self.identity_axis == "none":
             return {"enabled": False, "axis": "none"}
+        if self.identity_axis == JOINT_AXIS:
+            road = self.node_embedding.weight
+            week = self.week_embedding.weight
+            return {
+                "enabled": True,
+                "axis": JOINT_AXIS,
+                "tables": {
+                    "road": {
+                        "module": "embedding.node_embedding", "shape": [int(road.shape[0]), int(road.shape[1])],
+                        "slice": [32, 48], "requires_grad": bool(road.requires_grad), "state": "trainable",
+                        "lookup": "authoritative R-graph node order, shared by batch and the 12 history steps",
+                    },
+                    "week": {
+                        "module": "embedding.week_embedding", "shape": [int(week.shape[0]), int(week.shape[1])],
+                        "slice": [48, 64], "requires_grad": bool(week.requires_grad), "state": "trainable",
+                        "lookup": "day_of_week * steps_per_day + time_of_day per history step, broadcast over roads",
+                        "init": IDENTITY_INIT,
+                    },
+                },
+                "concat_order": ["value", "nid", "tow"],
+                "concat_widths": {name: int(stop - start) for name, start, stop in JOINT_SEGMENTS},
+                "init": IDENTITY_INIT,
+                "init_seed": int(self.identity_init_seed),
+                "dropout_scope": self.dropout_scope,
+            }
+        if self.identity_axis == STAGED_AXIS:
+            road = self.node_embedding.weight
+            week = self.week_embedding.weight
+            return {
+                "enabled": True,
+                "axis": STAGED_AXIS,
+                "stage": self.staged_stage,
+                "tables": {
+                    "road": {
+                        "module": "embedding.node_embedding", "shape": [int(road.shape[0]), int(road.shape[1])],
+                        "slice": [32, 48], "requires_grad": bool(road.requires_grad),
+                        "state": "trainable" if road.requires_grad else "frozen",
+                        "lookup": "authoritative R-graph node order, shared by batch and the 12 history steps",
+                    },
+                    "week": {
+                        "module": "embedding.week_embedding", "shape": [int(week.shape[0]), int(week.shape[1])],
+                        "slice": [48, 64], "requires_grad": bool(week.requires_grad),
+                        "state": "trainable" if week.requires_grad else "not_enabled_zero",
+                        "lookup": "day_of_week * steps_per_day + time_of_day per history step, broadcast over roads"
+                        if self.staged_stage == "tid" else "not looked up; the 48:64 slice is an explicit zero",
+                        "init": "all zero, both stages",
+                    },
+                    "stid": {"slice": [64, 80], "state": "reserved_zero", "parameters": 0},
+                },
+                "concat_order": ["value", "nid", "tid", "stid"],
+                "concat_widths": {name: int(stop - start) for name, start, stop in STAGED_SEGMENTS},
+                "init": IDENTITY_INIT,
+                "init_seed": int(self.identity_init_seed),
+                "dropout_scope": self.dropout_scope,
+            }
         table = self.week_embedding if self.identity_axis == "week" else self.node_embedding
         weight = table.weight
         return {
@@ -306,10 +464,28 @@ class InputEmbedding(nn.Module):
         }
 
     @contextmanager
-    def override_identity(self, table: torch.Tensor | None):
-        """Use a non-persistent lookup table. The checkpoint parameters stay put."""
+    def override_identity(self, table: torch.Tensor | None, which: str | None = None):
+        """Use a non-persistent lookup table. The checkpoint parameters stay put.
+
+        The staged embedding holds two tables, so ``which`` is required there and
+        only that table is replaced; the other keeps its parameter.
+        """
         if self.identity_axis == "none":
             raise RuntimeError("identity override requires week or road pretraining")
+        if self.identity_axis in TWO_TABLE_AXES:
+            self._staged_table(which)
+            previous = self._identity_override
+            merged = dict(previous or {})
+            if table is None:
+                merged.pop(which, None)
+            else:
+                merged[which] = table.detach()
+            self._identity_override = merged or None
+            try:
+                yield
+            finally:
+                self._identity_override = previous
+            return
         previous = self._identity_override
         self._identity_override = None if table is None else table.detach()
         try:
@@ -317,8 +493,41 @@ class InputEmbedding(nn.Module):
         finally:
             self._identity_override = previous
 
+    @contextmanager
+    def override_identities(self, road: torch.Tensor | None = None, week: torch.Tensor | None = None):
+        """Frozen replacement of the road table, the week table, or both for the duration of the block.
+
+        ``None`` means that table is read from its own parameter, including inside a nested block that
+        sits in an outer override. The parameters are never written; nothing here touches ``.grad`` or
+        the training lookup counters (an active override suppresses counting). The previous state is
+        restored in ``finally``, so an exception inside the block cannot leak an override.
+        """
+        if self.identity_axis != JOINT_AXIS:
+            raise RuntimeError("override_identities applies to the joint road_week embedding")
+        merged: dict[str, torch.Tensor] = {}
+        for name, table in (("road", road), ("week", week)):
+            if table is None:
+                continue
+            reference = self._staged_table(name).weight
+            if tuple(table.shape) != tuple(reference.shape):
+                raise RuntimeError(f"{name} override {tuple(table.shape)} != table {tuple(reference.shape)}")
+            merged[name] = table.detach()
+        previous = self._identity_override
+        self._identity_override = merged or None
+        try:
+            yield
+        finally:
+            self._identity_override = previous
+
     def pull_lookup_counts(self) -> dict[str, torch.Tensor] | None:
         """Return this epoch's training lookups and zero the device counters."""
+        if self.identity_axis in TWO_TABLE_AXES:
+            if self._staged_counts is None:
+                return None
+            pulled = {key: value.detach().cpu().clone() for key, value in self._staged_counts.items()}
+            for value in self._staged_counts.values():
+                value.zero_()
+            return pulled
         if self.identity_axis == "none" or self._lookup_history is None:
             return None
         history = self._lookup_history.detach().cpu().clone()
@@ -328,10 +537,14 @@ class InputEmbedding(nn.Module):
             self._lookup_target.zero_()
         return {"history": history, "target": target}
 
-    def _identity_weight(self, table: nn.Embedding) -> torch.Tensor:
+    def _identity_weight(self, table: nn.Embedding, which: str | None = None) -> torch.Tensor:
         if self._identity_override is None:
             return table.weight
         override = self._identity_override
+        if self.identity_axis in TWO_TABLE_AXES:
+            override = override.get(which)
+            if override is None:
+                return table.weight
         if tuple(override.shape) != tuple(table.weight.shape):
             raise RuntimeError(
                 f"identity override {tuple(override.shape)} != table {tuple(table.weight.shape)}"
@@ -366,6 +579,82 @@ class InputEmbedding(nn.Module):
             raise RuntimeError(f"identity concat width {int(hidden.shape[-1])} != {expected}")
         self.last_output_shape = tuple(int(item) for item in hidden.shape)
         return self.dropout(hidden)
+
+    def _forward_staged(self, value, batch, steps, nodes, time_of_day, day_of_week):
+        """value 32 | NID 16 | TID 16 | STID 16, then one base dropout on the 80-d concat."""
+        if nodes != self.num_nodes:
+            raise ValueError(f"node axis {nodes} != road table {self.num_nodes}")
+        width = int(self.widths["road"])
+        road_weight = self._identity_weight(self.node_embedding, "road")
+        nid = road_weight.to(dtype=value.dtype).view(1, 1, nodes, width).expand(batch, steps, nodes, width)
+        slots = None
+        if self.staged_stage == "tid":
+            tod = _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day)
+            dow = _check_index(day_of_week, "day_of_week", batch, steps, 7)
+            slots = dow * self.steps_per_day + tod
+            week_weight = self._identity_weight(self.week_embedding, "week")
+            if int(week_weight.shape[0]) != 7 * self.steps_per_day:
+                raise RuntimeError(f"week table has {int(week_weight.shape[0])} rows, expected {7 * self.steps_per_day}")
+            tid = week_weight[slots].to(dtype=value.dtype)[:, :, None, :].expand(batch, steps, nodes, int(week_weight.shape[-1]))
+        else:
+            # Stage A: week is not enabled. The slice is an explicit zero, not a lookup of the zero table.
+            tid = value.new_zeros(batch, steps, nodes, int(self.widths["week"]))
+        stid = value.new_zeros(batch, steps, nodes, int(self.widths["stid"]))
+        hidden = torch.cat((value, nid, tid, stid), dim=-1)
+        if int(hidden.shape[-1]) != self.d_model:
+            raise RuntimeError(f"staged concat width {int(hidden.shape[-1])} != d_model {self.d_model}")
+        self._remember_staged(batch, steps, nodes, slots, road_weight.device)
+        self.last_output_shape = tuple(int(item) for item in hidden.shape)
+        return self.dropout(hidden)
+
+    def _forward_joint(self, value, batch, steps, nodes, time_of_day, day_of_week):
+        """value | NID | TOW, then one base dropout on the whole concatenation.
+
+        The week row is ``day_of_week * steps_per_day + time_of_day`` of each history step (real calendar
+        time, not the position 0..11 inside the window) and is broadcast over roads.
+        """
+        if nodes != self.num_nodes:
+            raise ValueError(f"node axis {nodes} != road table {self.num_nodes}")
+        width = int(self.widths["road"])
+        road_weight = self._identity_weight(self.node_embedding, "road")
+        nid = road_weight.to(dtype=value.dtype).view(1, 1, nodes, width).expand(batch, steps, nodes, width)
+        tod = _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day)
+        dow = _check_index(day_of_week, "day_of_week", batch, steps, 7)
+        slots = dow * self.steps_per_day + tod
+        week_weight = self._identity_weight(self.week_embedding, "week")
+        if int(week_weight.shape[0]) != 7 * self.steps_per_day:
+            raise RuntimeError(f"week table has {int(week_weight.shape[0])} rows, expected {7 * self.steps_per_day}")
+        tow = week_weight[slots].to(dtype=value.dtype)[:, :, None, :].expand(batch, steps, nodes, int(week_weight.shape[-1]))
+        hidden = torch.cat((value, nid, tow), dim=-1)
+        if int(hidden.shape[-1]) != self.d_model:
+            raise RuntimeError(f"joint concat width {int(hidden.shape[-1])} != embedding width {self.d_model}")
+        self._remember_staged(batch, steps, nodes, slots, road_weight.device)
+        self.last_output_shape = tuple(int(item) for item in hidden.shape)
+        return self.dropout(hidden)
+
+    def _remember_staged(self, batch: int, steps: int, nodes: int, slots, device) -> None:
+        self.last_hit_masks = {"road": torch.ones(nodes, dtype=torch.bool, device=device)}
+        self.last_slots = None if slots is None else slots.detach()
+        if slots is not None:
+            mask = torch.zeros(7 * self.steps_per_day, dtype=torch.bool, device=device)
+            mask[slots.reshape(-1).unique()] = True
+            self.last_hit_masks["week"] = mask
+        if not self.training or self._identity_override is not None:
+            return
+        rows = 7 * self.steps_per_day
+        if self._staged_counts is None or self._staged_counts["road_history"].device != device:
+            self._staged_counts = {
+                "road_history": torch.zeros(nodes, dtype=torch.int64, device=device),
+                "week_history": torch.zeros(rows, dtype=torch.int64, device=device),
+                "week_target": torch.zeros(rows, dtype=torch.int64, device=device),
+            }
+        # Road: each window contributes `steps` history lookups to every road row.
+        self._staged_counts["road_history"] += int(batch) * int(steps)
+        if slots is not None:
+            # Week: one lookup per history step and window, broadcast over roads (not multiplied by N).
+            flat = slots.reshape(-1)
+            self._staged_counts["week_history"] += torch.bincount(flat, minlength=rows)
+            self._staged_counts["week_target"] += torch.bincount(slots[:, -1].reshape(-1), minlength=rows)
 
     def _remember_week_hits(self, slots: torch.Tensor) -> None:
         rows = int(self.week_embedding.num_embeddings)
@@ -573,6 +862,34 @@ def embedding_widths(
     axis = str(identity_axis)
     if axis not in IDENTITY_AXES:
         raise ValueError(f"identity_axis {identity_axis!r} not in {IDENTITY_AXES}")
+    if axis == JOINT_AXIS:
+        if fusion != "concat":
+            raise ValueError("joint identity embedding requires fusion='concat'")
+        if value_dim is None or identity_dim is None:
+            raise ValueError("joint identity embedding needs value_dim and identity_dim")
+        widths = {"value": int(value_dim), "road": int(identity_dim), "week": int(identity_dim)}
+        bad = {name: width for name, width in widths.items() if width < 1}
+        if bad:
+            raise ValueError(f"identity embedding widths must be positive, got {bad}")
+        total = sum(widths.values())
+        if total != d_model:
+            raise ValueError(f"joint concat {widths} sums to {total} != embedding width {d_model}")
+        return widths
+    if axis == STAGED_AXIS:
+        if fusion != "concat":
+            raise ValueError("staged identity embedding requires fusion='concat'")
+        if value_dim is None or identity_dim is None:
+            raise ValueError("staged identity embedding needs value_dim and identity_dim")
+        widths = {
+            "value": int(value_dim), "road": int(identity_dim), "week": int(identity_dim), "stid": int(identity_dim),
+        }
+        bad = {name: width for name, width in widths.items() if width < 1}
+        if bad:
+            raise ValueError(f"identity embedding widths must be positive, got {bad}")
+        total = sum(widths.values())
+        if total != d_model:
+            raise ValueError(f"staged concat {widths} sums to {total} != d_model={d_model}")
+        return widths
     if axis != "none":
         if fusion != "concat":
             raise ValueError("single-axis identity embedding requires fusion='concat'")

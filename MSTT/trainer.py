@@ -291,6 +291,10 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_stats_sha = str(config.get("inflow_statistics_sha256") or "")
     if stored_stats_sha != requested_stats_sha:
         diff["inflow_statistics_sha256"] = (stored_stats_sha, requested_stats_sha)
+    stored_parent = str(stored.get("staged_parent_sha256") or "")
+    requested_parent = str(config.get("staged_parent_sha256") or "")
+    if stored_parent != requested_parent:
+        diff["staged_parent_sha256"] = (stored_parent, requested_parent)
     for key in ("forecast_horizon", "forecast_sample_protocol", "forecast_input_source", "reconstructor_run_id"):
         stored_value = stored.get(key, 0 if key == "forecast_horizon" else "")
         requested_value = config.get(key, 0 if key == "forecast_horizon" else "")
@@ -1039,9 +1043,10 @@ def train_step(
     norm = 0.0
     skipped = False
     scale = 1.0
-    from MSTT.identity_runtime import identity_active
+    from MSTT.identity_runtime import identity_active, joint_active
 
     identity_snap = None
+    joint_tracking = joint_active(model)
     if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
@@ -1055,8 +1060,12 @@ def train_step(
 
             if int(epoch) == 0 and int(step_index) == 0:
                 assert_first_identity_batch(run, model, batch, optimizer, float(loss.detach()))
+            if joint_tracking:
+                from MSTT import joint_identity
+
+                joint_identity.track_preclip(model)
             if observe:
-                identity_snap = capture_identity_preclip(model)
+                identity_snap = capture_identity_preclip(model, optimizer)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
             if math.isfinite(norm) and norm > 0.0:
@@ -1066,6 +1075,8 @@ def train_step(
             scale = 1.0
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
+        if joint_tracking:
+            joint_identity.track_postclip(model, scale, norm)
         if identity_snap is not None:
             from MSTT.identity_runtime import note_identity_postclip
 
@@ -1085,6 +1096,10 @@ def train_step(
                 )
     try:
         grad_scaler.step(optimizer)
+        if joint_tracking:
+            from MSTT import joint_identity
+
+            joint_identity.track_after_step(model)
         if capture and monitor is not None:
             monitor.finish_capture(model, skipped=skipped)
         if observe:
@@ -1277,14 +1292,27 @@ def train_task(
     atomic_write_json(run_dir / "input_normalization.json", normalization_record)
     smoke = is_smoke(cfg)
     data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
+    run.data_file_sha256 = data_sha
     model = run.build_model()
-    from MSTT.identity_runtime import identity_active, save_identity_initialization
+    from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
-    if identity_active(model):
-        save_identity_initialization(model, run_dir)
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
+    if staged_active(model):
+        from MSTT import staged_identity
+
+        # Stage B: validate the selected stage-A checkpoint, load it strictly, apply the freeze, and compare
+        # both models on a real validation batch. All of this happens before the optimizer exists.
+        staged_identity.prepare_child(run, model, cfg, run_dir, resuming=resume_path is not None)
+        staged_identity.describe_structure(model, run_dir)
+    if joint_active(model):
+        from MSTT import joint_identity
+
+        # Free joint NID + TOW run: widths, parameter groups, and table storage are checked on the built model.
+        joint_identity.describe_structure(model, run_dir)
+    if identity_active(model):
+        save_identity_initialization(model, run_dir)
     if resume_path is None and not (run_dir / "adaptive_initial_spectrum.json").is_file():
         _write_adaptive_initial_spectrum(model, run_dir / "adaptive_initial_spectrum.json")
     if getattr(model, "road_expert_init", {}).get("enabled") and not (run_dir / "expert_initialization.json").is_file():
@@ -1337,6 +1365,11 @@ def train_task(
             )
         assert_statistics_checkpoint(payload, run)
         assert_road_class_checkpoint(payload, run)
+        if str(payload.get("staged_parent_sha256") or "") != str(cfg.get("staged_parent_sha256") or ""):
+            raise ReimplementationError(
+                f"checkpoint staged_parent_sha256={payload.get('staged_parent_sha256')!r} != requested "
+                f"{cfg.get('staged_parent_sha256')!r}; a staged run only resumes from its own parent"
+            )
         model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
@@ -1411,6 +1444,8 @@ def train_task(
             "inflow_statistics_path": str(cfg.get("inflow_statistics_path") or ""),
             "road_class_sha256": str(cfg.get("road_class_sha256") or ""),
             "road_class_path": str(cfg.get("road_class_path") or ""),
+            "staged_id_stage": str(cfg.get("staged_id_stage") or "none"),
+            "staged_parent_sha256": str(cfg.get("staged_parent_sha256") or ""),
         }
 
     from MSTT.monitoring import RunMonitor
@@ -1439,6 +1474,8 @@ def train_task(
         monitor.prepare(snapshot_init=start_epoch == 0)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
+            if joint_active(model):
+                joint_identity.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
             epoch_start = time.perf_counter()
             model.train()
@@ -1467,6 +1504,8 @@ def train_task(
                 from MSTT.identity_runtime import flush_identity_epoch
 
                 flush_identity_epoch(run, model, epoch)
+            if joint_active(model):
+                joint_identity.after_epoch(run, model, optimizer, epoch)
             lr = float(optimizer.param_groups[0]["lr"])
             if scheduler is not None:
                 scheduler.step(epoch + 1)
@@ -1646,6 +1685,10 @@ def train_task(
         )
         # Root predictions and the monitor stay on the inflow checkpoint.
         model.load_state_dict(inflow_ckpt["model_state_dict"])
+        if staged_active(model):
+            staged_identity.verify_final(run, model, run_dir)
+        if joint_active(model):
+            joint_identity.verify_final(run, model, run_dir)
         write_checkpoint_comparison(
             run_dir,
             history=history,
