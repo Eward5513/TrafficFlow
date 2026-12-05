@@ -138,6 +138,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "base_embedding_dim": None,
     "adaptive_embedding_dim": None,
     "adaptive_embedding_fusion": "add",
+    "adaptive_embedding_index_mode": "relative_position",
     "use_inflow_statistics_embedding": False,
     "daily_statistics_embedding_dim": 0,
     "hourly_statistics_embedding_dim": 0,
@@ -174,6 +175,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "attention_head_dim": None,
     "base_embedding_dim": None, "adaptive_embedding_dim": None,
     "adaptive_embedding_fusion": "add", "ffn_placement": "after_spatial",
+    "adaptive_embedding_index_mode": "relative_position",
     "embedding_fusion": "add", "use_adaptive_embedding": False,
     "use_inflow_statistics_embedding": False,
     "daily_statistics_embedding_dim": 0,
@@ -373,6 +375,7 @@ _CHOICES = {
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
+    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
@@ -692,8 +695,30 @@ def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> Non
     )
 
 
+def _validate_road_dow_tod(config: Mapping[str, Any]) -> None:
+    """Free road x day-of-week x time-of-day Adaptive32 table: only the index mode and table size change."""
+    if str(config.get("adaptive_embedding_index_mode", "relative_position")) != "road_dow_tod":
+        return
+    if not bool(config.get("use_adaptive_embedding", False)) or str(config.get("adaptive_embedding_fusion")) != "concat":
+        raise ValueError("road_dow_tod needs a concatenated adaptive embedding")
+    if str(config.get("pretrain_id_axis") or "none") != "none":
+        raise ValueError("road_dow_tod is a separate-TOD/DOW Adaptive32 variant; pretrain_id_axis must be none")
+    if not bool(config.get("use_tod", False)) or not bool(config.get("use_dow", False)):
+        raise ValueError("road_dow_tod keeps the independent TOD and DOW tables")
+    if not bool(config.get("use_node_embedding", False)):
+        raise ValueError("road_dow_tod keeps the independent road table")
+    if int(config.get("steps_per_day", 288)) != 288 or int(config.get("input_window", 0)) != 12:
+        raise ValueError("road_dow_tod expects 288 steps per day and a 12-step window")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("road_dow_tod does not combine with the inflow statistics embedding")
+    seed = config.get("identity_init_seed", 42)
+    if isinstance(seed, bool) or int(seed) < 0:
+        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
+    _validate_road_dow_tod(config)
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
     layout = str(config.get("attention_layout", "factorized_ts"))

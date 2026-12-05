@@ -63,6 +63,7 @@ class MSTTConfig:
     base_embedding_dim: int | None = 64
     adaptive_embedding_dim: int | None = 64
     adaptive_embedding_fusion: str = "concat"
+    adaptive_embedding_index_mode: str = "relative_position"
     use_inflow_statistics_embedding: bool = False
     daily_statistics_embedding_dim: int = 0
     hourly_statistics_embedding_dim: int = 0
@@ -185,7 +186,9 @@ class MSTT(nn.Module):
         # After the head so a run keeps embedding → block → head → adaptive.
         self.adaptive = (
             AdaptiveEmbedding(input_window=config.input_window, num_nodes=config.num_nodes,
-                              d_model=adaptive_dim, fusion=config.adaptive_embedding_fusion)
+                              d_model=adaptive_dim, fusion=config.adaptive_embedding_fusion,
+                              index_mode=config.adaptive_embedding_index_mode,
+                              steps_per_day=config.steps_per_day, init_seed=config.identity_init_seed)
             if config.use_adaptive_embedding
             else None
         )
@@ -286,7 +289,7 @@ class MSTT(nn.Module):
         """
         hidden = self.embedding(values, time_of_day, day_of_week)
         if self.adaptive is not None:
-            hidden = self.adaptive(hidden)
+            hidden = self.adaptive(hidden, time_of_day, day_of_week)
         if self.inflow_statistics is not None:
             if time_of_day is None:
                 raise ValueError("inflow statistics embedding requires time_of_day")
@@ -545,6 +548,17 @@ class MSTT(nn.Module):
                         else f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout"
                     )
                 ),
+                "index_mode": None if not adaptive_on else str(self.adaptive.index_mode),
+                "logical_axes": None if not adaptive_on else (
+                    ["week_slot(day_of_week*steps_per_day+time_of_day)", "road", "width"]
+                    if self.adaptive.index_mode == "road_dow_tod" else ["relative_history_position", "road", "width"]
+                ),
+                "physical_layout": None if not adaptive_on else (
+                    "[week_slot, road, width] contiguous, week slots stored consecutively (Monday 00:00 first); "
+                    "forward gathers rows with index_select over dim 0"
+                    if self.adaptive.index_mode == "road_dow_tod" else "[relative_position, road, width]"
+                ),
+                "initialization": None if not adaptive_on else dict(self.adaptive.init_info),
                 "shape": None if not adaptive_on else list(self.adaptive.adaptive_embedding.shape),
                 "parameters": 0 if not adaptive_on else int(self.adaptive.adaptive_embedding.numel()),
             },
