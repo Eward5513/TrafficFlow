@@ -1,0 +1,70 @@
+{
+  "frozen": true,
+  "multik": true,
+  "axis": "road",
+  "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48_ffn96/seed_42/20261205T132407_6481fd5d",
+  "checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48_ffn96/seed_42/20261205T132407_6481fd5d/best_checkpoint.pt",
+  "checkpoint_sha256": "69f5157dee7df3176b02ede7491cf977fb9cb29fdca4aab2d8c19c939c791c22",
+  "checkpoint_epoch": 73,
+  "embedding_sha256": "aac069702f937e93db29f6ffe9195655a05859d1a350ad69a4b68f98cd5c80e8",
+  "init_sha256": "2de9f5db19ebae19e32dd8d806a1edbca6af3af75bdd80bb3d3ac3fa75323fba",
+  "row_order_sha256": "d6183336206eb49933c1a898ab847e789e4398f6630e61decb58bcc381ce239e",
+  "row_order": "node_index/edge_id order of monitoring/identity/nodes.csv",
+  "k_grid": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16,
+    24,
+    32
+  ],
+  "delivered_k": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16,
+    24,
+    32
+  ],
+  "cluster_seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "n_init": 10,
+  "distance": "euclidean",
+  "preprocessing": "raw float32 rows; no centering and no flow, coordinate, weekday, or road-type features",
+  "geometric_optimum": {
+    "k": 10,
+    "silhouette": 0.3747067016633659,
+    "silhouette_ties": [
+      10,
+      8,
+      6,
+      12,
+      16,
+      4
+    ],
+    "best_k_by_davies_bouldin": 2,
+    "best_k_by_calinski_harabasz": 2,
+    "rule": "mean silhouette over cluster seeds, then mean pairwise ARI, then smaller K",
+    "weak": false
+  },
+  "representative_rule": "real class member nearest the class mean; smallest row index breaks ties; class ids by increasing representative row",
+  "winning_fit_rule": "lowest K-means inertia over cluster seeds; smaller seed breaks ties",
+  "sklearn": "1.9.1",
+  "numpy": "2.5.3",
+  "python": "3.12.14"
+}

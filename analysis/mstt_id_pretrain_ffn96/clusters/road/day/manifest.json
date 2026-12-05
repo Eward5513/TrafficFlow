@@ -1,0 +1,67 @@
+{
+  "frozen": true,
+  "multik": true,
+  "axis": "road",
+  "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48_ffn96/seed_42/20261205T132407_bfa430ac",
+  "checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48_ffn96/seed_42/20261205T132407_bfa430ac/best_checkpoint.pt",
+  "checkpoint_sha256": "e05a52e598adde1b25d910998ca1af0e1710425eca5ea83d0288966833306420",
+  "checkpoint_epoch": 90,
+  "embedding_sha256": "e76c88acbfbd38de607035664f20425c6661622e6d6a77b69afc1855d8bf6bd6",
+  "init_sha256": "2de9f5db19ebae19e32dd8d806a1edbca6af3af75bdd80bb3d3ac3fa75323fba",
+  "row_order_sha256": "d6183336206eb49933c1a898ab847e789e4398f6630e61decb58bcc381ce239e",
+  "row_order": "node_index/edge_id order of monitoring/identity/nodes.csv",
+  "k_grid": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16,
+    24,
+    32
+  ],
+  "delivered_k": [
+    1,
+    2,
+    3,
+    4,
+    6,
+    8,
+    10,
+    12,
+    16,
+    24,
+    32
+  ],
+  "cluster_seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "n_init": 10,
+  "distance": "euclidean",
+  "preprocessing": "raw float32 rows; no centering and no flow, coordinate, weekday, or road-type features",
+  "geometric_optimum": {
+    "k": 3,
+    "silhouette": 0.3727393985113255,
+    "silhouette_ties": [
+      3,
+      4,
+      8
+    ],
+    "best_k_by_davies_bouldin": 2,
+    "best_k_by_calinski_harabasz": 2,
+    "rule": "mean silhouette over cluster seeds, then mean pairwise ARI, then smaller K",
+    "weak": false
+  },
+  "representative_rule": "real class member nearest the class mean; smallest row index breaks ties; class ids by increasing representative row",
+  "winning_fit_rule": "lowest K-means inertia over cluster seeds; smaller seed breaks ties",
+  "sklearn": "1.9.1",
+  "numpy": "2.5.3",
+  "python": "3.12.14"
+}

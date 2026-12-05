@@ -1,0 +1,72 @@
+{
+  "stages": {
+    "run_status": "ok",
+    "training_and_checkpoints": "ok",
+    "spectrum_and_evolution": "ok",
+    "cluster_and_compression": "ok",
+    "cross_frequency": "ok",
+    "time_semantics": "ok",
+    "road_semantics": "ok",
+    "ffn64_ffn96": "ok",
+    "summary": "ok",
+    "copy_clusters": "ok",
+    "figures": "ok"
+  },
+  "models_registered": 12,
+  "models_completed": 12,
+  "checks": {
+    "ffn96_runs_registered": 8,
+    "ffn96_runs_completed": 8,
+    "road_first_epoch_reconciled": {
+      "road_30min": true,
+      "road_1h": true,
+      "road_2h": true,
+      "road_day": true
+    },
+    "all_epoch_lookup_reconciliation_ok": true,
+    "parameter_counts": [
+      [
+        "road",
+        60632
+      ],
+      [
+        "week",
+        70392
+      ]
+    ],
+    "parameter_difference_week_minus_road": 9760,
+    "parameter_difference_expected": 9760,
+    "four_channel_train_mae_recorded": false,
+    "four_channel_train_mae_note": "training_history records train inflow (online) and all-channel train MAE only; per-channel train MAE is not in the existing trainer output and was not fabricated",
+    "test_not_used_for_k_selection": true,
+    "single_model_seed_note": "one model seed (42); K-means repeats are not independent training seeds",
+    "clusters_delivered": {
+      "week_30min_ffn96": true,
+      "road_30min_ffn96": true,
+      "week_1h_ffn96": true,
+      "road_1h_ffn96": true,
+      "week_2h_ffn96": true,
+      "road_2h_ffn96": true,
+      "week_day_ffn96": true,
+      "road_day_ffn96": true,
+      "week_30min_ffn64": true,
+      "week_1h_ffn64": true,
+      "week_2h_ffn64": true,
+      "week_day_ffn64": true
+    },
+    "interventions_complete": {
+      "week_30min_ffn96": true,
+      "road_30min_ffn96": true,
+      "week_1h_ffn96": true,
+      "road_1h_ffn96": true,
+      "week_2h_ffn96": true,
+      "road_2h_ffn96": true,
+      "week_day_ffn96": true,
+      "road_day_ffn96": true,
+      "week_30min_ffn64": true,
+      "week_1h_ffn64": true,
+      "week_2h_ffn64": true,
+      "week_day_ffn64": true
+    }
+  }
+}

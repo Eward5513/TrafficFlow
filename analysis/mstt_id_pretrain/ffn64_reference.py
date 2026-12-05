@@ -22,6 +22,9 @@ if str(PROJECT_ROOT) not in sys.path:
 from data_root import data_root  # noqa: E402
 
 
+THREADS = {name: "4" for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MSTT_NUM_THREADS")}
+
+
 def idle_gpus(allowed: list[int]) -> list[int]:
     listed = subprocess.run(["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"], check=True, capture_output=True, text=True)
     apps = subprocess.run(["nvidia-smi", "--query-compute-apps=gpu_uuid", "--format=csv,noheader"], check=True, capture_output=True, text=True)
@@ -47,7 +50,7 @@ def main() -> int:
     jobs = [job for job in state["jobs"] if job["axis"] == "week" and job["train_status"] == "completed"]
     for job in jobs:
         cluster = subprocess.run([python, "-m", "analysis.mstt_id_pretrain.cluster_multik", "--run-dir", job["run_directory"],
-                                  "--output-dir", str(ref / "clusters/week" / job["frequency"])], cwd=str(PROJECT_ROOT))
+                                  "--output-dir", str(ref / "clusters/week" / job["frequency"])], cwd=str(PROJECT_ROOT), env=dict(os.environ, **THREADS))
         if cluster.returncode != 0:
             print(f"cluster failed for {job['frequency']}", flush=True)
             return cluster.returncode
@@ -64,7 +67,7 @@ def main() -> int:
         while pending and free:
             job = pending.pop(0)
             gpu = free.pop(0)
-            env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1")
+            env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(gpu), PYTHONUNBUFFERED="1", **THREADS)
             log = (log_dir / f"intervene_week_{job['frequency']}.log").open("a", encoding="utf-8")
             process = subprocess.Popen(
                 [python, "-m", "analysis.mstt_id_pretrain.intervene_multik", "--run-dir", job["run_directory"],
