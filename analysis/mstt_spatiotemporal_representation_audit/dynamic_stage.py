@@ -264,9 +264,11 @@ def _squeeze(array: np.ndarray) -> np.ndarray:
 def _score_prediction(packed, diagnostics, std, dataset, profile, decile, labels: dict[str, np.ndarray]) -> tuple[dict[str, float], list[dict[str, Any]]]:
     from analysis.mstt_adaptive_embedding_deep_audit.evaluate_intervention import _metrics
 
-    metrics = _metrics(_squeeze(packed["pred_raw"]), _squeeze(packed["y_raw"]), np.asarray(std), diagnostics)
-    pred = _squeeze(packed["pred_raw"])[..., 0].astype(np.float64)
-    truth = _squeeze(packed["y_raw"])[..., 0].astype(np.float64)
+    pred_full = np.asarray(packed["pred_raw"])
+    true_full = np.asarray(packed["y_raw"])
+    metrics = _metrics(pred_full, true_full, np.asarray(std), diagnostics)
+    pred = _squeeze(pred_full)[..., 0].astype(np.float64)
+    truth = _squeeze(true_full)[..., 0].astype(np.float64)
     absolute = np.abs(pred - truth)
     index = np.asarray(packed["sample_index"]).reshape(-1).astype(np.int64)
     slots = np.asarray(packed["target_slot"]).reshape(-1).astype(np.int64)
@@ -479,6 +481,7 @@ def run_frequency(spec: dict[str, Any]) -> dict[str, Any]:
     if torch.cuda.is_available():
         raise RuntimeError("CUDA is visible during a CPU-only intervention audit")
     frequency = spec["frequency"]
+    print(f"dynamic start {frequency} limit={spec.get('limit_batches')}", flush=True)
     limit = spec.get("limit_batches")
     destination = cache_dir() / "dynamic" / frequency
     destination.mkdir(parents=True, exist_ok=True)
@@ -519,7 +522,9 @@ def _hidden_and_attention(model, run, parts, labels, classes, profile, destinati
     from MSTT.data.dataset import build_loader, time_features
 
     if (destination / "hidden_done.json").is_file() and limit is None:
-        return
+        saved = json.loads((destination / "hidden_done.json").read_text(encoding="utf-8"))
+        if int(saved.get("windows", 0)) >= 1000:
+            return
     dataset = run.loaders["train"].dataset
     loader = build_loader(dataset, batch_size=32, shuffle=False, seed=42, num_workers=0)
     source = loader if limit is None else itertools.islice(loader, int(limit))
@@ -938,7 +943,9 @@ def _paths(model, run, loaders, parts, profile, decile, labels, destination: Pat
     from MSTT.data.dataset import time_features
 
     if (destination / "paths_done.json").is_file() and limit is None:
-        return
+        saved = json.loads((destination / "paths_done.json").read_text(encoding="utf-8"))
+        if int(saved.get("windows", 0)) >= 1000:
+            return
     rows = []
     for component in ("A", "C"):
         delta = _component_delta(parts, component)
@@ -977,7 +984,7 @@ def _paths(model, run, loaders, parts, profile, decile, labels, destination: Pat
                     "meaning": "branch patches are out-of-distribution splices of two forwards; they are not retrained models",
                 })
     write_csv(destination / "path_specific_intervention_results.csv", rows)
-    write_json(destination / "paths_done.json", {"rows": len(rows)})
+    write_json(destination / "paths_done.json", {"rows": len(rows), "windows": int(rows[0]["window_count"]) if rows else 0})
 
 
 def run_dynamic(*, frequencies: tuple[str, ...] | None = None, workers: int = 4, limit_batches: int | None = None, tiers: tuple[str, ...] = ("full", "screen")) -> None:
