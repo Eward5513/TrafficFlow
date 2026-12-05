@@ -11,8 +11,10 @@ Coordination (same rules as the staged NID/TID queue)
   queue's process, and is paused by ``STOP`` in the operations directory. ``max_concurrent.json`` caps formal
   trainings (never above 4), ``--gpus`` limits the cards, and a failed job is retried at most twice
   (resuming from ``last_checkpoint.pt`` when one exists).
-- Audits are CPU-only (``CUDA_VISIBLE_DEVICES=""``). They start after their own training is verified complete,
-  run at most ``max_cpu_audit.json`` (default 2) at a time, and the cap drops to 1 when the machine is busy
+- Audits start after their own training is verified complete. The replay stages (screen/full/test) take a GPU
+  that this queue's training has freed and nobody else uses (same per-UUID lock and double check as training;
+  ``max_gpu_audit.json``, default 4) while no training of this queue waits for a card. Everything else runs on the
+  CPU (``CUDA_VISIBLE_DEVICES=""``): at most ``max_cpu_audit.json`` (default 2) at a time, and the cap drops to 1 when the machine is busy
   (1-minute load above 60 percent of the cores, or less than 96 GiB available memory), so they do not fight the
   training input pipelines or each other for CPU. Each audit process uses ``AUDIT_THREADS`` BLAS threads.
 """
@@ -598,7 +600,7 @@ def check_first_step(job: dict) -> None:
 
 
 # ------------------------------------------------------------------ audit tasks
-def task_command(task: dict, state: dict) -> list[str]:
+def task_command(task: dict, state: dict, device: str = "cpu") -> list[str]:
     jobs = {job["job_key"]: job for job in state["jobs"]}
     job = jobs[task["needs"][0]]
     return [
@@ -607,7 +609,7 @@ def task_command(task: dict, state: dict) -> list[str]:
         "--frequency", task["frequency"],
         "--run-dir", str(job.get("run_directory") or ""),
         "--output-root", AUDIT_DATA.as_posix(),
-        "--device", "cpu",
+        "--device", device,
     ]
 
 
@@ -653,6 +655,15 @@ def available_gib() -> float:
     except (OSError, ValueError):
         pass
     return 0.0
+
+
+def gpu_audit_limit() -> int:
+    """Audits that may use freed GPUs at once (``max_gpu_audit.json``, default 4; 0 sends everything to the CPU path)."""
+    payload = read_json(OPS / "max_gpu_audit.json")
+    try:
+        return max(0, min(int(payload.get("max_gpu_audit", 4)), 8))
+    except (TypeError, ValueError):
+        return 4
 
 
 def cpu_audit_cap() -> tuple[int, str]:
@@ -950,25 +961,48 @@ def main() -> int:
                 }, ensure_ascii=False) + "\n")
         # CPU audits: dynamic cap, niced, a fixed small thread count, only after their own training is verified.
         cpu_cap, cpu_reason = cpu_audit_cap()
-        cpu_running = sum(1 for task in state["tasks"] if task["status"] == RUNNING)
+        cpu_running = sum(1 for task in state["tasks"] if task["status"] == RUNNING and task.get("gpu") is None)
+        gpu_audit_running = sum(1 for task in state["tasks"] if task["status"] == RUNNING and task.get("gpu") is not None)
+        gpu_audit_cap = gpu_audit_limit()
+        training_waiting = any(job["train_status"] in {"queued", "retry_queued"} for job in state["jobs"])
         for task in state["tasks"]:
             if task["status"] != "queued":
                 continue
             if paused:
                 task["wait_reason"] = "paused by STOP"
                 continue
-            if cpu_running >= cpu_cap:
-                task["wait_reason"] = f"{cpu_running} CPU audits running (cap {cpu_cap}; {cpu_reason})"
-                continue
             if not (AUDIT_DIR / "run_task.py").is_file():
                 task["wait_reason"] = "audit code is not installed yet"
+                continue
+            # A card that this queue's own training has freed (and that nobody else uses, checked twice under the
+            # per-UUID lock) takes the replay stages first; trainings waiting for a card always come before audits.
+            if (task["stage"] != "static" and free_cards and not training_waiting and not paused and hold is None
+                    and gpu_audit_running < gpu_audit_cap):
+                gpu = free_cards[0]
+                attempt = int(task.get("attempt") or 0) + 1
+                log_path = OPS / "logs" / f"audit_{task['stage']}_{task['frequency']}_{attempt}.log"
+                command = task_command(task, state, "cuda:0")
+                launched = launch_on_gpu(task, gpu, cards, command, log_path, task["task_key"], my_start)
+                free_cards = [index for index in free_cards if index != gpu]
+                if launched is not None and launched != "withdrawn":
+                    process, handle = launched
+                    task.update({"status": RUNNING, "attempt": attempt, "pid": int(process.pid), "log": log_path.as_posix(),
+                                 "command": command, "start_time": now(), "wait_reason": None, "gpu": gpu,
+                                 "gpu_uuid": cards[gpu]["uuid"], "device": "cuda"})
+                    running[f"task:{task['task_key']}"] = (process, handle)
+                    occupied.add(gpu)
+                    gpu_audit_running += 1
+                    log_line(f"started gpu audit {task['task_key']} gpu={gpu} pid={process.pid}")
+                    continue
+            if cpu_running >= cpu_cap:
+                task["wait_reason"] = f"{cpu_running} CPU audits running (cap {cpu_cap}; {cpu_reason})"
                 continue
             command = task_command(task, state)
             attempt = int(task.get("attempt") or 0) + 1
             log_path = OPS / "logs" / f"audit_{task['stage']}_{task['frequency']}_{attempt}.log"
             process, handle = spawn(command, log_path, None, nice=10, threads=AUDIT_THREADS)
             task.update({"status": RUNNING, "attempt": attempt, "pid": int(process.pid), "log": log_path.as_posix(),
-                         "command": command, "start_time": now(), "wait_reason": None})
+                         "command": command, "start_time": now(), "wait_reason": None, "gpu": None, "gpu_uuid": None, "device": "cpu"})
             running[f"task:{task['task_key']}"] = (process, handle)
             cpu_running += 1
             log_line(f"started cpu audit {task['task_key']} pid={process.pid} (cap {cpu_cap}; {cpu_reason})")

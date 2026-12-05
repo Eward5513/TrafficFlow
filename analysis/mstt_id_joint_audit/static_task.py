@@ -202,7 +202,7 @@ def probe_rows(frequency: str, run_dir: Path, table_road: np.ndarray, init_road:
     return road_rows, week_rows, notes
 
 
-def run(frequency: str, run_dir: Path, root: Path) -> dict:
+def run(frequency: str, run_dir: Path, root: Path, device: str = "cpu") -> dict:
     from analysis.mstt_temporal_identity_compression_audit.candidates import build_group
     from analysis.mstt_temporal_identity_compression_audit.static_stage import _meta
     from analysis.mstt_temporal_identity_compression_audit import temporal_statistics as stats

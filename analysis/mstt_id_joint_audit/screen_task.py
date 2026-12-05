@@ -112,7 +112,7 @@ def joint_combos(ledger: rc.Ledger, baseline: dict) -> list[tuple[str, str, floa
     return unique
 
 
-def run(frequency: str, run_dir: Path, root: Path) -> dict:
+def run(frequency: str, run_dir: Path, root: Path, device: str = "cpu") -> dict:
     run_dir = Path(run_dir)
     static = Path(root) / "static" / frequency
     out = common.stage_dir(root, "screen", frequency)
@@ -120,7 +120,7 @@ def run(frequency: str, run_dir: Path, root: Path) -> dict:
     if not common.marker_ok(root, "static", frequency, checkpoint_hash):
         raise SystemExit("static stage is missing or belongs to another checkpoint")
     library = rc.Library(static)
-    run_, model, road, week, decile = rc.open_for_replay(run_dir)
+    run_, model, road, week, decile = rc.open_for_replay(run_dir, device)
     ledger = rc.Ledger(out / "ledger_screen.jsonl", checkpoint_hash, "validation", "screen")
     with scoring.unchanged(model, run_dir):
         work = [(name, meta, overrides) for name, meta, overrides in rc.interventions(road, week)]

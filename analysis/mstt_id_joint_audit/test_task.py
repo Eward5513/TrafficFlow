@@ -15,7 +15,7 @@ import numpy as np
 from analysis.mstt_id_joint_audit import common, replay_common as rc, scoring
 
 
-def run(frequency: str, run_dir: Path, root: Path) -> dict:
+def run(frequency: str, run_dir: Path, root: Path, device: str = "cpu") -> dict:
     run_dir = Path(run_dir)
     static = Path(root) / "static" / frequency
     out = common.stage_dir(root, "test", frequency)
@@ -24,7 +24,7 @@ def run(frequency: str, run_dir: Path, root: Path) -> dict:
         raise SystemExit("full validation stage is missing or belongs to another checkpoint")
     locked = common.read_json(Path(root) / "full" / frequency / "locked.json", {})
     library = rc.Library(static)
-    run_, model, road, week, decile = rc.open_for_replay(run_dir)
+    run_, model, road, week, decile = rc.open_for_replay(run_dir, device)
     parameter_hash = scoring.parameter_sha256(model)
     ledger = rc.Ledger(out / "ledger_test.jsonl", checkpoint_hash, "test", "full")
 
