@@ -1,5 +1,9 @@
 """Schedule week-id and road-id pretraining, then cluster and frozen evaluation.
 
+`--batch ffn64` is the first round (FFN64, single-K audit). `--batch ffn96` is the
+second round: FFN96 configs, its own operations directory, multi-K clustering and
+multi-K frozen replacement. A batch never reads another batch's runs or audits.
+
 The eight trainings are independent. A free GPU starts the next training; a
 finished training releases the card before its CPU clustering begins. Frozen
 inference uses the same one-card rule and waits until no training job is still
@@ -24,12 +28,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data_root import data_root, new_run_id  # noqa: E402
 
-OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_id_pretrain"
-OPS_ROOT = OPS.parent
-AUDIT = PROJECT_ROOT / "analysis" / "mstt_id_pretrain"
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
-WEEK_CONFIG = PROJECT_ROOT / "MSTT/configs/id_pretrain/week16_value32_tsf48.json"
-ROAD_CONFIG = PROJECT_ROOT / "MSTT/configs/id_pretrain/road16_value32_tsf48.json"
 BASELINE = PROJECT_ROOT / "MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
 DATASETS = (
     ("30min", "variable_30min_p5_p15"),
@@ -37,10 +35,59 @@ DATASETS = (
     ("2h", "variable_2h_p5_p15"),
     ("day", "variable_day_p5_p15"),
 )
+OPS_ROOT = data_root() / "xuancheng26" / "training_results_3s" / "operations"
+PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+CONFIG_DIR = PROJECT_ROOT / "MSTT/configs/id_pretrain"
+BATCHES = {
+    "ffn64": {
+        "ops": "mstt_id_pretrain",
+        "audit": "analysis/mstt_id_pretrain",
+        "ffn_hidden_dim": 64,
+        "suffix": "",
+        "cluster_module": "analysis.mstt_id_pretrain.cluster",
+        "intervene_module": "analysis.mstt_id_pretrain.intervene",
+        "report_module": "analysis.mstt_id_pretrain.report",
+    },
+    "ffn96": {
+        "ops": "mstt_id_pretrain_ffn96",
+        "audit": "analysis/mstt_id_pretrain_ffn96",
+        "ffn_hidden_dim": 96,
+        "suffix": "_ffn96",
+        "cluster_module": "analysis.mstt_id_pretrain.cluster_multik",
+        "intervene_module": "analysis.mstt_id_pretrain.intervene_multik",
+        "report_module": "analysis.mstt_id_pretrain.report_ffn96",
+    },
+}
+# Set by configure(); the first-round values are the defaults so older imports keep working.
+BATCH = "ffn64"
+OPS = OPS_ROOT / BATCHES[BATCH]["ops"]
+AUDIT = PROJECT_ROOT / BATCHES[BATCH]["audit"]
+WEEK_CONFIG = CONFIG_DIR / "week16_value32_tsf48.json"
+ROAD_CONFIG = CONFIG_DIR / "road16_value32_tsf48.json"
 AXES = (
     ("week", "pretrain_week16_value32_tsf48", WEEK_CONFIG),
     ("road", "pretrain_road16_value32_tsf48", ROAD_CONFIG),
 )
+
+
+def configure(batch: str) -> None:
+    """Bind every module-level path, config, and experiment id to one batch."""
+    global BATCH, OPS, AUDIT, WEEK_CONFIG, ROAD_CONFIG, AXES
+    if batch not in BATCHES:
+        raise SystemExit(f"unknown batch {batch!r}; choose from {sorted(BATCHES)}")
+    spec = BATCHES[batch]
+    BATCH = batch
+    OPS = OPS_ROOT / spec["ops"]
+    AUDIT = PROJECT_ROOT / spec["audit"]
+    WEEK_CONFIG = CONFIG_DIR / f"week16_value32_tsf48{spec['suffix']}.json"
+    ROAD_CONFIG = CONFIG_DIR / f"road16_value32_tsf48{spec['suffix']}.json"
+    AXES = (
+        ("week", f"pretrain_week16_value32_tsf48{spec['suffix']}", WEEK_CONFIG),
+        ("road", f"pretrain_road16_value32_tsf48{spec['suffix']}", ROAD_CONFIG),
+    )
+
+
+STRUCTURE: dict = {}
 ACTIVE = {"pending", "running", "retry_pending"}
 
 
@@ -75,6 +122,7 @@ def build_jobs() -> list[dict]:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Schedule MSTT week/road identity pretraining.")
+    parser.add_argument("--batch", choices=sorted(BATCHES), default="ffn64")
     parser.add_argument("--gpus", default="0,1,2,3,4,5,6,7")
     parser.add_argument("--poll-seconds", type=int, default=20)
     parser.add_argument("--check-only", action="store_true")
@@ -231,6 +279,27 @@ def foreign_hold() -> str | None:
     return None
 
 
+def artifact_matches(job: dict, path: Path) -> bool:
+    """A run belongs to this queue only if its saved config names this experiment, axis, and FFN width."""
+    saved = read_json(Path(path) / "resolved_config.json")
+    model = saved.get("model_config") if isinstance(saved.get("model_config"), dict) else {}
+    axis = str(model.get("pretrain_id_axis") or saved.get("pretrain_id_axis") or "")
+    ffn = model.get("ffn_hidden_dim", saved.get("ffn_hidden_dim"))
+    if str(saved.get("experiment_id")) != job["experiment_id"] or axis != job["axis"]:
+        return False
+    if ffn is None or int(ffn) != int(BATCHES[BATCH]["ffn_hidden_dim"]):
+        return False
+    if BATCH != "ffn64":
+        # The second round only trusts runs whose per-epoch lookup reconciliation passed.
+        log_path = Path(path) / "monitoring/identity/lookup_epoch_log.jsonl"
+        if not log_path.is_file():
+            return False
+        rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not rows or any(row.get("status") != "ok" for row in rows):
+            return False
+    return True
+
+
 def locate_run(job: dict) -> Path | None:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
@@ -246,7 +315,7 @@ def finished_elsewhere(job: dict) -> Path | None:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/*")
-        if "_smoke" not in path.parts and path.is_dir() and run_is_complete(path)
+        if "_smoke" not in path.parts and path.is_dir() and run_is_complete(path) and artifact_matches(job, path)
     ]
     return sorted(matches)[-1] if matches else None
 
@@ -282,6 +351,8 @@ def launch_process(job: dict, phase: str, command: list[str], gpu: int | None) -
     env["PYTHONUNBUFFERED"] = "1"
     if gpu is None:
         env["CUDA_VISIBLE_DEVICES"] = ""
+        for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+            env[name] = "4"
     else:
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
         for name in ("MSTT_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -344,7 +415,7 @@ def note_train_finished(job: dict, exit_code: int | None) -> None:
     directory = locate_run(job)
     if directory is not None:
         job["run_directory"] = directory.as_posix()
-    done = directory is not None and run_is_complete(directory)
+    done = directory is not None and run_is_complete(directory) and artifact_matches(job, directory)
     if not done:
         other = finished_elsewhere(job)
         if other is not None:
@@ -406,6 +477,8 @@ def write_status(state: dict) -> None:
             "gpu": job.get("gpu"),
             "pid": job.get("pid"),
             "run_id": job.get("run_id"),
+            "config_sha256": job.get("config_sha256"),
+            "batch": BATCH,
             "run_directory": job.get("run_directory"),
             "train_log": job.get("train_log"),
             "cluster_log": job.get("cluster_log"),
@@ -518,7 +591,7 @@ def start_gpu_job(job: dict, phase: str, gpu: int, state_cards: dict) -> subproc
         if not job.get("run_directory"):
             return None
         command = [
-            PYTHON, "-m", "analysis.mstt_id_pretrain.intervene",
+            PYTHON, "-m", BATCHES[BATCH]["intervene_module"],
             "--run-dir", job["run_directory"],
             "--cluster-dir", cluster_dir(job).as_posix(),
             "--output-dir", intervene_dir(job).as_posix(),
@@ -549,6 +622,25 @@ def start_gpu_job(job: dict, phase: str, gpu: int, state_cards: dict) -> subproc
     job["pid"] = int(process.pid)
     job["start_time"] = job.get("start_time") or time.strftime("%Y-%m-%dT%H:%M:%S")
     log_line(f"started {phase} {job['job_key']} gpu={gpu} pid={process.pid} run_id={job['run_id']}")
+    with (OPS / "launch_records.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "phase": phase,
+            "batch": BATCH,
+            "axis": job["axis"],
+            "frequency": job["frequency"],
+            "dataset_id": job["dataset_id"],
+            "gpu": gpu,
+            "gpu_uuid": job["gpu_uuid"],
+            "pid": int(process.pid),
+            "run_id": job["run_id"],
+            "experiment_id": job["experiment_id"],
+            "config": job["config"],
+            "config_sha256": job["config_sha256"],
+            "parameters": (STRUCTURE.get(f"{job['axis']}_parameters") if STRUCTURE else None),
+            "log": job.get(f"{phase}_log"),
+            "resume": bool(job.get("resume")),
+        }, ensure_ascii=False) + "\n")
     log_line("command " + " ".join(command))
     return process
 
@@ -557,6 +649,7 @@ def main() -> int:
     import fcntl
 
     args = parse_args()
+    configure(args.batch)
     allowed = [int(item) for item in str(args.gpus).split(",") if item != ""]
     OPS.mkdir(parents=True, exist_ok=True)
     if args.check_only:
@@ -569,6 +662,7 @@ def main() -> int:
         print("another identity-pretraining scheduler holds the lock", file=sys.stderr)
         return 1
     structure = verify(allowed)
+    STRUCTURE.update(structure)
     state = load_state(allowed)
     atomic_write(OPS / "plan.json", {
         "jobs": public_jobs(state),
@@ -621,7 +715,7 @@ def main() -> int:
                     continue
                 job["run_directory"] = located.as_posix()
             command = [
-                PYTHON, "-m", "analysis.mstt_id_pretrain.cluster",
+                PYTHON, "-m", BATCHES[BATCH]["cluster_module"],
                 "--run-dir", job["run_directory"],
                 "--output-dir", cluster_dir(job).as_posix(),
             ]
@@ -692,7 +786,7 @@ def main() -> int:
         if terminal and not active and not running:
             try:
                 subprocess.run(
-                    [PYTHON, "-m", "analysis.mstt_id_pretrain.report", "--ops", str(OPS), "--audit", str(AUDIT)],
+                    [PYTHON, "-m", BATCHES[BATCH]["report_module"], "--ops", str(OPS), "--audit", str(AUDIT)],
                     cwd=str(PROJECT_ROOT), check=True,
                 )
                 log_line("report written")
