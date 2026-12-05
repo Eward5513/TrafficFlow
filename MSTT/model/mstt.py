@@ -85,6 +85,8 @@ class MSTTConfig:
     road_class_expert_value: bool = False
     road_class_expert_ffn: bool = False
     road_class_expert_head: bool = False
+    pretrain_id_axis: str = "none"
+    identity_init_seed: int = 42
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -166,6 +168,9 @@ class MSTT(nn.Module):
             tod_dim=config.tod_embedding_dim,
             dow_dim=config.dow_embedding_dim,
             dropout_scope=config.embedding_dropout_scope,
+            identity_axis=config.pretrain_id_axis,
+            identity_dim=config.node_embedding_dim,
+            identity_init_seed=config.identity_init_seed,
         )
         self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
         self.head = PredictionHead(
@@ -365,6 +370,8 @@ class MSTT(nn.Module):
             "head": bool(self.config.road_class_expert_head),
             "initialization": self.road_expert_init,
         }
+        ffn = self.blocks[0].ffn
+        head_proj = self.head.proj
         summary.update(
             branch_count=1,
             joint_attention_count=0,
@@ -376,6 +383,13 @@ class MSTT(nn.Module):
             spatial_head_dim=int(self.blocks[0].spatial.head_dim),
             attention_inner_dim=int(self.blocks[0].temporal.inner_dim),
             block_order=["T", "S", "FFN"],
+            ffn_projections={
+                "gate": [int(ffn.w_gate.in_features), int(ffn.w_gate.out_features)],
+                "value": [int(ffn.w_value.in_features), int(ffn.w_value.out_features)],
+                "output": [int(ffn.w_out.in_features), int(ffn.w_out.out_features)],
+            },
+            head_projection=[int(head_proj.in_features), int(head_proj.out_features)],
+            trainable_parameters=self.trainable_parameter_report(),
         )
         return summary
 
@@ -404,18 +418,31 @@ class MSTT(nn.Module):
             "checkpoint": bool(self.config.spatial_checkpoint),
         }
 
+    def trainable_parameter_report(self) -> list[dict[str, Any]]:
+        rows = []
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            rows.append({"name": name, "shape": [int(item) for item in param.shape], "numel": int(param.numel())})
+        return rows
+
     def embedding_summary(self) -> dict[str, Any]:
         """Fusion mode and the widths actually built (``add`` uses ``d_model`` for every part)."""
         embedding = self.embedding
         adaptive_on = self.adaptive is not None
         statistics = self.inflow_statistics
-        order = ["value", "node", "tod", "dow"]
-        widths = {
-            "value": int(embedding.widths["value"]),
-            "node": int(embedding.widths["node"]),
-            "tod": int(embedding.widths["tod"]),
-            "dow": int(embedding.widths["dow"]),
-        }
+        axis = str(getattr(embedding, "identity_axis", "none"))
+        if axis == "none":
+            order = ["value", "node", "tod", "dow"]
+            widths = {
+                "value": int(embedding.widths["value"]),
+                "node": int(embedding.widths["node"]),
+                "tod": int(embedding.widths["tod"]),
+                "dow": int(embedding.widths["dow"]),
+            }
+        else:
+            order = ["value", axis]
+            widths = {name: int(embedding.widths[name]) for name in order}
         if adaptive_on:
             order.append("adaptive")
             widths["adaptive"] = int(self.adaptive.d_model)
@@ -433,7 +460,9 @@ class MSTT(nn.Module):
                 "node": embedding.node_embedding is not None,
                 "tod": embedding.tod_embedding is not None,
                 "dow": embedding.dow_embedding is not None,
+                "week": embedding.week_embedding is not None,
             },
+            "identity_pretrain": embedding.identity_report(),
             "output_dim": int(self.config.d_model),
             "base_output_dim": embedding.d_model,
             "concat_order": order,

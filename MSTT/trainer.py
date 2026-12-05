@@ -1021,6 +1021,16 @@ def train_step(
         loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
+    run.last_online_inflow_abs = None
+    run.last_online_inflow_count = 0
+    if monitor is not None and monitor.active() and "inflow" in tuple(run.channel_names):
+        final = outputs["final_pred"] if mode != "none" else prediction
+        inflow_index = tuple(run.channel_names).index("inflow")
+        physical = run.criterion.denormalize(final.detach())
+        observed = batch["y_raw"][..., inflow_index].detach().float()
+        error = (physical[..., inflow_index] - observed).abs()
+        run.last_online_inflow_abs = float(error.sum())
+        run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
@@ -1029,6 +1039,9 @@ def train_step(
     norm = 0.0
     skipped = False
     scale = 1.0
+    from MSTT.identity_runtime import identity_active
+
+    identity_snap = None
     if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
@@ -1037,6 +1050,13 @@ def train_step(
         raw_grads = monitor.hold_preclip_grads(model) if observe else None
         if observe and hasattr(monitor, "hold_road_expert_preclip"):
             monitor.hold_road_expert_preclip(model)
+        if identity_active(model):
+            from MSTT.identity_runtime import assert_first_identity_batch, capture_identity_preclip
+
+            if int(epoch) == 0 and int(step_index) == 0:
+                assert_first_identity_batch(run, model, batch, optimizer, float(loss.detach()))
+            if observe:
+                identity_snap = capture_identity_preclip(model)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
             if math.isfinite(norm) and norm > 0.0:
@@ -1046,6 +1066,10 @@ def train_step(
             scale = 1.0
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
+        if identity_snap is not None:
+            from MSTT.identity_runtime import note_identity_postclip
+
+            note_identity_postclip(identity_snap, model)
         if observe:
             monitor.observe_updates_before_step(
                 model, optimizer, raw_grads,
@@ -1067,6 +1091,12 @@ def train_step(
             monitor.observe_updates_after_step(model, skipped=skipped)
             if hasattr(monitor, "observe_road_expert_updates"):
                 monitor.observe_road_expert_updates(model, optimizer, skipped=skipped)
+            if identity_snap is not None:
+                from MSTT.identity_runtime import record_identity_update
+
+                record_identity_update(
+                    run, model, identity_snap, epoch=epoch, step_index=step_index, skipped=skipped,
+                )
     finally:
         if observe:
             monitor.release_update_scratch()
@@ -1248,6 +1278,10 @@ def train_task(
     smoke = is_smoke(cfg)
     data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
     model = run.build_model()
+    from MSTT.identity_runtime import identity_active, save_identity_initialization
+
+    if identity_active(model):
+        save_identity_initialization(model, run_dir)
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
@@ -1380,7 +1414,10 @@ def train_task(
         }
 
     from MSTT.monitoring import RunMonitor
+    from MSTT.identity_runtime import prepare_identity_support
 
+    if identity_active(model):
+        prepare_identity_support(run, model)
     from MSTT.model.road_experts import assert_expert_training_ready
 
     assert_expert_training_ready(model, optimizer)
@@ -1390,9 +1427,12 @@ def train_task(
     clock.mark_train_start()
     early_stopped = False
     epochs_this_process = 0
+    from MSTT.model.ffn import SwiGLU
+
+    ffn_widths = [int(module.w_gate.out_features) for module in model.modules() if isinstance(module, SwiGLU)]
     print(
         f"[MSTT] start {run.task.name} {run.rate} parameters={param_count} "
-        f"device={run.device} run_dir={run_dir}",
+        f"ffn_hidden={ffn_widths} device={run.device} run_dir={run_dir}",
         flush=True,
     )
     try:
@@ -1404,6 +1444,7 @@ def train_task(
             model.train()
             loss_sum, loss_batches, grad_norm_max = 0.0, 0, 0.0
             component_sums, train_samples = {}, 0
+            online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
                 loss_value, norm = train_step(
@@ -1419,6 +1460,13 @@ def train_task(
                 train_samples += batch_samples
                 for key, value in run.last_train_components.items():
                     component_sums[key] = component_sums.get(key, 0.0) + value * batch_samples
+                if run.last_online_inflow_count:
+                    online_inflow_abs += float(run.last_online_inflow_abs)
+                    online_inflow_count += int(run.last_online_inflow_count)
+            if identity_active(model):
+                from MSTT.identity_runtime import flush_identity_epoch
+
+                flush_identity_epoch(run, model, epoch)
             lr = float(optimizer.param_groups[0]["lr"])
             if scheduler is not None:
                 scheduler.step(epoch + 1)
@@ -1471,6 +1519,14 @@ def train_task(
                    if key.startswith(("branch_", "gate_")) and isinstance(value, (int, float)) and not isinstance(value, bool)},
                 "selection_value": value,
                 "improved": improved,
+                **(
+                    {
+                        "train_inflow_mae_online": online_inflow_abs / online_inflow_count,
+                        "train_inflow_mae_online_scope": "train_mode_final_prediction_raw_vehicle_counts",
+                    }
+                    if online_inflow_count
+                    else {}
+                ),
                 "epoch_train_seconds": train_seconds,
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
@@ -1489,6 +1545,8 @@ def train_task(
             _write_history(run_dir, history)
             logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             inflow_text = f" val_inflow={row['val_inflow_mae']:.5f}" if "val_inflow_mae" in row else ""
+            if "train_inflow_mae_online" in row:
+                inflow_text = f" train_inflow_online={row['train_inflow_mae_online']:.5f}" + inflow_text
             temporal_text = ""
             aux_text = ""
             if "train_inflow_final_mae" in row and "train_raw_conservation_mae" in row and "train_total_loss" in row:
@@ -1514,6 +1572,12 @@ def train_task(
             commit_epoch_checkpoints(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
+            if identity_active(model) and (inflow_body is not None or loss_body is not None):
+                from MSTT.identity_runtime import save_identity_selected_tables
+
+                save_identity_selected_tables(
+                    run, model, epoch, inflow=inflow_body is not None, loss=loss_body is not None,
+                )
             if patience is not None and wait >= int(patience):
                 early_stopped = True
                 break
