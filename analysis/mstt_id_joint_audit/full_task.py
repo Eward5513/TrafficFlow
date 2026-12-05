@@ -84,7 +84,7 @@ def lock_picks(ledger: rc.Ledger, baseline: dict) -> dict:
             "test_policy": "test replays the unmodified checkpoint and exactly these picks; no candidate is chosen, re-ranked or dropped by test"}
 
 
-def run(frequency: str, run_dir: Path, root: Path) -> dict:
+def run(frequency: str, run_dir: Path, root: Path, device: str = "cpu") -> dict:
     run_dir = Path(run_dir)
     static, screen_out = Path(root) / "static" / frequency, Path(root) / "screen" / frequency
     out = common.stage_dir(root, "full", frequency)
@@ -93,7 +93,7 @@ def run(frequency: str, run_dir: Path, root: Path) -> dict:
         raise SystemExit("screen stage is missing or belongs to another checkpoint")
     chosen = common.read_json(screen_out / "finalists.json", {})
     library = rc.Library(static)
-    run_, model, road, week, decile = rc.open_for_replay(run_dir)
+    run_, model, road, week, decile = rc.open_for_replay(run_dir, device)
     parameter_hash = scoring.parameter_sha256(model)
     lineage = lineage_check(run_, model, run_dir)
     if not lineage["ok"]:
@@ -191,7 +191,7 @@ def run(frequency: str, run_dir: Path, root: Path) -> dict:
 
     supplement_status = {}
     try:
-        adaptive0, standalone = supplement.run(frequency, out, decile)
+        adaptive0, standalone = supplement.run(frequency, out, decile, device)
         common.write_csv(out / "adaptive0_nid_intervention.csv", [{"frequency": frequency, **row} for row in adaptive0])
         common.write_csv(out / "standalone_nid_intervention.csv", [{"frequency": frequency, **row} for row in standalone])
         supplement_status = {"status": "complete"}

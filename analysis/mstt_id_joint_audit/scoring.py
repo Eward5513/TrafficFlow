@@ -150,7 +150,7 @@ def score_split(run, model, split: str, overrides: Mapping[str, np.ndarray] | No
             datasets[split], batch_size=int(run.config["eval_batch_size"]), shuffle=False,
             seed=run.seed, num_workers=int(run.config["num_workers"]),
         )
-    tables = {name: torch.from_numpy(np.ascontiguousarray(np.asarray(table, dtype=np.float32)))
+    tables = {name: torch.from_numpy(np.ascontiguousarray(np.asarray(table, dtype=np.float32))).to(run.device)
               for name, table in (overrides or {}).items()}
     per_seed = {}
     scope = (context(model, tables) if context is not None

@@ -241,8 +241,8 @@ def thresholds(rows: list[dict]) -> list[dict]:
     return out
 
 
-def open_for_replay(run_dir: Path):
-    run, model = scoring.open_run(run_dir, "cpu")
+def open_for_replay(run_dir: Path, device: str = "cpu"):
+    run, model = scoring.open_run(run_dir, device)
     road = model.embedding.identity_parameter("road").detach().cpu().numpy().astype(np.float32)
     week = model.embedding.identity_parameter("week").detach().cpu().numpy().astype(np.float32)
     return run, model, road, week, scoring.deciles(run_dir)

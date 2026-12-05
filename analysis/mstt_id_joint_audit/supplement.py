@@ -37,8 +37,8 @@ def _single_axis(model, tables):
         yield
 
 
-def run_model(label: str, run_dir: Path, mode: str, out: Path, decile: np.ndarray) -> list[dict]:
-    run, model = scoring.open_run(Path(run_dir), "cpu")
+def run_model(label: str, run_dir: Path, mode: str, out: Path, decile: np.ndarray, device: str = "cpu") -> list[dict]:
+    run, model = scoring.open_run(Path(run_dir), device)
     parameter = model.embedding.node_embedding.weight if mode == "parameter" else model.embedding.identity_parameter()
     table = parameter.detach().cpu().numpy().astype(np.float32)
     checkpoint_hash = common.file_sha256(Path(run_dir) / "best_checkpoint.pt")
@@ -66,7 +66,7 @@ def run_model(label: str, run_dir: Path, mode: str, out: Path, decile: np.ndarra
     return rows
 
 
-def run(frequency: str, out: Path, decile: np.ndarray) -> tuple[list[dict], list[dict]]:
+def run(frequency: str, out: Path, decile: np.ndarray, device: str = "cpu") -> tuple[list[dict], list[dict]]:
     out = Path(out)
     outputs = []
     for label, mode, locate in (
@@ -76,5 +76,5 @@ def run(frequency: str, out: Path, decile: np.ndarray) -> tuple[list[dict], list
         if directory is None:
             outputs.append([{"model": label, "split": "validation", "subset": "screen", "note": f"NA: {status}"}])
         else:
-            outputs.append(run_model(label, directory, mode, out, decile))
+            outputs.append(run_model(label, directory, mode, out, decile, device))
     return outputs[0], outputs[1]
