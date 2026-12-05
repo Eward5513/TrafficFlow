@@ -78,6 +78,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     pool = Pool(governor)
     print(f"[run] logical={governor.logical} physical={governor.physical} threads/worker={args.threads} cpu_fraction={args.cpu_fraction} "
           f"max_workers={args.max_workers}", flush=True)
+    adopted = pool.adopt()
+    print(f"[run] adopted {adopted} running replay workers", flush=True)
     specs = refresh_models(groups)
     run_static(specs, processes=min(16, governor.logical // 6))
     last_discover = last_log = last_plan = 0.0

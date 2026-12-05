@@ -92,6 +92,22 @@ class Worker:
         return {(job["model_key"], job["split"], job["seed"], job["window"], c) for c in job["candidates"]}
 
 
+class AdoptedProcess:
+    """A replay worker started by an earlier orchestrator instance: watched through psutil, exit code recovered from its outcome file."""
+
+    def __init__(self, process: "psutil.Process") -> None:
+        self.process = process
+        self.pid = process.pid
+
+    def poll(self) -> int | None:
+        try:
+            if self.process.is_running() and self.process.status() != psutil.STATUS_ZOMBIE:
+                return None
+        except psutil.Error:
+            pass
+        return 0
+
+
 class Pool:
     def __init__(self, governor: Governor) -> None:
         self.governor = governor
@@ -105,6 +121,27 @@ class Pool:
         self.log_dir = sub("logs", "replay")
         self.resource_log = sub("logs") / "resource_log.csv"
         self.counter = 0
+
+    def adopt(self) -> int:
+        """Take over replay workers that outlive a previous orchestrator so their cids are not launched twice."""
+        known = {w.process.pid for w in self.workers}
+        adopted = 0
+        for process in psutil.process_iter(["pid", "cmdline", "username"]):
+            try:
+                cmd = process.info["cmdline"] or []
+                if process.info["pid"] in known or "analysis.mstt_temporal_identity_compression_audit.frozen_replay" not in cmd or "--job" not in cmd:
+                    continue
+                job_file = Path(cmd[cmd.index("--job") + 1])
+                job = read_json(job_file)
+                if job is None:
+                    continue
+                worker = Worker(job, job_file, AdoptedProcess(process), self.log_dir / (job_file.stem + ".log"))
+                worker.started = process.create_time()
+                self.workers.append(worker)
+                adopted += 1
+            except (psutil.Error, ValueError, IndexError):
+                continue
+        return adopted
 
     def inflight(self) -> set:
         out: set = set()

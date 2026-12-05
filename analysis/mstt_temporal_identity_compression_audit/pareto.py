@@ -55,11 +55,13 @@ def thin(items: list[str], limit: int) -> list[str]:
     return [items[i] for i in positions]
 
 
-def select_full(rows: list[dict[str, Any]], delta_abs: dict[str, float], delta_rel: dict[str, float], *, max_candidates: int = 90) -> list[dict[str, Any]]:
-    """Ordered selection for the five-seed validation replay.
+def select_full(rows: list[dict[str, Any]], delta_abs: dict[str, float], delta_rel: dict[str, float], *, max_candidates: int = 40) -> list[dict[str, Any]]:
+    """Ordered selection for the five-seed validation replay, in priority order, truncated at ``max_candidates``.
 
-    ``rows``: library rows (any role). ``delta_abs`` / ``delta_rel``: screening inflow-MAE change
-    (mean over the models of the group) by cid. Returns ``[{"cid", "reason"}]`` in priority order.
+    ``rows``: library rows (any role). ``delta_abs`` / ``delta_rel``: screening inflow-MAE change (mean over the
+    models of the group) by cid. Returns ``[{"cid", "reason"}]``. Classes, in order: smallest budget meeting each
+    tolerance, global Pareto front, discrete-class grid, one best-by-screening candidate per method near a mid
+    budget, method extremes, tolerance neighbours, remaining nominal budgets, per-method Pareto points, SSA anchors.
     """
     pool = [r for r in rows if r["role"] in ("compression", "diagnostic") and r["cid"] in delta_abs and math.isfinite(delta_abs[r["cid"]])]
     chosen: dict[str, str] = {}
@@ -71,64 +73,56 @@ def select_full(rows: list[dict[str, Any]], delta_abs: dict[str, float], delta_r
     deployable = [r for r in pool if r["deployable"] and r["n_float"] is not None]
     budget = {r["cid"]: float(r["storage_bytes"]) / 4.0 for r in deployable}  # float32-equivalents, indices bit-packed
     by_method: dict[str, list[dict[str, Any]]] = {}
+    by_family: dict[str, list[dict[str, Any]]] = {}
     for row in deployable:
         by_method.setdefault(method_group(row["family"]), []).append(row)
-    # 1. global Pareto front on budget vs screening error
+        by_family.setdefault(row["family"], []).append(row)
+    thresholds = [("rel", t) for t in REL_TOLERANCES] + [("abs", t) for t in ABS_TOLERANCES]
+    best_for: dict[tuple[str, float], dict[str, Any]] = {}
+    for kind, level in thresholds:
+        source = delta_rel if kind == "rel" else delta_abs
+        meeting = [r for r in deployable if source[r["cid"]] <= level]
+        if meeting:
+            best = min(meeting, key=lambda r: (budget[r["cid"]], delta_abs[r["cid"]]))
+            best_for[(kind, level)] = best
+            take(best["cid"], f"smallest budget within {kind} {level}")
     cids = [r["cid"] for r in deployable]
     mask = pareto_mask(np.array([budget[c] for c in cids]), np.array([delta_abs[c] for c in cids]))
-    front = [c for c, keep in zip(cids, mask) if keep]
-    for cid in thin(sorted(front, key=lambda c: budget[c]), 24):
+    for cid in thin(sorted([c for c, keep in zip(cids, mask) if keep], key=lambda c: budget[c]), 10):
         take(cid, "global Pareto (screening)")
-    # 2. method extremes and best-per-nominal-budget
+    for row in deployable:
+        family, k = row["family"], row["sig"].get("K")
+        if (family == "kmeans_rep" and k in (2, 4, 16, 64)) or (family == "kmeans_centroid" and k in (16,)) or \
+                (family in ("random_group", "flow_quantile") and k in (4, 16)) or (family == "paa" and k in (16,)):
+            take(row["cid"], "discrete control grid")
+    mid = float(np.median(list(budget.values()))) if budget else 1.0
+    for method, items in sorted(by_method.items()):
+        near = [r for r in items if mid / 3.0 <= budget[r["cid"]] <= mid * 3.0] or items
+        take(min(near, key=lambda r: (delta_abs[r["cid"]], budget[r["cid"]]))["cid"], f"{method}: best near mid budget")
     for method, items in sorted(by_method.items()):
         ordered = sorted(items, key=lambda r: budget[r["cid"]])
         take(ordered[0]["cid"], f"{method}: lowest budget")
         take(ordered[-1]["cid"], f"{method}: highest budget")
-        for nominal in NOMINAL_BUDGETS:
-            near = [r for r in ordered if nominal / 1.7 <= budget[r["cid"]] <= nominal * 1.7]
-            if near:
-                best = min(near, key=lambda r: (delta_abs[r["cid"]], budget[r["cid"]]))
-                take(best["cid"], f"{method}: nominal budget {nominal}")
-        # per-method Pareto, thinned
-        sub_cids = [r["cid"] for r in ordered]
-        sub_mask = pareto_mask(np.array([budget[c] for c in sub_cids]), np.array([delta_abs[c] for c in sub_cids]))
-        for cid in thin([c for c, keep in zip(sub_cids, sub_mask) if keep], 4):
-            take(cid, f"{method}: Pareto within method")
-    # 3. tolerance neighbours: smallest budget meeting each threshold, plus the adjacent members of its family
-    by_family: dict[str, list[dict[str, Any]]] = {}
-    for row in deployable:
-        by_family.setdefault(row["family"], []).append(row)
-    thresholds = [("rel", t) for t in REL_TOLERANCES] + [("abs", t) for t in ABS_TOLERANCES]
-    for kind, level in thresholds:
-        source = delta_rel if kind == "rel" else delta_abs
-        meeting = [r for r in deployable if source[r["cid"]] <= level]
-        if not meeting:
-            continue
-        best = min(meeting, key=lambda r: (budget[r["cid"]], delta_abs[r["cid"]]))
-        take(best["cid"], f"smallest budget within {kind} {level}")
+    for (kind, level), best in best_for.items():
         family = sorted(by_family[best["family"]], key=lambda r: (budget[r["cid"]], r["cid"]))
         position = [r["cid"] for r in family].index(best["cid"])
         for neighbour in (position - 1, position + 1):
             if 0 <= neighbour < len(family):
                 take(family[neighbour]["cid"], f"neighbour of tolerance {kind} {level}")
-    # 4. discrete-class comparison grid
-    for row in deployable:
-        family, sig = row["family"], row["sig"]
-        k = sig.get("K")
-        if family in ("kmeans_rep", "kmeans_centroid") and k in (2, 4, 8, 16, 32, 64):
-            take(row["cid"], "discrete control grid")
-        elif family in ("random_group", "flow_quantile", "paa") and k in (4, 16, 64):
-            take(row["cid"], "discrete control grid")
-    # 5. diagnostic SSA anchors
+    for nominal in NOMINAL_BUDGETS:
+        for method, items in sorted(by_method.items()):
+            near = [r for r in items if nominal / 1.7 <= budget[r["cid"]] <= nominal * 1.7]
+            if near:
+                take(min(near, key=lambda r: (delta_abs[r["cid"]], budget[r["cid"]]))["cid"], f"{method}: nominal budget {nominal}")
+    for method, items in sorted(by_method.items()):
+        ordered = sorted(items, key=lambda r: budget[r["cid"]])
+        sub_mask = pareto_mask(np.array([budget[r["cid"]] for r in ordered]), np.array([delta_abs[r["cid"]] for r in ordered]))
+        for cid in thin([r["cid"] for r, keep in zip(ordered, sub_mask) if keep], 4):
+            take(cid, f"{method}: Pareto within method")
     for row in pool:
         if row["family"].startswith("ssa") and row["sig"].get("window") in (48, 144) and row["sig"].get("rank") in (4, 8):
             take(row["cid"], "SSA diagnostic anchor")
-    ordered = [{"cid": cid, "reason": reason} for cid, reason in chosen.items()]
-    if len(ordered) > max_candidates:
-        keep_first = [item for item in ordered if item["reason"].startswith(("global Pareto", "smallest budget", "neighbour", "discrete control", "SSA"))]
-        rest = [item for item in ordered if item not in keep_first]
-        ordered = (keep_first + rest)[:max_candidates]
-    return ordered
+    return [{"cid": cid, "reason": reason} for cid, reason in list(chosen.items())[:max_candidates]]
 
 
 def minimal_budget(points: Iterable[tuple[float, float, float, str]], kind: str, level: float) -> dict[str, Any] | None:

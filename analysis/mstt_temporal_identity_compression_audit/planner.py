@@ -15,6 +15,9 @@ FULL_CHUNK = 4
 SCREEN_CHUNK = 20
 PRIORITY = {"original": 0, "controls_full": 1, "screening": 1, "selected_full": 2, "intervention_seed42": 3, "test": 4, "intervention_rest": 5}
 INTERVENTION_ROLE = "intervention"
+SELECTION_CAP = {"A": 40, "B": 40, "C": 30}
+TEST_REL = (0.01, 0.02, 0.05, 0.10)
+TEST_ABS = (0.05,)
 
 
 def is_control_full(cid: str) -> bool:
@@ -161,7 +164,7 @@ def build_plan(models: list[dict[str, Any]], inflight: set, dead: set) -> tuple[
             if not screened_all:
                 continue
             rows = [r for r in union_rows if r["cid"] in shared]
-            chosen = pareto.select_full(rows, delta[0], delta[1])
+            chosen = pareto.select_full(rows, delta[0], delta[1], max_candidates=SELECTION_CAP.get(group, 40))
             selection = {"group": group, "models": [s["model_key"] for s in usable], "rule": "validation screening (seed 42, fixed window subset) and storage budget only",
                          "screening_delta_abs": delta[0], "screening_delta_rel": delta[1], "selected": chosen}
             atomic_json(selection_path(group), selection)
@@ -193,7 +196,11 @@ def build_plan(models: list[dict[str, Any]], inflight: set, dead: set) -> tuple[
             jobs += _jobs(key, cids, "test", seed, "all", FULL_CHUNK, "test", inflight)
         count(key, "test", "test", VALIDATION_SEEDS, "all", rows)
     order = {spec["model_key"]: i for i, spec in enumerate(models)}
-    jobs.sort(key=lambda job: (job["priority"], job["chunk"], job["seed"], order.get(job["model_key"], 0)))
+    # Group C (FFN96) never delays A or B: its jobs sort after every A/B job of any phase.
+    def rank(job):
+        return job["priority"] + (10 if job["model_key"].startswith("C_") else 0)
+
+    jobs.sort(key=lambda job: (rank(job), job["chunk"], job["seed"], order.get(job["model_key"], 0)))
     return jobs, status
 
 
@@ -208,10 +215,10 @@ def choose_test_candidates(key: str, ident: dict[str, Any], lib: dict[str, dict[
         if math.isfinite(mae):
             points.append((float(row["storage_bytes"]) / 4.0, mae - base, (mae - base) / base, row["cid"]))
     chosen: dict[str, str] = {"original": "reference"}
-    for cid in ("zero", "global_mean", "pca|r=4", "kmeans_centroid|K=4"):
+    for cid in ("zero", "pca|r=4", "kmeans_centroid|K=4"):
         if cid in lib:
             chosen[cid] = "mandatory control"
-    for kind, levels in (("rel", pareto.REL_TOLERANCES), ("abs", pareto.ABS_TOLERANCES)):
+    for kind, levels in (("rel", TEST_REL), ("abs", TEST_ABS)):
         for level in levels:
             best = pareto.minimal_budget(points, kind, level)
             if best is not None:
@@ -219,7 +226,7 @@ def choose_test_candidates(key: str, ident: dict[str, Any], lib: dict[str, dict[
     budgets = np.array([p[0] for p in points])
     errors = np.array([p[1] for p in points])
     front = [points[i][3] for i in np.flatnonzero(pareto.pareto_mask(budgets, errors))]
-    for cid in pareto.thin(sorted(front, key=lambda c: lib[c]["storage_bytes"]), 6):
+    for cid in pareto.thin(sorted(front, key=lambda c: lib[c]["storage_bytes"]), 3):
         chosen.setdefault(cid, "validation Pareto front")
     return {"model_key": key, "rule": "fixed from the five-seed validation means before any test replay",
             "validation_original_inflow_mae": base, "candidates": [{"cid": c, "reason": r} for c, r in chosen.items()]}
