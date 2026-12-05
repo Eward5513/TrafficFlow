@@ -28,6 +28,11 @@ IDENTITY_DIR = "monitoring/identity"
 NEAR_ZERO_GRAD = 1e-12
 ZERO_UPDATE = 1e-8
 VALUE_PREFIXES = ("embedding.value_mlps", "embedding.auxiliary_gate")
+IDENTITY_TABLE_INTERVAL = 10
+HISTORY_UNIT = {
+    "week": "week_slot_history_token_lookups_per_epoch (rows are the 2016 week slots)",
+    "road": "road_row_history_token_lookups_per_epoch (every road, every history step, every window)",
+}
 
 
 def identity_active(model) -> bool:
@@ -97,7 +102,7 @@ def prepare_identity_support(run, model) -> dict[str, Any]:
     root = identity_root(run.run_dir)
     root.mkdir(parents=True, exist_ok=True)
     _atomic_npy(root / "week_slots_per_window.npy", slots.astype(np.int64))
-    atomic_write_json(root / "support_summary.json", {key: value for key, value in report.items() if key != "frames"})
+    atomic_write_json(root / "support_summary.json", report)
     return report
 
 
@@ -228,16 +233,27 @@ def record_identity_update(run, model, snapshot: Mapping[str, Any], *, epoch: in
 
 
 def flush_identity_epoch(run, model, epoch: int) -> None:
+    """Add this epoch's lookups to the running total and reconcile with the support file.
+
+    The expected total is `epoch_no * per-epoch support` on the model's own identity axis.
+    A shape difference is recorded and raised; nothing is truncated or broadcast.
+    """
     pulled = model.embedding.pull_lookup_counts()
     if pulled is None:
         raise ReimplementationError(f"identity epoch {epoch} produced no lookup counts")
     root = identity_root(run.run_dir)
     root.mkdir(parents=True, exist_ok=True)
+    axis = str(model.embedding.identity_axis)
+    rows = int(model.embedding.identity_parameter().shape[0])
     history = pulled["history"].numpy().astype(np.int64)
     target = None if pulled["target"] is None else pulled["target"].numpy().astype(np.int64)
     cumulative_path = root / "lookup_cumulative.npz"
     if cumulative_path.is_file():
         previous = np.load(cumulative_path)
+        if tuple(previous["history"].shape) != tuple(history.shape):
+            raise ReimplementationError(
+                f"{cumulative_path} history {previous['history'].shape} != this epoch's lookup counts {history.shape}"
+            )
         history = previous["history"] + history
         if target is not None and "target" in previous.files:
             target = previous["target"] + target
@@ -245,26 +261,62 @@ def flush_identity_epoch(run, model, epoch: int) -> None:
     if target is not None:
         arrays["target"] = target
     _atomic_npz(cumulative_path, **arrays)
+    epoch_no = int(epoch) + 1
+    report: dict[str, Any] = {
+        "epoch": int(epoch),
+        "epoch_no": epoch_no,
+        "identity_axis": axis,
+        "identity_rows": rows,
+        "count_unit": HISTORY_UNIT[axis],
+        "actual_cumulative_shape": list(history.shape),
+        "expected_cumulative_shape": None,
+        "target_counted": target is not None,
+        "max_abs_gap_vs_support": None,
+        "status": "no_support_file",
+    }
     support_path = root / "support_counts.npz"
-    mismatch = None
+    failure = None
     if support_path.is_file():
         support = np.load(support_path)
-        expected = support["history_hits"] * (int(epoch) + 1)
-        mismatch = int(np.max(np.abs(history.astype(np.int64) - expected)))
-        if target is not None and "target_hits" in support.files:
-            target_gap = int(np.max(np.abs(target.astype(np.int64) - support["target_hits"] * (int(epoch) + 1))))
-            mismatch = max(mismatch, target_gap)
-    atomic_write_json(
-        root / "lookup_epoch.json",
-        {"epoch": int(epoch), "epoch_no": int(epoch) + 1, "max_abs_gap_vs_support": mismatch},
-    )
-    if mismatch not in (None, 0):
-        raise ReimplementationError(
-            f"identity lookup counts differ from the training-split support by {mismatch} at epoch {epoch}"
-        )
-    epochs = [int(item) for item in run.config.get("monitor_mechanism_epochs", [1, 5, 20, 50, 100])]
-    if int(epoch) + 1 in epochs:
-        save_identity_table(model, run.run_dir, f"epoch_{int(epoch) + 1:04d}")
+        support_axis = str(support["identity_axis"]) if "identity_axis" in support.files else None
+        expected = support["history_hits"].astype(np.int64) * epoch_no
+        report["expected_cumulative_shape"] = list(expected.shape)
+        report["support_identity_axis"] = support_axis
+        if support_axis is not None and support_axis != axis:
+            failure = f"support file is for axis {support_axis!r}, the model uses {axis!r}"
+        elif tuple(expected.shape) != tuple(history.shape) or int(history.shape[0]) != rows:
+            failure = (
+                f"{axis} lookup counts have shape {tuple(history.shape)}, support expects "
+                f"{tuple(expected.shape)}, identity table has {rows} rows"
+            )
+        else:
+            gap = int(np.max(np.abs(history - expected)))
+            if target is not None:
+                if "target_hits" not in support.files:
+                    failure = "model counts target lookups but the support file has no target_hits"
+                else:
+                    wanted = support["target_hits"].astype(np.int64) * epoch_no
+                    if tuple(wanted.shape) != tuple(target.shape):
+                        failure = f"target counts {tuple(target.shape)} != support {tuple(wanted.shape)}"
+                    else:
+                        gap = max(gap, int(np.max(np.abs(target - wanted))))
+            elif "target_hits" in support.files and axis != "week":
+                failure = f"{axis} support carries target_hits that the model does not count"
+            report["max_abs_gap_vs_support"] = gap
+            report["status"] = "ok" if gap == 0 else "mismatch"
+            if gap != 0 and failure is None:
+                failure = f"{axis} identity lookup counts differ from the training-split support by {gap}"
+        if failure is not None:
+            report["status"] = "failed"
+            report["failure"] = failure
+    atomic_write_json(root / "lookup_epoch.json", report)
+    with (root / "lookup_epoch_log.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(report, ensure_ascii=False) + "\n")
+    if failure is not None:
+        raise ReimplementationError(f"identity epoch {epoch}: {failure}")
+    epochs = {int(item) for item in run.config.get("monitor_mechanism_epochs", [1, 5, 20, 50, 100])}
+    if epoch_no in epochs or epoch_no % IDENTITY_TABLE_INTERVAL == 0:
+        save_identity_table(model, run.run_dir, f"epoch_{epoch_no:04d}")
 
 
 def save_identity_selected_tables(run, model, epoch: int, *, inflow: bool, loss: bool) -> None:
@@ -369,8 +421,13 @@ def verify_identity_pair(week_path: Path, road_path: Path, baseline_path: Path) 
     expected = (7 * int(week_config["steps_per_day"]) - nodes) * 16
     if difference != expected:
         raise RuntimeError(f"parameter difference {difference} != {expected}")
-    _assert_built(week, axis="week", nodes=nodes)
-    _assert_built(road, axis="road", nodes=nodes)
+    ffn_hidden = int(week_config["ffn_hidden_dim"])
+    if int(road_config["ffn_hidden_dim"]) != ffn_hidden:
+        raise RuntimeError(
+            f"week ffn_hidden_dim {ffn_hidden} != road ffn_hidden_dim {road_config['ffn_hidden_dim']}"
+        )
+    _assert_built(week, axis="week", nodes=nodes, ffn_hidden=ffn_hidden)
+    _assert_built(road, axis="road", nodes=nodes, ffn_hidden=ffn_hidden)
     _assert_synthetic_batch(week, nodes, axis="week")
     _assert_synthetic_batch(road, nodes, axis="road")
     _, baseline = _build_configured(baseline_path)
@@ -391,6 +448,8 @@ def verify_identity_pair(week_path: Path, road_path: Path, baseline_path: Path) 
         "road_table": list(road.embedding.node_embedding.weight.shape),
         "week_concat": week.embedding_summary()["concat_order"],
         "road_concat": road.embedding_summary()["concat_order"],
+        "ffn_hidden_dim": ffn_hidden,
+        "ffn_parameters": 3 * int(week_config["d_model"]) * ffn_hidden,
         "week_architecture": _width_report(week),
         "road_architecture": _width_report(road),
         "legacy_adaptive32_parameters": int(baseline.parameter_count()),
@@ -416,9 +475,11 @@ def _build_configured(path: Path):
     return config, model
 
 
-def _assert_built(model, *, axis: str, nodes: int) -> None:
+def _assert_built(model, *, axis: str, nodes: int, ffn_hidden: int) -> None:
+    """`ffn_hidden` is the width in the resolved config; FFN64 and FFN96 runs both pass."""
     report = _width_report(model)
-    if report["ffn"] != [48, 64, 64, 48] or report["head"] != [576, 4] or report["projection"] != [52, 32, 4]:
+    d_model = int(model.config.d_model)
+    if report["ffn"] != [d_model, int(ffn_hidden), int(ffn_hidden), d_model] or report["head"] != [576, 4] or report["projection"] != [52, 32, 4]:
         raise RuntimeError(f"{axis} widths {report}")
     if report["heads"] != [4, 12, 4, 12] or report["d_model"] != 48:
         raise RuntimeError(f"{axis} attention {report}")
@@ -589,61 +650,98 @@ def _support_arrays(run, dataset, days, per_day, slots, node_ids, axis: str) -> 
     observed = np.asarray(dataset.x_raw[..., ALL_SP_C_CHANNELS.index("speed_observation_count")], dtype=np.float64)
     truth = np.asarray(dataset.y_raw[:, 0, :, 0], dtype=np.float64)
     root = identity_root(run.run_dir)
-    _atomic_npz(
-        root / "support_counts.npz",
-        history_hits=lookup_history,
-        target_hits=target,
-        train_dates=date_counts,
-        nonzero_inflow_steps=(inflow > 0).sum(axis=(0, 1)).astype(np.int64),
-        nonzero_inflow_targets=(inflow[:, -1] > 0).sum(axis=0).astype(np.int64),
-        positive_speed_count_steps=(observed > 0).sum(axis=(0, 1)).astype(np.int64),
-        positive_speed_count_targets=(observed[:, -1] > 0).sum(axis=0).astype(np.int64),
-        road_target_inflow_mean=truth.mean(axis=0).astype(np.float64),
-    )
+    rows = int(lookup_history.shape[0])
+    expected_rows = 7 * 288 if axis == "week" else len(node_ids)
+    if rows != expected_rows:
+        raise ReimplementationError(f"{axis} support has {rows} rows, the identity table has {expected_rows}")
+    inflow_steps = (inflow > 0).sum(axis=(0, 1)).astype(np.int64)
+    inflow_targets = (inflow[:, -1] > 0).sum(axis=0).astype(np.int64)
+    speed_steps = (observed > 0).sum(axis=(0, 1)).astype(np.int64)
+    speed_targets = (observed[:, -1] > 0).sum(axis=0).astype(np.int64)
+    road_mean = truth.mean(axis=0).astype(np.float64)
+    payload = {
+        "identity_axis": np.asarray(axis),
+        "identity_rows": np.asarray(rows, dtype=np.int64),
+        # Lookups per epoch on the axis the model actually uses.
+        "history_hits": lookup_history,
+        # Road data statistics (training split). They are not lookup counts.
+        "road_nonzero_inflow_steps": inflow_steps,
+        "road_nonzero_inflow_targets": inflow_targets,
+        "road_positive_speed_count_steps": speed_steps,
+        "road_positive_speed_count_targets": speed_targets,
+        "road_target_inflow_mean": road_mean,
+        "nonzero_inflow_steps": inflow_steps,
+        "nonzero_inflow_targets": inflow_targets,
+        "positive_speed_count_steps": speed_steps,
+        "positive_speed_count_targets": speed_targets,
+    }
+    if axis == "week":
+        payload.update(
+            target_hits=target,
+            train_dates=date_counts,
+            week_history_hits=history,
+            week_target_hits=target,
+            week_train_dates=date_counts,
+        )
+    else:
+        payload.update(road_history_hits=lookup_history)
+    _atomic_npz(root / "support_counts.npz", **payload)
     _write_curve(root, dataset, days, per_day, truth)
     _write_nodes(root, node_ids)
     positive = history[history > 0]
     low_cut = float(np.quantile(positive, 0.05)) if positive.size else 0.0
     calendar = dataset._identity_calendar
-    speed_steps = (observed > 0).sum(axis=(0, 1)).astype(np.int64)
-    inflow_steps = (inflow > 0).sum(axis=(0, 1)).astype(np.int64)
     _write_support_csv(
         root / "support_rows.csv",
         axis=axis,
         history=history,
+        history_lookup=lookup_history,
         target=target,
         dates=date_counts,
         low_cut=low_cut,
         node_ids=node_ids,
         inflow_steps=inflow_steps,
         speed_steps=speed_steps,
-        inflow_targets=(inflow[:, -1] > 0).sum(axis=0).astype(np.int64),
-        speed_targets=(observed[:, -1] > 0).sum(axis=0).astype(np.int64),
+        inflow_targets=inflow_targets,
+        speed_targets=speed_targets,
         windows=int(slots.shape[0]),
     )
-    return {
+    summary: dict[str, Any] = {
         "axis": axis,
+        "identity_axis": axis,
+        "identity_rows": rows,
+        "history_unit": HISTORY_UNIT[axis],
+        "history_steps_per_window": int(slots.shape[1]),
         "windows": int(slots.shape[0]),
         "windows_per_day": 277,
         "train_days": len(days),
-        "history_hit_rows": int(np.count_nonzero(history)),
-        "history_unhit_rows": int(np.count_nonzero(history == 0)),
-        "target_unhit_rows": int(np.count_nonzero(target == 0)),
-        "low_history_threshold": low_cut,
-        "low_history_rows": int(np.count_nonzero((history > 0) & (history <= low_cut))),
+        "history_hits_min": int(lookup_history.min()),
+        "history_hits_max": int(lookup_history.max()),
+        "history_hits_total": int(lookup_history.sum()),
+        "history_hit_rows": int(np.count_nonzero(lookup_history)),
+        "history_unhit_rows": int(np.count_nonzero(lookup_history == 0)),
         "calendar": calendar,
         "channels": {
             "nonzero_inflow": "x_raw inflow > 0",
             "valid_speed_count": "x_raw speed_observation_count > 0",
             "truth_curve": "y_raw target inflow, one window per date and slot",
         },
-        "frames": {
-            "history": history,
-            "target": target,
-            "dates": date_counts,
-            "low_cut": low_cut,
-        },
     }
+    if axis == "week":
+        summary.update({
+            "target_unhit_rows": int(np.count_nonzero(target == 0)),
+            "low_history_threshold": low_cut,
+            "low_history_rows": int(np.count_nonzero((history > 0) & (history <= low_cut))),
+        })
+    else:
+        summary.update({
+            "history_hits_per_road_per_epoch": int(lookup_history[0]),
+            "target_counted": False,
+            "road_zero_inflow_roads": int(np.count_nonzero(inflow_steps == 0)),
+            "road_zero_speed_count_roads": int(np.count_nonzero(speed_steps == 0)),
+            "note": "road rows are looked up at every history step; week-slot coverage is not a road support",
+        })
+    return summary
 
 
 def _write_curve(root: Path, dataset, days, per_day, truth: np.ndarray) -> None:
@@ -667,7 +765,7 @@ def _write_nodes(root: Path, node_ids: list[str]) -> None:
             writer.writerow({"node_index": index, "edge_id": edge_id})
 
 
-def _write_support_csv(path, *, axis, history, target, dates, low_cut, node_ids, inflow_steps, speed_steps, inflow_targets, speed_targets, windows):
+def _write_support_csv(path, *, axis, history, history_lookup, target, dates, low_cut, node_ids, inflow_steps, speed_steps, inflow_targets, speed_targets, windows):
     with path.open("w", encoding="utf-8", newline="") as handle:
         if axis == "week":
             writer = csv.DictWriter(
@@ -690,7 +788,7 @@ def _write_support_csv(path, *, axis, history, target, dates, low_cut, node_ids,
         writer = csv.DictWriter(
             handle,
             fieldnames=[
-                "row", "edge_id", "windows", "history_steps", "nonzero_inflow_steps", "nonzero_inflow_targets",
+                "row", "edge_id", "windows", "history_steps", "history_hits_per_epoch", "nonzero_inflow_steps", "nonzero_inflow_targets",
                 "positive_speed_count_steps", "positive_speed_count_targets", "zero_inflow", "zero_speed_count",
             ],
         )
@@ -701,6 +799,7 @@ def _write_support_csv(path, *, axis, history, target, dates, low_cut, node_ids,
                 "edge_id": edge_id,
                 "windows": int(windows),
                 "history_steps": int(windows) * 12,
+                "history_hits_per_epoch": int(history_lookup[row]),
                 "nonzero_inflow_steps": int(inflow_steps[row]),
                 "nonzero_inflow_targets": int(inflow_targets[row]),
                 "positive_speed_count_steps": int(speed_steps[row]),

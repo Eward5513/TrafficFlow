@@ -470,6 +470,9 @@ def _statistics_extra_dim(config: Mapping[str, Any]) -> int:
     return daily + hourly
 
 
+IDENTITY_FFN_WIDTHS = (64, 96)
+
+
 def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> None:
     """Week/road pretraining is Value32 + one ID16 table, with the D gates kept and the other tables off."""
     from MSTT.model.embedding import embedding_widths
@@ -488,8 +491,11 @@ def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> Non
         raise ValueError("identity pretraining requires value_embedding_dim=32 and node_embedding_dim=16")
     if int(config["d_model"]) != 48 or int(base_dim) != 48:
         raise ValueError(f"identity pretraining requires d_model=base_embedding_dim=48, got {config['d_model']} / {base_dim}")
-    if int(config.get("ffn_hidden_dim") or 0) != 64:
-        raise ValueError("identity pretraining requires ffn_hidden_dim=64")
+    if int(config.get("ffn_hidden_dim") or 0) not in IDENTITY_FFN_WIDTHS:
+        raise ValueError(
+            f"identity pretraining requires an explicit ffn_hidden_dim in {IDENTITY_FFN_WIDTHS}, "
+            f"got {config.get('ffn_hidden_dim')!r}"
+        )
     if int(config.get("num_heads", 0)) != 4:
         raise ValueError("identity pretraining requires num_heads=4")
     head_dim = config.get("attention_head_dim")
