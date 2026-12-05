@@ -10,6 +10,11 @@ class_semantics.csv, manifest.json; <output-dir>/manifest.json carries the check
 
 from __future__ import annotations
 
+import os as _os
+
+for _name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    _os.environ.setdefault(_name, "4")
+
 import argparse
 import os
 import platform
