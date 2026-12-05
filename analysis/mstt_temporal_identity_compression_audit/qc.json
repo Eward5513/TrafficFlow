@@ -1,0 +1,189 @@
+{
+ "replay_passes_total": 22,
+ "all_passes_on_cpu": true,
+ "parameters_restored_after_every_pass": true,
+ "no_nan_in_replay_metrics": true,
+ "checkpoint_hashes_unchanged_since_static_stage": true,
+ "original_reproduction_tolerance_inflow_mae": 0.001,
+ "original_reproduction": {
+  "A_30min": {
+   "gaps": {
+    "42": 1.481213578458096e-07,
+    "43": 1.6755758158737422e-07,
+    "44": 1.4653521418495075e-07
+   },
+   "all_five_seeds": false,
+   "max_gap": 1.6755758158737422e-07,
+   "ok": false
+  },
+  "A_1h": {
+   "gaps": {
+    "42": 9.353103180842481e-09
+   },
+   "all_five_seeds": false,
+   "max_gap": 9.353103180842481e-09,
+   "ok": false
+  },
+  "A_2h": {
+   "gaps": {},
+   "all_five_seeds": false,
+   "max_gap": null,
+   "ok": false
+  },
+  "A_day": {
+   "gaps": {},
+   "all_five_seeds": false,
+   "max_gap": null,
+   "ok": false
+  },
+  "B_30min": {
+   "gaps": {
+    "42": 1.2232770796316572e-08,
+    "43": 4.217757609836781e-08
+   },
+   "all_five_seeds": false,
+   "max_gap": 4.217757609836781e-08,
+   "ok": false
+  },
+  "B_1h": {
+   "gaps": {
+    "42": 8.513995997105894e-08,
+    "43": 9.08659312237603e-08
+   },
+   "all_five_seeds": false,
+   "max_gap": 9.08659312237603e-08,
+   "ok": false
+  },
+  "B_2h": {
+   "gaps": {
+    "42": 9.267490597153483e-08,
+    "43": 8.107665427914412e-08
+   },
+   "all_five_seeds": false,
+   "max_gap": 9.267490597153483e-08,
+   "ok": false
+  },
+  "B_day": {
+   "gaps": {
+    "42": 1.4077985888150124e-07,
+    "43": 1.4439933870846744e-07
+   },
+   "all_five_seeds": false,
+   "max_gap": 1.4439933870846744e-07,
+   "ok": false
+  }
+ },
+ "fft_roundtrip_max_abs_error": 3.3306690738754696e-16,
+ "table_shapes_and_finiteness_ok": true,
+ "candidate_rebuild_from_stored_coefficients_max_abs_error": 0.0,
+ "candidate_rebuild_checked_count": 2260,
+ "test_selection_discipline": {
+  "A_30min": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "A_1h": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "A_2h": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "A_day": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "B_30min": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "B_1h": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "B_2h": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  },
+  "B_day": {
+   "test_passes": 0,
+   "test_selection_before_first_test_pass": true
+  }
+ },
+ "screening_and_full_separated": true,
+ "failed_job_records": 0,
+ "models_ready": [
+  "A_30min",
+  "A_1h",
+  "A_2h",
+  "A_day",
+  "B_30min",
+  "B_1h",
+  "B_2h",
+  "B_day"
+ ],
+ "models_not_included": [
+  {
+   "model_key": "C_30min",
+   "status": "pending",
+   "reason": "train_status=running"
+  },
+  {
+   "model_key": "C_1h",
+   "status": "pending",
+   "reason": "train_status=running"
+  },
+  {
+   "model_key": "C_2h",
+   "status": "pending",
+   "reason": "train_status=running"
+  },
+  {
+   "model_key": "C_day",
+   "status": "pending",
+   "reason": "train_status=running"
+  }
+ ],
+ "row_counts": {
+  "identity_spectrum": 12,
+  "temporal_continuity": 528,
+  "temporal_spectrum": 8652,
+  "temporal_anova": 48,
+  "compression_static_metrics": 2876,
+  "compression_storage_budget": 2876,
+  "frozen_replay_screening": 10,
+  "frozen_replay_full_validation": 12,
+  "frozen_replay_test": 0,
+  "frequency_band_intervention": 0,
+  "temporal_component_intervention": 0,
+  "scenario_comparison": 0,
+  "pareto_frontier": 0,
+  "compression_thresholds": 0,
+  "cross_frequency_comparison": 64,
+  "ffn64_ffn96_comparison": 4,
+  "task_status": 28
+ },
+ "sampling_seeds_are_evaluation_seeds_not_independent_trainings": true,
+ "gpu_used": false,
+ "figures": {
+  "fig01_pca_cumulative": "fig01_pca_cumulative_variance.png",
+  "fig02_effective_rank": "fig02_effective_rank_trained_vs_init.png",
+  "fig03_continuity": "fig03_continuity_vs_shuffled.png",
+  "fig04_spectrum": "fig04_cumulative_spectral_energy.png",
+  "fig05_tid_anova": "fig05_tid_two_way_decomposition.png",
+  "fig06_static_vs_budget": "fig06_static_error_vs_budget.png",
+  "fig07_replay_vs_budget": "skipped: insufficient replay results",
+  "fig08_static_vs_replay": "skipped: insufficient replay results",
+  "fig09_pareto": "skipped: insufficient replay results",
+  "fig10_controls": "skipped: insufficient replay results",
+  "fig11_thresholds": "skipped: insufficient replay results",
+  "fig12_cross_frequency": "skipped: insufficient replay results",
+  "fig13_band": "skipped: insufficient replay results",
+  "fig14_component": "skipped: insufficient replay results",
+  "fig15_scenario_time": "skipped: insufficient replay results",
+  "fig16_scenario_roads": "skipped: insufficient replay results",
+  "fig17_oversmoothing": "skipped: insufficient replay results",
+  "fig18_tod_vs_tid": "skipped: insufficient replay results"
+ }
+}

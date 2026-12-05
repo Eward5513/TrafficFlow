@@ -1,0 +1,121 @@
+{
+ "audit": "mstt_temporal_identity_compression_audit",
+ "generated_unix": 1796457540.8819344,
+ "git_head_at_generation": "cb2393d13949fa9eab8d7d54ee86f9ab5c65cb61",
+ "host": "gpu1",
+ "cpu_only": true,
+ "gpu_used": false,
+ "cuda_visible_devices": "",
+ "data_root_artifacts": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_temporal_identity_compression_audit",
+ "models": [
+  {
+   "model_key": "A_30min",
+   "group": "A",
+   "kind": "tod",
+   "frequency": "30min",
+   "run_id": "20261203T051221_6051f452",
+   "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+   "dataset_id": "variable_30min_p5_p15"
+  },
+  {
+   "model_key": "A_1h",
+   "group": "A",
+   "kind": "tod",
+   "frequency": "1h",
+   "run_id": "20261203T051221_2afe5701",
+   "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+   "dataset_id": "variable_1h_p5_p15"
+  },
+  {
+   "model_key": "A_2h",
+   "group": "A",
+   "kind": "tod",
+   "frequency": "2h",
+   "run_id": "20261203T051221_2e04b5d5",
+   "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+   "dataset_id": "variable_2h_p5_p15"
+  },
+  {
+   "model_key": "A_day",
+   "group": "A",
+   "kind": "tod",
+   "frequency": "day",
+   "run_id": "20261203T051221_8b7a9dc1",
+   "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+   "dataset_id": "variable_day_p5_p15"
+  },
+  {
+   "model_key": "B_30min",
+   "group": "B",
+   "kind": "tid",
+   "frequency": "30min",
+   "run_id": "20261205T021805_9dc0e1c5",
+   "experiment_id": "pretrain_week16_value32_tsf48",
+   "dataset_id": "variable_30min_p5_p15"
+  },
+  {
+   "model_key": "B_1h",
+   "group": "B",
+   "kind": "tid",
+   "frequency": "1h",
+   "run_id": "20261205T021805_18805af1",
+   "experiment_id": "pretrain_week16_value32_tsf48",
+   "dataset_id": "variable_1h_p5_p15"
+  },
+  {
+   "model_key": "B_2h",
+   "group": "B",
+   "kind": "tid",
+   "frequency": "2h",
+   "run_id": "20261205T021805_4dc0e8c8",
+   "experiment_id": "pretrain_week16_value32_tsf48",
+   "dataset_id": "variable_2h_p5_p15"
+  },
+  {
+   "model_key": "B_day",
+   "group": "B",
+   "kind": "tid",
+   "frequency": "day",
+   "run_id": "20261205T021805_6673e83e",
+   "experiment_id": "pretrain_week16_value32_tsf48",
+   "dataset_id": "variable_day_p5_p15"
+  }
+ ],
+ "replay_version": 2,
+ "evaluation": {
+  "model_seed": 42,
+  "sampling_seeds": [
+   42,
+   43,
+   44,
+   45,
+   46
+  ],
+  "checkpoint": "best_checkpoint.pt",
+  "screening_windows": "48 evenly spaced windows per validation day, sampling seed 42"
+ },
+ "row_counts": {
+  "identity_spectrum": 12,
+  "temporal_continuity": 528,
+  "temporal_spectrum": 8652,
+  "temporal_anova": 48,
+  "compression_static_metrics": 2876,
+  "compression_storage_budget": 2876,
+  "frozen_replay_screening": 10,
+  "frozen_replay_full_validation": 12,
+  "frozen_replay_test": 0,
+  "frequency_band_intervention": 0,
+  "temporal_component_intervention": 0,
+  "scenario_comparison": 0,
+  "pareto_frontier": 0,
+  "compression_thresholds": 0,
+  "cross_frequency_comparison": 64,
+  "ffn64_ffn96_comparison": 4,
+  "task_status": 28
+ },
+ "analysis_seconds": 4.183635473251343,
+ "selection_files": {
+  "A": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_temporal_identity_compression_audit/state/selection_A.json",
+  "B": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_temporal_identity_compression_audit/state/selection_B.json"
+ }
+}
