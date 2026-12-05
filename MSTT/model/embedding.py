@@ -32,9 +32,18 @@ part contributes zeros of its width so the backbone input stays ``d_model``.
 Parameter names are the same in both modes. TOD/DOW are known calendar
 features passed as integer indexes; they are not traffic channels and do not
 count toward ``in_channels``.
+
+``identity_axis="week"`` or ``"road"`` is the single-axis pretraining path.
+It keeps the four state MLPs and the speed/count gate, then concatenates only
+that Value32 with one 16-d table: week slot ``dow * steps_per_day + tod``, or
+the node table. Disabled TOD, DOW, and the other identity are not allocated
+and are not zero-filled. ``identity_axis="none"`` is the legacy four-part
+concat, including zero fill for a disabled part.
 """
 
 from __future__ import annotations
+
+from contextlib import contextmanager
 
 import torch
 from torch import nn
@@ -51,6 +60,8 @@ AUX_GATE_MODES = ("state_aux_gate", "state_aux_gate_independent_mlp")
 VALUE_EMBEDDING_MODES = ("joint_linear", "separate_mlp", *AUX_GATE_MODES)
 STATE_AUX_BRANCHES = 4
 STATE_AUX_VALUE_DIM = 32
+IDENTITY_AXES = ("none", "week", "road")
+IDENTITY_INIT = "trunc_normal_std_0.02_isolated_cpu_generator"
 
 
 def resolve_embedding_dims(
@@ -109,6 +120,9 @@ class InputEmbedding(nn.Module):
         tod_dim: int | None = None,
         dow_dim: int | None = None,
         dropout_scope: str = "base",
+        identity_axis: str = "none",
+        identity_dim: int | None = None,
+        identity_init_seed: int = 42,
     ) -> None:
         super().__init__()
         if fusion not in FUSION_MODES:
@@ -123,7 +137,31 @@ class InputEmbedding(nn.Module):
         self.num_nodes = int(num_nodes)
         self.steps_per_day = int(steps_per_day)
         self.d_model = int(d_model)
-        self.widths = embedding_widths(fusion, d_model, value_dim, node_dim, tod_dim, dow_dim)
+        self.identity_axis = str(identity_axis)
+        if self.identity_axis not in IDENTITY_AXES:
+            raise ValueError(f"identity_axis {identity_axis!r} not in {IDENTITY_AXES}")
+        self.identity_init_seed = int(identity_init_seed)
+        self.week_embedding = None
+        self._identity_override = None
+        self.last_hit_mask = None
+        self.last_slots = None
+        self.last_output_shape = None
+        self._lookup_history = None
+        self._lookup_target = None
+        if self.identity_axis == "none":
+            self.widths = embedding_widths(fusion, d_model, value_dim, node_dim, tod_dim, dow_dim)
+        else:
+            if dropout_scope != "base":
+                raise ValueError("single-axis identity pretraining requires embedding_dropout_scope=base")
+            if self.identity_axis == "week" and (use_node_embedding or use_tod or use_dow):
+                raise ValueError("week identity pretraining disables the node, TOD, and DOW tables")
+            if self.identity_axis == "road" and (not use_node_embedding or use_tod or use_dow):
+                raise ValueError("road identity pretraining keeps only the node table")
+            width = node_dim if identity_dim is None else identity_dim
+            self.widths = embedding_widths(
+                fusion, d_model, value_dim, node_dim, tod_dim, dow_dim,
+                identity_axis=self.identity_axis, identity_dim=width,
+            )
         if value_embedding_mode not in VALUE_EMBEDDING_MODES:
             raise ValueError(f"value_embedding_mode {value_embedding_mode!r} not in {VALUE_EMBEDDING_MODES}")
         self.value_embedding_mode = value_embedding_mode
@@ -139,13 +177,33 @@ class InputEmbedding(nn.Module):
                 self.auxiliary_gate = AuxiliaryStateGate()
         else:
             self.value_projection = nn.Linear(self.in_channels, self.widths["value"])
-        self.node_embedding = nn.Embedding(self.num_nodes, self.widths["node"]) if use_node_embedding else None
-        self.tod_embedding = nn.Embedding(self.steps_per_day, self.widths["tod"]) if use_tod else None
-        self.dow_embedding = nn.Embedding(7, self.widths["dow"]) if use_dow else None
-        self.dropout = nn.Dropout(dropout)
-        for table in (self.node_embedding, self.tod_embedding, self.dow_embedding):
-            if table is not None:
-                nn.init.trunc_normal_(table.weight, std=0.02)
+        if self.identity_axis == "week":
+            if self.value_embedding_mode != "state_aux_gate":
+                raise ValueError("week identity pretraining requires value_embedding_mode=state_aux_gate")
+            self.node_embedding = None
+            self.tod_embedding = None
+            self.dow_embedding = None
+            self.week_embedding = _isolated_identity_table(
+                7 * self.steps_per_day, self.widths["week"], seed=self.identity_init_seed,
+            )
+            self.dropout = nn.Dropout(dropout)
+        elif self.identity_axis == "road":
+            if self.value_embedding_mode != "state_aux_gate":
+                raise ValueError("road identity pretraining requires value_embedding_mode=state_aux_gate")
+            self.tod_embedding = None
+            self.dow_embedding = None
+            self.node_embedding = _isolated_identity_table(
+                self.num_nodes, self.widths["road"], seed=self.identity_init_seed,
+            )
+            self.dropout = nn.Dropout(dropout)
+        else:
+            self.node_embedding = nn.Embedding(self.num_nodes, self.widths["node"]) if use_node_embedding else None
+            self.tod_embedding = nn.Embedding(self.steps_per_day, self.widths["tod"]) if use_tod else None
+            self.dow_embedding = nn.Embedding(7, self.widths["dow"]) if use_dow else None
+            self.dropout = nn.Dropout(dropout)
+            for table in (self.node_embedding, self.tod_embedding, self.dow_embedding):
+                if table is not None:
+                    nn.init.trunc_normal_(table.weight, std=0.02)
 
     def forward(
         self,
@@ -181,6 +239,8 @@ class InputEmbedding(nn.Module):
             value = embedded * self.auxiliary_gate(aux)
         else:
             raise ValueError(f"unknown value_embedding_mode {self.value_embedding_mode!r}")
+        if self.identity_axis != "none":
+            return self._forward_single_identity(value, batch, steps, nodes, time_of_day, day_of_week)
         node = tod = dow = None
         if self.node_embedding is not None:
             if nodes != self.num_nodes:
@@ -213,6 +273,124 @@ class InputEmbedding(nn.Module):
         if dropped_value or self.dropout_scope == "full":
             return hidden
         return self.dropout(hidden)
+
+    def identity_parameter(self) -> nn.Parameter:
+        table = self.week_embedding if self.identity_axis == "week" else self.node_embedding
+        if self.identity_axis == "none" or table is None:
+            raise RuntimeError("this embedding has no single-axis identity table")
+        return table.weight
+
+    def identity_module_name(self) -> str:
+        if self.identity_axis == "week":
+            return "embedding.week_embedding"
+        if self.identity_axis == "road":
+            return "embedding.node_embedding"
+        raise RuntimeError("legacy embedding has no single identity module")
+
+    def identity_report(self) -> dict[str, object]:
+        if self.identity_axis == "none":
+            return {"enabled": False, "axis": "none"}
+        table = self.week_embedding if self.identity_axis == "week" else self.node_embedding
+        weight = table.weight
+        return {
+            "enabled": True,
+            "axis": self.identity_axis,
+            "module": self.identity_module_name(),
+            "shape": [int(weight.shape[0]), int(weight.shape[1])],
+            "concat_order": ["value", self.identity_axis],
+            "concat_widths": {name: int(self.widths[name]) for name in ("value", self.identity_axis)},
+            "init": IDENTITY_INIT,
+            "init_seed": int(self.identity_init_seed),
+            "dropout_scope": self.dropout_scope,
+            "week_slot": "day_of_week * steps_per_day + time_of_day" if self.identity_axis == "week" else None,
+        }
+
+    @contextmanager
+    def override_identity(self, table: torch.Tensor | None):
+        """Use a non-persistent lookup table. The checkpoint parameters stay put."""
+        if self.identity_axis == "none":
+            raise RuntimeError("identity override requires week or road pretraining")
+        previous = self._identity_override
+        self._identity_override = None if table is None else table.detach()
+        try:
+            yield
+        finally:
+            self._identity_override = previous
+
+    def pull_lookup_counts(self) -> dict[str, torch.Tensor] | None:
+        """Return this epoch's training lookups and zero the device counters."""
+        if self.identity_axis == "none" or self._lookup_history is None:
+            return None
+        history = self._lookup_history.detach().cpu().clone()
+        target = None if self._lookup_target is None else self._lookup_target.detach().cpu().clone()
+        self._lookup_history.zero_()
+        if self._lookup_target is not None:
+            self._lookup_target.zero_()
+        return {"history": history, "target": target}
+
+    def _identity_weight(self, table: nn.Embedding) -> torch.Tensor:
+        if self._identity_override is None:
+            return table.weight
+        override = self._identity_override
+        if tuple(override.shape) != tuple(table.weight.shape):
+            raise RuntimeError(
+                f"identity override {tuple(override.shape)} != table {tuple(table.weight.shape)}"
+            )
+        return override.to(dtype=table.weight.dtype, device=table.weight.device)
+
+    def _forward_single_identity(self, value, batch, steps, nodes, time_of_day, day_of_week):
+        if self.identity_axis == "week":
+            tod = _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day)
+            dow = _check_index(day_of_week, "day_of_week", batch, steps, 7)
+            slots = dow * self.steps_per_day + tod
+            table = self.week_embedding
+            weight = self._identity_weight(table)
+            if int(weight.shape[0]) != 7 * self.steps_per_day:
+                raise RuntimeError(
+                    f"week table has {int(weight.shape[0])} rows, expected {7 * self.steps_per_day}"
+                )
+            ident = weight[slots].to(dtype=value.dtype)[:, :, None, :].expand(batch, steps, nodes, int(weight.shape[-1]))
+            self._remember_week_hits(slots)
+        elif self.identity_axis == "road":
+            table = self.node_embedding
+            weight = self._identity_weight(table)
+            if nodes != int(weight.shape[0]):
+                raise ValueError(f"node axis {nodes} != road table {int(weight.shape[0])}")
+            ident = weight.to(dtype=value.dtype).view(1, 1, nodes, -1).expand(batch, steps, nodes, int(weight.shape[-1]))
+            self._remember_road_hits(batch, steps, nodes, weight.device)
+        else:
+            raise RuntimeError(f"unknown identity axis {self.identity_axis}")
+        hidden = torch.cat((value, ident), dim=-1)
+        expected = sum(int(self.widths[name]) for name in ("value", self.identity_axis))
+        if int(hidden.shape[-1]) != expected:
+            raise RuntimeError(f"identity concat width {int(hidden.shape[-1])} != {expected}")
+        self.last_output_shape = tuple(int(item) for item in hidden.shape)
+        return self.dropout(hidden)
+
+    def _remember_week_hits(self, slots: torch.Tensor) -> None:
+        rows = int(self.week_embedding.num_embeddings)
+        flat = slots.reshape(-1)
+        mask = torch.zeros(rows, dtype=torch.bool, device=slots.device)
+        mask[flat.unique()] = True
+        self.last_hit_mask = mask
+        self.last_slots = slots.detach()
+        if not self.training or self._identity_override is not None:
+            return
+        if self._lookup_history is None or self._lookup_history.device != slots.device:
+            self._lookup_history = torch.zeros(rows, dtype=torch.int64, device=slots.device)
+            self._lookup_target = torch.zeros(rows, dtype=torch.int64, device=slots.device)
+        self._lookup_history += torch.bincount(flat, minlength=rows)
+        self._lookup_target += torch.bincount(slots[:, -1].reshape(-1), minlength=rows)
+
+    def _remember_road_hits(self, batch: int, steps: int, nodes: int, device: torch.device) -> None:
+        self.last_hit_mask = torch.ones(nodes, dtype=torch.bool, device=device)
+        self.last_slots = None
+        if not self.training or self._identity_override is not None:
+            return
+        if self._lookup_history is None or self._lookup_history.device != device:
+            self._lookup_history = torch.zeros(nodes, dtype=torch.int64, device=device)
+            self._lookup_target = None
+        self._lookup_history += int(batch) * int(steps)
 
     def _require_state_aux_gate(self) -> None:
         """Six real inputs, four state branches, and a 32-d value. ``in_channels`` stays 6."""
@@ -355,6 +533,30 @@ def _mlp_spec(module: nn.Sequential) -> str:
     return " -> ".join(parts)
 
 
+def _isolated_identity_table(rows: int, dim: int, *, seed: int) -> nn.Embedding:
+    """Build one identity table without shifting the global RNG used by shared layers.
+
+    ``nn.Embedding`` draws its default normal fill from the global generator.
+    That draw is discarded and the generator is restored. The kept values come
+    from ``trunc_normal_(std=0.02)`` on a CPU generator seeded with ``seed``.
+    Week and road models therefore give every shared layer the same initial
+    tensor when the surrounding seed and module order match.
+    """
+    cpu_state = torch.get_rng_state()
+    cuda_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+    table = nn.Embedding(int(rows), int(dim))
+    torch.set_rng_state(cpu_state)
+    if cuda_state is not None:
+        torch.cuda.set_rng_state_all(cuda_state)
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(int(seed))
+    if table.weight.device.type != "cpu":
+        raise RuntimeError("identity tables are initialized on CPU before the model is moved")
+    nn.init.trunc_normal_(table.weight, std=0.02, generator=generator)
+    table._init_cpu = table.weight.detach().cpu().clone()
+    return table
+
+
 def embedding_widths(
     fusion: str,
     d_model: int,
@@ -362,9 +564,28 @@ def embedding_widths(
     node_dim: int | None,
     tod_dim: int | None,
     dow_dim: int | None,
+    *,
+    identity_axis: str = "none",
+    identity_dim: int | None = None,
 ) -> dict[str, int]:
     """Per-part output width; ``add`` ignores the configured dims and uses ``d_model`` for all."""
     d_model = int(d_model)
+    axis = str(identity_axis)
+    if axis not in IDENTITY_AXES:
+        raise ValueError(f"identity_axis {identity_axis!r} not in {IDENTITY_AXES}")
+    if axis != "none":
+        if fusion != "concat":
+            raise ValueError("single-axis identity embedding requires fusion='concat'")
+        if value_dim is None or identity_dim is None:
+            raise ValueError("single-axis identity embedding needs value_dim and identity_dim")
+        widths = {"value": int(value_dim), axis: int(identity_dim)}
+        bad = {name: width for name, width in widths.items() if width < 1}
+        if bad:
+            raise ValueError(f"identity embedding widths must be positive, got {bad}")
+        total = sum(widths.values())
+        if total != d_model:
+            raise ValueError(f"identity concat {widths} sums to {total} != d_model={d_model}")
+        return widths
     if fusion == "add":
         return {"value": d_model, "node": d_model, "tod": d_model, "dow": d_model}
     widths = {"value": value_dim, "node": node_dim, "tod": tod_dim, "dow": dow_dim}

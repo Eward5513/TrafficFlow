@@ -73,6 +73,13 @@ def main(argv: list[str] | None = None) -> dict:
     validate_config(config)
     validate_conservation_task(config, task_spec(args.task))
     validate_value_embedding_task(config, task_spec(args.task))
+    # Claim the selected GPU before the multi-gigabyte window load. Otherwise
+    # the card looks idle to other schedulers until the model is first moved.
+    if str(config.get("device") or "").startswith("cuda"):
+        import torch
+
+        torch.cuda.set_device(torch.device(config["device"]))
+        torch.empty(1, device=config["device"])
     output_root = resolve_output_root(
         config,
         explicit_conservation=args.task in {"All2All", "AllSpC2All"} and getattr(args, "conservation_mode", None) is not None,

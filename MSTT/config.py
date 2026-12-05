@@ -125,6 +125,8 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "use_tod": True,
     "use_dow": True,
     "use_node_embedding": True,
+    "pretrain_id_axis": "none",
+    "identity_init_seed": 42,
     "embedding_fusion": "concat",
     "value_embedding_mode": "joint_linear",
     "value_embedding_dim": 32,
@@ -189,6 +191,8 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "road_class_expert_value": False,
     "road_class_expert_ffn": False,
     "road_class_expert_head": False,
+    "pretrain_id_axis": "none",
+    "identity_init_seed": 42,
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -376,6 +380,7 @@ _CHOICES = {
         "state_aux_gate_independent_mlp",
     ),
     "embedding_dropout_scope": ("base", "value_only", "full"),
+    "pretrain_id_axis": ("none", "week", "road"),
     "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore", "fixed_divisor"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
@@ -463,6 +468,65 @@ def _statistics_extra_dim(config: Mapping[str, Any]) -> int:
 
     verify_configured_statistics(config)
     return daily + hourly
+
+
+def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> None:
+    """Week/road pretraining is Value32 + one ID16 table, with the D gates kept and the other tables off."""
+    from MSTT.model.embedding import embedding_widths
+
+    axis = str(config.get("pretrain_id_axis") or "none")
+    if axis not in {"week", "road"}:
+        raise ValueError(f"pretrain_id_axis must be week or road, got {axis!r}")
+    seed = config.get("identity_init_seed", 42)
+    if isinstance(seed, bool) or int(seed) < 0:
+        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
+    if str(config.get("embedding_fusion")) != "concat":
+        raise ValueError("identity pretraining requires embedding_fusion=concat")
+    if str(config.get("value_embedding_mode")) != "state_aux_gate":
+        raise ValueError("identity pretraining requires value_embedding_mode=state_aux_gate")
+    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
+        raise ValueError("identity pretraining requires value_embedding_dim=32 and node_embedding_dim=16")
+    if int(config["d_model"]) != 48 or int(base_dim) != 48:
+        raise ValueError(f"identity pretraining requires d_model=base_embedding_dim=48, got {config['d_model']} / {base_dim}")
+    if int(config.get("ffn_hidden_dim") or 0) != 64:
+        raise ValueError("identity pretraining requires ffn_hidden_dim=64")
+    if int(config.get("num_heads", 0)) != 4:
+        raise ValueError("identity pretraining requires num_heads=4")
+    head_dim = config.get("attention_head_dim")
+    if head_dim is not None and int(head_dim) != 12:
+        raise ValueError("identity pretraining uses 4 heads of dimension 12; leave attention_head_dim null or set 12")
+    if bool(config.get("use_adaptive_embedding", False)):
+        raise ValueError("identity pretraining disables the adaptive table")
+    if int(config.get("adaptive_embedding_dim") or 0) < 1:
+        raise ValueError("disabled adaptive_embedding_dim must stay a positive unused placeholder")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("identity pretraining disables inflow statistics")
+    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
+        raise ValueError("identity pretraining disables the TSF gate and the joint lower bound")
+    if bool(config.get("road_class_routing_enabled", False)) or any(
+        bool(config.get(key, False)) for key in (
+            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
+        )
+    ):
+        raise ValueError("identity pretraining disables road-class experts")
+    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
+        raise ValueError("identity pretraining disables the separate TOD and DOW tables")
+    if axis == "week" and bool(config.get("use_node_embedding", False)):
+        raise ValueError("week pretraining disables the node table")
+    if axis == "road" and not bool(config.get("use_node_embedding", True)):
+        raise ValueError("road pretraining keeps the node table as its only identity")
+    if str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("identity pretraining drops the value+id concatenation once (scope=base)")
+    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
+        raise ValueError("identity pretraining keeps global spatial attention and temporal RoPE")
+    if not bool(config.get("use_qk_norm", False)):
+        raise ValueError("identity pretraining keeps QK-Norm")
+    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
+        raise ValueError("identity pretraining keeps the equality projection 52→32→4")
+    embedding_widths(
+        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
+        identity_axis=axis, identity_dim=16,
+    )
 
 
 def validate_config(config: Mapping[str, Any]) -> None:
@@ -574,14 +638,20 @@ def validate_config(config: Mapping[str, Any]) -> None:
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths
 
-        embedding_widths(
-            "concat",
-            base_dim,
-            config["value_embedding_dim"],
-            config["node_embedding_dim"],
-            config["tod_embedding_dim"],
-            config["dow_embedding_dim"],
-        )
+        axis = str(config.get("pretrain_id_axis") or "none")
+        if axis == "none":
+            embedding_widths(
+                "concat",
+                base_dim,
+                config["value_embedding_dim"],
+                config["node_embedding_dim"],
+                config["tod_embedding_dim"],
+                config["dow_embedding_dim"],
+            )
+        else:
+            _validate_identity_pretrain(config, base_dim)
+    elif str(config.get("pretrain_id_axis") or "none") != "none":
+        _validate_identity_pretrain(config, base_dim)
     level = config.get("monitor_level", 0)
     if isinstance(level, bool) or int(level) not in (0, 4):
         raise ValueError(f"resolved monitor_level must be 0 or 4, got {level!r}")

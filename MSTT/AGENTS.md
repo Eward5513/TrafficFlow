@@ -93,6 +93,7 @@ train-only inflow statistics embedding. Daily and hourly inflow mean/std are
 read from `training_data_3s/shared/inflow_statistics/`. The module is off unless
 the config turns it on, so older checkpoints still load with `strict=True`.
 `ffn_hidden_dim` stays 176 in the default and the capacity configs. The separate ablation `configs/ffn_capacity/adaptive32_ffn128.json` copies Adaptive32 and changes only that width to 128.
+`pretrain_id_axis` defaults to `none` and keeps that layout, including zero-filled disabled concat slots. `week` and `road` are separate pretraining runs: Value32 from the speed/count gate, one 16-d table, and no zero padding. The week table is indexed by `day_of_week * 288 + time_of_day`. The road table is the only node table. Adaptive embedding, separate TOD/DOW, experts, the TSF gate, and the joint lower bound stay off. Configs are `configs/id_pretrain/week16_value32_tsf48.json` and `road16_value32_tsf48.json`. `MSTT/run_id_pretrain.py` launches them; clustering and frozen replacement write under the data-disk operations directory `mstt_id_pretrain`, with the summary report in `analysis/mstt_id_pretrain/`.
 `value_only` drops only the gated value and leaves the road, TOD, and DOW
 embeddings intact; it requires concat. `full` leaves that concatenation
 undropped, appends the adaptive embedding, and applies the same dropout once
