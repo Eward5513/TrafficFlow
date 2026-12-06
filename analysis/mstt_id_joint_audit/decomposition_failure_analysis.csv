@@ -1,0 +1,148 @@
+frequency,table,analysis,key,value,detail,note
+30min,nid,residual_recovery,centroid_k16,16,r0:0.2712 r1:0.2172 r2:0.1455 r4:0.0916 r8:0.0216 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+30min,nid,residual_recovery,centroid_k4,16,r0:0.5009 r1:0.4547 r2:0.1830 r4:0.0836 r8:0.0263 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+30min,nid,residual_recovery,centroid_k64,16,r0:0.1478 r1:0.1172 r2:0.1148 r4:0.0431 r8:0.0203 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+30min,nid,pca_direction_removal,pc1,1.8441248948514908,energy_share=0.4359090153974967; removal cost by direction (energy share:relative MAE increase) pc1(0.436):+1.8441 pc2(0.149):+0.1073 pc3(0.084):+0.0562 pc4(0.062):+0.0578 pc5(0.044):+0.0203 pc6(0.034):+0.0177 pc7(0.033):+0.0248 pc8(0.031):+0.0047,largest screening relative MAE increase from removing a single principal direction
+30min,nid,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+30min,tow,residual_recovery,main_effects,0,r0:-0.0209 r1:-0.0213 r2:-0.0222 r4:-0.0113 r8:-0.0044 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+30min,tow,residual_recovery,pca_rank2,8,r0:0.1156 r1:0.0891 r2:0.0410 r4:0.0259 r8:0.0018 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+30min,tow,pca_direction_removal,pc1,0.36219902210541016,energy_share=0.37411999397458806; removal cost by direction (energy share:relative MAE increase) pc1(0.374):+0.3622 pc2(0.120):+0.0174 pc3(0.096):+0.0087 pc4(0.072):+0.0316 pc5(0.057):+0.0031 pc6(0.050):+0.0068 pc7(0.045):+0.0130 pc8(0.041):-0.0002,largest screening relative MAE increase from removing a single principal direction
+30min,tow,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+30min,tow,frequency_band_intervention,tow|band|remove|dc,0.17279867668203136,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|dc,0.5134948657475606,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|remove|week_low,-0.002729707563859248,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|week_low,0.8220960721206272,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|remove|day_fundamental,0.34473024239215516,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|day_fundamental,0.42417054512042945,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|remove|day_harmonics,0.2933435571485353,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|day_harmonics,0.5447687352907999,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|remove|day_sidebands,-0.02740756777710736,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|day_sidebands,0.7824095619212976,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|remove|high_residual,0.023774908766854775,,screening relative MAE change
+30min,tow,frequency_band_intervention,tow|band|keep_only|high_residual,0.584362278502139,,screening relative MAE change
+30min,joint,nid_tow_nonadditivity,zero,-2.1540260175816246,delta_nid=2.9749829898560383 delta_tow=1.8686652968149002 delta_joint=2.689622269089314,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,global_mean,-0.10248692928482095,delta_nid=5.0311804017866315 delta_tow=1.206019221909005 delta_joint=6.1347126944108155,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,shuffle_s101,-1.6574041422045016,delta_nid=6.587458380587355 delta_tow=1.5917041830300511 delta_joint=6.521758421412905,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,pair_tol_0.01,-0.006278222526362676,delta_nid=0.009643835398254197 delta_tow=0.01436028759705632 delta_joint=0.01772590046894784,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,pair_tol_0.02,-0.007681841493039965,delta_nid=0.04483941098152666 delta_tow=0.01436028759705632 delta_joint=0.05151785708554302,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,pair_tol_0.05,-0.035591283967931986,delta_nid=0.0907183296184062 delta_tow=0.1109194402310103 delta_joint=0.16604648588148452,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,joint,nid_tow_nonadditivity,pair_tol_0.1,-0.03190936160411617,delta_nid=0.12036369742908137 delta_tow=0.16499329022311526 delta_joint=0.25344762604808047,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+30min,nid,smallest_within_tolerance,rel<=0.01,17080.0,nid|A|pca_rank|r=12,
+30min,nid,smallest_within_tolerance,rel<=0.02,14236.0,nid|A|pca_rank|r=10,
+30min,nid,smallest_within_tolerance,rel<=0.05,8134.0,nid|D|kmeans_pca_residual|k=64|r=4,
+30min,tow,smallest_within_tolerance,rel<=0.01,400.0,tow|fourier_daily|H=12,
+30min,tow,smallest_within_tolerance,rel<=0.02,400.0,tow|fourier_daily|H=12,
+30min,tow,smallest_within_tolerance,rel<=0.05,212.0,tow|fourier_first_rr|M=33|r=4,
+30min,joint,smallest_within_tolerance,rel<=0.01,17480.0,joint|nid|A|pca_rank|r=12|tow|fourier_daily|H=12,
+30min,joint,smallest_within_tolerance,rel<=0.02,17480.0,joint|nid|A|pca_rank|r=12|tow|fourier_daily|H=12,
+30min,joint,smallest_within_tolerance,rel<=0.05,14636.0,joint|nid|A|pca_rank|r=10|tow|fourier_daily|H=12,
+1h,nid,residual_recovery,centroid_k16,16,r0:0.2688 r1:0.2324 r2:0.2294 r4:0.1312 r8:0.0390 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+1h,nid,residual_recovery,centroid_k4,16,r0:0.5345 r1:0.4079 r2:0.1826 r4:0.1048 r8:0.0307 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+1h,nid,residual_recovery,centroid_k64,16,r0:0.1618 r1:0.1101 r2:0.0884 r4:0.0662 r8:0.0158 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+1h,nid,pca_direction_removal,pc1,2.218009170480188,energy_share=0.48420712004693284; removal cost by direction (energy share:relative MAE increase) pc1(0.484):+2.2180 pc2(0.137):+0.1102 pc3(0.072):+0.0334 pc4(0.050):+0.0659 pc5(0.041):+0.0173 pc6(0.034):+0.0245 pc7(0.030):+0.0243 pc8(0.028):+0.0164,largest screening relative MAE increase from removing a single principal direction
+1h,nid,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+1h,tow,residual_recovery,main_effects,0,r0:-0.0410 r1:-0.0250 r2:-0.0271 r4:-0.0158 r8:-0.0031 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+1h,tow,residual_recovery,pca_rank2,8,r0:0.0892 r1:0.0628 r2:0.0470 r4:0.0200 r8:-0.0005 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+1h,tow,pca_direction_removal,pc1,0.37859370966475736,energy_share=0.360670672107377; removal cost by direction (energy share:relative MAE increase) pc1(0.361):+0.3786 pc2(0.108):+0.0321 pc3(0.101):+0.0094 pc4(0.072):+0.0052 pc5(0.067):+0.0065 pc6(0.051):+0.0082 pc7(0.049):+0.0098 pc8(0.034):+0.0056,largest screening relative MAE increase from removing a single principal direction
+1h,tow,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+1h,tow,frequency_band_intervention,tow|band|remove|dc,0.15403711954791033,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|dc,0.6667310560916757,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|remove|week_low,0.0019747924279359115,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|week_low,1.024684582004882,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|remove|day_fundamental,0.4043400720054946,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|day_fundamental,0.3551410608076043,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|remove|day_harmonics,0.2767931390090215,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|day_harmonics,0.6159622205273194,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|remove|day_sidebands,-0.02549763326966278,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|day_sidebands,0.9166714040734897,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|remove|high_residual,-0.0008558022589233903,,screening relative MAE change
+1h,tow,frequency_band_intervention,tow|band|keep_only|high_residual,0.8069681758961449,,screening relative MAE change
+1h,joint,nid_tow_nonadditivity,zero,-2.6306361940277556,delta_nid=4.229555177538985 delta_tow=2.301342331998211 delta_joint=3.9002613155094403,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,global_mean,-0.6870949921783134,delta_nid=5.627962609518067 delta_tow=1.5691091979328218 delta_joint=6.509976815272576,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,shuffle_s101,-1.7691632428396415,delta_nid=6.6796449417923 delta_tow=1.8572256863915806 delta_joint=6.767707385344239,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,pair_tol_0.01,-0.013413409225018214,delta_nid=0.022037552213454603 delta_tow=-0.038003681350410545 delta_joint=-0.029379538361974156,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,pair_tol_0.02,-0.0326182892803093,delta_nid=0.042704836756378484 delta_tow=0.03771260122337061 delta_joint=0.0477991486994398,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,pair_tol_0.05,-0.028425977093080146,delta_nid=0.042704836756378484 delta_tow=0.07816327345077978 delta_joint=0.09244213311407812,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,joint,nid_tow_nonadditivity,pair_tol_0.1,-0.029551430382649624,delta_nid=0.1452912615170896 delta_tow=0.230510584302432 delta_joint=0.34625041543687196,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+1h,nid,smallest_within_tolerance,rel<=0.01,17080.0,nid|A|pca_rank|r=12,
+1h,nid,smallest_within_tolerance,rel<=0.02,14236.0,nid|A|pca_rank|r=10,
+1h,nid,smallest_within_tolerance,rel<=0.05,14236.0,nid|A|pca_rank|r=10,
+1h,tow,smallest_within_tolerance,rel<=0.01,400.0,tow|fourier_daily|H=12,
+1h,tow,smallest_within_tolerance,rel<=0.02,256.0,tow|bspline_daytype|shared|H=16,
+1h,tow,smallest_within_tolerance,rel<=0.05,208.0,tow|fourier_topenergy_perdim|K=4,
+1h,joint,smallest_within_tolerance,rel<=0.01,17480.0,joint|nid|A|pca_rank|r=12|tow|fourier_daily|H=12,
+1h,joint,smallest_within_tolerance,rel<=0.02,17480.0,joint|nid|A|pca_rank|r=12|tow|fourier_daily|H=12,
+1h,joint,smallest_within_tolerance,rel<=0.05,14444.0,joint|nid|A|pca_rank|r=10|tow|fourier_topenergy_perdim|K=4,
+2h,nid,residual_recovery,centroid_k16,16,r0:0.2712 r1:0.2604 r2:0.1999 r4:0.1056 r8:0.0408 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+2h,nid,residual_recovery,centroid_k4,16,r0:0.5267 r1:0.4145 r2:0.1689 r4:0.1152 r8:0.0425 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+2h,nid,residual_recovery,centroid_k64,16,r0:0.1997 r1:0.1773 r2:0.1205 r4:0.0649 r8:0.0312 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+2h,nid,pca_direction_removal,pc1,2.3593370979389157,energy_share=0.47091900357848265; removal cost by direction (energy share:relative MAE increase) pc1(0.471):+2.3593 pc2(0.129):+0.0869 pc3(0.083):+0.0946 pc4(0.053):+0.0782 pc5(0.039):+0.0227 pc6(0.035):+0.0202 pc7(0.031):+0.0255 pc8(0.026):+0.0078,largest screening relative MAE increase from removing a single principal direction
+2h,nid,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+2h,tow,residual_recovery,main_effects,0,r0:-0.0520 r1:-0.0478 r2:-0.0330 r4:-0.0157 r8:-0.0059 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+2h,tow,residual_recovery,pca_rank2,8,r0:0.1005 r1:0.0866 r2:0.0675 r4:0.0126 r8:0.0024 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+2h,tow,pca_direction_removal,pc1,0.45207843708369777,energy_share=0.33260867705328495; removal cost by direction (energy share:relative MAE increase) pc1(0.333):+0.4521 pc2(0.115):+0.0541 pc3(0.091):-0.0005 pc4(0.072):+0.0145 pc5(0.063):+0.0212 pc6(0.060):+0.0070 pc7(0.050):+0.0046 pc8(0.041):-0.0017,largest screening relative MAE increase from removing a single principal direction
+2h,tow,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+2h,tow,frequency_band_intervention,tow|band|remove|dc,0.09130400754463401,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|dc,0.7262663800927637,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|remove|week_low,-0.0028092375109798956,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|week_low,0.9054442703102192,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|remove|day_fundamental,0.3494074602349526,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|day_fundamental,0.3062462613154914,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|remove|day_harmonics,0.30766798391129,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|day_harmonics,0.49303874603914494,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|remove|day_sidebands,-0.03826248863660386,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|day_sidebands,0.8614415381020781,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|remove|high_residual,0.0026115634036002746,,screening relative MAE change
+2h,tow,frequency_band_intervention,tow|band|keep_only|high_residual,0.6949012929516264,,screening relative MAE change
+2h,joint,nid_tow_nonadditivity,zero,-1.9882858313900824,delta_nid=3.4092210022555953 delta_tow=2.0143306736781286 delta_joint=3.4352658445436415,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,joint,nid_tow_nonadditivity,global_mean,-0.9918115990877316,delta_nid=5.644593886737103 delta_tow=1.6879398708687399 delta_joint=6.340722158518111,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,joint,nid_tow_nonadditivity,shuffle_s101,-2.0133286769533196,delta_nid=6.516792269036757 delta_tow=1.8865265088944003 delta_joint=6.389990100977838,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,joint,nid_tow_nonadditivity,pair_tol_0.01,0.015004562533941446,delta_nid=0.021308638533332314 delta_tow=0.004366028639747999 delta_joint=0.04067922970702176,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,joint,nid_tow_nonadditivity,pair_tol_0.05,0.038182781080455364,delta_nid=0.09644123806927851 delta_tow=0.06624473236678075 delta_joint=0.20086875151651462,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,joint,nid_tow_nonadditivity,pair_tol_0.1,-0.025634844860906725,delta_nid=0.1497153610501467 delta_tow=0.2163106619074835 delta_joint=0.3403911780967235,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+2h,nid,smallest_within_tolerance,rel<=0.01,17080.0,nid|A|pca_rank|r=12,
+2h,nid,smallest_within_tolerance,rel<=0.02,17080.0,nid|A|pca_rank|r=12,
+2h,nid,smallest_within_tolerance,rel<=0.05,11392.0,nid|A|pca_rank|r=8,
+2h,tow,smallest_within_tolerance,rel<=0.01,214.0,tow|fourier_topenergy|K=6,
+2h,tow,smallest_within_tolerance,rel<=0.02,214.0,tow|fourier_topenergy|K=6,
+2h,tow,smallest_within_tolerance,rel<=0.05,208.0,tow|fourier_topenergy_perdim|K=4,
+2h,joint,smallest_within_tolerance,rel<=0.01,,,no scored candidate within the tolerance
+2h,joint,smallest_within_tolerance,rel<=0.02,17294.0,joint|nid|A|pca_rank|r=12|tow|fourier_topenergy|K=6,
+2h,joint,smallest_within_tolerance,rel<=0.05,17294.0,joint|nid|A|pca_rank|r=12|tow|fourier_topenergy|K=6,
+day,nid,residual_recovery,centroid_k16,16,r0:0.2708 r1:0.1943 r2:0.1679 r4:0.1323 r8:0.0586 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+day,nid,residual_recovery,centroid_k4,16,r0:0.5040 r1:0.3035 r2:0.2210 r4:0.1167 r8:0.0353 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+day,nid,residual_recovery,centroid_k64,16,r0:0.1581 r1:0.1561 r2:0.1362 r4:0.0637 r8:0.0206 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+day,nid,pca_direction_removal,pc1,2.30001459787623,energy_share=0.47860265385249223; removal cost by direction (energy share:relative MAE increase) pc1(0.479):+2.3000 pc2(0.142):+0.1155 pc3(0.075):+0.0677 pc4(0.045):+0.0394 pc5(0.044):+0.0612 pc6(0.036):+0.0090 pc7(0.029):+0.0227 pc8(0.026):+0.0208,largest screening relative MAE increase from removing a single principal direction
+day,nid,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+day,tow,residual_recovery,main_effects,0,r0:-0.0601 r1:-0.0631 r2:-0.0631 r4:-0.0387 r8:-0.0137 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+day,tow,residual_recovery,pca_rank2,8,r0:0.0644 r1:0.0368 r2:0.0564 r4:0.0173 r8:0.0029 r16:0.0000,value = smallest residual rank whose screening relative MAE increase is <= 1%; empty = not reached up to the largest scored rank
+day,tow,pca_direction_removal,pc1,0.3983461869851067,energy_share=0.3386905715990311; removal cost by direction (energy share:relative MAE increase) pc1(0.339):+0.3983 pc2(0.108):+0.0347 pc3(0.092):+0.0156 pc4(0.074):-0.0162 pc5(0.061):+0.0166 pc6(0.054):-0.0008 pc7(0.048):+0.0044 pc8(0.047):+0.0081,largest screening relative MAE increase from removing a single principal direction
+day,tow,low_variance_but_load_bearing,none,0,directions with < 2% centered energy whose removal costs > 1%,"screening, 192 windows of seed 42"
+day,tow,frequency_band_intervention,tow|band|remove|dc,0.11503150556859897,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|dc,0.6228068352492367,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|remove|week_low,-0.041667339513637346,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|week_low,1.0862794504443791,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|remove|day_fundamental,0.36494730943035036,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|day_fundamental,0.3475794624403482,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|remove|day_harmonics,0.2780289812364567,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|day_harmonics,0.6218056633775239,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|remove|day_sidebands,-0.055182108954605784,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|day_sidebands,0.9799768607934497,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|remove|high_residual,0.013450462149176057,,screening relative MAE change
+day,tow,frequency_band_intervention,tow|band|keep_only|high_residual,0.7821605048559349,,screening relative MAE change
+day,joint,nid_tow_nonadditivity,zero,-2.3569530170786885,delta_nid=3.2841527297391977 delta_tow=2.383595628593098 delta_joint=3.3107953412536073,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,global_mean,-0.9882687352400574,delta_nid=5.70995430074051 delta_tow=1.4781995058247017 delta_joint=6.199885071325154,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,shuffle_s101,-1.958788957186453,delta_nid=7.120526918383565 delta_tow=1.644294586386156 delta_joint=6.806032547583268,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,pair_tol_0.01,-0.023510454455842655,delta_nid=0.024977651462145367 delta_tow=0.03641999301680965 delta_joint=0.03788719002311236,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,pair_tol_0.02,-0.018790094622919362,delta_nid=0.043364706372989836 delta_tow=0.03641999301680965 delta_joint=0.06099460476688012,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,pair_tol_0.05,-0.07654829746507641,delta_nid=0.08278381409402602 delta_tow=0.0993479123023393 delta_joint=0.10558342893128891,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,joint,nid_tow_nonadditivity,pair_tol_0.1,-0.044135467895856983,delta_nid=0.1554489385156641 delta_tow=0.19335081902647122 delta_joint=0.30466428964627834,"J = joint delta - NID delta - TOW delta (full validation, inflow MAE)"
+day,nid,smallest_within_tolerance,rel<=0.01,,,no scored candidate within the tolerance
+day,nid,smallest_within_tolerance,rel<=0.02,14236.0,nid|A|pca_rank|r=10,
+day,nid,smallest_within_tolerance,rel<=0.05,11392.0,nid|A|pca_rank|r=8,
+day,tow,smallest_within_tolerance,rel<=0.01,214.0,tow|fourier_topenergy|K=6,
+day,tow,smallest_within_tolerance,rel<=0.02,208.0,tow|fourier_daily|H=6,
+day,tow,smallest_within_tolerance,rel<=0.05,144.0,tow|fourier_daytype|shared|H=4,
+day,joint,smallest_within_tolerance,rel<=0.01,,,no scored candidate within the tolerance
+day,joint,smallest_within_tolerance,rel<=0.02,17288.0,joint|nid|A|pca_rank|r=12|tow|fourier_daily|H=6,
+day,joint,smallest_within_tolerance,rel<=0.05,11536.0,joint|nid|A|pca_rank|r=8|tow|fourier_daytype|shared|H=4,

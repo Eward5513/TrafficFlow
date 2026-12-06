@@ -315,7 +315,11 @@ def failure_rows(tables: dict[str, list[dict]]) -> list[dict]:
             if directions:
                 worst = max(directions, key=lambda row: _f(row["relative_delta_inflow_mae"]) or -1)
                 out.append({"frequency": frequency, "table": which, "analysis": "pca_direction_removal", "key": f"pc{worst['pc']}",
-                            "value": _f(worst["relative_delta_inflow_mae"]), "detail": f"energy_share={_f(worst['energy_share'])}",
+                            "value": _f(worst["relative_delta_inflow_mae"]),
+                            "detail": f"energy_share={_f(worst['energy_share'])}; removal cost by direction (energy share:relative MAE increase) "
+                                      + " ".join(f"pc{row['pc']}({_f(row['energy_share']):.3f}):{_f(row['relative_delta_inflow_mae']):+.4f}"
+                                                 for row in sorted(directions, key=lambda r: int(r["pc"]))
+                                                 if _f(row.get("energy_share")) is not None and _f(row.get("relative_delta_inflow_mae")) is not None),
                             "note": "largest screening relative MAE increase from removing a single principal direction"})
                 smallest = [row for row in directions if (_f(row["relative_delta_inflow_mae"]) or 0) > 0.01 and (_f(row["energy_share"]) or 1) < 0.02]
                 out.append({"frequency": frequency, "table": which, "analysis": "low_variance_but_load_bearing",

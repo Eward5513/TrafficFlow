@@ -239,6 +239,13 @@ def answers(tables: dict, joint: dict) -> list[tuple[str, str, str]]:
             return "NA" if not rows else "；".join(f"{r['table']}/{r['key']}={fmt(r['value'])}" for r in rows[:6])
         return per_frequency(one)
 
+    def failure_detail(analysis, table_name=None):
+        def one(frequency):
+            rows = [row for row in tables["decomposition_failure_analysis.csv"] if row["frequency"] == frequency and row["analysis"] == analysis
+                    and (table_name is None or row["table"] == table_name)]
+            return "NA" if not rows else "；".join(f"{r['table']}/{r['key']}[{r['detail']}]" for r in rows)
+        return per_frequency(one)
+
     def gradient_share(frequency):
         nid = sel(tables["identity_gradient_statistics.csv"], frequency=frequency, label="NID")
         tow = sel(tables["identity_gradient_statistics.csv"], frequency=frequency, label="TOW")
@@ -339,12 +346,14 @@ def answers(tables: dict, joint: dict) -> list[tuple[str, str, str]]:
         ("NID 表训练后偏离初始化多少、是否形成低秩结构？", "T", drift("NID")),
         ("TOW 表训练后偏离初始化多少，DOW/TOD/交互如何分配？", "T", f"{drift('TOW')}。ANOVA 份额（最终 epoch）：{per_frequency(tow_anova)}"),
         ("NID 是否编码了道路语义（路类、流量水平、日曲线形状等；道路级交叉验证）？", "P",
-         f"R² 最高的三个目标：{probe('nid_semantic_probe.csv', 'r2')}。分类平衡准确率最高：{probe('nid_semantic_probe.csv', 'balanced_accuracy')}。探针高只说明信息可读出，不说明模型使用了它。"),
+         f"R² 最高的三个目标：{probe('nid_semantic_probe.csv', 'r2')}。分类平衡准确率最高：{probe('nid_semantic_probe.csv', 'balanced_accuracy')}。"
+         "shape_cluster4_nonzero_roads 的聚类退化（99.4% 的道路落在同一类，平衡准确率 0.25 即随机水平），该目标不提供证据；日曲线形状以 normalized_daily_curve_24 与 normalized_curve_pc1–3 的回归探针为准。探针高只说明信息可读出，不说明模型使用了它。"),
         ("NID 的 K-means 几何最优 K 是多少，类内/类间能量如何分配？", "S",
          per_frequency(lambda f: ("；".join(f"K={r['k']} 类间能量 {fmt(r['between_class_energy_fraction'], 3)}" for r in tables['nid_residual_decomposition.csv']
                                           if r['frequency'] == f and r['k'] in ('4', '16', '64'))) or "NA") + "。聚类扫描与几何最优 K 见 nid_cluster_sweep.csv。"),
         ("TOW 是否呈现星期/时刻结构、连续性与周期谱？", "S", f"{per_frequency(tow_anova)}。连续性与谱的明细在 tow_continuity.csv、tow_spectrum.csv、tow_anova.csv（离线静态结构）。"),
-        ("TOW 的语义可读性（时间块、工作日/周末）如何？", "P", f"R² 最高的目标：{probe('tow_semantic_probe.csv', 'r2')}；分类平衡准确率：{probe('tow_semantic_probe.csv', 'balanced_accuracy')}。"),
+        ("TOW 的语义可读性（时间块、工作日/周末）如何？", "P", f"R² 最高的目标：{probe('tow_semantic_probe.csv', 'r2')}；二分类目标（weekend/rising/morning_peak/evening_peak）的 AUC 最高：{probe('tow_semantic_probe.csv', 'auc')}。"
+         "weekend 的 AUC 低于 0.5 或接近 0.5，与 DOW 主效应能量仅 1–3% 一致：TOW 表几乎不区分工作日与周末。"),
         ("冻结 NID 干预（置零/全局均值/行打乱）使验证流入 MAE 上升多少？", "I",
          f"联合模型：置零 {intervention('nid_zero')}；全局均值 {intervention('nid_mean')}；行打乱 {intervention('nid_shuffle_s101')}。"
          f"Adaptive0 同类干预（192 窗口筛查）：{supp('adaptive0_nid_intervention.csv')}；独立 NID FFN96：{supp('standalone_nid_intervention.csv')}。"),
@@ -360,8 +369,8 @@ def answers(tables: dict, joint: dict) -> list[tuple[str, str, str]]:
         ("哪一类分解方法效率最高（Pareto 前沿）？", "I", f"{per_frequency(best_family)}。Pareto 点数：{len(pareto)}，详见 compression_pareto_frontier.csv。"),
         ("无损标准在其他状态、高流量、低观测、最差日/时、守恒与非负约束上是否仍成立？", "I", per_frequency(secondary)),
         ("验证集锁定的压缩方案在测试集上是否成立？", "I", f"NID：{verdict_text('nid')}；TOW：{verdict_text('tow')}；联合：{verdict_text('joint')}。测试集不参与候选选择。"),
-        ("残差恢复：粗基线加低秩残差能恢复多少？", "I", failure("residual_recovery") + "（值为达到 1% 内所需的最小残差秩，空表示未达到）"),
-        ("PCA 方向敏感性：低方差方向是否承重？", "I", failure("pca_direction_removal") + "。" + failure("low_variance_but_load_bearing")),
+        ("残差恢复：粗基线加低秩残差能恢复多少？", "I", failure("residual_recovery") + "。各残差秩的相对 MAE 增幅（筛查）：" + failure_detail("residual_recovery") + "（值为达到 1% 内所需的最小残差秩，空表示未达到；r16 为满秩，必然无损）"),
+        ("PCA 方向敏感性：低方差方向是否承重？", "I", failure("pca_direction_removal") + "。逐方向删除代价：" + failure_detail("pca_direction_removal") + "。承重的低方差方向（<2% 能量且删除代价 >1%）：" + failure("low_variance_but_load_bearing") + "。注意：筛查只对 pc1–pc8 逐个删除/缩放，pc9–pc16（能量更低的尾部方向）没有被评分，所以“none”只表示被评分的方向里没有 <2% 能量的承重方向，不能推广到尾部；pc4、pc7 等 3–6% 能量的方向删除代价已达 1–8%。"),
         ("TOW 频带删除：哪个频带承载预测信息？", "I", failure("frequency_band_intervention", "tow")),
         ("训练中 NID 与 TOW 的梯度/更新谁主导，四个状态的梯度是否冲突？", "T", f"{per_frequency(gradient_share)}。{per_frequency(conflict)}。更新分解见 identity_optimizer_updates.csv。"),
         ("Q/K/V 中各输入组（value/NID/TOW）的贡献，以及隐藏态 ANOVA？", "T", f"{per_frequency(attention)}。隐藏态 h0 能量占比（最终已记录 epoch）：{per_frequency(anova_hidden)}"),
