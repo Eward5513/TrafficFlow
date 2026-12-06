@@ -1,0 +1,496 @@
+{
+  "head": "4589cf058108faa358b8e75f6e1e57f8b19e967f",
+  "code_root": "/home/tzhang174/TrafficFlow",
+  "data_root": "/data5/tzhang174/TrafficFlow",
+  "audit_data": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_ad32_p5_p35_day_dow_audit",
+  "dirty_files_at_start": [
+    "M MSTT/AGENTS.md",
+    " M MSTT/README.md",
+    " M MSTT/config.py",
+    " M MSTT/model/adaptive_embedding.py",
+    " M MSTT/model/embedding.py",
+    " M MSTT/model/mstt.py",
+    " M MSTT/trainer.py",
+    "?? MSTT/configs/nid32_zero32/",
+    "?? MSTT/configs/road_tod32/",
+    "?? MSTT/nid_zero_tail.py",
+    "?? MSTT/road_tod.py",
+    "?? MSTT/run_road_tod32_nid32.py",
+    "?? analysis/mstt_ad32_p5_p35_day_dow_audit/",
+    "?? analysis/mstt_road_tod32_nid32/"
+  ],
+  "generated_at": "2026-12-07T01:29:52",
+  "figures": [
+    "fig1_validation_curves.png",
+    "fig2_day_schedule.png",
+    "fig3_gap_by_date_test.png",
+    "fig4_dow_intervention_delta_test.png",
+    "fig5_day_dow_effect_vs_p_deviation.png",
+    "fig6_day_weekday_substitution_test.png"
+  ],
+  "source_runs": [
+    {
+      "frequency": "30min",
+      "band_label": "5%-15%",
+      "run_id": "20261203T051221_6051f452",
+      "dataset_id": "variable_30min_p5_p15",
+      "best_epoch_one_based": 84,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_6051f452"
+    },
+    {
+      "frequency": "30min",
+      "band_label": "5%-35%",
+      "run_id": "20261203T234244_8e00da70",
+      "dataset_id": "variable_30min_p5_p35",
+      "best_epoch_one_based": 79,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p35/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p35/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T234244_8e00da70"
+    },
+    {
+      "frequency": "1h",
+      "band_label": "5%-15%",
+      "run_id": "20261203T051221_2afe5701",
+      "dataset_id": "variable_1h_p5_p15",
+      "best_epoch_one_based": 79,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2afe5701"
+    },
+    {
+      "frequency": "1h",
+      "band_label": "5%-35%",
+      "run_id": "20261203T234244_f986bbfe",
+      "dataset_id": "variable_1h_p5_p35",
+      "best_epoch_one_based": 78,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p35/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p35/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T234244_f986bbfe"
+    },
+    {
+      "frequency": "2h",
+      "band_label": "5%-15%",
+      "run_id": "20261203T051221_2e04b5d5",
+      "dataset_id": "variable_2h_p5_p15",
+      "best_epoch_one_based": 66,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2e04b5d5"
+    },
+    {
+      "frequency": "2h",
+      "band_label": "5%-35%",
+      "run_id": "20261203T234244_177836b2",
+      "dataset_id": "variable_2h_p5_p35",
+      "best_epoch_one_based": 85,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p35/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p35/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T234244_177836b2"
+    },
+    {
+      "frequency": "day",
+      "band_label": "5%-15%",
+      "run_id": "20261203T051221_8b7a9dc1",
+      "dataset_id": "variable_day_p5_p15",
+      "best_epoch_one_based": 77,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_8b7a9dc1"
+    },
+    {
+      "frequency": "day",
+      "band_label": "5%-35%",
+      "run_id": "20261203T234244_ad2d0165",
+      "dataset_id": "variable_day_p5_p35",
+      "best_epoch_one_based": 34,
+      "run_dir": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p35/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p35/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T234244_ad2d0165"
+    }
+  ],
+  "reproduce": "python3 -m analysis.mstt_ad32_p5_p35_day_dow_audit.run_audit --workers 40",
+  "items": [
+    {
+      "file": "tables/source_runs.csv",
+      "rows": 8,
+      "split": "all",
+      "dates": "train 20 / val 4 / test 5 dates",
+      "sampling_seeds": "n/a",
+      "checkpoint": "best_checkpoint.pt of 8 runs",
+      "exact_samples": "n/a",
+      "coverage": "metadata",
+      "sha256": "17b4b734ab0813a436cdaf9e60bdd680ffb05edff45be79cdc898fe75e9c8cc1"
+    },
+    {
+      "file": "tables/main_scores.csv",
+      "rows": 16,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt",
+      "exact_samples": "1108 / 1385 windows per seed x 1406 roads",
+      "coverage": "full",
+      "sha256": "3706656075a50e560e712315d8830506f08bbba7a70358517b5bfb9bc2f29fe4"
+    },
+    {
+      "file": "tables/gaps.csv",
+      "rows": 18,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt",
+      "exact_samples": "same as main_scores",
+      "coverage": "full",
+      "sha256": "96ca068caf1f0c1ab267488ab6d93f4791d9654845d097494be79d71a247c000"
+    },
+    {
+      "file": "tables/selection_checkpoints.csv",
+      "rows": 10,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "best_by_inflow and best_by_loss",
+      "exact_samples": "same as main_scores",
+      "coverage": "full",
+      "sha256": "ae39cfe9eb0aafce36bfb88a2a69805a1600607e4638d15242fb244a5d4a8a01"
+    },
+    {
+      "file": "tables/training_curves.csv",
+      "rows": 800,
+      "split": "validation",
+      "dates": "4",
+      "sampling_seeds": "42-46",
+      "checkpoint": "history of 8 runs",
+      "exact_samples": "per epoch",
+      "coverage": "full",
+      "sha256": "f4030cdf0d4bb02e9dc565785c79055efcf55f49eb34e8359809f515e0d5a9d4"
+    },
+    {
+      "file": "tables/actual_p_by_date_seed.csv",
+      "rows": 520,
+      "split": "train,validation,test",
+      "dates": "29",
+      "sampling_seeds": "42-46",
+      "checkpoint": "n/a",
+      "exact_samples": "per date x seed",
+      "coverage": "full",
+      "sha256": "823960080cd931164124e56a61419338adb05c9d34de67e11943cdea6b0d773c"
+    },
+    {
+      "file": "tables/schedule_segments.csv",
+      "rows": 4930,
+      "split": "train,validation,test",
+      "dates": "29",
+      "sampling_seeds": "42-46",
+      "checkpoint": "n/a",
+      "exact_samples": "all schedule segments",
+      "coverage": "full",
+      "sha256": "3baa6efd2123dc77d42ba03b421e80a5df07501d7e0677dfd688d81ffaea709c"
+    },
+    {
+      "file": "tables/gap_by_date.csv",
+      "rows": 36,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per date x 1406 roads",
+      "coverage": "full",
+      "sha256": "8a7984cbb79bc6a19fcc4e41c9cb94d93e7482682d3865ed266b2e1e3923c3ae"
+    },
+    {
+      "file": "tables/gap_by_period.csv",
+      "rows": 24,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per period x 1406 roads",
+      "coverage": "full",
+      "sha256": "5071286ec24afb006770d2bcdefea3bd1888d6691b47a1cd3cf30ff079eaaa9a"
+    },
+    {
+      "file": "tables/gap_by_decile.csv",
+      "rows": 80,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows x roads per decile",
+      "coverage": "full",
+      "sha256": "46efcef50961f38c668d6c31913f1a0bb1d83f831fea133bf5d92c8791ec51d3"
+    },
+    {
+      "file": "tables/gap_by_date__decile.csv",
+      "rows": 360,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per date x roads per decile",
+      "coverage": "full",
+      "sha256": "52eea353c00d3ddc8fc8a475e0d7b1353e056bbb985f5c194d19619062d7d7e5"
+    },
+    {
+      "file": "tables/gap_leave_one_date_out.csv",
+      "rows": 36,
+      "split": "validation,test",
+      "dates": "3 / 4 remaining",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "derived from gap_by_date",
+      "coverage": "full",
+      "sha256": "2e1cb8276f3ec6000227e637cd99789716409bf6662277e421b14b3aa0a6ba19"
+    },
+    {
+      "file": "tables/error_by_actual_p.csv",
+      "rows": 108,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per p bin",
+      "coverage": "full",
+      "sha256": "705053b1ee1a5e48740adab83bf6230f9edf06c66d6c7ec0857f3ffcb072fe72"
+    },
+    {
+      "file": "tables/common_p_support.csv",
+      "rows": 16,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows with p in [0.075,0.15)",
+      "coverage": "subset by p range (coverage in file)",
+      "sha256": "b9a61f78ac6ce1e203cc45164ddd72a5c721fe9bc82b564489072ba5d2cf7980"
+    },
+    {
+      "file": "tables/dow_summary.csv",
+      "rows": 48,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows x 1406 roads",
+      "coverage": "full",
+      "sha256": "c0c58d4f6cd8076fae90feb7daa9bab0013729a651bbadf759e1a5123cbcc214"
+    },
+    {
+      "file": "tables/dow_by_date.csv",
+      "rows": 216,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per date x 1406 roads",
+      "coverage": "full",
+      "sha256": "80930642166a219d6570863024b71c3cc6074f35d1345f240abfe8d93c3a373a"
+    },
+    {
+      "file": "tables/dow_by_period.csv",
+      "rows": 144,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per period x 1406 roads",
+      "coverage": "full",
+      "sha256": "426f06720dd760145d51fec55bad090c3a9d996f3517ca84fb00e0728510679f"
+    },
+    {
+      "file": "tables/dow_by_date_period.csv",
+      "rows": 648,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per date/period x 1406 roads",
+      "coverage": "full",
+      "sha256": "e02576933fda6aaad5c6d4a252849bd8472b9b503c5bf8cfa0ea20f0f21ce820"
+    },
+    {
+      "file": "tables/dow_by_hour.csv",
+      "rows": 1152,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per hour x 1406 roads",
+      "coverage": "full",
+      "sha256": "62daa5b80412ae2fcef009f020247c8e42c0a0f71d621181eebcac3e696b1685"
+    },
+    {
+      "file": "tables/dow_by_p.csv",
+      "rows": 324,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows per p bin",
+      "coverage": "full",
+      "sha256": "3a3622121d9ecee605d4660b44b00cc1f49781843b51792f9d9f71f5362f61c8"
+    },
+    {
+      "file": "tables/dow_by_class.csv",
+      "rows": 96,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "weekday vs weekend windows",
+      "coverage": "full",
+      "sha256": "d77c48030bd4f9ef0944fe8e0992c0eef9f9e39f50e6f49cf3250742ddf7e789"
+    },
+    {
+      "file": "tables/dow_by_decile.csv",
+      "rows": 480,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "windows x roads per decile",
+      "coverage": "full",
+      "sha256": "e84a00cefd7d1c2d316fb3114c90f0f8a81cd45638f99fd011f83a5a0d717d3c"
+    },
+    {
+      "file": "tables/dow_gap_changes.csv",
+      "rows": 48,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt (CPU replay)",
+      "exact_samples": "derived from full replays",
+      "coverage": "full",
+      "sha256": "f29f500fb90592c4dd7acc35988112c65150f163d51860a17b103efc002e941b"
+    },
+    {
+      "file": "tables/dow_day_specificity_by_date.csv",
+      "rows": 9,
+      "split": "validation,test",
+      "dates": "9 dates",
+      "sampling_seeds": "42-46",
+      "checkpoint": "day 2 best_checkpoint.pt",
+      "exact_samples": "per date",
+      "coverage": "full",
+      "sha256": "4b9f0e8afce2ddfabfdad7beb947ac2884abfdbdd666c1b85e0f0cc7358eaae3"
+    },
+    {
+      "file": "tables/dow_substitution.csv",
+      "rows": 126,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "day 2 best_checkpoint.pt",
+      "exact_samples": "7 substitutes x windows x 1406 roads",
+      "coverage": "full",
+      "sha256": "016fc9086987f1eba95c390a1a23c11152183b582ea2a8720d86429569c6d485"
+    },
+    {
+      "file": "tables/dow_substitution_by_period.csv",
+      "rows": 378,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "day 2 best_checkpoint.pt",
+      "exact_samples": "per period",
+      "coverage": "full",
+      "sha256": "3cfa87481a17935b20bd39c563061c75814a630fd5bfdb4a4d7c68f49b2d91fa"
+    },
+    {
+      "file": "tables/cross_replay.csv",
+      "rows": 16,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "day 2 best_checkpoint.pt",
+      "exact_samples": "narrow/wide model x narrow/wide observations",
+      "coverage": "full",
+      "sha256": "3bf9957b9a9a904708f6c367250624bc1e62618e9c6b02035397a6e08e0d16d4"
+    },
+    {
+      "file": "tables/cross_replay_by_date.csv",
+      "rows": 18,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "day 2 best_checkpoint.pt",
+      "exact_samples": "per date",
+      "coverage": "full",
+      "sha256": "7e870d69a5c87b713050ee8199f3cf434251c3a7b4e38bc1471e9df59e7a42ac"
+    },
+    {
+      "file": "tables/replay_reconcile.csv",
+      "rows": 80,
+      "split": "validation,test",
+      "dates": "4 + 5",
+      "sampling_seeds": "42-46",
+      "checkpoint": "8 best_checkpoint.pt",
+      "exact_samples": "per shard",
+      "coverage": "full",
+      "sha256": "24886e6f19b6fd0c881c0c5cb49d6326bf103dc881d7ec3010be3c149f7f2f1d"
+    },
+    {
+      "file": "tables/historical_dow_reconcile.csv",
+      "rows": 15,
+      "split": "validation",
+      "dates": "4",
+      "sampling_seeds": "42-46",
+      "checkpoint": "5%-15% 4 runs",
+      "exact_samples": "n/a",
+      "coverage": "full",
+      "sha256": "b101b4b0c88ebd15e17244444a9aa82bcdce605044f174a0d5b50166794c7fe5"
+    },
+    {
+      "file": "tables/dow_retrain_pair_search.csv",
+      "rows": 41,
+      "split": "n/a",
+      "dates": "n/a",
+      "sampling_seeds": "n/a",
+      "checkpoint": "all MSTT runs under training_results_3s",
+      "exact_samples": "n/a",
+      "coverage": "metadata scan",
+      "sha256": "51ca2219c4d8d6a9d9adf9e0d26d7e6337b57d990d89ed7fce8a9873a1e032b6"
+    },
+    {
+      "file": "tables/weekday_support.csv",
+      "rows": 29,
+      "split": "train,validation,test",
+      "dates": "29",
+      "sampling_seeds": "42",
+      "checkpoint": "n/a",
+      "exact_samples": "n/a",
+      "coverage": "full",
+      "sha256": "bb011bd6e82f35bbe588c53eeb8ef6177818ec6170e60ce95062881bb43864c0"
+    },
+    {
+      "file": "tables/weekday_confounding.csv",
+      "rows": 2,
+      "split": "train",
+      "dates": "20",
+      "sampling_seeds": "42",
+      "checkpoint": "n/a",
+      "exact_samples": "20000 permutations",
+      "coverage": "full",
+      "sha256": "0aab69be899f21c8fbf6ab5b826bcec632d50779009e56299f65f17459d5ca75"
+    },
+    {
+      "file": "tables/loo_weekday_baseline.csv",
+      "rows": 21,
+      "split": "train",
+      "dates": "20 (leave-one-date-out)",
+      "sampling_seeds": "42",
+      "checkpoint": "n/a",
+      "exact_samples": "n/a",
+      "coverage": "full",
+      "sha256": "11f103b53cec9afc95093759ea49349fcd281243909c21781f03220468776de3"
+    },
+    {
+      "file": "tables/nesting_check.csv",
+      "rows": 260,
+      "split": "train,validation,test",
+      "dates": "all",
+      "sampling_seeds": "42-46",
+      "checkpoint": "n/a",
+      "exact_samples": "260 date x seed x freq",
+      "coverage": "full",
+      "sha256": "7d0297e459b2422002327892b32f6a6355660addf1ef2e2fce5c57fe2db639be"
+    },
+    {
+      "file": "tables/resource_peaks.json",
+      "rows": null,
+      "split": "n/a",
+      "dates": "n/a",
+      "sampling_seeds": "n/a",
+      "checkpoint": "n/a",
+      "exact_samples": "controller polls",
+      "coverage": "n/a",
+      "sha256": "e8f1f4ed7fc6d4244e384355d3279a389592a1d1fd34091e2d7bf3d5b54ba44a"
+    }
+  ]
+}

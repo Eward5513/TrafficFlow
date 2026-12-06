@@ -1,0 +1,58 @@
+{
+  "30min": {
+    "segment_seconds": 1800,
+    "mode": "30min",
+    "schedule_seed": 42,
+    "algorithm_version": "xuancheng26_variable_penetration_v1",
+    "u_identical_across_bands": true,
+    "p_mapping": "p_min + (p_max - p_min) * u"
+  },
+  "1h": {
+    "segment_seconds": 3600,
+    "mode": "1h",
+    "schedule_seed": 42,
+    "algorithm_version": "xuancheng26_variable_penetration_v1",
+    "u_identical_across_bands": true,
+    "p_mapping": "p_min + (p_max - p_min) * u"
+  },
+  "2h": {
+    "segment_seconds": 7200,
+    "mode": "2h",
+    "schedule_seed": 42,
+    "algorithm_version": "xuancheng26_variable_penetration_v1",
+    "u_identical_across_bands": true,
+    "p_mapping": "p_min + (p_max - p_min) * u"
+  },
+  "day": {
+    "segment_seconds": 86400,
+    "mode": "day",
+    "schedule_seed": 42,
+    "algorithm_version": "xuancheng26_variable_penetration_v1",
+    "u_identical_across_bands": true,
+    "p_mapping": "p_min + (p_max - p_min) * u"
+  },
+  "nesting": {
+    "30min": {
+      "checked": 65,
+      "subset_all": true,
+      "narrow_only_total": 0
+    },
+    "1h": {
+      "checked": 65,
+      "subset_all": true,
+      "narrow_only_total": 0
+    },
+    "2h": {
+      "checked": 65,
+      "subset_all": true,
+      "narrow_only_total": 0
+    },
+    "day": {
+      "checked": 65,
+      "subset_all": true,
+      "narrow_only_total": 0
+    }
+  },
+  "entity_and_clock": "Vehicles (eligible = tripinfo rows with a real departure in [0, 86400) s) are the sampled entities. A vehicle is kept or dropped once, by the schedule segment that contains its departure time (SUMO clock, seconds from 00:00, left-closed). Within a segment the kept vehicles are the prefix floor(n_eligible * p) of the date's seeded permutation (daily_seed(date, sampling_seed)). schedule_seed (42) fixes only the draws u = stable_unit(algorithm, schedule_seed, mode, date, segment); p = p_min + (p_max - p_min) * u, and u does not depend on p_min or p_max, so a date/segment has the same u in 5%-15% and 5%-35%. The five sampling seeds change only which vehicles fall in the prefix, never the schedule; hence one independent schedule per date. A kept vehicle is observed along its whole trip, so a trip that starts in one segment and ends in another carries its departure segment's p into the later edge-time bins (effective lag = trip duration). In day mode there is a single segment per date.",
+  "day_mode_relation": "p_wide = 0.05 + 0.30 u and p_narrow = 0.05 + 0.10 u for the same date, so p_wide - 0.05 = 3 (p_narrow - 0.05)."
+}
