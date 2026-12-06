@@ -1,0 +1,696 @@
+{
+  "generated_at": "2026-12-06T15:01:33",
+  "audit_root": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_road_dow_tod32",
+  "report_dir": "/home/tzhang174/TrafficFlow/analysis/mstt_road_dow_tod32/report",
+  "code_head_at_launch": "58082b584b3021e68ae658d9e4410fef9eb499c8",
+  "config_sha256": [
+    "a8186e7e1be0343dcf956adb6702f60cf3d2650b07e2ce09d0dadab50a781077  MSTT/configs/road_dow_tod/road_dow_tod32.json",
+    "e05e69be3d3a89d894f50c9b3eaac6bf281f0eed4e3e6062fd5b00a2f0a2a1bd  MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
+  ],
+  "scheduler_limits": {
+    "train_plus_gpu_audit": 4,
+    "gpu_audit": 4,
+    "gpu_shards_per_logical_task": 1,
+    "static_decomposition": 2,
+    "semantic_statistics": 2,
+    "frozen_replay": 4,
+    "cpu_audit_total": 2,
+    "cpu_shards_per_logical_task": 1,
+    "blas_threads_per_worker": 2
+  },
+  "jobs": [
+    {
+      "job_key": "state_aux_gate_road_dow_tod32_projected_all_monitor|variable_30min_p5_p15|42|42",
+      "frequency": "30min",
+      "dataset_id": "variable_30min_p5_p15",
+      "experiment_id": "state_aux_gate_road_dow_tod32_projected_all_monitor",
+      "config": "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+      "config_sha256": "a8186e7e1be0343dcf956adb6702f60cf3d2650b07e2ce09d0dadab50a781077",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "run_id": "20261205T234843_83046805",
+      "train_status": "completed",
+      "wait_reason": null,
+      "gpu": null,
+      "gpu_uuid": "GPU-55632540-530d-0bb6-9c84-5b14b36de364",
+      "pid": null,
+      "train_attempt": 1,
+      "resume": false,
+      "start_time": "2026-12-05T23:48:46",
+      "end_time": "2026-12-06T05:02:02",
+      "exit_code": 0,
+      "run_directory": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_83046805",
+      "failure_reason": null,
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_road_dow_tod32/logs/train_30min_1.log",
+      "command": [
+        "/home/tzhang174/miniforge3/envs/trafficflow/bin/python",
+        "/home/tzhang174/TrafficFlow/MSTT/train.py",
+        "--config",
+        "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+        "--task",
+        "AllSpC2All",
+        "--penetration",
+        "p5_p15",
+        "--dataset-id",
+        "variable_30min_p5_p15",
+        "--train-sampling-seed",
+        "42",
+        "--experiment-id",
+        "state_aux_gate_road_dow_tod32_projected_all_monitor",
+        "--monitor-enabled",
+        "true",
+        "--run-id",
+        "20261205T234843_83046805",
+        "--device",
+        "cuda:0"
+      ],
+      "first_step": "accepted",
+      "first_step_detail": {
+        "status": "accepted",
+        "problems": [],
+        "loss": 12.057361602783203,
+        "gpu_memory_used": "13896 MiB"
+      },
+      "completion": {
+        "verified": true,
+        "checked_at": "2026-12-06T05:02:02",
+        "detail": "complete"
+      },
+      "gpu_context_pids": [
+        1525690
+      ],
+      "selected_checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_83046805/best_checkpoint.pt",
+      "selected_checkpoint_sha256": "c2c4750801a96ef868780d3b48267b56ab9605c66924a6cf72c75c7b153d6df4"
+    },
+    {
+      "job_key": "state_aux_gate_road_dow_tod32_projected_all_monitor|variable_1h_p5_p15|42|42",
+      "frequency": "1h",
+      "dataset_id": "variable_1h_p5_p15",
+      "experiment_id": "state_aux_gate_road_dow_tod32_projected_all_monitor",
+      "config": "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+      "config_sha256": "a8186e7e1be0343dcf956adb6702f60cf3d2650b07e2ce09d0dadab50a781077",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "run_id": "20261205T234843_afed3aff",
+      "train_status": "completed",
+      "wait_reason": null,
+      "gpu": null,
+      "gpu_uuid": "GPU-1dab3fdd-1dc4-148b-645e-0253342a637d",
+      "pid": null,
+      "train_attempt": 1,
+      "resume": false,
+      "start_time": "2026-12-05T23:48:48",
+      "end_time": "2026-12-06T04:06:45",
+      "exit_code": 0,
+      "run_directory": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_afed3aff",
+      "failure_reason": null,
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_road_dow_tod32/logs/train_1h_1.log",
+      "command": [
+        "/home/tzhang174/miniforge3/envs/trafficflow/bin/python",
+        "/home/tzhang174/TrafficFlow/MSTT/train.py",
+        "--config",
+        "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+        "--task",
+        "AllSpC2All",
+        "--penetration",
+        "p5_p15",
+        "--dataset-id",
+        "variable_1h_p5_p15",
+        "--train-sampling-seed",
+        "42",
+        "--experiment-id",
+        "state_aux_gate_road_dow_tod32_projected_all_monitor",
+        "--monitor-enabled",
+        "true",
+        "--run-id",
+        "20261205T234843_afed3aff",
+        "--device",
+        "cuda:0"
+      ],
+      "first_step": "accepted",
+      "first_step_detail": {
+        "status": "accepted",
+        "problems": [],
+        "loss": 12.110488891601562,
+        "gpu_memory_used": "13896 MiB"
+      },
+      "completion": {
+        "verified": true,
+        "checked_at": "2026-12-06T04:06:45",
+        "detail": "complete"
+      },
+      "gpu_context_pids": [
+        1525778
+      ],
+      "selected_checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_afed3aff/best_checkpoint.pt",
+      "selected_checkpoint_sha256": "adf1a6f1ad759b748cc9ee8bd01e2c173285c7561618281eaa8f028222ce806c"
+    },
+    {
+      "job_key": "state_aux_gate_road_dow_tod32_projected_all_monitor|variable_2h_p5_p15|42|42",
+      "frequency": "2h",
+      "dataset_id": "variable_2h_p5_p15",
+      "experiment_id": "state_aux_gate_road_dow_tod32_projected_all_monitor",
+      "config": "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+      "config_sha256": "a8186e7e1be0343dcf956adb6702f60cf3d2650b07e2ce09d0dadab50a781077",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "run_id": "20261205T234843_0567006c",
+      "train_status": "completed",
+      "wait_reason": null,
+      "gpu": null,
+      "gpu_uuid": "GPU-02c3b673-5ed5-25fd-acee-90d2185fd400",
+      "pid": null,
+      "train_attempt": 1,
+      "resume": false,
+      "start_time": "2026-12-05T23:48:50",
+      "end_time": "2026-12-06T04:04:30",
+      "exit_code": 0,
+      "run_directory": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_0567006c",
+      "failure_reason": null,
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_road_dow_tod32/logs/train_2h_1.log",
+      "command": [
+        "/home/tzhang174/miniforge3/envs/trafficflow/bin/python",
+        "/home/tzhang174/TrafficFlow/MSTT/train.py",
+        "--config",
+        "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+        "--task",
+        "AllSpC2All",
+        "--penetration",
+        "p5_p15",
+        "--dataset-id",
+        "variable_2h_p5_p15",
+        "--train-sampling-seed",
+        "42",
+        "--experiment-id",
+        "state_aux_gate_road_dow_tod32_projected_all_monitor",
+        "--monitor-enabled",
+        "true",
+        "--run-id",
+        "20261205T234843_0567006c",
+        "--device",
+        "cuda:0"
+      ],
+      "first_step": "accepted",
+      "first_step_detail": {
+        "status": "accepted",
+        "problems": [],
+        "loss": 12.069231986999512,
+        "gpu_memory_used": "13896 MiB"
+      },
+      "completion": {
+        "verified": true,
+        "checked_at": "2026-12-06T04:04:30",
+        "detail": "complete"
+      },
+      "gpu_context_pids": [
+        1525796
+      ],
+      "selected_checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_0567006c/best_checkpoint.pt",
+      "selected_checkpoint_sha256": "a0231f140975a37ddb79f00cd585fb1ceb5c9b97ac271bd9e2d4e08be85a3e2b"
+    },
+    {
+      "job_key": "state_aux_gate_road_dow_tod32_projected_all_monitor|variable_day_p5_p15|42|42",
+      "frequency": "day",
+      "dataset_id": "variable_day_p5_p15",
+      "experiment_id": "state_aux_gate_road_dow_tod32_projected_all_monitor",
+      "config": "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+      "config_sha256": "a8186e7e1be0343dcf956adb6702f60cf3d2650b07e2ce09d0dadab50a781077",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "penetration": "p5_p15",
+      "run_id": "20261205T234843_34450221",
+      "train_status": "completed",
+      "wait_reason": null,
+      "gpu": null,
+      "gpu_uuid": "GPU-902fec1e-8fd6-c775-d6f5-18f9dfa142b6",
+      "pid": null,
+      "train_attempt": 1,
+      "resume": false,
+      "start_time": "2026-12-05T23:48:53",
+      "end_time": "2026-12-06T04:34:27",
+      "exit_code": 0,
+      "run_directory": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_34450221",
+      "failure_reason": null,
+      "train_log": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_road_dow_tod32/logs/train_day_1.log",
+      "command": [
+        "/home/tzhang174/miniforge3/envs/trafficflow/bin/python",
+        "/home/tzhang174/TrafficFlow/MSTT/train.py",
+        "--config",
+        "/home/tzhang174/TrafficFlow/MSTT/configs/road_dow_tod/road_dow_tod32.json",
+        "--task",
+        "AllSpC2All",
+        "--penetration",
+        "p5_p15",
+        "--dataset-id",
+        "variable_day_p5_p15",
+        "--train-sampling-seed",
+        "42",
+        "--experiment-id",
+        "state_aux_gate_road_dow_tod32_projected_all_monitor",
+        "--monitor-enabled",
+        "true",
+        "--run-id",
+        "20261205T234843_34450221",
+        "--device",
+        "cuda:0"
+      ],
+      "first_step": "accepted",
+      "first_step_detail": {
+        "status": "accepted",
+        "problems": [],
+        "loss": 12.076868057250977,
+        "gpu_memory_used": "13896 MiB"
+      },
+      "completion": {
+        "verified": true,
+        "checked_at": "2026-12-06T04:34:27",
+        "detail": "complete"
+      },
+      "gpu_context_pids": [
+        1525820
+      ],
+      "selected_checkpoint": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_34450221/best_checkpoint.pt",
+      "selected_checkpoint_sha256": "05db7c33979a01406e3826436a3f32f0396d048c25e3e20b52527850b5c4b865"
+    }
+  ],
+  "intervention_seeds": {
+    "30min|shuffle_third_road": 1001,
+    "30min|perm_dow_within_road": 1002,
+    "1h|shuffle_third_road": 1001,
+    "1h|perm_dow_within_road": 1002,
+    "2h|shuffle_third_road": 1001,
+    "2h|perm_dow_within_road": 1002,
+    "day|shuffle_third_road": 1001,
+    "day|perm_dow_within_road": 1002
+  },
+  "frequencies": {
+    "30min": {
+      "new_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_83046805",
+      "new_checkpoint_sha256": "c2c4750801a96ef868780d3b48267b56ab9605c66924a6cf72c75c7b153d6df4",
+      "new_best_by_loss_checkpoint_sha256": "20af7e9e2b53e8558d76ac59fd08fc478ee19600c81361f8aeb66178a3cdfe5e",
+      "old_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_6051f452",
+      "old_checkpoint_sha256": "1c8f8bb8d65148989f34207efdcefd5ba2c92b122729b98dd5044c90861bdb3a",
+      "init_table_sha256": "42bb19c1e5ee7024df78c4f4b7add1ac86393fff9096a8e92209b77308fab731",
+      "init_table_path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_83046805/monitoring/road_dow_tod/tables/init.npy",
+      "init_shared_parameter_sha256": "7e38e8648f1fc4449c3c0d470933b9787dd210bcadf0a5eb685a04fc86b7b789",
+      "init_info": {
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of the original [12,1406,32] tensor",
+        "distribution": "independent_uniform_per_element",
+        "global_rng_advanced_like_original_table": true,
+        "rng": "torch.Generator(cpu) seeded with identity_init_seed",
+        "seed": 42
+      },
+      "input_window_root": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data",
+      "split_manifest": {
+        "train": {
+          "dates": [
+            "2023_04_01",
+            "2023_04_02",
+            "2023_04_03",
+            "2023_04_04",
+            "2023_04_05",
+            "2023_04_06",
+            "2023_04_07",
+            "2023_04_08",
+            "2023_04_10",
+            "2023_04_11",
+            "2023_04_12",
+            "2023_04_13",
+            "2023_04_14",
+            "2023_04_15",
+            "2023_04_16",
+            "2023_04_17",
+            "2023_04_18",
+            "2023_04_19",
+            "2023_04_20",
+            "2023_04_21"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "validation": {
+          "dates": [
+            "2023_04_22",
+            "2023_04_23",
+            "2023_04_24",
+            "2023_04_25"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1
+          ]
+        },
+        "test": {
+          "dates": [
+            "2023_04_26",
+            "2023_04_27",
+            "2023_04_28",
+            "2023_04_29",
+            "2023_04_30"
+          ],
+          "weekday": [
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      },
+      "resolved_config": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_83046805/resolved_config.json",
+      "audit_checkpoint_sha256_recorded_by_replay": [
+        "c2c4750801a96ef868780d3b48267b56ab9605c66924a6cf72c75c7b153d6df4"
+      ]
+    },
+    "1h": {
+      "new_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_afed3aff",
+      "new_checkpoint_sha256": "adf1a6f1ad759b748cc9ee8bd01e2c173285c7561618281eaa8f028222ce806c",
+      "new_best_by_loss_checkpoint_sha256": "a2df5bc4cd47c1cba9d6385c81f645bec76c132992c2c38c912915f448d8d7a0",
+      "old_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2afe5701",
+      "old_checkpoint_sha256": "df9620880cb8f4f2f9aee1f3a45365ee0b409603064a418b55ffb4c49ef93d05",
+      "init_table_sha256": "42bb19c1e5ee7024df78c4f4b7add1ac86393fff9096a8e92209b77308fab731",
+      "init_table_path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_afed3aff/monitoring/road_dow_tod/tables/init.npy",
+      "init_shared_parameter_sha256": "7e38e8648f1fc4449c3c0d470933b9787dd210bcadf0a5eb685a04fc86b7b789",
+      "init_info": {
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of the original [12,1406,32] tensor",
+        "distribution": "independent_uniform_per_element",
+        "global_rng_advanced_like_original_table": true,
+        "rng": "torch.Generator(cpu) seeded with identity_init_seed",
+        "seed": 42
+      },
+      "input_window_root": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data",
+      "split_manifest": {
+        "train": {
+          "dates": [
+            "2023_04_01",
+            "2023_04_02",
+            "2023_04_03",
+            "2023_04_04",
+            "2023_04_05",
+            "2023_04_06",
+            "2023_04_07",
+            "2023_04_08",
+            "2023_04_10",
+            "2023_04_11",
+            "2023_04_12",
+            "2023_04_13",
+            "2023_04_14",
+            "2023_04_15",
+            "2023_04_16",
+            "2023_04_17",
+            "2023_04_18",
+            "2023_04_19",
+            "2023_04_20",
+            "2023_04_21"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "validation": {
+          "dates": [
+            "2023_04_22",
+            "2023_04_23",
+            "2023_04_24",
+            "2023_04_25"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1
+          ]
+        },
+        "test": {
+          "dates": [
+            "2023_04_26",
+            "2023_04_27",
+            "2023_04_28",
+            "2023_04_29",
+            "2023_04_30"
+          ],
+          "weekday": [
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      },
+      "resolved_config": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_afed3aff/resolved_config.json",
+      "audit_checkpoint_sha256_recorded_by_replay": [
+        "adf1a6f1ad759b748cc9ee8bd01e2c173285c7561618281eaa8f028222ce806c"
+      ]
+    },
+    "2h": {
+      "new_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_0567006c",
+      "new_checkpoint_sha256": "a0231f140975a37ddb79f00cd585fb1ceb5c9b97ac271bd9e2d4e08be85a3e2b",
+      "new_best_by_loss_checkpoint_sha256": "15a8cb736e06e32dcf95ef9c4343d6ba6fef86963dae2595e6dedf1008f0d2f8",
+      "old_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_2e04b5d5",
+      "old_checkpoint_sha256": "fff5254bb172b4339357263fae61f3549ec626b830f2d8366b08e05a3d57fa5e",
+      "init_table_sha256": "42bb19c1e5ee7024df78c4f4b7add1ac86393fff9096a8e92209b77308fab731",
+      "init_table_path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_0567006c/monitoring/road_dow_tod/tables/init.npy",
+      "init_shared_parameter_sha256": "7e38e8648f1fc4449c3c0d470933b9787dd210bcadf0a5eb685a04fc86b7b789",
+      "init_info": {
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of the original [12,1406,32] tensor",
+        "distribution": "independent_uniform_per_element",
+        "global_rng_advanced_like_original_table": true,
+        "rng": "torch.Generator(cpu) seeded with identity_init_seed",
+        "seed": 42
+      },
+      "input_window_root": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_2h_p5_p15/sampling_seeds/seed_42/flow/window_data",
+      "split_manifest": {
+        "train": {
+          "dates": [
+            "2023_04_01",
+            "2023_04_02",
+            "2023_04_03",
+            "2023_04_04",
+            "2023_04_05",
+            "2023_04_06",
+            "2023_04_07",
+            "2023_04_08",
+            "2023_04_10",
+            "2023_04_11",
+            "2023_04_12",
+            "2023_04_13",
+            "2023_04_14",
+            "2023_04_15",
+            "2023_04_16",
+            "2023_04_17",
+            "2023_04_18",
+            "2023_04_19",
+            "2023_04_20",
+            "2023_04_21"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "validation": {
+          "dates": [
+            "2023_04_22",
+            "2023_04_23",
+            "2023_04_24",
+            "2023_04_25"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1
+          ]
+        },
+        "test": {
+          "dates": [
+            "2023_04_26",
+            "2023_04_27",
+            "2023_04_28",
+            "2023_04_29",
+            "2023_04_30"
+          ],
+          "weekday": [
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      },
+      "resolved_config": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_0567006c/resolved_config.json",
+      "audit_checkpoint_sha256_recorded_by_replay": [
+        "a0231f140975a37ddb79f00cd585fb1ceb5c9b97ac271bd9e2d4e08be85a3e2b"
+      ]
+    },
+    "day": {
+      "new_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_34450221",
+      "new_checkpoint_sha256": "05db7c33979a01406e3826436a3f32f0396d048c25e3e20b52527850b5c4b865",
+      "new_best_by_loss_checkpoint_sha256": "22e49c6d1aa9e6ac481e2c26e6d69d8f2f479988e7c2b11bc8a8448ee042dcec",
+      "old_run": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_adaptive32_projected_all_monitor/seed_42/20261203T051221_8b7a9dc1",
+      "old_checkpoint_sha256": "4fd1eb04aa7cedf566f686871e56ea7c6928a2dcb1d134a7d6f7c0d65f61b52c",
+      "init_table_sha256": "42bb19c1e5ee7024df78c4f4b7add1ac86393fff9096a8e92209b77308fab731",
+      "init_table_path": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_34450221/monitoring/road_dow_tod/tables/init.npy",
+      "init_shared_parameter_sha256": "7e38e8648f1fc4449c3c0d470933b9787dd210bcadf0a5eb685a04fc86b7b789",
+      "init_info": {
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of the original [12,1406,32] tensor",
+        "distribution": "independent_uniform_per_element",
+        "global_rng_advanced_like_original_table": true,
+        "rng": "torch.Generator(cpu) seeded with identity_init_seed",
+        "seed": 42
+      },
+      "input_window_root": "/data5/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_day_p5_p15/sampling_seeds/seed_42/flow/window_data",
+      "split_manifest": {
+        "train": {
+          "dates": [
+            "2023_04_01",
+            "2023_04_02",
+            "2023_04_03",
+            "2023_04_04",
+            "2023_04_05",
+            "2023_04_06",
+            "2023_04_07",
+            "2023_04_08",
+            "2023_04_10",
+            "2023_04_11",
+            "2023_04_12",
+            "2023_04_13",
+            "2023_04_14",
+            "2023_04_15",
+            "2023_04_16",
+            "2023_04_17",
+            "2023_04_18",
+            "2023_04_19",
+            "2023_04_20",
+            "2023_04_21"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "validation": {
+          "dates": [
+            "2023_04_22",
+            "2023_04_23",
+            "2023_04_24",
+            "2023_04_25"
+          ],
+          "weekday": [
+            5,
+            6,
+            0,
+            1
+          ]
+        },
+        "test": {
+          "dates": [
+            "2023_04_26",
+            "2023_04_27",
+            "2023_04_28",
+            "2023_04_29",
+            "2023_04_30"
+          ],
+          "weekday": [
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      },
+      "resolved_config": "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/state_aux_gate_road_dow_tod32_projected_all_monitor/seed_42/20261205T234843_34450221/resolved_config.json",
+      "audit_checkpoint_sha256_recorded_by_replay": [
+        "05db7c33979a01406e3826436a3f32f0396d048c25e3e20b52527850b5c4b865"
+      ]
+    }
+  },
+  "run_command_template": "python MSTT/train.py --config MSTT/configs/road_dow_tod/road_dow_tod32.json --task AllSpC2All --penetration p5_p15 --dataset-id <dataset_id> --train-sampling-seed 42 --experiment-id state_aux_gate_road_dow_tod32_projected_all_monitor --monitor-enabled true --run-id <run_id> --device cuda:0"
+}
