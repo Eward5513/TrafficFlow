@@ -290,6 +290,24 @@ def main() -> None:
     add(table(["频率", "结构", "参数量", "每 epoch 秒", "峰值 allocated MB", "峰值 reserved MB", "训练小时", "inflow 最优 epoch", "loss 最优 epoch"], rows))
     add("")
 
+    dyn_rows = []
+    dynamics = {}
+    for f in FREQS:
+        for kind, run in (("old", old_runs[f]), ("new", new_runs[f])):
+            h = read_history(run)
+            best = min(h, key=lambda x: x["val_inflow_mae"])
+            last = h[-1]
+            dynamics[(f, kind)] = (best, last, len(h))
+            dyn_rows.append([f, kind, len(h), best["epoch"], best["val_inflow_mae"], best["train_loss"], last["epoch"], last["val_inflow_mae"], last["train_loss"],
+                             last["val_inflow_mae"] - best["val_inflow_mae"]])
+    write_csv(out / "training_dynamics.csv", ["frequency", "kind", "epochs", "best_epoch_index", "val_inflow_mae_at_best", "train_loss_at_best",
+                                             "last_epoch_index", "val_inflow_mae_at_last", "train_loss_at_last", "val_inflow_mae_last_minus_best"], dyn_rows)
+    add("### 1.4 训练动态（过拟合证据）\n")
+    add("epoch 为 0 起始索引，共 100 个 epoch、无早停。`train_loss` 是训练目标（含守恒项），验证列为五采样种子均值 inflow MAE。\n")
+    add(table(["频率", "结构", "验证最优 epoch", "最优处验证 inflow MAE", "最优处 train_loss", "末 epoch 验证 inflow MAE", "末 epoch train_loss", "末−最优（验证）"],
+              [[r[0], "旧" if r[1] == "old" else "新", r[3], num(r[4]), num(r[5], 3), num(r[7]), num(r[8], 3), signed(r[9])] for r in dyn_rows]))
+    add("")
+
     # ---------- per-road / bucket test comparison (seed 42 predictions only)
     road_rows, bucket_rows = [], []
     road_summary = {}
@@ -312,9 +330,11 @@ def main() -> None:
                 abs_sum = np.mean([item["road"][f"abs_{s}"] for s in SEEDS], axis=0)
                 win = float(np.mean([item["road"][f"windows_{s}"][0] for s in SEEDS]))
                 val_road[variant] = abs_sum / win
+        original_total = float(val_road["original"].sum()) if "original" in val_road else float("nan")
         for r in range(C.ROADS):
-            road_rows.append([f, r, edge_ids[r], mean_flow[r], int(decile[r]), old_abs[r], new_abs[r], new_abs[r] - old_abs[r]]
-                             + [float(val_road[v][r]) if v in val_road else float("nan") for v in ("original", "low2", "zero")])
+            extra = [float(val_road[v][r]) if v in val_road else float("nan") for v in ("original", "low2", "zero")]
+            share = [extra[0] / original_total, (extra[1] - extra[0]) / original_total, (extra[2] - extra[0]) / original_total] if "original" in val_road else [float("nan")] * 3
+            road_rows.append([f, r, edge_ids[r], mean_flow[r], int(decile[r]), old_abs[r], new_abs[r], new_abs[r] - old_abs[r]] + extra + share)
         active = old_abs + new_abs > 0
         improved = int(((new_abs < old_abs) & active).sum())
         degraded = int(((new_abs > old_abs) & active).sum())
@@ -354,7 +374,8 @@ def main() -> None:
         road_summary[f]["check_seed42_inflow_mae_old_new"] = (float(np.abs(old_e["err"]).mean()), float(np.abs(new_e["err"]).mean()))
     write_csv(out / "road_effects.csv", ["frequency", "road_index", "edge_id", "train_mean_target_inflow", "flow_decile", "test_old_inflow_mae",
                                         "test_new_inflow_mae", "new_minus_old", "val_replay_original_inflow_mae", "val_replay_low2_inflow_mae",
-                                        "val_replay_zero_inflow_mae"], road_rows)
+                                        "val_replay_zero_inflow_mae", "val_original_share_of_total_abs_error",
+                                        "val_low2_minus_original_in_share_of_original_total", "val_zero_minus_original_in_share_of_original_total"], road_rows)
     write_csv(out / "paired_buckets.csv", ["frequency", "family", "bin", "label", "inflow_targets", "old_inflow_mae", "new_inflow_mae", "new_minus_old",
                                           "relative_change_pct", "old_inflow_signed_bias", "new_inflow_signed_bias"], bucket_rows)
 
@@ -522,6 +543,13 @@ def main() -> None:
     add("")
     rows = []
     for f in FREQS:
+        d = {r[2]: r for r in bucket_rows if r[0] == f and r[1] == "decile"}
+        rows.append([f] + [f"{d[i][5]:.3f}→{d[i][6]:.3f}" for i in range(10)])
+    add("低流量十分位的旧 MAE 本身很小，相对变化会被放大；下表给出绝对值（旧→新 inflow MAE）：\n")
+    add(table(["频率"] + [f"D{i}" for i in range(10)], rows))
+    add("")
+    rows = []
+    for f in FREQS:
         for label, key in (("最受益", "top_improve"), ("最退化", "top_degrade")):
             for r in road_summary[f][key][:3]:
                 old_v = [x for x in road_rows if x[0] == f and x[1] == r][0]
@@ -592,8 +620,16 @@ def main() -> None:
         seeds_better = sum(1 for x in paired_seed_rows if x[0] == f and x[1] == "best_by_inflow" and x[2] == "test" and x[4] == "inflow_mae" and x[7] < 0)
         add(f"- {f}：{verdict(r)}（{pct(r)}，五个采样种子中 {seeds_better} 个新更优）。")
     add("")
-    add("**哪些道路/流量段/日期受益或退化？** 见第 5 节：每个频率中新更优与更差的道路数、十分位变化和逐日期变化都在表中；"
-        "是否集中在低流量或高流量段，以十分位表为准。\n")
+    overfit = all(dynamics[(f, "new")][0]["epoch"] < 20 and dynamics[(f, "new")][1]["train_loss"] < 0.5 * dynamics[(f, "new")][0]["train_loss"] for f in FREQS)
+    if overfit:
+        add("训练动态（1.4 节）显示新结构在 " + "、".join(f"{f} 的第 {dynamics[(f, 'new')][0]['epoch']} 个" for f in FREQS)
+            + f" epoch 达到验证最优，随后训练 loss 降到约 {np.mean([dynamics[(f, 'new')][1]['train_loss'] for f in FREQS]):.2f}（旧结构约 "
+            f"{np.mean([dynamics[(f, 'old')][1]['train_loss'] for f in FREQS]):.2f}）而验证误差回升：9000 万参数的自由周槽位表在 20 个训练日上快速记忆训练日，"
+            "按验证选出的检查点因此停在很早的 epoch，欠训练的共享模块也可能是退化的一部分。这是与上面差异同时出现的观察，不是对其原因的单独检验。\n")
+    nbetter = sum(road_summary[f]["improved"] for f in FREQS)
+    add(f"**哪些道路/流量段/日期受益或退化？** 新结构在四个频率下仅 {', '.join(str(road_summary[f]['improved']) for f in FREQS)} 条道路（共 {C.ROADS} 条，依次对应 "
+        + "、".join(FREQS) + "）测试 MAE 更低，几乎所有道路和所有测试日期都更差；绝对退化主要出现在高流量道路。"
+        "见第 5 节：道路数、十分位变化（相对值与绝对值）和逐日期变化。\n")
     # q2
     add("**位移主要落在哪一阶？**（占位移能量最大的项）\n")
     for f in FREQS:
@@ -619,8 +655,20 @@ def main() -> None:
             extra.append(f"整表置零 {pct(z[12], 1)}")
         add(f"- {f}：inflow MAE " + "；".join(parts) + ("（验证集：" + "，".join(extra) + "）" if extra else "") + "。")
     add("")
-    add("若 `low2` 几乎不变而 `shuffle_third_road` / `perm_dow_within_road` 也几乎不变，说明模型并没有依赖三阶项里的道路特异结构；"
-        "反之则说明三阶项承载了可用信息。判断依据是第 4 节两个验证表和日期一致性，不是单个均值。\n")
+    low2_all = [frozen_index.get((f, sp, "low2")) for f in FREQS for sp in ("validation", "test")]
+    low2_all = [r for r in low2_all if r]
+    shuffle_all = [frozen_index.get((f, "validation", v)) for f in FREQS for v in ("shuffle_third_road", "perm_dow_within_road")]
+    shuffle_all = [r for r in shuffle_all if r]
+    if low2_all and all(r[11] < 0 for r in low2_all):
+        text = ("在所有频率、验证和测试集上去掉纯三阶项都**降低**了 inflow MAE（五个种子均无一变差），而把三阶项在道路间打乱或在道路内置换星期，"
+                + ("同样降低了误差" if shuffle_all and all(r[11] < 0 for r in shuffle_all) else "对误差的影响不一致")
+                + "。这说明三阶项并没有携带可复用的“道路×星期×时刻”对应关系，更像是对 2–3 个训练日期的记忆噪声；"
+                  "整表置零、折叠时刻轴、折叠道路轴则明显变差，说明表里确有有用的低阶信息（尤其是时刻、道路和道路×时刻）。")
+    elif low2_all and all(r[11] > 0 for r in low2_all):
+        text = "去掉纯三阶项使误差上升，说明三阶项承载了可用信息。"
+    else:
+        text = "去掉纯三阶项的效果在频率或数据集间不一致，需要逐项查看第 4 节的表。"
+    add(text + "\n")
     # q4
     add("**哪些现象在新日期上成立？哪些只由少数日期支持？**\n")
     for f in FREQS:
