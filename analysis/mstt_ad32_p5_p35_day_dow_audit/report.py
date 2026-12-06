@@ -343,7 +343,13 @@ def build() -> tuple[str, dict]:
       f"该日 p 在宽带内处于低端（u≈{f(pw.target_p_day_mode and (pw.target_p_day_mode-0.05)/0.30,2)}），而周三 3 个训练日 p 全在高端，"
       f"宽带中三倍的 p 展开使偏离是窄带的三倍（{f(sp.p_deviation_p5_p35,3,True)} vs {f(sp.p_deviation_p5_p15,3,True)}）。但这是**一个日期**的证据，不能外推为一般规律；"
       f"`weekday_confounding.csv` 的置换检验显示星期与 p 总体没有显著关联（组间方差占比 {f(wconf.between_weekday_share_of_p_variance.iloc[0],2)} vs 零分布均值 {f(wconf.null_mean_share.iloc[0],2)}，p={f(wconf.permutation_p_value.iloc[0],2)}），"
-      f"所以是“周三的 3 个样本碰巧 p 很高”，而不是系统性的星期–p 混杂。\n")
+      f"所以是“周三的 3 个样本碰巧 p 很高”，而不是系统性的星期–p 混杂。")
+    P(f"- 交叉回放把 checkpoint 和观测拆开（§4，full，seeds 42–46）：测试集上宽 checkpoint 配窄观测 MAE {f(one(cross, split='test', model_band=WIDE, observation_band=NARROW, intervention='original').mae_mean)}，"
+      f"配自己的宽观测仍是 {f(score('day','test',WIDE))}；窄 checkpoint 配宽观测 {f(one(cross, split='test', model_band=NARROW, observation_band=WIDE, intervention='original').mae_mean)}。"
+      f"{wd_short(top)} 上宽 checkpoint 两种观测都差（窄观测 {f(float(cross_date[(cross_date.split=='test')&(cross_date.date==top)&(cross_date.model_band==WIDE)&(cross_date.observation_band==NARROW)].mae.iloc[0]))}、"
+      f"宽观测 {f(float(cross_date[(cross_date.split=='test')&(cross_date.date==top)&(cross_date.model_band==WIDE)&(cross_date.observation_band==WIDE)].mae.iloc[0]))}），"
+      f"窄 checkpoint 配宽观测反而降到 {f(float(cross_date[(cross_date.split=='test')&(cross_date.date==top)&(cross_date.model_band==NARROW)&(cross_date.observation_band==WIDE)].mae.iloc[0]))}。"
+      "所以这一天的差距来自宽 checkpoint，不是来自“当天观测到的车更多”。\n")
     P("### Q2 DOW 对水平和日内曲线做了什么？\n")
     P(f"- 冻结干预（只在 `dow_embedding` 输出处替换，原始前向与 no-op hook 逐位相等：{'是' if rec_ok else '否'}，CPU 与已存指标最大差 {rec.abs_gap.max():.1e}，`replay_reconcile.csv` 共 {len(rec)} 个分片）。")
     P(f"- **水平为主**：把 DOW 置零，day 5%–35% 测试的平均预测位移（预测变化的有符号均值，单位=流量/格）按日期为 "
@@ -397,7 +403,7 @@ def build() -> tuple[str, dict]:
         P(md(pd.DataFrame([{"invocation": i + 1, "workers": v["workers"], "peak_pids_current": v["peak"]["pids_current"], "peak_nlwp_sum": v["peak"]["nlwp_sum"],
                             "peak_rss_gb": round(v["peak"]["rss_gb"], 1), "wall_seconds": round(v["wall_seconds"]), "failures": len(v.get("failures") or [])}
                            for i, v in enumerate(inv)]), 1))
-    P("")
+        P("\n第一次调度的 20 个失败是 day 交叉回放（观测带键名错误，分片在数秒内退出）；修复后第二次调度重跑这 20 个分片，failures=0。\n")
 
     # ================================================================== 2
     P("## 2. 8 个分数、两个差值与选模\n")
@@ -463,13 +469,30 @@ def build() -> tuple[str, dict]:
         P("**未完成**：推送时 20 个交叉回放分片（窄/宽 checkpoint × 窄/宽观测）仍在 CPU 上运行，`cross_replay*.csv` 只含对角（原配对）行；本报告的结论不依赖该诊断。\n")
     if cross_done and cross_date is not None:
         P("### day 交叉回放（窄/宽 checkpoint × 窄/宽观测；`cross_replay.csv`）\n")
-        P("宽观测输入按窄模型自带的 z-score 重新标准化（输入 z-score 为仿射，已验证重算误差）。\n")
+        P("对角是各模型自己的观测；非对角把另一带宽的观测按**该模型自己的**输入 z-score 重算（仿射，分片里记录了重算误差）。"
+          "交叉分片的干预是 original、mean、zero（full，验证 1108 窗口/seed、测试 1385 窗口/seed，seeds 42–46）；wkwe 和 7 星期替换只在对角上做了。\n")
         P(md(cross[cross.intervention == "original"][["split", "model_band", "observation_band", "mae_mean", "mae_std", "bias", "cells_per_seed"]], 4))
         P("")
         cd = cross_date[cross_date.split == "test"].pivot_table(index="date", columns=["model_band", "observation_band"], values="mae")
         cd.columns = [f"model {a} / obs {b}" for a, b in cd.columns]
+        P("测试集逐日 MAE（`cross_replay_by_date.csv`）：\n")
         P(md(cd.reset_index(), 3))
         P("")
+        cb = cross_date[cross_date.split == "test"].pivot_table(index="date", columns=["model_band", "observation_band"], values="bias")
+        cb.columns = [f"model {a} / obs {b}" for a, b in cb.columns]
+        P("测试集逐日偏差（预测−真值）：\n")
+        P(md(cb.reset_index(), 3, signed=tuple(cb.columns)))
+        off = cross[cross.model_band != cross.observation_band]
+        off = off[off.intervention.isin(["mean", "zero"])][["split", "model_band", "observation_band", "intervention", "mae_mean"]]
+        base = cross[cross.intervention == "original"][["split", "model_band", "observation_band", "mae_mean"]].rename(columns={"mae_mean": "mae_original"})
+        off = off.merge(base, on=["split", "model_band", "observation_band"])
+        off["delta"] = off["mae_mean"] - off["mae_original"]
+        P("\n错配格上的 DOW 置零/均值（Δ 相对该格的 original）：\n")
+        P(md(off.sort_values(["split", "model_band", "observation_band", "intervention"]), 3, signed=("delta",)))
+        P("\n读法：换观测带两边都变差，宽 checkpoint 配窄观测是四格里最差的（测试 3.265，偏差 −1.91）。"
+          f"{wd_short(top)} 上宽 checkpoint 配窄观测 5.554、配宽观测 3.798，窄 checkpoint 配宽观测降到 1.971，所以这一天差在 checkpoint。"
+          "高 p 的 04-28、04-29 相反：宽 checkpoint 配自己的观测最好，把宽观测喂给窄 checkpoint 明显变差（04-29：2.503 → 4.363，偏差 +3.94）。"
+          "DOW 置零回收了宽 checkpoint 配窄观测的一大部分（测试 3.265 → 2.629），窄 checkpoint 配宽观测几乎不动（2.808 → 2.866）。\n")
 
     # ================================================================== 5
     P("## 5. DOW 冻结干预\n")
@@ -519,7 +542,7 @@ def build() -> tuple[str, dict]:
     P("- 周日/节假日的解释使用了外部日历知识（2023 年劳动节调休），仓库数据中没有节假日标签，未经核实。")
     P("- 旧 swap（周内/周末互换）与 permute 干预未重复；旧 `old_publish_commit` 的 mean/质心加权方式与本审计不同（见 §5）。")
     P("- 工作区另有未提交的 `MSTT/*` 修改（RoadTod32/NID32 实验）；本审计只读加载 checkpoint，并在每个分片前后校验参数哈希。")
-    P("- 缺失/未完成：day 交叉回放（20 个分片）。首次调度因观测带键名错误失败，修复后重跑，推送时尚未结束（数据盘 `controller_cross.log`）；完成后运行 `run_audit --stages analyze,report` 即可补齐，影响仅限 §4 的交叉诊断，其余结论不受影响。\n")
+    P("- day 交叉回放已完成（20 个分片，第二次调度 failures=0）。交叉格只做了 original、mean、zero；wkwe 和 7 星期替换只在各模型自己的观测上做了。\n")
 
     # ================================================================== 7
     P("## 7. 复现\n")
