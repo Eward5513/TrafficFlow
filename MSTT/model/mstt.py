@@ -89,6 +89,7 @@ class MSTTConfig:
     pretrain_id_axis: str = "none"
     identity_init_seed: int = 42
     staged_id_stage: str = "none"
+    fixed_zero_tail_dim: int = 0
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -137,7 +138,7 @@ class MSTT(nn.Module):
         base_dim, adaptive_dim = resolve_embedding_dims(
             config.d_model, config.base_embedding_dim, config.adaptive_embedding_dim,
             adaptive=config.use_adaptive_embedding, fusion=config.adaptive_embedding_fusion,
-            extra_concat_dim=statistics_dim,
+            extra_concat_dim=statistics_dim, zero_tail_dim=config.fixed_zero_tail_dim,
         )
         if config.num_layers != 1:
             raise ValueError("MSTT has exactly one block")
@@ -299,6 +300,11 @@ class MSTT(nn.Module):
             hidden = torch.cat((hidden, daily, hourly), dim=-1)
         if self.embedding.dropout_scope == "full":
             hidden = self.embedding.dropout(hidden)
+        tail = int(self.config.fixed_zero_tail_dim)
+        if tail:
+            # Constant zeros appended after the base dropout; no parameter, no optimizer state. Entry to the
+            # first T block only: attention, residuals, FFN and the head then see the full d_model width.
+            hidden = torch.cat((hidden, torch.zeros_like(hidden[..., :tail])), dim=-1)
         if int(hidden.shape[-1]) != int(self.config.d_model):
             raise RuntimeError(
                 f"backbone input width {int(hidden.shape[-1])} != d_model {int(self.config.d_model)}"
@@ -504,19 +510,24 @@ class MSTT(nn.Module):
             widths = {"value": int(embedding.widths["value"]), "nid": int(embedding.widths["road"]),
                       "tid": int(embedding.widths["week"]), "stid": int(embedding.widths["stid"])}
         elif axis == "none":
-            order = ["value", "node", "tod", "dow"]
             widths = {
                 "value": int(embedding.widths["value"]),
                 "node": int(embedding.widths["node"]),
                 "tod": int(embedding.widths["tod"]),
                 "dow": int(embedding.widths["dow"]),
             }
+            # An explicitly absent part (width 0) has no channel; a legacy disabled part keeps its zero-filled width.
+            order = [name for name in ("value", "node", "tod", "dow") if widths[name] > 0]
+            widths = {name: widths[name] for name in order}
         else:
             order = ["value", axis]
             widths = {name: int(embedding.widths[name]) for name in order}
         if adaptive_on:
             order.append("adaptive")
             widths["adaptive"] = int(self.adaptive.d_model)
+        if int(self.config.fixed_zero_tail_dim):
+            order.append("zero_tail")
+            widths["zero_tail"] = int(self.config.fixed_zero_tail_dim)
         if statistics is not None:
             order.extend(("daily_inflow_statistics", "hourly_inflow_statistics"))
             widths["daily_inflow_statistics"] = int(statistics.daily_dim)
@@ -549,15 +560,20 @@ class MSTT(nn.Module):
                     )
                 ),
                 "index_mode": None if not adaptive_on else str(self.adaptive.index_mode),
-                "logical_axes": None if not adaptive_on else (
-                    ["week_slot(day_of_week*steps_per_day+time_of_day)", "road", "width"]
-                    if self.adaptive.index_mode == "road_dow_tod" else ["relative_history_position", "road", "width"]
-                ),
-                "physical_layout": None if not adaptive_on else (
-                    "[week_slot, road, width] contiguous, week slots stored consecutively (Monday 00:00 first); "
-                    "forward gathers rows with index_select over dim 0"
-                    if self.adaptive.index_mode == "road_dow_tod" else "[relative_position, road, width]"
-                ),
+                "logical_axes": None if not adaptive_on else {
+                    "road_dow_tod": ["week_slot(day_of_week*steps_per_day+time_of_day)", "road", "width"],
+                    "road_tod": ["time_of_day_slot(0..287)", "road", "width"],
+                }.get(self.adaptive.index_mode, ["relative_history_position", "road", "width"]),
+                "physical_layout": None if not adaptive_on else {
+                    "road_dow_tod": (
+                        "[week_slot, road, width] contiguous, week slots stored consecutively (Monday 00:00 first); "
+                        "forward gathers rows with index_select over dim 0"
+                    ),
+                    "road_tod": (
+                        "[time_of_day_slot, road, width] contiguous, slot 0 = 00:00, 287 = 23:55, shared by every "
+                        "date and weekday; forward gathers rows with index_select over dim 0"
+                    ),
+                }.get(self.adaptive.index_mode, "[relative_position, road, width]"),
                 "initialization": None if not adaptive_on else dict(self.adaptive.init_info),
                 "shape": None if not adaptive_on else list(self.adaptive.adaptive_embedding.shape),
                 "parameters": 0 if not adaptive_on else int(self.adaptive.adaptive_embedding.numel()),

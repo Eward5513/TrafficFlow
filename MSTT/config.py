@@ -128,6 +128,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "pretrain_id_axis": "none",
     "identity_init_seed": 42,
     "staged_id_stage": "none",
+    "fixed_zero_tail_dim": 0,
     "embedding_fusion": "concat",
     "value_embedding_mode": "joint_linear",
     "value_embedding_dim": 32,
@@ -197,6 +198,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "pretrain_id_axis": "none",
     "identity_init_seed": 42,
     "staged_id_stage": "none",
+    "fixed_zero_tail_dim": 0,
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -375,7 +377,7 @@ _CHOICES = {
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
-    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod"),
+    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
@@ -716,9 +718,65 @@ def _validate_road_dow_tod(config: Mapping[str, Any]) -> None:
         raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
 
 
+def _validate_road_tod(config: Mapping[str, Any]) -> None:
+    """Value32 | NID16 | TOD16 | RoadTOD32, d_model 96, no day-of-week parameter or placeholder channel."""
+    if str(config.get("adaptive_embedding_index_mode", "relative_position")) != "road_tod":
+        return
+    expected = {
+        "d_model": 96, "base_embedding_dim": 64, "adaptive_embedding_dim": 32, "value_embedding_dim": 32,
+        "node_embedding_dim": 16, "tod_embedding_dim": 16, "dow_embedding_dim": 0,
+        "steps_per_day": 288, "input_window": 12, "fixed_zero_tail_dim": 0,
+    }
+    wrong = {key: (config.get(key, MODEL_DEFAULTS.get(key)), value) for key, value in expected.items()
+             if int(config.get(key, MODEL_DEFAULTS.get(key)) or 0) != value}
+    if wrong:
+        raise ValueError(f"road_tod layout mismatch (got, expected): {wrong}")
+    if not bool(config.get("use_adaptive_embedding", False)) or str(config.get("adaptive_embedding_fusion")) != "concat":
+        raise ValueError("road_tod needs a concatenated adaptive embedding")
+    if str(config.get("pretrain_id_axis") or "none") != "none":
+        raise ValueError("road_tod is a separate-NID/TOD Adaptive variant; pretrain_id_axis must be none")
+    if not bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)) or not bool(config.get("use_node_embedding", False)):
+        raise ValueError("road_tod keeps the NID and TOD tables and removes the explicit DOW table (use_dow=false)")
+    if str(config.get("embedding_fusion")) != "concat" or str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("road_tod needs concat fusion and base-scope embedding dropout")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("road_tod does not combine with the inflow statistics embedding")
+    seed = config.get("identity_init_seed", 42)
+    if isinstance(seed, bool) or int(seed) < 0:
+        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
+
+
+def _validate_zero_tail(config: Mapping[str, Any]) -> None:
+    """Independent NID32 layout: Value32 | NID32 | fixed zero 32. Only NID is learnable identity."""
+    tail = int(config.get("fixed_zero_tail_dim", 0) or 0)
+    if tail == 0:
+        return
+    expected = {
+        "d_model": 96, "base_embedding_dim": 64, "value_embedding_dim": 32, "node_embedding_dim": 32,
+        "tod_embedding_dim": 0, "dow_embedding_dim": 0, "fixed_zero_tail_dim": 32,
+        "steps_per_day": 288, "input_window": 12,
+    }
+    wrong = {key: (config.get(key, MODEL_DEFAULTS.get(key)), value) for key, value in expected.items()
+             if int(config.get(key, MODEL_DEFAULTS.get(key)) or 0) != value}
+    if wrong:
+        raise ValueError(f"fixed zero tail layout mismatch (got, expected): {wrong}")
+    if bool(config.get("use_adaptive_embedding", False)) or bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
+        raise ValueError("a fixed zero tail replaces the adaptive, TOD and DOW tables; they must be disabled")
+    if not bool(config.get("use_node_embedding", False)):
+        raise ValueError("a fixed zero tail keeps the road (NID) table")
+    if str(config.get("pretrain_id_axis") or "none") != "none":
+        raise ValueError("fixed_zero_tail_dim needs pretrain_id_axis=none")
+    if str(config.get("embedding_fusion")) != "concat" or str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("a fixed zero tail needs concat fusion and base-scope embedding dropout")
+    if bool(config.get("use_inflow_statistics_embedding", False)):
+        raise ValueError("a fixed zero tail does not combine with the inflow statistics embedding")
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
     _validate_road_dow_tod(config)
+    _validate_road_tod(config)
+    _validate_zero_tail(config)
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
     layout = str(config.get("attention_layout", "factorized_ts"))
@@ -821,7 +879,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
     base_dim, _ = resolve_embedding_dims(
         config["d_model"], config.get("base_embedding_dim"), config.get("adaptive_embedding_dim"),
         adaptive=config["use_adaptive_embedding"], fusion=config.get("adaptive_embedding_fusion", "add"),
-        extra_concat_dim=statistics_extra,
+        extra_concat_dim=statistics_extra, zero_tail_dim=int(config.get("fixed_zero_tail_dim", 0) or 0),
     )
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths

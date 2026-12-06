@@ -13,6 +13,12 @@ absolute week slot hits the same row whatever its position inside the window.
 The parameter keeps the name ``adaptive_embedding`` and is stored with the week
 slot first and the road second; a forward gathers only the hit rows.
 
+``index_mode="road_tod"``: one free ``[steps_per_day, N, D]`` table (``W = 288`` five-minute slots, road,
+width, 12,957,696 parameters at N=1406, D=32). History step ``t`` of a window reads row ``time_of_day`` of its own
+calendar. Different dates, weekdays and window positions that meet the same road at the same slot ``s`` share one
+vector; there is no day-of-week axis. Same parameter name, same independent per-element initialization and isolated
+CPU generator as ``road_dow_tod``.
+
 MSTT supports addition (legacy default) or independent concatenation.
 ``base`` and ``value_only`` drop before this module. ``full`` concatenates
 first and drops the joined tensor in ``MSTT._embed_shared``. Initialization
@@ -28,7 +34,7 @@ import math
 import torch
 from torch import nn
 
-INDEX_MODES = ("relative_position", "road_dow_tod")
+INDEX_MODES = ("relative_position", "road_dow_tod", "road_tod")
 
 
 def relative_xavier_bound(input_window: int, num_nodes: int, d_model: int) -> float:
@@ -61,6 +67,8 @@ class AdaptiveEmbedding(nn.Module):
         self.d_model = int(d_model)
         self.steps_per_day = int(steps_per_day)
         self.week_slots = 7 * self.steps_per_day
+        # Rows of the slot-indexed table: 2016 week slots, or 288 day slots for road_tod.
+        self.num_slots = self.steps_per_day if index_mode == "road_tod" else self.week_slots
         self.init_info: dict = {}
         # Row-hit bookkeeping for the week-slot table (plain attributes, never in the state dict).
         self.count_lookups = False
@@ -73,7 +81,7 @@ class AdaptiveEmbedding(nn.Module):
             nn.init.xavier_uniform_(self.adaptive_embedding)
             return
         if fusion != "concat":
-            raise ValueError("road_dow_tod adaptive embedding is concatenated, not added")
+            raise ValueError(f"{index_mode} adaptive embedding is concatenated, not added")
         # Consume the global generator exactly like the original [T, N, D] Xavier draw, so every module built
         # after this one (projection, ...) starts from the same weights as the relative-position model.
         scratch = torch.empty(self.input_window, self.num_nodes, self.d_model)
@@ -82,7 +90,7 @@ class AdaptiveEmbedding(nn.Module):
         bound = relative_xavier_bound(self.input_window, self.num_nodes, self.d_model)
         generator = torch.Generator(device="cpu")
         generator.manual_seed(int(init_seed))
-        table = torch.empty(self.week_slots, self.num_nodes, self.d_model)
+        table = torch.empty(self.num_slots, self.num_nodes, self.d_model)
         table.uniform_(-bound, bound, generator=generator)
         self.adaptive_embedding = nn.Parameter(table)
         self.init_info = {
@@ -97,8 +105,8 @@ class AdaptiveEmbedding(nn.Module):
     # ------------------------------------------------------------------ lookup bookkeeping
     def begin_epoch_counts(self) -> None:
         device = self.adaptive_embedding.device
-        self._history_hits = torch.zeros(self.week_slots, dtype=torch.int64, device=device)
-        self._target_hits = torch.zeros(self.week_slots, dtype=torch.int64, device=device)
+        self._history_hits = torch.zeros(self.num_slots, dtype=torch.int64, device=device)
+        self._target_hits = torch.zeros(self.num_slots, dtype=torch.int64, device=device)
         self._unique_per_batch = []
 
     def pull_epoch_counts(self) -> dict | None:
@@ -131,16 +139,21 @@ class AdaptiveEmbedding(nn.Module):
         expected = (self.input_window, self.num_nodes, self.d_model)
         if hidden.ndim != 4 or tuple(hidden.shape[1:3]) != expected[:2] or (self.fusion == "add" and hidden.shape[-1] != self.d_model):
             raise ValueError(f"expected [B, {expected[0]}, {expected[1]}, {expected[2]}], got {tuple(hidden.shape)}")
-        if self.index_mode == "road_dow_tod":
+        if self.index_mode in ("road_dow_tod", "road_tod"):
             batch, steps = int(hidden.shape[0]), int(hidden.shape[1])
-            slots = self.week_slot_index(time_of_day, day_of_week, batch, steps)
+            if self.index_mode == "road_tod":
+                from MSTT.model.embedding import _check_index
+
+                slots = _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day)
+            else:
+                slots = self.week_slot_index(time_of_day, day_of_week, batch, steps)
             self.last_slots = slots.detach()
             if self.count_lookups and self.training and torch.is_grad_enabled():
                 if self._history_hits is None:
                     self.begin_epoch_counts()
                 flat = slots.detach().reshape(-1)
-                self._history_hits += torch.bincount(flat, minlength=self.week_slots)
-                self._target_hits += torch.bincount(slots[:, -1].detach(), minlength=self.week_slots)
+                self._history_hits += torch.bincount(flat, minlength=self.num_slots)
+                self._target_hits += torch.bincount(slots[:, -1].detach(), minlength=self.num_slots)
                 self._unique_per_batch.append(int(torch.unique(flat).numel()))
             joint = self.adaptive_embedding.index_select(0, slots.reshape(-1)).reshape(
                 batch, steps, self.num_nodes, self.d_model
