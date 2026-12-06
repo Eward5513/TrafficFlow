@@ -76,6 +76,7 @@ AUX_GATE_MODES = ("state_aux_gate", "state_aux_gate_independent_mlp")
 VALUE_EMBEDDING_MODES = ("joint_linear", "separate_mlp", *AUX_GATE_MODES)
 STATE_AUX_BRANCHES = 4
 STATE_AUX_VALUE_DIM = 32
+ZERO_WIDTH_PARTS = ("node", "tod", "dow")
 STAGED_AXIS = "staged_nid_tid"
 JOINT_AXIS = "road_week"
 IDENTITY_AXES = ("none", "week", "road", STAGED_AXIS, JOINT_AXIS)
@@ -95,6 +96,7 @@ def resolve_embedding_dims(
     adaptive=False,
     fusion="add",
     extra_concat_dim=0,
+    zero_tail_dim=0,
 ):
     """Resolve base/table/backbone widths without changing legacy additive models.
 
@@ -113,10 +115,15 @@ def resolve_embedding_dims(
     active_table = table if adaptive and fusion == "concat" else 0
     if extra and active_table == 0:
         raise ValueError("extra concat width requires an active concatenated adaptive embedding")
-    output = base + active_table + extra
+    tail = int(zero_tail_dim)
+    if tail < 0:
+        raise ValueError(f"fixed zero tail width must be non-negative, got {tail}")
+    if tail and (adaptive or extra or fusion != "concat"):
+        raise ValueError("a fixed zero tail is only defined for concat fusion with no adaptive or statistics table")
+    output = base + active_table + extra + tail
     if base < 1 or table < 1 or output != int(d_model):
         raise ValueError(
-            f"embedding base={base}, adaptive={table}, extra={extra}, fusion={fusion}, "
+            f"embedding base={base}, adaptive={table}, extra={extra}, zero_tail={tail}, fusion={fusion}, "
             f"enabled={adaptive} != backbone={d_model}"
         )
     if adaptive and fusion == "add" and base != table:
@@ -278,6 +285,9 @@ class InputEmbedding(nn.Module):
             )
             self.dropout = nn.Dropout(dropout)
         else:
+            for enabled, part in ((use_node_embedding, "node"), (use_tod, "tod"), (use_dow, "dow")):
+                if enabled and fusion == "concat" and int(self.widths[part]) < 1:
+                    raise ValueError(f"the {part} table is enabled but its concat width is {self.widths[part]}")
             self.node_embedding = nn.Embedding(self.num_nodes, self.widths["node"]) if use_node_embedding else None
             self.tod_embedding = nn.Embedding(self.steps_per_day, self.widths["tod"]) if use_tod else None
             self.dow_embedding = nn.Embedding(7, self.widths["dow"]) if use_dow else None
@@ -350,6 +360,8 @@ class InputEmbedding(nn.Module):
         dropped_value = self.dropout_scope == "value_only"
         parts = [self.dropout(value) if dropped_value else value]
         for name, part in (("node", node), ("tod", tod), ("dow", dow)):
+            if int(self.widths[name]) == 0:
+                continue  # explicitly absent: no placeholder channel
             if part is None:
                 parts.append(value.new_zeros(*shape, self.widths[name]))
             else:
@@ -910,9 +922,10 @@ def embedding_widths(
     if missing:
         raise ValueError(f"concat embedding needs explicit widths for {missing}")
     widths = {name: int(width) for name, width in widths.items()}
-    bad = {name: width for name, width in widths.items() if width < 1}
+    # A calendar or road part may have width 0 (explicitly absent, no placeholder channel); a value part may not.
+    bad = {name: width for name, width in widths.items() if width < (0 if name in ZERO_WIDTH_PARTS else 1)}
     if bad:
-        raise ValueError(f"concat embedding widths must be positive, got {bad}")
+        raise ValueError(f"concat embedding widths must be positive (node/tod/dow may be 0), got {bad}")
     total = sum(widths.values())
     if total != d_model:
         raise ValueError(

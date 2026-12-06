@@ -158,10 +158,10 @@ def _write_adaptive_initial_spectrum(model: MSTT, path: Path) -> None:
             "parameter_count": 0,
             "shape": None,
         }
-    elif model.adaptive.index_mode == "road_dow_tod":
+    elif model.adaptive.index_mode in ("road_dow_tod", "road_tod"):
         payload = {
             "status": "not_applicable",
-            "reason": "week-slot table; its initialization is recorded under monitoring/road_dow_tod",
+            "reason": f"slot-indexed table; its initialization is recorded under monitoring/{model.adaptive.index_mode}",
             "parameter_count": int(model.adaptive.adaptive_embedding.numel()),
             "shape": [int(item) for item in model.adaptive.adaptive_embedding.shape],
         }
@@ -990,6 +990,17 @@ def stamp_checkpoint(payload: Mapping[str, Any], rule: str, value: float | None)
     return stamped
 
 
+def slot_table_monitor(model):
+    """The monitor module of a slot-indexed Adaptive table (``road_dow_tod`` or ``road_tod``), else None."""
+    from MSTT import road_dow_tod, road_tod
+
+    if road_tod.active(model):
+        return road_tod
+    if road_dow_tod.active(model):
+        return road_dow_tod
+    return None
+
+
 def global_grad_l2(parameters) -> float:
     """Read the global L2 gradient norm without changing any gradient."""
     squares = []
@@ -1021,6 +1032,8 @@ def train_step(
 ) -> tuple[float, float]:
     """One optimizer step; returns (loss, pre-clip grad norm or 0.0 without clipping)."""
     batch = move_batch(batch, run.device)
+    if int(epoch) == 0 and int(step_index) == 0 and hasattr(model, "_nzt"):
+        model._nzt["armed"] = True
     mode = run.config.get("conservation_mode", "none")
     if mode == "none":
         prediction = predict(model, batch, amp=amp, device=run.device)
@@ -1054,10 +1067,12 @@ def train_step(
 
     identity_snap = None
     joint_tracking = joint_active(model)
-    from MSTT import road_dow_tod
+    from MSTT import nid_zero_tail
 
-    rdt_on = road_dow_tod.active(model)
+    slot_monitor = slot_table_monitor(model)
+    rdt_on = slot_monitor is not None
     rdt_snap = None
+    nzt_on = nid_zero_tail.active(model)
     if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
@@ -1066,11 +1081,13 @@ def train_step(
         raw_grads = monitor.hold_preclip_grads(model) if observe else None
         if observe and hasattr(monitor, "hold_road_expert_preclip"):
             monitor.hold_road_expert_preclip(model)
+        if nzt_on and int(epoch) == 0 and int(step_index) == 0:
+            nid_zero_tail.assert_first_batch(run, model, optimizer, float(loss.detach()))
         if rdt_on:
             if int(epoch) == 0 and int(step_index) == 0:
-                road_dow_tod.assert_first_batch(run, model, batch, optimizer, float(loss.detach()))
+                slot_monitor.assert_first_batch(run, model, batch, optimizer, float(loss.detach()))
             if observe or (int(epoch) == 0 and int(step_index) == 0):
-                rdt_snap = road_dow_tod.capture_preclip(model)
+                rdt_snap = slot_monitor.capture_preclip(model)
         if identity_active(model):
             from MSTT.identity_runtime import assert_first_identity_batch, capture_identity_preclip
 
@@ -1093,8 +1110,10 @@ def train_step(
             skipped = _scaler_found_inf(grad_scaler, optimizer)
         if joint_tracking:
             joint_identity.track_postclip(model, scale, norm)
+        if nzt_on and int(epoch) == 0 and int(step_index) == 0:
+            nid_zero_tail.note_postclip(model)
         if rdt_snap is not None:
-            road_dow_tod.note_postclip(rdt_snap, model)
+            slot_monitor.note_postclip(rdt_snap, model)
         if identity_snap is not None:
             from MSTT.identity_runtime import note_identity_postclip
 
@@ -1118,8 +1137,10 @@ def train_step(
             from MSTT import joint_identity
 
             joint_identity.track_after_step(model)
+        if nzt_on and int(epoch) == 0 and int(step_index) == 0:
+            nid_zero_tail.record_first_update(run, model, skipped=skipped)
         if rdt_snap is not None:
-            road_dow_tod.record_update(
+            slot_monitor.record_update(
                 run, model, optimizer, rdt_snap, epoch=epoch, step_index=step_index, skipped=skipped,
             )
             rdt_snap = None
@@ -1336,11 +1357,20 @@ def train_task(
         joint_identity.describe_structure(model, run_dir)
     if identity_active(model):
         save_identity_initialization(model, run_dir)
-    from MSTT import road_dow_tod
+    from MSTT import nid_zero_tail
 
-    if road_dow_tod.active(model):
-        road_dow_tod.describe_structure(model, run_dir)
-        road_dow_tod.save_initialization(model, run_dir)
+    slot_monitor = slot_table_monitor(model)
+    if slot_monitor is not None:
+        slot_monitor.describe_structure(model, run_dir)
+        slot_monitor.save_initialization(model, run_dir)
+    if nid_zero_tail.active(model):
+        nid_zero_tail.describe_structure(model, run_dir)
+    print(
+        f"[MSTT] identity layout experiment={cfg.get('experiment_id')} monitor_enabled={bool(cfg.get('monitor_enabled', False))} "
+        f"d_model={model.config.d_model} concat={json.dumps(model.embedding_summary()['concat_widths'])} "
+        f"parameters={int(sum(item.numel() for item in model.parameters()))}",
+        flush=True,
+    )
     if resume_path is None and not (run_dir / "adaptive_initial_spectrum.json").is_file():
         _write_adaptive_initial_spectrum(model, run_dir / "adaptive_initial_spectrum.json")
     if getattr(model, "road_expert_init", {}).get("enabled") and not (run_dir / "expert_initialization.json").is_file():
@@ -1481,8 +1511,8 @@ def train_task(
 
     if identity_active(model):
         prepare_identity_support(run, model)
-    if road_dow_tod.active(model):
-        road_dow_tod.prepare_support(run, model)
+    if slot_monitor is not None:
+        slot_monitor.prepare_support(run, model)
     from MSTT.model.road_experts import assert_expert_training_ready
 
     assert_expert_training_ready(model, optimizer)
@@ -1506,8 +1536,8 @@ def train_task(
             monitor.truncate(start_epoch - 1)
             if joint_active(model):
                 joint_identity.on_resume(run, model, start_epoch)
-            if road_dow_tod.active(model):
-                road_dow_tod.on_resume(run, model, start_epoch)
+            if slot_monitor is not None:
+                slot_monitor.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
             epoch_start = time.perf_counter()
             model.train()
@@ -1538,8 +1568,8 @@ def train_task(
                 flush_identity_epoch(run, model, epoch)
             if joint_active(model):
                 joint_identity.after_epoch(run, model, optimizer, epoch)
-            if road_dow_tod.active(model):
-                road_dow_tod.flush_epoch(run, model, epoch)
+            if slot_monitor is not None:
+                slot_monitor.flush_epoch(run, model, epoch)
             lr = float(optimizer.param_groups[0]["lr"])
             if scheduler is not None:
                 scheduler.step(epoch + 1)
@@ -1651,8 +1681,8 @@ def train_task(
                 save_identity_selected_tables(
                     run, model, epoch, inflow=inflow_body is not None, loss=loss_body is not None,
                 )
-            if road_dow_tod.active(model) and (inflow_body is not None or loss_body is not None):
-                road_dow_tod.save_selected_tables(
+            if slot_monitor is not None and (inflow_body is not None or loss_body is not None):
+                slot_monitor.save_selected_tables(
                     run, model, epoch, inflow=inflow_body is not None, loss=loss_body is not None,
                 )
             if patience is not None and wait >= int(patience):
@@ -1727,8 +1757,10 @@ def train_task(
             staged_identity.verify_final(run, model, run_dir)
         if joint_active(model):
             joint_identity.verify_final(run, model, run_dir)
-        if road_dow_tod.active(model):
-            road_dow_tod.verify_final(run, model, run_dir)
+        if slot_monitor is not None:
+            slot_monitor.verify_final(run, model, run_dir)
+        if nid_zero_tail.active(model):
+            nid_zero_tail.verify_final(run, model, run_dir)
         write_checkpoint_comparison(
             run_dir,
             history=history,
