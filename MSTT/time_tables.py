@@ -1,0 +1,62 @@
+"""Replacement for the TOD8+DOW8 pair. The default layout is the historical pair and is not this module.
+
+Every layout below emits 16 channels, broadcast over roads, from the real slot ``s`` and the official day type
+``d`` (0 work, 1 rest). Tables are ordinary parameters. They are initialised from an isolated CPU generator so they
+do not move the global RNG; the caller still burns the same global draws the old TOD and DOW constructors used, which
+keeps the shared modules on the same initialisation as Adaptive32.
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+LAYOUTS = ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour")
+NEW_LAYOUTS = LAYOUTS[1:]
+WIDTH = 16
+
+
+def shapes(layout: str) -> dict[str, tuple[int, int]]:
+    if layout == "tod_daytype":
+        return {"tod": (288, 8), "daytype": (2, 8)}
+    if layout == "hour_daytype":
+        return {"hour": (24, 8), "daytype": (2, 8)}
+    if layout == "joint_slot":
+        return {"joint": (576, 16)}
+    if layout == "joint_hour":
+        return {"joint": (48, 16)}
+    if layout == "tod_jointhour":
+        return {"tod": (288, 8), "jointhour": (48, 8)}
+    raise ValueError(f"unknown time layout {layout!r}")
+
+
+class TimeTables(nn.Module):
+    def __init__(self, layout: str, *, seed: int = 42) -> None:
+        super().__init__()
+        if layout not in NEW_LAYOUTS:
+            raise ValueError(f"time layout {layout!r} is not a replacement table")
+        self.layout = layout
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(int(seed))
+        for name, shape in shapes(layout).items():
+            weight = nn.Parameter(torch.empty(*shape))
+            nn.init.trunc_normal_(weight, std=0.02, generator=generator)
+            self.register_parameter(name, weight)
+
+    def _row(self, name: str, index: torch.Tensor) -> torch.Tensor:
+        return F.embedding(index, getattr(self, name))
+
+    def forward(self, time_of_day: torch.Tensor, day_type: torch.Tensor) -> torch.Tensor:
+        """``time_of_day`` and ``day_type`` are ``[B, T]`` long. Returns ``[B, T, 16]``."""
+        slot = time_of_day.long()
+        kind = day_type.long()
+        if self.layout == "tod_daytype":
+            return torch.cat((self._row("tod", slot), self._row("daytype", kind)), dim=-1)
+        if self.layout == "hour_daytype":
+            return torch.cat((self._row("hour", slot // 12), self._row("daytype", kind)), dim=-1)
+        if self.layout == "joint_slot":
+            return self._row("joint", kind * 288 + slot)
+        if self.layout == "joint_hour":
+            return self._row("joint", kind * 24 + slot // 12)
+        return torch.cat((self._row("tod", slot), self._row("jointhour", kind * 24 + slot // 12)), dim=-1)

@@ -1964,7 +1964,7 @@ class RunMonitor:
             local,
             getattr(self.run, "input_normalization", None),
         )
-        return {
+        batch = {
             "x": torch.from_numpy(np.array(loaded["x"], dtype=np.float32, copy=True)).unsqueeze(0),
             "x_raw": torch.from_numpy(np.array(loaded["x_raw"], dtype=np.float32, copy=True)).unsqueeze(0),
             "y": torch.from_numpy(np.array(loaded["y"], dtype=np.float32, copy=True)).unsqueeze(0),
@@ -1974,6 +1974,11 @@ class RunMonitor:
             "target_slot": torch.tensor([int(loaded["target_slot"])], dtype=torch.long),
             "sample_index": torch.tensor([int(probe["sample_index"])], dtype=torch.long),
         }
+        if str(self.run.config.get("time_layout") or "tod_dow") != "tod_dow":
+            from MSTT.time_calendar import load_calendar
+
+            batch["day_type"] = torch.tensor([int(load_calendar()[date]["arranged_rest"])], dtype=torch.long)
+        return batch
 
     def _install_hooks(self) -> None:
         self._remove_hooks()
@@ -2074,9 +2079,12 @@ class RunMonitor:
         device = self._device()
         moved = {key: value.to(device) for key, value in batch.items()}
         tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
+        from MSTT.trainer import _day_type
+
+        day_type = _day_type(self.model, moved)
         self._accept_hooks = True
         try:
-            embedded = self.model._embed_shared(moved["x"], tod, dow)
+            embedded = self.model._embed_shared(moved["x"], tod, dow, day_type=day_type)
             embedding_parts = _embedding_part_report(self.model, embedded)
             block = self.model.blocks[0]
             temporal_in = block.temporal_norm(embedded)
@@ -2244,7 +2252,9 @@ class RunMonitor:
                     batch = self._probe_batch(probe)
                     moved = {key: value.to(self._device()) if torch.is_tensor(value) else value for key, value in batch.items()}
                     tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
-                    embedded = self.model._embed_shared(moved["x"], tod, dow)
+                    from MSTT.trainer import _day_type
+
+                    embedded = self.model._embed_shared(moved["x"], tod, dow, day_type=_day_type(self.model, moved))
                     block_output = self.model.blocks[0](embedded)
                     hidden, gate = self.model.apply_io_gate(embedded, block_output)
                     raw = self.model.head(hidden)
@@ -2486,7 +2496,11 @@ class RunMonitor:
             self.model.eval()
             with torch.enable_grad():
                 tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
-                outputs = self.model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"))
+                from MSTT.trainer import _day_type
+
+                outputs = self.model.forward_with_aux(
+                    moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
+                )
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
