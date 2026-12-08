@@ -2,6 +2,10 @@
 
 This directory records the 24 from-scratch runs and their audit. The 64-d
 reference runs stay in their original result directories and are not retrained.
+The adaptive widths 0, 8, and 16 (groups A, B, and C, four frequencies, p5_p15)
+had their result directories removed from the data disk on 2026-12-08 after the
+five-seed metrics were copied into `MSTT/TRAINING_RESULTS.md`. The tables in
+this directory are the remaining audit record.
 
 Train-only inflow statistics live on the data disk:
 

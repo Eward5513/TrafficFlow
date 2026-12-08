@@ -102,6 +102,8 @@ The four-state All2All config sets `experiment_id` to
 `separate_value_mlp_projected`. `--experiment-id` still overrides that name.
 Finished and retired runs, including the four-TSF family and the shared-TSF
 MLP head, are recorded in [TRAINING_RESULTS.md](TRAINING_RESULTS.md).
+The adaptive widths 0, 8, and 16 on 5%–15% are in that file; their result
+directories were removed from the data disk after the five-seed metrics were copied.
 
 ## RoadDowTod32
 
