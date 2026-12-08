@@ -163,6 +163,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "road_class_expert_value": False,
     "road_class_expert_ffn": False,
     "road_class_expert_head": False,
+    "tsf_mode": "shared",
 }
 
 # Meaning of keys that older run directories never stored: v0.1 predates
@@ -201,6 +202,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
     "time_layout": "tod_dow",
+    "tsf_mode": "shared",
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -406,6 +408,7 @@ _CHOICES = {
     "selection_metric": ("mean_validation_mae",),
     "amp": ("none", "bf16", "fp16"),
     "lr_scheduler": ("cosine", "none"),
+    "tsf_mode": ("shared", "flow_stock_parallel"),
 }
 
 
@@ -975,6 +978,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
     from MSTT.data.road_flow_classes import verify_configured_road_classes
 
     verify_configured_road_classes(config)
+    validate_tsf_mode(config)
 
 
 def attention_head_count(config: Mapping[str, Any], key: str) -> int:
@@ -997,6 +1001,50 @@ def with_legacy_defaults(saved: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _CONSERVATION_TASKS = frozenset({"All2All", "AllSpC2All"})
+
+
+def validate_tsf_mode(config: Mapping[str, Any], task: TaskSpec | None = None) -> None:
+    """``flow_stock_parallel`` is the 12→1 four-state projected reconstruction only.
+
+    Without ``task``, the checks are the ones stored on the flat config. ``train.py``
+    passes the task before it claims a GPU.
+    """
+    mode = str(config.get("tsf_mode") or "shared")
+    if mode not in {"shared", "flow_stock_parallel"}:
+        raise ValueError(f"tsf_mode must be 'shared' or 'flow_stock_parallel', got {mode!r}")
+    if mode == "shared":
+        return
+    reasons = []
+    if int(config.get("input_window") or 0) != 12:
+        reasons.append(f"input_window={config.get('input_window')!r}, need 12")
+    if str(config.get("target_mode") or "last-observed-step") != "last-observed-step":
+        reasons.append(f"target_mode={config.get('target_mode')!r}, need 'last-observed-step'")
+    if int(config.get("forecast_horizon") or 0) != 0:
+        reasons.append("forecast_horizon must stay 0")
+    if str(config.get("conservation_mode") or "none") != "projected":
+        reasons.append(f"conservation_mode={config.get('conservation_mode')!r}, need 'projected'")
+    if bool(config.get("joint_obs_lower_bound", False)):
+        reasons.append("joint_obs_lower_bound")
+    if bool(config.get("tsf_io_gate", False)):
+        reasons.append("tsf_io_gate")
+    if bool(config.get("road_class_routing_enabled", False)) or any(
+        bool(config.get(key, False)) for key in (
+            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
+        )
+    ):
+        reasons.append("road-class experts")
+    if str(config.get("pretrain_id_axis") or "none") != "none" or str(config.get("staged_id_stage") or "none") != "none":
+        reasons.append("identity pretraining or staged training")
+    if task is not None:
+        if task.name not in {"All2All", "AllSpC2All"}:
+            reasons.append(f"task {task.name}, need All2All or AllSpC2All")
+        if task.output_channels != STATE_CHANNELS:
+            reasons.append(f"outputs {list(task.output_channels)}, need {list(STATE_CHANNELS)}")
+    if reasons:
+        raise ValueError(
+            "flow_stock_parallel only supports All2All/AllSpC2All 12→1 four-state projected reconstruction; "
+            "refusing " + ", ".join(reasons)
+        )
 
 
 def validate_conservation_task(config: Mapping[str, Any], task: TaskSpec) -> None:

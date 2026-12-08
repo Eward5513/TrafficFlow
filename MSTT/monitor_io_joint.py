@@ -574,6 +574,11 @@ def _merge_joint(pieces: list[dict[str, Any]]) -> dict[str, Any]:
 
 def module_grad_norms(model, batch, run) -> dict[str, Any]:
     """L2 of one probe loss, without writing ``parameter.grad``."""
+    if str(getattr(model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+        return {
+            "applicable": False,
+            "reason": "tsf_io_gate module gradients do not apply to flow_stock_parallel; branch FFN gradients are recorded separately",
+        }
     names = {
         "tsf_io_gate": [name for name, _param in model.named_parameters() if name.startswith("io_gate.")],
         "auxiliary_speed_gate": [name for name, _param in model.named_parameters() if name.startswith("embedding.auxiliary_gate")],
