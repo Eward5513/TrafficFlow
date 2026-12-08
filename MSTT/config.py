@@ -228,6 +228,9 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "amp": "none",
     "allow_tf32": False,
     "num_workers": 0,
+    # ram keeps the concatenated loader. mapped is the read-only npy cache used by the time-layout queue.
+    "window_storage": "ram",
+    "chunked_eval": False,
     "save_test_predictions": True,
     "save_validation_predictions": False,
     "max_train_batches": None,
