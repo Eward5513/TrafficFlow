@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -555,6 +556,8 @@ class TaskRun:
         self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
         self.config["input_normalization"] = self.input_normalization.record()
         self.datasets = self._open_splits(tuple(splits))
+        self.capture_predictions = False
+        self.capture_root = None
         self.loaders = {
             split: build_loader(
                 dataset,
@@ -621,6 +624,7 @@ class TaskRun:
                 splits=splits,
                 expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
                 normalization=self.input_normalization,
+                storage=str(self.config.get("window_storage") or "ram"),
             )
             if str(self.config.get("time_layout") or "tod_dow") != "tod_dow":
                 from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels
@@ -691,6 +695,24 @@ class TaskRun:
         amp = str(self.config["amp"])
         mean, std = self.scaler_args()
         diagnostics = {}
+        if bool(self.config.get("chunked_eval")) and self.task.name in {"All2All", "AllSpC2All"}:
+            from MSTT.utils.conservation_evaluation import stream_conservation_metrics
+
+            capture = None
+            if self.capture_predictions:
+                seed = getattr(loader.dataset, "data_root", None)
+                seed_name = Path(str(seed)).parents[1].name if seed is not None else "seed"
+                root = Path(self.capture_root) if self.capture_root else Path(self.run_dir) / "_capture"
+                capture = root / split / seed_name / f"{split}.npz"
+            metrics, packed = stream_conservation_metrics(
+                _limited(loader, limit),
+                lambda batch: predict_with_aux(model, batch, amp=amp, device=self.device),
+                criterion=self.criterion, device=self.device, config=self.config, capture_path=capture,
+            )
+            metrics["loss_name"] = self.criterion.describe()
+            metrics["conservation_mode"] = self.config.get("conservation_mode", "none")
+            metrics["split"] = split
+            return metrics, packed
         if self.task.name in {"All2All", "AllSpC2All"}:
             def _predict(batch):
                 return predict_with_aux(model, batch, amp=amp, device=self.device)
@@ -1200,6 +1222,70 @@ def train_step(
     return float(loss.detach()), norm
 
 
+def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: str) -> None:
+    """Physical card, table geometry, and proof the time rows moved on step 0."""
+    tables = model.embedding.time_tables
+    init_path = run_dir / "time_tables_init.npz"
+    init = np.load(init_path) if init_path.is_file() else None
+    rows = {}
+    for name, parameter in tables.named_parameters():
+        weight = parameter.detach().float().cpu().numpy()
+        moved = None if init is None or name not in init else float(np.max(np.abs(weight - init[name])))
+        rows[name] = {
+            "shape": list(weight.shape),
+            "parameters": int(weight.size),
+            "requires_grad": bool(parameter.requires_grad),
+            "max_abs_update": moved,
+        }
+    summary = model.embedding_summary()
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+    uuid = ""
+    try:
+        listed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
+            check=True, capture_output=True, text=True,
+        )
+        wanted = visible.split(",")[0].strip()
+        for line in listed.stdout.splitlines():
+            index, card = [part.strip() for part in line.split(",", 1)]
+            if index == wanted:
+                uuid = card
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        uuid = ""
+    train = run.datasets.get("train")
+    example = {}
+    if train is not None and len(train):
+        starts = np.asarray(train.window_start_slot)
+        kinds = np.asarray(getattr(train, "day_type", np.zeros(len(train), dtype=np.int64)))
+        crossing = np.nonzero((starts % 12) == 11)[0]
+        picked = int(crossing[0]) if crossing.size else 0
+        slot = int(starts[picked])
+        example = {
+            "sample_index": picked,
+            "window_start_slot": slot,
+            "next_slot": slot + 1,
+            "hour": slot // 12,
+            "next_hour": (slot + 1) // 12,
+            "day_type": int(kinds[picked]),
+        }
+    atomic_write_json(run_dir / "time_first_step.json", {
+        "run_id": str(run.config.get("run_id") or ""),
+        "gpu_uuid": uuid,
+        "cuda_visible_devices": visible,
+        "time_layout": str(run.config.get("time_layout") or ""),
+        "tables": rows,
+        "concat_widths": summary.get("concat_widths"),
+        "time_slice": [48, 64],
+        "slot_index_max": 287,
+        "day_type_index_max": 1,
+        "data_file_sha256": data_sha,
+        "calendar_sha256": str(run.config.get("calendar_sha256") or ""),
+        "day_type_sha256": run.config.get("day_type_sha256"),
+        "mapping_example": example,
+        "optimizer_step_completed": True,
+    })
+
+
 def _write_history(run_dir: Path, history: list[dict[str, Any]]) -> None:
     atomic_write_json(run_dir / "training_history.json", history)
     if not history:
@@ -1224,6 +1310,33 @@ def _branch_metric_keys(metrics: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def _install_captured_predictions(root: Path, split: str, packed: Mapping[str, Any]) -> bool:
+    """Copy one-seed captures into the published prediction tree. Returns whether any existed."""
+    found = False
+    bodies = []
+    report = packed.get("sampling_predictions") if isinstance(packed, Mapping) else None
+    if isinstance(report, Mapping):
+        bodies.extend(report.values())
+    bodies.append(packed)
+    for body in bodies:
+        if not isinstance(body, Mapping):
+            continue
+        source = body.get("prediction_file")
+        if not source:
+            continue
+        path = Path(str(source))
+        if not path.is_file():
+            continue
+        seed_name = path.parent.name
+        destination = root / "predictions" / seed_name / f"{split}.npz"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_suffix(".tmp.npz")
+        temporary.write_bytes(path.read_bytes())
+        os.replace(temporary, destination)
+        found = True
+    return found
+
+
 def _save_split(
     run: TaskRun,
     split: str,
@@ -1236,7 +1349,8 @@ def _save_split(
 ) -> None:
     root = Path(output_dir) if output_dir is not None else run.run_dir
     report = packed.get("sampling_metrics") if isinstance(packed, Mapping) else None
-    if seed_archives:
+    captured = _install_captured_predictions(root, split, packed) if save_predictions else False
+    if seed_archives and not captured:
         save_sampling_outputs(root, split, packed)
     elif isinstance(report, Mapping):
         atomic_write_json(root / f"{split}_sampling_metrics.json", report)
@@ -1270,7 +1384,7 @@ def _save_split(
                     },
                 },
             )
-    if save_predictions:
+    if save_predictions and not captured:
         save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
@@ -1395,8 +1509,6 @@ def train_task(
     )
     tables = getattr(model.embedding, "time_tables", None)
     if tables is not None and resume_path is None:
-        import numpy as np
-
         payload = {name: parameter.detach().float().cpu().numpy() for name, parameter in tables.named_parameters()}
         np.savez(run_dir / "time_tables_init.npz", **payload)
         print(
@@ -1588,6 +1700,8 @@ def train_task(
                 loss_batches += 1
                 if epoch == start_epoch and loss_batches == 1:
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
+                    if tables is not None:
+                        _write_time_first_step(run, model, run_dir, data_sha)
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples
                 for key, value in run.last_train_components.items():
@@ -1743,6 +1857,7 @@ def train_task(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
         limit = cfg.get("max_eval_batches")
+        run.capture_predictions = bool(cfg.get("chunked_eval"))
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
         model.load_state_dict(inflow_ckpt["model_state_dict"])
         val_metrics, val_packed = run.evaluate(model, "validation", limit)

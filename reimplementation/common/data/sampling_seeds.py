@@ -111,6 +111,20 @@ def is_sampling_loader(loader) -> bool:
     return getattr(loader.dataset, "split", None) in ("validation", "test")
 
 
+def _equal_in_chunks(left, right, rows: int = 256) -> bool:
+    """Same result as ``array_equal`` without one boolean array the size of the split."""
+    if getattr(left, "shape", None) != getattr(right, "shape", None):
+        return False
+    if int(np.ndim(left)) == 0:
+        return bool(np.array_equal(left, right))
+    count = int(left.shape[0])
+    for start in range(0, count, rows):
+        stop = start + rows
+        if not np.array_equal(np.array(left[start:stop], copy=True), np.array(right[start:stop], copy=True)):
+            return False
+    return True
+
+
 def iter_sampling_loaders(loader):
     """Retain the seed42 loader; create and release each additional CPU dataset."""
     from reimplementation.common.data.state_windows import AlignedStateWindowDataset
@@ -131,7 +145,7 @@ def iter_sampling_loaders(loader):
                     expected_count=len(base),
                 )
             for key in ("y", "y_raw", "day_index", "window_start_slot", "target_slot"):
-                if not np.array_equal(getattr(dataset, key), getattr(base, key)):
+                if not _equal_in_chunks(getattr(dataset, key), getattr(base, key)):
                     raise ValueError(f"sampling seed {seed} has different labels or window indices: {key}")
             for name in ("split_manifest.json", "state_normalization.json", "node_mapping.csv"):
                 if (Path(base.data_root) / name).exists() and sha256_file(path / name) != sha256_file(Path(base.data_root) / name):

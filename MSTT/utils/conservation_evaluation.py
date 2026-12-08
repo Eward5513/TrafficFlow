@@ -7,6 +7,7 @@ import torch
 
 from MSTT.config import STATE_CHANNELS
 from MSTT.model.conservation import conservation_residual
+from MSTT.utils.losses import conservation_objective
 from MSTT.utils.metrics import raw_metrics
 from reimplementation.common.evaluation import save_predictions_npz, verify_prediction_npz
 from reimplementation.common.utils.atomic_io import atomic_write_npz
@@ -85,6 +86,211 @@ def negative_statistics(pred):
                 "fraction": float((pred[..., i] < 0).mean()),
                 "max_abs": float(np.maximum(-pred[..., i], 0).max()),
             } for i, name in enumerate(STATE_CHANNELS)}}
+
+
+class _RunningMoments:
+    """Same reductions as ``traffic_metrics`` without keeping the split."""
+
+    def __init__(self) -> None:
+        self.abs = 0.0
+        self.square = 0.0
+        self.count = 0
+        self.abs_true = 0.0
+        self.mape_sum = 0.0
+        self.mape_count = 0
+        self.zero_count = 0
+        self.negative = 0
+        self.minimum = None
+        self.signed = 0.0
+
+    def add(self, pred: np.ndarray, true: np.ndarray) -> None:
+        error = pred - true
+        self.abs += float(np.abs(error).sum())
+        self.square += float(np.square(error).sum())
+        self.signed += float(error.sum())
+        self.count += int(error.size)
+        self.abs_true += float(np.abs(true).sum())
+        positive = true > 0.0
+        self.mape_count += int(positive.sum())
+        if positive.any():
+            self.mape_sum += float((np.abs(error)[positive] / true[positive]).sum())
+        self.zero_count += int((~positive).sum())
+        self.negative += int((pred < 0.0).sum())
+        minimum = float(pred.min()) if pred.size else None
+        if minimum is not None:
+            self.minimum = minimum if self.minimum is None else min(self.minimum, minimum)
+
+    def as_metrics(self) -> dict[str, float]:
+        if not self.count:
+            raise ValueError("evaluation produced no elements")
+        denom = self.abs_true
+        return {
+            "mae": self.abs / self.count,
+            "rmse": float(np.sqrt(self.square / self.count)),
+            "mape_nonzero": (self.mape_sum / self.mape_count * 100.0) if self.mape_count else float("nan"),
+            "wape": (self.abs / denom * 100.0) if denom > 0.0 else float("nan"),
+            "signed_bias": self.signed / self.count,
+            "nonzero_target_count": float(self.mape_count),
+            "zero_target_count": float(self.zero_count),
+            "zero_target_fraction": self.zero_count / self.count,
+            "negative_prediction_count": float(self.negative),
+            "negative_prediction_fraction": self.negative / self.count,
+            "minimum_prediction": float(self.minimum) if self.minimum is not None else float("nan"),
+            "clipped_negative_predictions": 0.0,
+        }
+
+
+def _accumulate_traffic(pred: np.ndarray, true: np.ndarray) -> dict[str, float]:
+    overall = _RunningMoments()
+    overall.add(pred, true)
+    metrics = overall.as_metrics()
+    names = ("inflow", "outflow", "accumulation_start", "accumulation_end")
+    if pred.ndim >= 4 and int(pred.shape[-1]) == 4:
+        for index, name in enumerate(names):
+            channel = _RunningMoments()
+            channel.add(pred[..., index], true[..., index])
+            for key, value in channel.as_metrics().items():
+                metrics[f"{name}_{key}"] = value
+    return metrics
+
+
+@torch.no_grad()
+def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config, capture_path=None):
+    """Batch metrics with the same means as a concatenated evaluation.
+
+    Prediction arrays are written for one seed only when ``capture_path`` is set.
+    They are not concatenated on the GPU and are not returned to the caller.
+    """
+    names = ("inflow", "outflow", "accumulation_start", "accumulation_end")
+    moments = _RunningMoments()
+    channels = [_RunningMoments() for _ in names]
+    raw_moments = None
+    raw_inflow = None
+    residual = {}
+    negative_max = {}
+    negative_sum = {}
+    negative_count = {}
+    loss_sum = 0.0
+    raw_loss_sum = 0.0
+    objective_sum = 0.0
+    final_sum = 0.0
+    elements = 0
+    samples = 0
+    captured = {name: [] for name in ("pred_raw", "y_raw", "y_pred_normalized", "sample_index", "day_index", "window_start_slot", "target_slot")}
+    correction_abs = 0.0
+    correction_count = 0
+    saw = False
+    for incoming in loader:
+        batch = {key: value.to(device) if torch.is_tensor(value) else value for key, value in incoming.items()}
+        outputs = predict_fn(batch)
+        final = outputs["final_pred"].float()
+        if final.shape != batch["y"].shape:
+            raise ValueError(f"prediction {tuple(final.shape)} != target {tuple(batch['y'].shape)}")
+        physical = criterion.denormalize(final)
+        target = batch["y_raw"].float()
+        element = criterion.elementwise(final, target)
+        loss_sum += float(element.double().sum())
+        elements += int(element.numel())
+        total, parts = conservation_objective(criterion, {"final_pred": final, "raw_pred": outputs.get("raw_pred", final)}, target, config)
+        objective_sum += float(total.double()) * int(element.numel())
+        supervised_key, raw_key = _objective_keys(criterion)
+        final_sum += float(parts[supervised_key].double()) * int(element.numel())
+        if raw_key in parts:
+            raw_loss_sum += float(parts[raw_key].double()) * int(element.numel())
+        variants = {"": physical}
+        raw_physical = None
+        if "raw_pred" in outputs:
+            raw_physical = criterion.denormalize(outputs["raw_pred"].float())
+            variants["raw_"] = raw_physical
+        for prefix, pred in variants.items():
+            residual_value = conservation_residual(pred).abs()
+            slot = residual.setdefault(prefix, [0.0, 0.0, 0])
+            slot[0] += float(residual_value.double().sum())
+            slot[1] = max(slot[1], float(residual_value.max()))
+            slot[2] += int(residual_value.numel())
+            cpu_pred = pred.detach().float().cpu().numpy()
+            negative = cpu_pred < 0
+            negative_count[prefix] = negative_count.get(prefix, 0) + int(negative.sum())
+            if negative.any():
+                magnitude = -cpu_pred[negative]
+                negative_sum[prefix] = negative_sum.get(prefix, 0.0) + float(magnitude.sum())
+                negative_max[prefix] = max(negative_max.get(prefix, 0.0), float(magnitude.max()))
+            cpu_true = target.detach().float().cpu().numpy()
+            if prefix == "":
+                moments.add(cpu_pred, cpu_true)
+                if int(cpu_pred.shape[-1]) == 4:
+                    for index, channel in enumerate(channels):
+                        channel.add(cpu_pred[..., index], cpu_true[..., index])
+            else:
+                raw_moments = raw_moments or _RunningMoments()
+                raw_moments.add(cpu_pred, cpu_true)
+                raw_inflow = raw_inflow or _RunningMoments()
+                raw_inflow.add(cpu_pred[..., 0], cpu_true[..., 0])
+        if raw_physical is not None:
+            correction = (physical - raw_physical).abs()
+            correction_abs += float(correction.double().sum())
+            correction_count += int(correction.numel())
+        samples += int(final.shape[0])
+        if capture_path is not None:
+            captured["pred_raw"].append(physical.detach().float().cpu().numpy())
+            captured["y_raw"].append(target.detach().float().cpu().numpy())
+            captured["y_pred_normalized"].append(final.detach().float().cpu().numpy())
+            for key in ("sample_index", "day_index", "window_start_slot", "target_slot"):
+                if key in batch:
+                    captured[key].append(batch[key].detach().cpu().numpy())
+        saw = True
+        del batch, outputs, final, physical, target
+    if not saw:
+        raise ValueError("evaluation loader produced zero batches")
+    metrics = moments.as_metrics()
+    for name, channel in zip(names, channels):
+        for key, value in channel.as_metrics().items():
+            metrics[f"{name}_{key}"] = value
+    std = np.atleast_1d(criterion.std.detach().float().cpu().numpy())
+    metrics["scaled_mae"] = float(np.mean([metrics[f"{name}_mae"] / float(std[index]) for index, name in enumerate(names)]))
+    metrics["mean_channel_wape"] = float(np.mean([metrics[f"{name}_wape"] for name in names]))
+    metrics["sample_count"] = samples
+    metrics["loss"] = loss_sum / elements
+    metrics["objective_loss"] = objective_sum / elements
+    metrics["objective_final"] = final_sum / elements
+    metrics["objective_raw"] = raw_loss_sum / elements
+    metrics["objective_raw_weight"] = (
+        float(config.get("projection_raw_loss_weight", 0.5)) if config.get("conservation_mode", "none") == "projected" else 0.0
+    )
+    for prefix, (total_abs, maximum, count) in residual.items():
+        metrics[prefix + "conservation_mae"] = total_abs / count
+        metrics[prefix + "conservation_max_abs"] = maximum
+        count_negative = negative_count.get(prefix, 0)
+        base_count = moments.count if prefix == "" else (raw_moments.count if raw_moments is not None else 1)
+        metrics[prefix + "negative_fraction"] = count_negative / max(base_count, 1)
+        metrics[prefix + "negative_mean_abs"] = (negative_sum.get(prefix, 0.0) / count_negative) if count_negative else 0.0
+        metrics[prefix + "negative_max_abs"] = negative_max.get(prefix, 0.0)
+    if raw_moments is not None:
+        metrics["raw_mae"] = raw_moments.as_metrics()["mae"]
+        metrics["raw_inflow_mae"] = raw_inflow.as_metrics()["mae"]
+    if correction_count:
+        metrics["projection_correction_mae"] = correction_abs / correction_count
+    prediction_file = None
+    if capture_path is not None:
+        payload = {key: np.concatenate(chunks, axis=0) for key, chunks in captured.items() if chunks}
+        order = np.argsort(payload["sample_index"], kind="stable")
+        payload = {key: value[order] for key, value in payload.items()}
+        capture_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_npz(capture_path, **payload)
+        prediction_file = capture_path.as_posix()
+        del payload
+    return metrics, {"sample_count": samples, "prediction_file": prediction_file}
+
+
+def _objective_keys(criterion):
+    from MSTT.utils.losses import _objective_part_keys
+
+    return _objective_part_keys(criterion)
+
+
+def _moments_to_traffic(moments: _RunningMoments) -> dict[str, float]:
+    metrics = moments.as_metrics()
+    return metrics
 
 
 def save_mstt_predictions(path, packed):

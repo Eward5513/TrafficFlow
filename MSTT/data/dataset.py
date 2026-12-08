@@ -20,7 +20,7 @@ from typing import Any, Mapping
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from MSTT.config import ALL_SP_C_CHANNELS, STATE_CHANNELS, TaskSpec, rate_tag
 from reimplementation.common.data.r_only_npz_dataset import (
@@ -114,35 +114,49 @@ def open_task_datasets(
     splits: tuple[str, ...] = SPLITS,
     expected_train_sampling_seed: int = 42,
     normalization=None,
-) -> dict[str, AlignedStateWindowDataset]:
+    storage: str = "ram",
+) -> dict[str, Dataset]:
     tag = rate_tag(rate)
     selector = {"input_type": task.input_type, "target_type": task.target_type, "num_nodes": num_nodes}
     in_mean, in_std = input_scaler(data_root, tag, task)
-    datasets: dict[str, AlignedStateWindowDataset] = {}
+    datasets: dict[str, Dataset] = {}
     for split in splits:
-        dataset = open_split_dataset(
-            Path(data_root),
-            tag,
-            split,
-            selector,
-            n_his=n_his,
-            num_nodes=num_nodes,
-            expected_count=int(sample_counts[split]),
-            expected_train_sampling_seed=int(expected_train_sampling_seed),
-        )
-        if not isinstance(dataset, AlignedStateWindowDataset):
-            raise ReimplementationError("expected the dated four-state loader")
-        for name in ("x", "y", "x_raw", "y_raw"):
-            if not np.isfinite(getattr(dataset, name)).all():
-                raise ReimplementationError(f"{tag}/{split} {name} has NaN or inf")
-        probe = dataset.x[:8].astype(np.float64) * in_std + in_mean
-        if float(np.max(np.abs(probe - dataset.x_raw[:8]))) > 1e-3:
+        if storage == "mapped":
+            if normalization is not None and getattr(normalization, "mode", "zscore") != "zscore":
+                raise ReimplementationError("the mapped window cache is the z-score path")
+            from MSTT.data.mapped_windows import open_mapped_split
+
+            dataset = open_mapped_split(
+                Path(data_root), tag, split,
+                input_type=task.input_type, target_type=task.target_type,
+                n_his=n_his, num_nodes=num_nodes, output_steps=1,
+                expected_count=int(sample_counts[split]),
+            )
+        else:
+            dataset = open_split_dataset(
+                Path(data_root),
+                tag,
+                split,
+                selector,
+                n_his=n_his,
+                num_nodes=num_nodes,
+                expected_count=int(sample_counts[split]),
+                expected_train_sampling_seed=int(expected_train_sampling_seed),
+            )
+            if not isinstance(dataset, AlignedStateWindowDataset):
+                raise ReimplementationError("expected the dated four-state loader")
+            for name in ("x", "y", "x_raw", "y_raw"):
+                if not np.isfinite(getattr(dataset, name)).all():
+                    raise ReimplementationError(f"{tag}/{split} {name} has NaN or inf")
+        probe = np.array(dataset.x[:8], copy=True, dtype=np.float64) * in_std + in_mean
+        raw_probe = np.array(dataset.x_raw[:8], copy=True)
+        if float(np.max(np.abs(probe - raw_probe))) > 1e-3:
             raise ReimplementationError(f"{tag}/{split} x is not z-scored with the {tag} input scaler")
         # The identity check above sees the stored Z-score. A non-default mode
         # then replaces x from x_raw and leaves that stored array behind.
         if normalization is not None:
             normalization.apply(dataset)
-            if not np.isfinite(dataset.x).all():
+            if storage != "mapped" and not np.isfinite(dataset.x).all():
                 raise ReimplementationError(f"{tag}/{split} normalized x has NaN or inf")
         datasets[split] = dataset
     return datasets
