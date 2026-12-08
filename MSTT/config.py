@@ -129,6 +129,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "identity_init_seed": 42,
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
+    "time_layout": "tod_dow",
     "embedding_fusion": "concat",
     "value_embedding_mode": "joint_linear",
     "value_embedding_dim": 32,
@@ -199,6 +200,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "identity_init_seed": 42,
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
+    "time_layout": "tod_dow",
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -378,6 +380,7 @@ _CHOICES = {
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
     "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod"),
+    "time_layout": ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
@@ -772,11 +775,36 @@ def _validate_zero_tail(config: Mapping[str, Any]) -> None:
         raise ValueError("a fixed zero tail does not combine with the inflow statistics embedding")
 
 
+def _validate_time_layout(config: Mapping[str, Any]) -> None:
+    """A–E replace the 16-d TOD+DOW block. ``tod_dow`` is the historical layout and is not checked here."""
+    layout = str(config.get("time_layout") or "tod_dow")
+    if layout == "tod_dow":
+        return
+    expected = {
+        "d_model": 96, "base_embedding_dim": 64, "value_embedding_dim": 32, "node_embedding_dim": 16,
+        "tod_embedding_dim": 0, "dow_embedding_dim": 0, "adaptive_embedding_dim": 32,
+        "steps_per_day": 288, "input_window": 12, "fixed_zero_tail_dim": 0,
+    }
+    wrong = {key: (int(config.get(key, 0) or 0), value) for key, value in expected.items()
+             if int(config.get(key, 0) or 0) != value}
+    if wrong:
+        raise ValueError(f"time layout {layout} width mismatch (got, expected): {wrong}")
+    if bool(config.get("use_tod")) or bool(config.get("use_dow")):
+        raise ValueError("a replacement time layout disables the separate TOD and DOW tables")
+    if not bool(config.get("use_node_embedding")) or not bool(config.get("use_adaptive_embedding")):
+        raise ValueError("a replacement time layout keeps NID16 and the relative-position Adaptive32")
+    if str(config.get("adaptive_embedding_index_mode") or "relative_position") != "relative_position":
+        raise ValueError("a replacement time layout keeps adaptive_embedding_index_mode=relative_position")
+    if str(config.get("embedding_fusion")) != "concat" or str(config.get("embedding_dropout_scope", "base")) != "base":
+        raise ValueError("a replacement time layout needs concat fusion and base-scope dropout")
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
     _validate_road_dow_tod(config)
     _validate_road_tod(config)
     _validate_zero_tail(config)
+    _validate_time_layout(config)
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
     layout = str(config.get("attention_layout", "factorized_ts"))
@@ -895,6 +923,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
                 config["node_embedding_dim"],
                 config["tod_embedding_dim"],
                 config["dow_embedding_dim"],
+                time_dim=16 if str(config.get("time_layout") or "tod_dow") != "tod_dow" else 0,
             )
         elif axis == "staged_nid_tid":
             _validate_staged_identity(config, base_dim)

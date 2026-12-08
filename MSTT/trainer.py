@@ -93,6 +93,7 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 
 BATCH_KEYS = (
     "x", "y", "y_raw", "x_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
+    "day_type",
 )
 CHECKPOINT_FORMAT = 2
 BEST_BY_INFLOW_FILE = "best_checkpoint.pt"
@@ -352,11 +353,22 @@ def move_batch(batch: Mapping[str, torch.Tensor], device: torch.device) -> dict[
     return {key: batch[key].to(device, non_blocking=True) for key in BATCH_KEYS if key in batch}
 
 
+def _day_type(model, batch):
+    from MSTT.time_calendar import day_type_from_batch
+
+    if str(getattr(model.config, "time_layout", "tod_dow")) == "tod_dow":
+        return None
+    value = day_type_from_batch(batch, model.config.input_window)
+    if value is None:
+        raise ReimplementationError(f"time_layout={model.config.time_layout} requires day_type on the batch")
+    return value.to(batch["x"].device)
+
+
 def predict(model: MSTT, batch: Mapping[str, torch.Tensor], *, amp: str, device: torch.device) -> torch.Tensor:
     """Normalized prediction shaped like ``batch['y']``: ``[B, 1, N, C_out]``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
-        output = model(batch["x"], tod, dow, observed_raw=batch.get("x_raw"))
+        output = model(batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch))
     return output.float().unsqueeze(1)
 
 
@@ -364,7 +376,9 @@ def predict_with_aux(model, batch, *, amp, device):
     """Projected and raw predictions with a step axis, matching ``batch['y']``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
-        outputs = model.forward_with_aux(batch["x"], tod, dow, observed_raw=batch.get("x_raw"))
+        outputs = model.forward_with_aux(
+            batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch),
+        )
     return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
 
@@ -597,7 +611,7 @@ class TaskRun:
         from MSTT.data.forecast import RECON_SOURCE, NextStepForecastDataset, build_reconstruction_cache, forecast_enabled
 
         if not forecast_enabled(self.config):
-            return open_task_datasets(
+            datasets = open_task_datasets(
                 self.data_root,
                 self.rate,
                 self.task,
@@ -608,6 +622,13 @@ class TaskRun:
                 expected_train_sampling_seed=int(self.config["train_sampling_seed"]),
                 normalization=self.input_normalization,
             )
+            if str(self.config.get("time_layout") or "tod_dow") != "tod_dow":
+                from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels
+
+                datasets = {split: attach(dataset, split) for split, dataset in datasets.items()}
+                self.config["calendar_sha256"] = calendar_sha256()
+                self.config["day_type_sha256"] = {split: digest_of_labels(dataset) for split, dataset in datasets.items()}
+            return datasets
         if str(self.config.get("forecast_input_source")) == RECON_SOURCE and "train" in splits:
             cache_info = build_reconstruction_cache(self.config, self.device)
             self.config["reconstructor_checkpoint_sha256"] = cache_info["checkpoint_sha256"]
@@ -1368,9 +1389,21 @@ def train_task(
     print(
         f"[MSTT] identity layout experiment={cfg.get('experiment_id')} monitor_enabled={bool(cfg.get('monitor_enabled', False))} "
         f"d_model={model.config.d_model} concat={json.dumps(model.embedding_summary()['concat_widths'])} "
+        f"time_layout={getattr(model.config, 'time_layout', 'tod_dow')} "
         f"parameters={int(sum(item.numel() for item in model.parameters()))}",
         flush=True,
     )
+    tables = getattr(model.embedding, "time_tables", None)
+    if tables is not None and resume_path is None:
+        import numpy as np
+
+        payload = {name: parameter.detach().float().cpu().numpy() for name, parameter in tables.named_parameters()}
+        np.savez(run_dir / "time_tables_init.npz", **payload)
+        print(
+            "[MSTT] time tables " + " ".join(f"{name}={tuple(value.shape)}" for name, value in payload.items())
+            + f" calendar={cfg.get('calendar_sha256', '')[:12]}",
+            flush=True,
+        )
     if resume_path is None and not (run_dir / "adaptive_initial_spectrum.json").is_file():
         _write_adaptive_initial_spectrum(model, run_dir / "adaptive_initial_spectrum.json")
     if getattr(model, "road_expert_init", {}).get("enabled") and not (run_dir / "expert_initialization.json").is_file():

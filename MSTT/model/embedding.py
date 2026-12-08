@@ -154,6 +154,7 @@ class InputEmbedding(nn.Module):
         identity_dim: int | None = None,
         identity_init_seed: int = 42,
         staged_stage: str = "none",
+        time_layout: str = "tod_dow",
     ) -> None:
         super().__init__()
         if fusion not in FUSION_MODES:
@@ -180,12 +181,17 @@ class InputEmbedding(nn.Module):
         self._lookup_history = None
         self._lookup_target = None
         self.staged_stage = str(staged_stage)
+        self.time_layout = str(time_layout)
+        self.time_tables = None
         self.last_hit_masks = None
         self._staged_counts = None
         if self.identity_axis != STAGED_AXIS and self.staged_stage != "none":
             raise ValueError(f"staged_stage={self.staged_stage!r} requires identity_axis={STAGED_AXIS!r}")
         if self.identity_axis == "none":
-            self.widths = embedding_widths(fusion, d_model, value_dim, node_dim, tod_dim, dow_dim)
+            time_dim = 16 if self.time_layout != "tod_dow" else 0
+            self.widths = embedding_widths(
+                fusion, d_model, value_dim, node_dim, tod_dim, dow_dim, time_dim=time_dim,
+            )
         elif self.identity_axis == STAGED_AXIS:
             if self.staged_stage not in STAGED_STAGES:
                 raise ValueError(f"staged_stage {self.staged_stage!r} not in {STAGED_STAGES}")
@@ -289,8 +295,23 @@ class InputEmbedding(nn.Module):
                 if enabled and fusion == "concat" and int(self.widths[part]) < 1:
                     raise ValueError(f"the {part} table is enabled but its concat width is {self.widths[part]}")
             self.node_embedding = nn.Embedding(self.num_nodes, self.widths["node"]) if use_node_embedding else None
-            self.tod_embedding = nn.Embedding(self.steps_per_day, self.widths["tod"]) if use_tod else None
-            self.dow_embedding = nn.Embedding(7, self.widths["dow"]) if use_dow else None
+            if self.time_layout == "tod_dow":
+                self.tod_embedding = nn.Embedding(self.steps_per_day, self.widths["tod"]) if use_tod else None
+                self.dow_embedding = nn.Embedding(7, self.widths["dow"]) if use_dow else None
+            else:
+                # Burn the same global draws the TOD and DOW constructors and their trunc_normal used to, so the
+                # modules created after the embedding (the block, the head, the adaptive table) start where they
+                # start for Adaptive32. The replacement tables themselves use an isolated generator.
+                self.tod_embedding = None
+                self.dow_embedding = None
+                burned_tod = nn.Embedding(self.steps_per_day, 8)
+                burned_dow = nn.Embedding(7, 8)
+                nn.init.trunc_normal_(burned_tod.weight, std=0.02)
+                nn.init.trunc_normal_(burned_dow.weight, std=0.02)
+                del burned_tod, burned_dow
+                from MSTT.time_tables import TimeTables
+
+                self.time_tables = TimeTables(self.time_layout, seed=self.identity_init_seed)
             self.dropout = nn.Dropout(dropout)
             for table in (self.node_embedding, self.tod_embedding, self.dow_embedding):
                 if table is not None:
@@ -301,6 +322,7 @@ class InputEmbedding(nn.Module):
         x: torch.Tensor,
         time_of_day: torch.Tensor | None = None,
         day_of_week: torch.Tensor | None = None,
+        day_type: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """``x`` [B, T, N, C_in]; ``time_of_day``/``day_of_week`` [B, T] long -> [B, T, N, D]."""
         if x.ndim != 4 or int(x.shape[-1]) != self.in_channels:
@@ -345,6 +367,15 @@ class InputEmbedding(nn.Module):
             tod = self.tod_embedding(_check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day))[:, :, None, :]
         if self.dow_embedding is not None:
             dow = self.dow_embedding(_check_index(day_of_week, "day_of_week", batch, steps, 7))[:, :, None, :]
+        time = None
+        if self.time_tables is not None:
+            if day_type is None:
+                raise ValueError(f"time_layout={self.time_layout} requires day_type")
+            kind = day_type if day_type.ndim == 2 else day_type[:, None].expand(batch, steps)
+            time = self.time_tables(
+                _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day),
+                _check_index(kind, "day_type", batch, steps, 2),
+            )[:, :, None, :]
         if self.fusion == "add":
             hidden = value
             for part in (node, tod, dow):
@@ -359,8 +390,8 @@ class InputEmbedding(nn.Module):
         # so the caller can drop the tensor after the adaptive embedding.
         dropped_value = self.dropout_scope == "value_only"
         parts = [self.dropout(value) if dropped_value else value]
-        for name, part in (("node", node), ("tod", tod), ("dow", dow)):
-            if int(self.widths[name]) == 0:
+        for name, part in (("node", node), ("time", time), ("tod", tod), ("dow", dow)):
+            if name not in self.widths or int(self.widths[name]) == 0:
                 continue  # explicitly absent: no placeholder channel
             if part is None:
                 parts.append(value.new_zeros(*shape, self.widths[name]))
@@ -868,6 +899,7 @@ def embedding_widths(
     *,
     identity_axis: str = "none",
     identity_dim: int | None = None,
+    time_dim: int = 0,
 ) -> dict[str, int]:
     """Per-part output width; ``add`` ignores the configured dims and uses ``d_model`` for all."""
     d_model = int(d_model)
@@ -926,11 +958,18 @@ def embedding_widths(
     bad = {name: width for name, width in widths.items() if width < (0 if name in ZERO_WIDTH_PARTS else 1)}
     if bad:
         raise ValueError(f"concat embedding widths must be positive (node/tod/dow may be 0), got {bad}")
+    extra = int(time_dim)
+    if extra:
+        if widths["tod"] or widths["dow"]:
+            raise ValueError("a replacement time layout replaces the TOD and DOW channels")
+        if extra != 16:
+            raise ValueError(f"the replacement time block is 16 wide, got {extra}")
+        widths["time"] = extra
     total = sum(widths.values())
     if total != d_model:
         raise ValueError(
             f"concat embedding widths value={widths['value']} + node={widths['node']} + "
-            f"tod={widths['tod']} + dow={widths['dow']} = {total} != d_model={d_model}"
+            f"tod={widths['tod']} + dow={widths['dow']} + time={widths.get('time', 0)} = {total} != d_model={d_model}"
         )
     return widths
 

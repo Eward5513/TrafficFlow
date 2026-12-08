@@ -90,6 +90,7 @@ class MSTTConfig:
     identity_init_seed: int = 42
     staged_id_stage: str = "none"
     fixed_zero_tail_dim: int = 0
+    time_layout: str = "tod_dow"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -175,6 +176,7 @@ class MSTT(nn.Module):
             identity_dim=config.node_embedding_dim,
             identity_init_seed=config.identity_init_seed,
             staged_stage=config.staged_id_stage,
+            time_layout=config.time_layout,
         )
         self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
         self.head = PredictionHead(
@@ -254,10 +256,11 @@ class MSTT(nn.Module):
         time_of_day: torch.Tensor | None = None,
         day_of_week: torch.Tensor | None = None,
         observed_raw: torch.Tensor | None = None,
+        day_type: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.projection is not None:
-            return self.forward_with_aux(x, time_of_day, day_of_week, observed_raw=observed_raw)["final_pred"]
-        return self.head(self._encode(x, time_of_day, day_of_week))
+            return self.forward_with_aux(x, time_of_day, day_of_week, observed_raw=observed_raw, day_type=day_type)["final_pred"]
+        return self.head(self._encode(x, time_of_day, day_of_week, day_type=day_type))
 
     def forward_with_aux(
         self,
@@ -265,13 +268,14 @@ class MSTT(nn.Module):
         time_of_day=None,
         day_of_week=None,
         observed_raw: torch.Tensor | None = None,
+        day_type: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Last-step head, then the conservation projection when it is enabled.
 
         ``final_pred`` is the tensor ``forward`` returns. ``raw_pred`` is that
         head output before projection. Both are ``[B, N, C_out]``.
         """
-        hidden = self._encode(x, time_of_day, day_of_week)
+        hidden = self._encode(x, time_of_day, day_of_week, day_type=day_type)
         raw = self.head(hidden)
         if self.projection is None:
             return {"raw_pred": raw, "final_pred": raw}
@@ -281,14 +285,14 @@ class MSTT(nn.Module):
             )
         return self.projection(hidden, raw, observed_raw=observed_raw)
 
-    def _embed_shared(self, values, time_of_day=None, day_of_week=None) -> torch.Tensor:
+    def _embed_shared(self, values, time_of_day=None, day_of_week=None, day_type=None) -> torch.Tensor:
         """One embedding call: value MLP, road, TOD, DOW, then adaptive.
 
         ``embedding_dropout_scope="full"`` skips dropout inside the base
         embedding and applies that same module once here, after adaptive
         concatenation, on the tensor that enters temporal attention.
         """
-        hidden = self.embedding(values, time_of_day, day_of_week)
+        hidden = self.embedding(values, time_of_day, day_of_week, day_type=day_type)
         if self.adaptive is not None:
             hidden = self.adaptive(hidden, time_of_day, day_of_week)
         if self.inflow_statistics is not None:
@@ -311,12 +315,12 @@ class MSTT(nn.Module):
             )
         return hidden
 
-    def _encode(self, x, time_of_day=None, day_of_week=None) -> torch.Tensor:
+    def _encode(self, x, time_of_day=None, day_of_week=None, day_type=None) -> torch.Tensor:
         if x.ndim != 4:
             raise ValueError(f"x must be [B, T, N, C_in], got {tuple(x.shape)}")
         if int(x.shape[1]) != self.config.input_window:
             raise ValueError(f"x has T={x.shape[1]}, model input_window={self.config.input_window}")
-        hidden = self._embed_shared(x, time_of_day, day_of_week)
+        hidden = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
         if self.io_gate is None:
             for block in self.blocks:
                 hidden = block(hidden)
@@ -517,7 +521,9 @@ class MSTT(nn.Module):
                 "dow": int(embedding.widths["dow"]),
             }
             # An explicitly absent part (width 0) has no channel; a legacy disabled part keeps its zero-filled width.
-            order = [name for name in ("value", "node", "tod", "dow") if widths[name] > 0]
+            if int(embedding.widths.get("time", 0)) > 0:
+                widths["time"] = int(embedding.widths["time"])
+            order = [name for name in ("value", "node", "time", "tod", "dow") if widths.get(name, 0) > 0]
             widths = {name: widths[name] for name in order}
         else:
             order = ["value", axis]
