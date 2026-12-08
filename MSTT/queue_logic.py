@@ -181,6 +181,15 @@ def apply_run_recovery(job: dict, evidence: dict) -> str:
     spends the existing attempt budget; reclassifying ``finish_planned`` does not.
     """
     action = str(evidence.get("action") or "blocked")
+    # Structured stage record. ``accepted`` is true only when the whole contract passed, and the planner
+    # reads it before any light or decompose task may consume this run.
+    job["accepted"] = action == "accept"
+    job["stages"] = dict(evidence.get("stages") or {})
+    job["missing"] = dict(evidence.get("missing") or {})
+    job["next_epoch"] = evidence.get("next_epoch")
+    job["zero_extra_epochs"] = bool(evidence.get("zero_extra_epochs"))
+    job["finish_steps"] = evidence.get("finish_steps")
+    job["decision_reason"] = str(evidence.get("reason") or "")
     if action == "accept":
         job["status"] = "completed"
         job["wait_reason"] = None

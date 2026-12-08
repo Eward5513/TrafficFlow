@@ -1310,6 +1310,17 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
     })
 
 
+def _read_json_object(path: Path) -> dict[str, Any]:
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def _write_history(run_dir: Path, history: list[dict[str, Any]]) -> None:
     atomic_write_json(run_dir / "training_history.json", history)
     if not history:
@@ -1430,57 +1441,150 @@ def _save_split(
         save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
-def archive_best_checkpoint(run_dir: Path) -> dict[str, Any]:
-    """Replay ``best_checkpoint.pt`` into the ten seed archives. No optimizer step runs."""
-    run_dir = Path(run_dir)
-    config_path = run_dir / "resolved_config.json"
-    if not config_path.is_file():
-        raise ReimplementationError(f"missing {config_path}")
-    checkpoint = run_dir / BEST_BY_INFLOW_FILE
-    if not checkpoint.is_file():
-        raise ReimplementationError(f"missing {checkpoint}")
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["chunked_eval"] = True
-    config["monitor_enabled"] = True
-    output_root = Path(str(config["output_root"]))
-    run = TaskRun(
-        config, task=str(config["task"]), rate=str(config["penetration"]),
-        output_root=output_root, splits=("validation",),
-    )
-    if run.run_dir.resolve() != run_dir.resolve():
-        raise ReimplementationError(f"finish resolved {run.run_dir} != {run_dir}")
-    model = run.build_model()
-    payload = load_checkpoint(checkpoint, map_location="cpu")
-    model.load_state_dict(payload["model_state_dict"], strict=True)
-    sha = _file_sha256(checkpoint)
-    run.capture_predictions = True
-    run.capture_role = "inflow"
-    run.capture_sha = sha
-    run.capture_root = run_dir / "_capture"
-    val_metrics, val_packed = run.evaluate(model, "validation")
-    _save_split(run, "validation", val_metrics, val_packed, False)
-    test_metrics, test_packed = run.evaluate(model, "test")
-    _save_split(run, "test", test_metrics, test_packed, False)
-    from MSTT.prediction_archive import ARCHIVE_PROTOCOL, verify_seed_coverage
+def _saved_role(directory: Path) -> tuple[dict, dict, dict] | None:
+    """Validation metrics, test metrics, and the test sampling report rebuilt from the files _save_split wrote."""
+    validation = _read_json_object(Path(directory) / "validation_metrics.json")
+    test = _read_json_object(Path(directory) / "test_metrics.json")
+    report = _read_json_object(Path(directory) / "test_sampling_metrics.json")
+    if not validation or not test or not report:
+        return None
+    return validation, test, {"sampling_metrics": report}
 
-    seeds = [int(item) for item in config["evaluation_sampling_seeds"]]
-    counts = {split: int(run.package["sample_counts"][split]) for split in ("validation", "test")}
-    verify_seed_coverage(
-        run_dir, seeds=seeds, splits=("validation", "test"), checkpoint_sha=sha, counts=counts,
-    )
-    atomic_write_json(run_dir / "archive_acceptance.json", {
-        "status": "ok",
-        "protocol": ARCHIVE_PROTOCOL,
-        "checkpoint_sha256": sha,
-        "seeds": seeds,
-    })
-    meta_path = run_dir / "run_metadata.json"
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
-    meta["status"] = "completed"
-    meta["archive_protocol"] = ARCHIVE_PROTOCOL
-    meta["sample_counts"] = counts
-    atomic_write_json(meta_path, meta)
-    return {"run_dir": run_dir.as_posix(), "checkpoint_sha256": sha, "status": "completed"}
+
+def _install_role_captures(run_dir: Path, *, role: str, sha: str, seeds: list[int], counts, destination: Path) -> None:
+    from MSTT.prediction_archive import install_capture
+    from MSTT.run_contract import installable_captures
+
+    found, detail = installable_captures(run_dir, role=role, checkpoint_sha=sha, seeds=seeds, counts=counts)
+    if not found:
+        raise ReimplementationError(f"{role} captures cannot be installed: {detail}")
+    for (split, seed), source in sorted(found.items()):
+        install_capture(
+            source, Path(destination) / "predictions" / f"seed_{seed}" / f"{split}.npz",
+            seed=seed, checkpoint_sha=sha, split=split,
+        )
+
+
+def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
+    """Complete the missing final artifacts of a run whose training ended and whose last checkpoint is gone.
+
+    The order follows the formal end of ``train_task``: archives for the inflow winner, the by_loss
+    evaluation, ``checkpoint_comparison.json``, monitoring, then acceptance. Only missing pieces are
+    produced. Pieces that already pass are read, never recomputed, and a second call is a no-op.
+    """
+    from MSTT import run_contract as contract
+
+    run_dir = Path(run_dir)
+    config = contract.read_object(run_dir / "resolved_config.json")
+    verdict = contract.assess_run(run_dir)
+    if verdict["phase"] == "complete":
+        return {"run_dir": run_dir.as_posix(), "status": "already_complete", "checkpoint_sha256": verdict.get("checkpoint_sha")}
+    if verdict["phase"] != "finish":
+        raise ReimplementationError(f"{run_dir.name}: cannot finish from phase {verdict['phase']}: {verdict.get('reason')}")
+    rows = contract.history_rows(run_dir)
+    meta = contract.read_object(run_dir / "run_metadata.json")
+    epochs = int(config["epochs"])
+    run_id = str(config.get("run_id") or "")
+
+    def status_now(include_acceptance: bool = True) -> dict[str, Any]:
+        return contract.final_status(
+            run_dir, config=config, meta=contract.read_object(run_dir / "run_metadata.json"), rows=rows,
+            epochs=epochs, run_id=run_id, include_acceptance=include_acceptance,
+        )
+
+    status = status_now()
+    seeds, counts = list(status["seeds"]), status["counts"]
+    sha, loss_sha, same_epoch = str(status["checkpoint_sha"]), str(status["loss_sha"]), bool(status["same_epoch"])
+    steps = contract.plan_steps(run_dir, status)
+    loss_dir = run_dir / "by_loss"
+    if steps["install_root"]:
+        _install_role_captures(run_dir, role="inflow", sha=sha, seeds=seeds, counts=counts, destination=run_dir)
+    if steps["install_loss"]:
+        _install_role_captures(run_dir, role="by_loss", sha=loss_sha, seeds=seeds, counts=counts, destination=loss_dir)
+
+    inflow_numbers = loss_numbers = None
+    run = model = None
+    device_name = str(device or config.get("device") or "cuda:0")
+    if steps["eval_inflow"] or steps["eval_loss"]:
+        cfg = dict(config)
+        cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
+        cfg.setdefault("window_storage", "mapped")
+        cfg["device"] = device_name
+        run = TaskRun(
+            cfg, task=str(cfg["task"]), rate=str(cfg["penetration"]),
+            output_root=Path(str(cfg["output_root"])), splits=("validation",),
+        )
+        if run.run_dir.resolve() != run_dir.resolve():
+            raise ReimplementationError(f"finish resolved {run.run_dir} != {run_dir}")
+        counts = {split: int(run.package["sample_counts"][split]) for split in ("validation", "test")}
+        status["counts"] = counts
+    if run is not None:
+        applicable = str(rows[0].get("inflow_rule") or "applicable") == "applicable"
+        expected_inflow = earliest_minimum(rows, "selection_value") if applicable else earliest_minimum(rows, "val_objective_loss")
+        expected_loss = earliest_minimum(rows, "val_objective_loss")
+        model = run.build_model()
+        run.capture_predictions = True
+        limit = cfg.get("max_eval_batches")
+
+        def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
+            checkpoint = load_checkpoint(path, map_location=run.device)
+            model.load_state_dict(checkpoint["model_state_dict"])
+            run.capture_role, run.capture_sha = role, role_sha
+            validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
+            if role == "inflow" and applicable:
+                _check_reloaded_metric("inflow_mae", float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
+            if role == "by_loss":
+                _check_reloaded_metric("objective_loss", float(validation_metrics["objective_loss"]), float(expected_loss["val_objective_loss"]))
+            if validation_metrics["sample_count"] != counts["validation"]:
+                raise ReimplementationError(f"{role} validation evaluated {validation_metrics['sample_count']} != {counts['validation']}")
+            _save_split(run, "validation", validation_metrics, validation_packed, save_flags[0], output_dir=output_dir, seed_archives=archives)
+            test_metrics, test_packed = run.evaluate(model, "test", limit)
+            _save_split(run, "test", test_metrics, test_packed, save_flags[1], output_dir=output_dir, seed_archives=archives)
+            return validation_metrics, test_metrics, test_packed
+
+        flags = (bool(cfg["save_validation_predictions"]), bool(cfg["save_test_predictions"]))
+        if steps["eval_inflow"]:
+            inflow_validation, inflow_test, inflow_packed = evaluate_role(
+                "inflow", run_dir / BEST_BY_INFLOW_FILE, sha, None, True, flags,
+            )
+            inflow_numbers = (inflow_validation, inflow_test, inflow_packed)
+            if same_epoch:
+                loss_numbers = inflow_numbers
+        if steps["eval_loss"]:
+            loss_numbers = evaluate_role(
+                "by_loss", run_dir / BEST_BY_LOSS_FILE, loss_sha, loss_dir, True, flags,
+            )
+    if same_epoch and ("loss_metrics" in status["missing"]):
+        for name in contract.METRIC_FILES:
+            atomic_write_json(loss_dir / name, contract.read_object(run_dir / name))
+    if "comparison" in status["missing"]:
+        inflow_numbers = inflow_numbers or _saved_role(run_dir)
+        loss_numbers = loss_numbers or (_saved_role(run_dir) if same_epoch else _saved_role(loss_dir))
+        if inflow_numbers is None or loss_numbers is None:
+            raise ReimplementationError("checkpoint comparison needs both roles' saved test metrics")
+        write_checkpoint_comparison(
+            run_dir, history=rows,
+            inflow_applicable=str(rows[0].get("inflow_rule") or "applicable") == "applicable",
+            inflow_validation=inflow_numbers[0], loss_validation=loss_numbers[0],
+            inflow_test=inflow_numbers[1], loss_test=loss_numbers[1],
+            inflow_test_packed=inflow_numbers[2], loss_test_packed=loss_numbers[2],
+            same_epoch=same_epoch,
+        )
+    if steps["monitoring"]:
+        from MSTT.monitoring import replay_level4
+
+        summary = replay_level4(run_dir, device=device_name)
+        if summary.get("status") != "completed" or summary.get("associations_written") is not True:
+            raise ReimplementationError(f"monitoring replay ended {summary.get('status')!r}, associations_written={summary.get('associations_written')}")
+    after = status_now(include_acceptance=False)
+    if after["missing"]:
+        raise ReimplementationError(
+            f"{run_dir.name} is still incomplete: " + "; ".join(f"{key}: {value}" for key, value in sorted(after["missing"].items()))
+        )
+    if counts is not None:
+        after["counts"] = counts
+    contract.accept_run(run_dir, config=config, rows=rows, status=after)
+    return {"run_dir": run_dir.as_posix(), "status": "completed", "checkpoint_sha256": sha}
 
 
 def _write_reference_config_diff(run_dir: Path, saved: Mapping[str, Any]) -> None:
@@ -1707,6 +1811,17 @@ def train_task(
     patience = cfg.get("early_stop_patience")
     clip = float(cfg["clip_grad_norm"])
     logger = JsonlLogger(run_dir / "training_log.jsonl")
+    # Training-end evidence belongs to the committed last epoch. A resumed run that still has epochs to
+    # run drops any earlier "finished" record, and a stale weights_ready status stops describing it.
+    committed_epoch = start_epoch - 1
+    training_done = False
+    if start_epoch < epochs:
+        (run_dir / "training_finished.json").unlink(missing_ok=True)
+        previous_meta = _read_json_object(run_dir / "run_metadata.json")
+        if previous_meta.get("status") in {"weights_ready", "failed"}:
+            previous_meta.update({"status": "resumed", "resumed_from_epoch": int(start_epoch)})
+            previous_meta.pop("reason", None)
+            atomic_write_json(run_dir / "run_metadata.json", previous_meta)
 
     def checkpoint_payload(epoch: int) -> dict[str, Any]:
         return {
@@ -1917,6 +2032,7 @@ def train_task(
             commit_epoch_checkpoints(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
+            committed_epoch = int(epoch)
             if identity_active(model) and (inflow_body is not None or loss_body is not None):
                 from MSTT.identity_runtime import save_identity_selected_tables
 
@@ -1935,6 +2051,19 @@ def train_task(
             raise ReimplementationError("no epochs were run")
         if patience is None and [row["epoch"] for row in history] != list(range(epochs)):
             raise ReimplementationError("early stopping disabled but the complete epoch history is missing")
+        if committed_epoch != int(history[-1]["epoch"]):
+            raise ReimplementationError(
+                f"committed epoch {committed_epoch} != history end {history[-1]['epoch']}; refusing to mark training finished"
+            )
+        if patience is None and committed_epoch != epochs - 1:
+            raise ReimplementationError(f"committed epoch {committed_epoch} is not the final epoch {epochs - 1}")
+        from MSTT.run_contract import write_training_finished
+
+        write_training_finished(
+            run_dir, run_id=str(cfg.get("run_id") or ""), committed_epoch=committed_epoch, epochs=epochs,
+            early_stopped=early_stopped, history_epochs=len(history),
+        )
+        training_done = True
         expected_inflow = earliest_minimum(history, "selection_value")
         expected_loss = earliest_minimum(history, "val_objective_loss")
         inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
@@ -2088,6 +2217,7 @@ def train_task(
             monitor.finish()
         if metadata.get("archive_protocol") == "chunked_monitor_v1":
             from MSTT.prediction_archive import verify_seed_coverage
+            from MSTT.run_contract import final_status
 
             seeds = [int(item) for item in cfg["evaluation_sampling_seeds"]]
             counts = {split: int(run.package["sample_counts"][split]) for split in ("validation", "test")}
@@ -2095,6 +2225,15 @@ def train_task(
                 run_dir, seeds=seeds, splits=("validation", "test"),
                 checkpoint_sha=str(run.inflow_capture_sha), counts=counts,
             )
+            contract = final_status(
+                run_dir, config=cfg, meta=metadata, rows=history, epochs=epochs,
+                run_id=str(cfg.get("run_id") or ""), include_acceptance=False,
+            )
+            if contract["missing"]:
+                raise ReimplementationError(
+                    "final artifacts are incomplete: "
+                    + "; ".join(f"{key}: {value}" for key, value in sorted(contract["missing"].items()))
+                )
             atomic_write_json(run_dir / "archive_acceptance.json", {
                 "status": "ok",
                 "protocol": "chunked_monitor_v1",
@@ -2107,17 +2246,19 @@ def train_task(
         release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:
-            weights_ready = (run_dir / BEST_BY_INFLOW_FILE).is_file() and (run_dir / BEST_BY_LOSS_FILE).is_file()
-            atomic_write_json(
-                run_dir / "run_metadata.json",
-                {
-                    "status": "weights_ready" if weights_ready else "failed",
-                    "reason": repr(exc),
-                    "task": run.task.name,
-                    "penetration": run.rate,
-                    "archive_protocol": "chunked_monitor_v1" if cfg.get("chunked_eval") and cfg.get("monitor_enabled") else None,
-                },
-            )
+            # Keep every metadata field already on disk. Two best files can exist from the earliest epochs,
+            # so weights_ready is claimed only when the loop reached its end and that end was committed.
+            failure = _read_json_object(run_dir / "run_metadata.json")
+            failure.update({
+                "status": "weights_ready" if training_done else "failed",
+                "reason": repr(exc),
+                "stage": "final_evaluation" if training_done else "training",
+                "committed_epoch": int(committed_epoch),
+                "task": run.task.name,
+                "penetration": run.rate,
+                "archive_protocol": "chunked_monitor_v1" if cfg.get("chunked_eval") and cfg.get("monitor_enabled") else None,
+            })
+            atomic_write_json(run_dir / "run_metadata.json", failure)
             if monitor.active():
                 monitor.fail(exc)
         raise

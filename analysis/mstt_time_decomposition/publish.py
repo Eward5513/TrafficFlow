@@ -23,6 +23,7 @@ WHITELIST = [
     "MSTT/config.py",
     "MSTT/prediction_archive.py",
     "MSTT/queue_logic.py",
+    "MSTT/run_contract.py",
     "MSTT/finish_run.py",
     "MSTT/utils/conservation_evaluation.py",
     "MSTT/configs/time_decomposition",
