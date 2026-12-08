@@ -67,8 +67,31 @@ def decompose(vector: np.ndarray) -> dict[str, np.ndarray]:
     return {"mean": mean, "day": day, "slot": slot, "interaction": interaction, "hour": hour_broadcast, "within": within}
 
 
-def energy(part: np.ndarray, total: np.ndarray) -> float:
+def energy(part: np.ndarray, total: np.ndarray) -> float | None:
+    """Share of ``part`` after broadcasting onto the full day-slot-channel grid.
+
+    A constant table has no centered energy. The ratio is undefined, not zero.
+    """
+    total = np.asarray(total)
     denom = float(np.square(total).sum())
     if denom == 0.0:
-        return 0.0
-    return float(np.square(part).sum() / denom)
+        return None
+    broadcast = np.broadcast_to(np.asarray(part), total.shape)
+    return float(np.square(broadcast).sum() / denom)
+
+
+def component_report(vector: np.ndarray) -> dict:
+    """Energy of P, T and R on one grid, plus the hour split of T."""
+    parts = decompose(vector)
+    centered = vector - parts["mean"]
+    slot_gap = float(np.max(np.abs((parts["hour"] + parts["within"]) - parts["slot"])))
+    reported = {}
+    zero = float(np.square(centered).sum()) == 0.0
+    for name in ("day", "slot", "interaction"):
+        reported[name] = energy(parts[name], centered)
+    return {
+        "zero_total_energy": zero,
+        "energy": reported,
+        "energy_sum": None if zero else float(sum(value for value in reported.values() if value is not None)),
+        "hour_reconstructs_slot_max_abs": slot_gap,
+    }

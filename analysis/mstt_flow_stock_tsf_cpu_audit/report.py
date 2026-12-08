@@ -123,7 +123,18 @@ def main() -> None:
     hurt_ffn = sum(_hurt(row) for row in (verdict.get("ffn") or []))
     hurt_t = sum(_hurt(row) for row in (verdict.get("temporal") or []))
     hurt_s = sum(_hurt(row) for row in (verdict.get("spatial") or []))
-    friendly = all((_f(row.get("cos_p50")) or 0) > 0 and (_f(row.get("frac_R_negative")) or 1) < 0.10 for row in (verdict.get("tsf") or [])) and bool(verdict.get("tsf"))
+    def _known_positive(value) -> bool:
+        number = _f(value)
+        return number is not None and number > 0.0
+
+    def _known_below(value, limit: float) -> bool:
+        number = _f(value)
+        return number is not None and number < limit
+
+    friendly = bool(verdict.get("tsf")) and all(
+        _known_positive(row.get("cos_p50")) and _known_below(row.get("frac_R_negative"), 0.10)
+        for row in verdict["tsf"]
+    )
 
     if temporal_ok and spatial_ok and ffn_ok and hurt_t >= 3 and hurt_s >= 3 and hurt_ffn >= 3:
         decision = "建议做一次完整双 TSF 配对训练。"

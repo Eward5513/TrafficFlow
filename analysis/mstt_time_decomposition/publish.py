@@ -42,7 +42,7 @@ def main() -> int:
     delay = 2
     for _attempt in range(6):
         try:
-            sha, branch = _publish()
+            sha, branch = _publish(ops)
             url = f"https://github.com/Eward5513/TrafficFlow/blob/{sha}/analysis/mstt_time_decomposition/report/REPORT.md"
             write_json(ops / "FINAL.json", {
                 "status": "published", "sha": sha, "branch": branch, "url": url,
@@ -57,49 +57,82 @@ def main() -> int:
     return 1
 
 
+def _load_marker(path: Path) -> dict | None:
+    if not path.is_file() or path.stat().st_size == 0:
+        return None
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 def _require(ops: Path) -> None:
-    missing = []
+    from MSTT.queue_logic import publish_evidence_ok
+
+    markers = {}
+    identity = _load_marker(ops / "audit" / "markers" / "identity.json")
+    if identity:
+        markers["identity"] = identity
     for group in ("Control", *GROUPS):
         for frequency in FREQS:
             for kind in ("light", "decompose"):
-                path = ops / "audit" / "markers" / f"{kind}_{group}_{frequency}.json"
-                if not path.is_file():
-                    missing.append(path.name)
-    selection = ops / "audit" / "selection.json"
-    if not selection.is_file():
-        missing.append("selection.json")
-    else:
-        groups = json.loads(selection.read_text(encoding="utf-8")).get("groups") or []
-        for group in groups:
+                body = _load_marker(ops / "audit" / "markers" / f"{kind}_{group}_{frequency}.json")
+                if body:
+                    markers[f"{kind}|{group}|{frequency}"] = body
+    selection_path = ops / "audit" / "selection.json"
+    selection = _load_marker(selection_path)
+    if selection:
+        for group in selection.get("groups") or []:
             for frequency in FREQS:
-                path = ops / "audit" / "markers" / f"deep_{group}_{frequency}.json"
-                if not path.is_file():
-                    missing.append(path.name)
-    report = ROOT / "analysis/mstt_time_decomposition/report/REPORT.md"
-    if not report.is_file():
-        missing.append("REPORT.md")
-    if missing:
-        raise SystemExit("publish refused, missing " + ", ".join(missing[:12]))
+                body = _load_marker(ops / "audit" / "markers" / f"deep_{group}_{frequency}.json")
+                if body:
+                    markers[f"deep|{group}|{frequency}"] = body
+    report = _load_marker(ops / "audit" / "markers" / "report.json")
+    if report:
+        markers["report"] = report
+    ok, reason = publish_evidence_ok(markers, selection)
+    if not ok:
+        raise SystemExit(f"publish refused: {reason}")
+    if not (ROOT / "analysis/mstt_time_decomposition/report/REPORT.md").is_file():
+        raise SystemExit("publish refused: REPORT.md is missing")
 
 
-def _publish() -> tuple[str, str]:
+def _publish(ops: Path) -> tuple[str, str]:
+    pending = ops / "publish_pending.json"
+    if pending.is_file():
+        body = json.loads(pending.read_text(encoding="utf-8"))
+        sha = str(body["sha"])
+        branch = str(body.get("branch") or "main")
+        return sha, _push(sha, branch)
     _git(["fetch", "origin"])
     _git(["add", "--", *WHITELIST])
-    _git(["commit", "--only", "-m", "MSTT time decomposition: training recovery, audits, and the Chinese report.", "--", *WHITELIST])
+    commit = subprocess.run(
+        ["git", "commit", "--only", "-m", "MSTT time decomposition: training recovery, audits, and the Chinese report.", "--", *WHITELIST],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    from MSTT.queue_logic import publish_resume
+
+    decision = publish_resume(None, commit.returncode == 0, commit.stdout + commit.stderr)
+    if decision == "error":
+        raise subprocess.CalledProcessError(commit.returncode, commit.args, commit.stdout, commit.stderr)
     sha = _git(["rev-parse", "HEAD"])
+    branch = "main"
+    pending.write_text(json.dumps({"sha": sha, "branch": branch}) + "\n", encoding="utf-8")
+    return sha, _push(sha, branch)
+
+
+def _push(sha: str, branch: str) -> str:
     try:
-        _git(["push", "origin", f"HEAD:main"])
-        branch = "main"
+        _git(["push", "origin", f"{sha}:refs/heads/{branch}"])
+        published = branch
     except subprocess.CalledProcessError:
-        branch = f"mstt-time-decomposition-{sha[:12]}"
-        _git(["push", "-u", "origin", f"HEAD:refs/heads/{branch}"])
-    remote = _git(["ls-remote", "origin", f"refs/heads/{branch}"])
+        published = f"mstt-time-decomposition-{sha[:12]}"
+        _git(["push", "origin", f"{sha}:refs/heads/{published}"])
+    remote = _git(["ls-remote", "origin", f"refs/heads/{published}"])
     if sha not in remote:
         raise subprocess.CalledProcessError(1, ["ls-remote"])
-    shown = _git(["ls-tree", "-r", "--name-only", sha, "analysis/mstt_time_decomposition/report/REPORT.md"])
-    if "REPORT.md" not in shown:
-        raise subprocess.CalledProcessError(1, ["ls-tree"])
-    return sha, branch
+    return published
 
 
 def _git(args: list[str]) -> str:
