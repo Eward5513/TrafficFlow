@@ -10,9 +10,10 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import json
 from pathlib import Path
 
-from analysis.mstt_time_decomposition.common import tensor_sha, write_json
+from analysis.mstt_time_decomposition.common import mark_named, tensor_sha, write_json
 
 
 LAYOUTS = {
@@ -25,6 +26,47 @@ LAYOUTS = {
 }
 
 
+def _validate_identity(payload: dict) -> None:
+    rows = payload.get("rows")
+    if not isinstance(rows, dict) or "Control" not in rows:
+        raise SystemExit("identity summary has no Control row")
+    for group in ("A", "B", "C", "D", "E"):
+        if group not in rows:
+            raise SystemExit(f"identity summary is missing {group}")
+    if not isinstance(payload.get("matches_control"), dict):
+        raise SystemExit("identity summary has no matches_control")
+
+
+def commit_identity(ops: Path, payload: dict) -> None:
+    """Write the summary and the marker publish reads. An existing summary is rechecked, not skipped."""
+    _validate_identity(payload)
+    write_json(Path(ops) / "audit" / "init_identity.json", payload)
+    mark_named(ops, "identity", {
+        "seed": payload.get("seed"),
+        "groups": sorted(payload["rows"]),
+        "artifact": "audit/init_identity.json",
+    })
+
+
+def identity_ready(ops: Path) -> bool:
+    summary = Path(ops) / "audit" / "init_identity.json"
+    marker = Path(ops) / "audit" / "markers" / "identity.json"
+    if not summary.is_file() or not marker.is_file():
+        return False
+    try:
+        payload = json.loads(summary.read_text(encoding="utf-8"))
+        body = json.loads(marker.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(body, dict) or body.get("status") != "completed":
+        return False
+    try:
+        _validate_identity(payload)
+    except SystemExit:
+        return False
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ops", required=True)
@@ -32,6 +74,7 @@ def main() -> int:
     ops = Path(args.ops)
     target = ops / "audit" / "init_identity.json"
     if target.is_file():
+        commit_identity(ops, json.loads(target.read_text(encoding="utf-8")))
         return 0
     from MSTT.config import load_config, task_spec
     from MSTT.data.graph import load_r_graph
@@ -73,7 +116,7 @@ def main() -> int:
         group: {name: rows[group][name] == control[name] for name in ("node", "ffn", "adaptive", "head")}
         for group in rows if group != "Control"
     }
-    write_json(target, {
+    commit_identity(ops, {
         "seed": 42,
         "note": "NID is initialised after the placeholder TOD/DOW burn, so it is not claimed to match Control. Modules created after that burn are compared by hash.",
         "rows": rows,

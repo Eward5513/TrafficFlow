@@ -95,7 +95,13 @@ def schedule(state, ops, python, gate) -> None:
                 ["select", f"light|{group}|{frequency}"], gpu=True,
             ))
     deep_keys = [f"deep|{group}|{frequency}" for group in chosen for frequency in FREQS]
-    report_depends = light_keys + [f"decompose|{group}|{frequency}" for group in ("Control", *GROUPS) for frequency in FREQS] + ["select"] + deep_keys
+    report_depends = (
+        ["identity"]
+        + light_keys
+        + [f"decompose|{group}|{frequency}" for group in ("Control", *GROUPS) for frequency in FREQS]
+        + ["select"]
+        + deep_keys
+    )
     wanted.append(_task(
         "report", "report",
         [python, "-m", "analysis.mstt_time_decomposition.report", "--ops", str(ops)],
@@ -109,7 +115,11 @@ def schedule(state, ops, python, gate) -> None:
     merged = []
     for task in wanted:
         previous = existing.get(task["key"])
-        if previous and previous.get("status") in {"completed", "running", "launching", "blocked"}:
+        if previous and previous.get("status") == "completed" and not _contract_holds(ops, previous):
+            task["attempts"] = previous.get("attempts", 0)
+            task["error"] = "completed record does not match the audit contract"
+            merged.append(task)
+        elif previous and previous.get("status") in {"completed", "running", "launching", "blocked"}:
             merged.append(previous)
         elif previous:
             task["attempts"] = previous.get("attempts", 0)
@@ -126,6 +136,35 @@ def schedule(state, ops, python, gate) -> None:
         for task in state["tasks"]:
             if task.get("needs_gpu") and task["status"] == "queued":
                 task["wait_reason"] = "training_has_priority"
+
+
+def _contract_holds(ops: Path, task: dict) -> bool:
+    """A completed task stays completed only when the artifact publish will accept still exists."""
+    kind = task.get("kind")
+    if kind == "identity":
+        from analysis.mstt_time_decomposition.identity import identity_ready
+
+        return identity_ready(ops)
+    if kind == "report":
+        from analysis.mstt_time_decomposition.report import report_ready
+
+        return report_ready(ops)
+    if kind == "light":
+        from analysis.mstt_time_decomposition.light import light_ready
+
+        _kind, group, frequency = str(task["key"]).split("|", 2)
+        return light_ready(ops, group, frequency)
+    if kind == "deep":
+        _kind, group, frequency = str(task["key"]).split("|", 2)
+        path = Path(ops) / "audit" / "markers" / f"deep_{group}_{frequency}.json"
+        if not path.is_file():
+            return False
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return False
+        return body.get("status") == "completed" and body.get("formula_version") == "time-decomp-v2"
+    return True
 
 
 def finished(state) -> bool:

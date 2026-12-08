@@ -27,6 +27,17 @@ def read_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def named_marker(ops: Path, name: str) -> Path:
+    return Path(ops) / "audit" / "markers" / f"{name}.json"
+
+
+def mark_named(ops: Path, name: str, payload: dict) -> None:
+    """Atomically record one queue-level completion. Publish reads this file."""
+    body = dict(payload)
+    body["status"] = "completed"
+    write_json(named_marker(ops, name), body)
+
+
 def done(ops: Path, kind: str, group: str, frequency: str, payload: dict) -> None:
     body = dict(payload)
     body["status"] = "completed"

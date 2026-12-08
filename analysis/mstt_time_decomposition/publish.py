@@ -21,6 +21,9 @@ WHITELIST = [
     "MSTT/data/dataset.py",
     "MSTT/trainer.py",
     "MSTT/config.py",
+    "MSTT/prediction_archive.py",
+    "MSTT/queue_logic.py",
+    "MSTT/finish_run.py",
     "MSTT/utils/conservation_evaluation.py",
     "MSTT/configs/time_decomposition",
     "reimplementation/common/data/sampling_seeds.py",
@@ -94,8 +97,12 @@ def _require(ops: Path) -> None:
     ok, reason = publish_evidence_ok(markers, selection)
     if not ok:
         raise SystemExit(f"publish refused: {reason}")
-    if not (ROOT / "analysis/mstt_time_decomposition/report/REPORT.md").is_file():
+    report = ROOT / "analysis/mstt_time_decomposition/report/REPORT.md"
+    if not report.is_file():
         raise SystemExit("publish refused: REPORT.md is missing")
+    text = report.read_text(encoding="utf-8")
+    if "blob/" in text or "## 深度替换" not in text or "## 表的成分" not in text:
+        raise SystemExit("publish refused: REPORT.md is missing required sections")
 
 
 def _publish(ops: Path) -> tuple[str, str]:

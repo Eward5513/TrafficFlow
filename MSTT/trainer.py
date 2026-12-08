@@ -1430,6 +1430,59 @@ def _save_split(
         save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
+def archive_best_checkpoint(run_dir: Path) -> dict[str, Any]:
+    """Replay ``best_checkpoint.pt`` into the ten seed archives. No optimizer step runs."""
+    run_dir = Path(run_dir)
+    config_path = run_dir / "resolved_config.json"
+    if not config_path.is_file():
+        raise ReimplementationError(f"missing {config_path}")
+    checkpoint = run_dir / BEST_BY_INFLOW_FILE
+    if not checkpoint.is_file():
+        raise ReimplementationError(f"missing {checkpoint}")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["chunked_eval"] = True
+    config["monitor_enabled"] = True
+    output_root = Path(str(config["output_root"]))
+    run = TaskRun(
+        config, task=str(config["task"]), rate=str(config["penetration"]),
+        output_root=output_root, splits=("validation",),
+    )
+    if run.run_dir.resolve() != run_dir.resolve():
+        raise ReimplementationError(f"finish resolved {run.run_dir} != {run_dir}")
+    model = run.build_model()
+    payload = load_checkpoint(checkpoint, map_location="cpu")
+    model.load_state_dict(payload["model_state_dict"], strict=True)
+    sha = _file_sha256(checkpoint)
+    run.capture_predictions = True
+    run.capture_role = "inflow"
+    run.capture_sha = sha
+    run.capture_root = run_dir / "_capture"
+    val_metrics, val_packed = run.evaluate(model, "validation")
+    _save_split(run, "validation", val_metrics, val_packed, False)
+    test_metrics, test_packed = run.evaluate(model, "test")
+    _save_split(run, "test", test_metrics, test_packed, False)
+    from MSTT.prediction_archive import ARCHIVE_PROTOCOL, verify_seed_coverage
+
+    seeds = [int(item) for item in config["evaluation_sampling_seeds"]]
+    counts = {split: int(run.package["sample_counts"][split]) for split in ("validation", "test")}
+    verify_seed_coverage(
+        run_dir, seeds=seeds, splits=("validation", "test"), checkpoint_sha=sha, counts=counts,
+    )
+    atomic_write_json(run_dir / "archive_acceptance.json", {
+        "status": "ok",
+        "protocol": ARCHIVE_PROTOCOL,
+        "checkpoint_sha256": sha,
+        "seeds": seeds,
+    })
+    meta_path = run_dir / "run_metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+    meta["status"] = "completed"
+    meta["archive_protocol"] = ARCHIVE_PROTOCOL
+    meta["sample_counts"] = counts
+    atomic_write_json(meta_path, meta)
+    return {"run_dir": run_dir.as_posix(), "checkpoint_sha256": sha, "status": "completed"}
+
+
 def _write_reference_config_diff(run_dir: Path, saved: Mapping[str, Any]) -> None:
     """Record how the resolved run differs from the named baseline config."""
     import hashlib

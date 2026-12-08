@@ -1,7 +1,8 @@
 """Unattended queue for the five time layouts.
 
-One controller, one flock. It adopts live trainings, resumes a valid last checkpoint,
-and requeues only the keys that have neither. CPU room is a core count from one
+One controller, one flock. It adopts live trainings. A valid last checkpoint from
+an unfinished run resumes that same run id. A finished run missing the ten seed
+archives is dispatched to ``MSTT.finish_run`` and is not trained again. CPU room is a core count from one
 ``/proc/stat`` window with this process tree removed. GPU leases stay held until the
 worker appears on that UUID. The controller is started with ``--supervise`` outside
 a user service so systemd-oomd's user-service kill policy is not the parent.
@@ -35,6 +36,7 @@ TRAIN_CORES = 4
 MARGIN_BYTES = 64 * (1024 ** 3)
 MAPPED_RESERVE = 12 * (1024 ** 3)
 MAX_ATTEMPTS = 3
+MONITOR_SEEDS = [42, 43, 44, 45, 46]
 FREQS = ("30min", "1h", "2h", "day")
 GROUPS = (
     ("A", "tod_daytype", "state_aux_gate_tod8_daytype8_projected_all"),
@@ -273,12 +275,20 @@ def config_path(job: dict) -> Path:
 
 
 def train_argv(job: dict) -> list[str]:
-    return [
+    """Command the controller's spawn path uses. Finish never points at a fresh 100-epoch train."""
+    if job.get("mode") == "finish":
+        return [PYTHON, "-m", "MSTT.finish_run", "--run-dir", str(job.get("run_dir") or "")]
+    argv = [
         PYTHON, str(PROJECT / "MSTT/train.py"), "--config", str(config_path(job)), "--task", "AllSpC2All",
         "--penetration", "p5_p15", "--dataset-id", job["dataset_id"], "--train-sampling-seed", "42",
         "--experiment-id", job["experiment_id"], "--run-id", job["run_id"], "--monitor-enabled", "1",
         "--device", "cuda:0",
     ]
+    if job.get("mode") == "resume" or job.get("resume"):
+        directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
+        if directory is not None:
+            argv.extend(["--resume", str(Path(directory) / "last_checkpoint.pt")])
+    return argv
 
 
 def job_dir(job: dict) -> Path | None:
@@ -377,23 +387,21 @@ def reconcile(state: dict) -> None:
             continue
         if job["status"] == "running":
             log(f"running mark is not a live owned process {job['key']} pid={job.get('pid')}")
-            job["status"] = "queued"
-        if complete_dir(directory):
-            job["status"] = "completed"
-            job["wait_reason"] = None
-            log(f"reuse completed {job['key']} run_id={job['run_id']}")
+            settle_job(job, count_failure=True, exit_code=None)
             continue
-        if valid_last(directory):
-            job["status"] = "queued"
-            job["wait_reason"] = "waiting_for_gpu"
-            job["resume"] = True
-            log(f"resume {job['key']} from last checkpoint run_id={job['run_id']}")
+        if job["status"] == "finish_planned":
+            settle_job(job, count_failure=False, exit_code=None)
             continue
-        if job["status"] in {"queued", "failed", "launching"} and (directory is not None and directory.exists()):
-            fresh_attempt(job, "no owned process and no valid last checkpoint")
-        elif job["status"] == "failed":
+        if job["status"] in {"queued", "failed", "launching"} and directory is not None and directory.exists():
+            decision = classify_run(directory)
+            if decision["action"] == "retry":
+                fresh_attempt(job, str(decision.get("reason") or "no valid last checkpoint"))
+            else:
+                settle_job(job, count_failure=False, exit_code=None)
+            continue
+        if job["status"] == "failed":
             fresh_attempt(job, job.get("error") or "failed")
-        else:
+        elif job["status"] not in {"completed", "blocked"}:
             job["status"] = "queued"
             job["wait_reason"] = "waiting_for_gpu"
     state["reconciled"] = True
@@ -407,7 +415,7 @@ def pick_cpus(count: int, used: set[int]) -> list[int]:
     return allowed[:count]
 
 
-def spawn(job: dict, gpu: int, cpus: list[int]) -> subprocess.Popen:
+def spawn(job: dict, gpu: int | None, cpus: list[int]) -> subprocess.Popen:
     log_path = OPS / "logs" / f"{job['key'].replace('|', '_')}_a{job['attempt']}.log"
     receipt = OPS / "receipts" / f"{job['key'].replace('|', '_')}_a{job['attempt']}.json"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -417,7 +425,7 @@ def spawn(job: dict, gpu: int, cpus: list[int]) -> subprocess.Popen:
         "--", *train_argv(job),
     ]
     env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    env["CUDA_VISIBLE_DEVICES"] = "" if gpu is None else str(gpu)
     env["PYTHONUNBUFFERED"] = "1"
     threads = str(min(len(cpus), 4))
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
@@ -441,42 +449,158 @@ def serve_receipt(receipt: str, log_path: str, argv: list[str]) -> int:
     return int(code)
 
 
-def note_exit(job: dict, code) -> None:
-    from MSTT.prediction_archive import plan_finish
-    from MSTT.queue_logic import record_failure
+def _file_sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_object(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _history_epochs(directory: Path) -> list[int]:
+    path = directory / "training_history.json"
+    if not path.is_file():
+        return []
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(rows, list):
+        return []
+    found = []
+    for row in rows:
+        if isinstance(row, dict) and "epoch" in row:
+            found.append(int(row["epoch"]))
+    return found
+
+
+def _last_payload(directory: Path) -> dict | None:
+    path = directory / "last_checkpoint.pt"
+    if not path.is_file():
+        return None
+    try:
+        import torch
+
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(payload, dict) and {"model_state_dict", "optimizer_state_dict", "epoch"} <= set(payload):
+        return payload
+    return None
+
+
+def classify_run(directory: Path | None) -> dict:
+    """Phase of one run directory. Best weights do not mean the epochs are finished."""
+    from MSTT.prediction_archive import monitor_archives_ok, plan_finish
+
+    if directory is None or not Path(directory).exists():
+        return {"action": "wait", "reason": "run directory is absent"}
+    directory = Path(directory)
+    meta = _read_object(directory / "run_metadata.json")
+    config = _read_object(directory / "resolved_config.json")
+    epochs_required = int(config.get("epochs") or meta.get("max_epochs") or 0)
+    history = _history_epochs(directory)
+    last_payload = _last_payload(directory)
+    last_epoch = int(last_payload["epoch"]) if last_payload is not None else None
+    early = bool(meta.get("early_stopped"))
+    if last_payload is not None and not early and config.get("early_stop_patience") is not None:
+        if int(last_payload.get("wait") or 0) >= int(config["early_stop_patience"]):
+            early = True
+    epochs_done = bool(epochs_required and history == list(range(epochs_required)))
+    if last_epoch is not None and epochs_required and last_epoch + 1 >= epochs_required:
+        epochs_done = True
+    if epochs_required and int(meta.get("epochs_in_history") or 0) >= epochs_required:
+        epochs_done = True
+    training_finished = str(meta.get("status") or "") in {"completed", "weights_ready"} or epochs_done or early
+    best = directory / "best_checkpoint.pt"
+    best_sha = _file_sha256(best) if best.is_file() and best.stat().st_size > 0 else None
+    raw_counts = meta.get("sample_counts")
+    counts = None
+    if isinstance(raw_counts, dict) and "validation" in raw_counts and "test" in raw_counts:
+        counts = {"validation": int(raw_counts["validation"]), "test": int(raw_counts["test"])}
+    seeds = [int(item) for item in (meta.get("evaluation_sampling_seeds") or config.get("evaluation_sampling_seeds") or MONITOR_SEEDS)]
+    if best_sha:
+        ok, reason = monitor_archives_ok(directory, seeds=seeds, checkpoint_sha=best_sha, counts=counts)
+        if ok:
+            return {"action": "accept", "reason": reason, "checkpoint_sha": best_sha}
+    if last_payload is not None and not training_finished:
+        return {
+            "action": "resume",
+            "reason": f"last checkpoint epoch {last_epoch} of {epochs_required or '?'}",
+            "checkpoint_id": f"{directory.name}:{last_epoch}",
+            "epoch": last_epoch,
+        }
+    if training_finished and best_sha:
+        plan = plan_finish(directory, seeds=seeds, counts=counts, checkpoint_sha=best_sha, require_monitor=True)
+        if plan.get("action") in {"accept_verified", "accept_historical"}:
+            return {"action": "accept", "reason": plan.get("reason") or "archives match the checkpoint"}
+        return {
+            "action": "finish",
+            "reason": str(plan.get("reason") or "archives missing after training"),
+            "finish_gpu": plan.get("action") != "install_capture",
+            "finish_plan": plan,
+            "checkpoint_id": best_sha,
+        }
+    if best_sha:
+        return {"action": "blocked", "reason": "last checkpoint is missing or unreadable while training is unfinished"}
+    return {"action": "retry", "reason": "no valid last checkpoint"}
+
+
+def settle_job(job: dict, *, count_failure: bool, exit_code) -> str:
+    """Controller decision for one job. Callers are note_exit, reconcile, adopt, and recover_stuck."""
+    from MSTT.queue_logic import apply_run_recovery
 
     directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
     job["run_dir"] = None if directory is None else str(directory)
+    present = directory if directory is not None and Path(directory).exists() else None
+    evidence = classify_run(present)
+    if evidence["action"] == "wait" and count_failure:
+        evidence = {"action": "retry", "reason": str(evidence.get("reason") or "run directory is absent")}
+    evidence["count_failure"] = count_failure
+    evidence["exit_code"] = exit_code
+    evidence["signature"] = _log_signature(job) or (f"exit {exit_code}" if exit_code is not None else str(evidence.get("reason") or ""))
+    evidence.setdefault("checkpoint_id", str(job.get("run_id") or ""))
+    if evidence["action"] == "retry":
+        if not count_failure:
+            job["status"] = "queued"
+            job["mode"] = None
+            job["resume"] = False
+            job["wait_reason"] = "waiting_for_gpu"
+            return "wait"
+        fresh_attempt(job, str(evidence.get("reason") or "no valid last checkpoint"))
+        return str(job["status"])
+    action = apply_run_recovery(job, evidence)
+    log(f"settle {job['key']} -> {action} mode={job.get('mode')} run_id={job.get('run_id')} reason={evidence.get('reason')}")
+    return action
+
+
+def recover_stuck(state: dict) -> None:
+    """Turn a leftover finish_planned job into a real resume, finish, accept, or block."""
+    for job in state.get("jobs", []):
+        if job.get("status") != "finish_planned":
+            continue
+        action = settle_job(job, count_failure=False, exit_code=None)
+        log(f"recover {job['key']} -> {action} mode={job.get('mode')} run_id={job.get('run_id')}")
+
+
+def note_exit(job: dict, code) -> None:
+    """Controller exit path. Resume, finish-only, accept, or block from the run directory."""
+    directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
+    job["run_dir"] = None if directory is None else str(directory)
     job["pid"] = job["wrapper_pid"] = job["gpu"] = job["gpu_uuid"] = job["cpus"] = None
-    if complete_dir(directory):
-        job["status"] = "completed"
-        job["wait_reason"] = None
-        job["error"] = None
-        log(f"train completed {job['key']} exit={code} run_id={job['run_id']}")
-        return
-    if code is None:
-        job["status"] = "queued"
-        job["resume"] = valid_last(directory)
-        job["wait_reason"] = "exit_unobserved"
-        log(f"train exit unobserved {job['key']}; not counted as a failure")
-        return
-    plan = plan_finish(directory, seeds=[42, 43, 44, 45, 46], count=1, checkpoint_sha=None) if directory is not None else {"action": "incomplete"}
-    if plan["action"] in {"accept_historical", "accept_verified"}:
-        job["status"] = "completed"
-        job["wait_reason"] = None
-        return
-    if plan["action"] in {"install_capture", "replay_from_best"}:
-        job["status"] = "finish_planned"
-        job["finish_plan"] = plan
-        job["wait_reason"] = "finish_planned"
-        log(f"finish planned {job['key']} action={plan['action']} run_id={job['run_id']}")
-        return
-    signature = _log_signature(job) or f"exit {code}"
-    outcome = record_failure(job, signature, str(job.get("run_id") or ""))
-    if outcome == "queued" and valid_last(directory):
-        job["resume"] = True
-        job["wait_reason"] = "waiting_for_gpu"
-    log(f"train {outcome} {job['key']} exit={code} failures={job.get('failure_count')} run_id={job['run_id']}")
+    settle_job(job, count_failure=code is not None, exit_code=code)
 
 
 def _log_signature(job: dict) -> str:
@@ -503,19 +627,9 @@ def adopt_live(state: dict) -> None:
             job["wait_reason"] = None
             log(f"reattach {job['key']} pid={job['pid']} ticks={job['start_ticks']}")
             continue
-        directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
-        job["run_dir"] = None if directory is None else str(directory)
-        if complete_dir(directory):
-            job["status"] = "completed"
-            job["wait_reason"] = None
-        elif valid_last(directory):
-            job["status"] = "queued"
-            job["resume"] = True
-            job["wait_reason"] = "waiting_for_gpu"
-            job["pid"] = None
-            log(f"reattach found last checkpoint for {job['key']}")
-        else:
-            fresh_attempt(job, "lost the worker during controller restart")
+        job["pid"] = None
+        settle_job(job, count_failure=True, exit_code=None)
+        log(f"reattach settled {job['key']} status={job['status']} mode={job.get('mode')}")
 
 
 def refresh_first_step(job: dict) -> None:
@@ -532,6 +646,45 @@ def refresh_first_step(job: dict) -> None:
         job["storage_calibrated"] = True
         job["rss_at_epoch0"] = rss_bytes(int(job["pid"])) if job.get("pid") else 0
         log(f"mapped rss sample {job['key']} rss={job['rss_at_epoch0']}")
+
+
+def _needs_gpu(job: dict) -> bool:
+    return not (job.get("mode") == "finish" and not job.get("finish_gpu"))
+
+
+def _launch_cpu_finish(state, gate, handles) -> None:
+    """Install-only finish does not take a GPU. Replay finish stays on the training launch path."""
+    from MSTT.queue_logic import open_attempt
+
+    if int(gate.get("cpu_room") or 0) < 2:
+        return
+    reserve = 2 * 1024 ** 3
+    used = {cpu for job in state["jobs"] if job.get("cpus") for cpu in job["cpus"]}
+    used.update(cpu for task in state.get("tasks", []) if task.get("cpus") for cpu in task["cpus"])
+    for job in state["jobs"]:
+        if job["status"] != "queued" or job.get("mode") != "finish" or job.get("finish_gpu"):
+            continue
+        if int(gate.get("headroom") or 0) < reserve:
+            job["wait_reason"] = "waiting_for_ram"
+            continue
+        cpus = pick_cpus(2, used)
+        if len(cpus) < 2:
+            job["wait_reason"] = "waiting_for_cpu"
+            return
+        open_attempt(job)
+        job.update({
+            "gpu": None, "gpu_uuid": None, "cpus": cpus, "start": now(),
+            "wait_reason": None, "storage_calibrated": True,
+        })
+        write_json(OPS / "state.json", state)
+        process = spawn(job, None, cpus)
+        job["wrapper_pid"] = process.pid
+        handles[job["key"]] = process
+        used.update(cpus)
+        gate["cpu_room"] -= len(cpus)
+        gate["headroom"] -= reserve
+        log(f"launching finish {job['key']} wrapper={process.pid} cpus={cpus} run_id={job['run_id']}")
+        return
 
 
 def _launch_tasks(state, gate, handles, leases) -> None:
@@ -766,9 +919,11 @@ def main() -> int:
         gate = admission(state, sample)
         gate["updated_at"] = now()
         write_json(OPS / "resources.json", gate)
+        recover_stuck(state)
         if not stop:
+            _launch_cpu_finish(state, gate, handles)
             used = {cpu for job in state["jobs"] if job.get("cpus") for cpu in job["cpus"]}
-            queued = [job for job in state["jobs"] if job["status"] == "queued"]
+            queued = [job for job in state["jobs"] if job["status"] == "queued" and _needs_gpu(job)]
             if queued and gate["cpu_room"] >= TRAIN_CORES and gate["headroom"] >= MAPPED_RESERVE:
                 try:
                     cards = query_gpus()

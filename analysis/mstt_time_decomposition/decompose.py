@@ -47,9 +47,18 @@ def main() -> int:
         "adaptive_sha256": _one(checkpoint["model_state_dict"], "adaptive_embedding"),
         "head_sha256": _one(checkpoint["model_state_dict"], "head.proj.weight"),
     }
-    write_json(ops / "audit" / "decompose" / f"{args.group}_{args.frequency}.json", payload)
-    done(ops, "decompose", args.group, args.frequency, {"interaction_max_abs": payload["interaction_max_abs"]})
+    commit_decompose(ops, args.group, args.frequency, payload)
     return 0
+
+
+def commit_decompose(ops: Path, group: str, frequency: str, payload: dict) -> None:
+    if payload.get("formula_version") != "time-decomp-v2":
+        raise SystemExit(f"decompose {group} {frequency} formula is not time-decomp-v2")
+    for key in ("energy", "interaction_max_abs", "within_hour_max_abs"):
+        if key not in payload:
+            raise SystemExit(f"decompose {group} {frequency} is missing {key}")
+    write_json(Path(ops) / "audit" / "decompose" / f"{group}_{frequency}.json", payload)
+    done(ops, "decompose", group, frequency, {"interaction_max_abs": payload["interaction_max_abs"]})
 
 
 def _one(state, suffix: str) -> str:

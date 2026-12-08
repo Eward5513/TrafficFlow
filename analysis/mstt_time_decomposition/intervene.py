@@ -109,11 +109,21 @@ def main() -> int:
         "test_of_chosen": _mean_inflow(scores[chosen]["test"]) if chosen in scores else None,
         "test_channels": _mean_channels(scores[chosen]["test"]) if chosen in scores else None,
     }
-    write_json(ops / "audit" / "deep" / f"{args.group}_{args.frequency}.json", body)
-    done(ops, "deep", args.group, args.frequency, {
-        "chosen": chosen, "restore_max_abs": restore_gap, "formula_version": FORMULA_VERSION,
-    })
+    commit_deep(ops, args.group, args.frequency, body)
     return 0
+
+
+def commit_deep(ops: Path, group: str, frequency: str, body: dict) -> None:
+    if body.get("formula_version") != FORMULA_VERSION:
+        raise SystemExit(f"deep {group} {frequency} formula is not {FORMULA_VERSION}")
+    if "restore_max_abs" not in body or "chosen_on_validation" not in body:
+        raise SystemExit(f"deep {group} {frequency} is incomplete")
+    write_json(Path(ops) / "audit" / "deep" / f"{group}_{frequency}.json", body)
+    done(ops, "deep", group, frequency, {
+        "chosen": body.get("chosen_on_validation"),
+        "restore_max_abs": body.get("restore_max_abs"),
+        "formula_version": FORMULA_VERSION,
+    })
 
 
 class _Channels:
