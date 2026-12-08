@@ -4,6 +4,8 @@
 
 调度器是 `MSTT/run_time_decomposition.py --supervise`。它不放在 user systemd service 里。2026-12-08 04:09 和 04:10 的两次退出是 `systemd-oomd` 杀掉 `mstt-time-decomposition.service`（日志原文 `systemd-oomd killed`），dmesg 没有内核 OOM。当时进程在 `user@.service` 下，而该服务被配置为内存压力超过 50% 持续约 30 秒就整组 SIGKILL。后来改到 session scope 的 8 个训练没有再被杀。
 
+标准的 `--supervise` 遇到缺失的 `state.json` 会自动创建 A–E × 四频共 20 个训练任务并继续进入调度，Control 四频不进训练队列；已有的合法状态继续沿用原 run_id、checkpoint 和任务记录。已有的空文件、损坏文件或 jobs 不合法的状态不会被改写或重建，调度器写 `STATUS=blocked` 并给出具体原因。
+
 `KillUserProcesses` 保持默认关闭，所以登出不会杀掉这组进程。主机重启不会自动拉起，需要重新执行 `--supervise`。`STOP` 只停止新派发。
 
 新启动的训练读按日写成的只读 `.npy` 缓存，评估按 batch 累加和已有 MAE 定义相同的均值。已经在跑的 A/B 八个进程被接管，不换初始化顺序。
