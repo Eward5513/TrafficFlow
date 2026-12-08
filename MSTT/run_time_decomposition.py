@@ -819,6 +819,56 @@ def admission(state: dict, sample: dict) -> dict:
     }
 
 
+REQUIRED_JOB_FIELDS = ("key", "group", "frequency", "dataset_id", "experiment_id", "run_id", "status")
+
+
+def load_or_initialize_state() -> tuple[dict | None, str | None]:
+    """Return ``(state, None)`` or ``(None, reason)``.
+
+    A missing ``state.json`` is the first start: the 20 jobs (groups A to E, four frequencies) are
+    created and written atomically. An existing file is never replaced. One that is empty, unreadable,
+    not an object, or whose jobs are absent or malformed stays byte-for-byte on disk and blocks the
+    queue with a specific reason, so a parse failure cannot mint new run ids.
+    """
+    path = OPS / "state.json"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        jobs = build_jobs()
+        keys = [job["key"] for job in jobs]
+        if len(jobs) != len(GROUPS) * len(FREQS) or len(set(keys)) != len(keys):
+            return None, f"initial job list has {len(jobs)} jobs and {len(set(keys))} unique keys"
+        state = {"jobs": jobs, "tasks": [], "started": now(), "version": 2}
+        write_json(path, state)
+        log(f"initialized a new queue with {len(jobs)} jobs: {', '.join(keys)}")
+        return state, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"state.json cannot be read: {exc!r}"
+    if not raw.strip():
+        return None, "state.json is empty"
+    try:
+        state = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return None, f"state.json is not valid JSON: {exc}"
+    if not isinstance(state, dict):
+        return None, "state.json is not a JSON object"
+    jobs = state.get("jobs")
+    if not isinstance(jobs, list) or not jobs:
+        return None, "state has no jobs"
+    for index, job in enumerate(jobs):
+        if not isinstance(job, dict):
+            return None, f"state job {index} is not an object"
+        absent = [name for name in REQUIRED_JOB_FIELDS if not job.get(name)]
+        if absent:
+            return None, f"state job {index} lacks {', '.join(absent)}"
+    keys = [job["key"] for job in jobs]
+    if len(set(keys)) != len(keys):
+        return None, "state has duplicate job keys"
+    if state.get("tasks") is not None and not isinstance(state["tasks"], list):
+        return None, "state tasks is not a list"
+    return state, None
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "--supervise":
         delay = 5
@@ -841,10 +891,10 @@ def main() -> int:
     except OSError:
         print("another time-decomposition scheduler holds the lock", file=sys.stderr)
         return 1
-    state = read_json(OPS / "state.json")
-    if not state.get("jobs"):
-        log("refusing to invent a queue from a missing or empty state")
-        write_json(OPS / "STATUS", {"status": "blocked", "reason": "state has no jobs", "updated_at": now()})
+    state, problem = load_or_initialize_state()
+    if state is None:
+        log(f"refusing to continue: {problem}")
+        write_json(OPS / "STATUS", {"status": "blocked", "reason": problem, "updated_at": now()})
         return 0
     if not state.get("reconciled"):
         reconcile(state)
