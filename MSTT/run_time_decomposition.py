@@ -4,7 +4,9 @@ One controller, one flock. It adopts live trainings. A valid last checkpoint fro
 an unfinished run resumes that same run id. A finished run missing the ten seed
 archives is dispatched to ``MSTT.finish_run`` and is not trained again. CPU room is a core count from one
 ``/proc/stat`` window with this process tree removed. GPU leases stay held until the
-worker appears on that UUID. The controller is started with ``--supervise`` outside
+worker appears on that UUID. Each card takes one job from this queue. A card that
+already has another process is still eligible when free memory covers the 7500 MiB
+training footprint and leaves 2048 MiB. The controller is started with ``--supervise`` outside
 a user service so systemd-oomd's user-service kill policy is not the parent.
 
 A host reboot does not restart this process. Logout does not kill it while
@@ -223,8 +225,10 @@ def query_gpus() -> dict[int, dict]:
     return cards
 
 
-def idle(card: dict) -> bool:
-    return not card["pids"] and card["memory_used"] < 800 and card["util"] < 5
+def gpu_ready(card: dict) -> bool:
+    from MSTT.queue_logic import gpu_has_room
+
+    return gpu_has_room(card["memory_free"])
 
 
 class GpuLease:
@@ -734,7 +738,7 @@ def _launch_tasks(state, gate, handles, leases) -> None:
             busy = {job.get("gpu_uuid") for job in state["jobs"] if job["status"] in {"running", "launching"}}
             busy.update(item.get("gpu_uuid") for item in state["tasks"] if item.get("status") == "running")
             for index, candidate in sorted(cards.items()):
-                if candidate["uuid"] in busy or not idle(candidate):
+                if candidate["uuid"] in busy or not gpu_ready(candidate):
                     continue
                 gpu, card = index, candidate
                 break
@@ -749,7 +753,7 @@ def _launch_tasks(state, gate, handles, leases) -> None:
             except (OSError, subprocess.CalledProcessError, KeyError):
                 lease.release()
                 continue
-            if not idle(occupied) or occupied["uuid"] != card["uuid"]:
+            if not gpu_ready(occupied) or occupied["uuid"] != card["uuid"]:
                 lease.release()
                 continue
         else:
@@ -1009,7 +1013,7 @@ def main() -> int:
                 for gpu, card in sorted(cards.items()):
                     if not queued or gate["cpu_room"] < TRAIN_CORES or gate["headroom"] < MAPPED_RESERVE:
                         break
-                    if card["uuid"] in busy_uuids or not idle(card):
+                    if card["uuid"] in busy_uuids or not gpu_ready(card):
                         continue
                     lease = GpuLease(card["uuid"])
                     holder = {"key": queued[0]["key"], "state": "launching", "holder": os.getpid(), "gpu": gpu}
@@ -1020,7 +1024,7 @@ def main() -> int:
                     except (OSError, subprocess.CalledProcessError, KeyError):
                         lease.release()
                         continue
-                    if not idle(occupied) or occupied["uuid"] != card["uuid"]:
+                    if not gpu_ready(occupied) or occupied["uuid"] != card["uuid"]:
                         lease.release()
                         continue
                     cpus = pick_cpus(min(TRAIN_CORES, gate["cpu_room"]), used)
@@ -1045,7 +1049,10 @@ def main() -> int:
                     busy_uuids.add(card["uuid"])
                     gate["cpu_room"] -= len(cpus)
                     gate["headroom"] -= MAPPED_RESERVE
-                    log(f"launching {job['key']} gpu={gpu} uuid={card['uuid']} wrapper={process.pid} cpus={cpus} run_id={job['run_id']}")
+                    log(
+                        f"launching {job['key']} gpu={gpu} uuid={card['uuid']} free_mib={occupied['memory_free']:.0f} "
+                        f"wrapper={process.pid} cpus={cpus} run_id={job['run_id']}"
+                    )
             for job in state["jobs"]:
                 if job["status"] != "queued":
                     continue

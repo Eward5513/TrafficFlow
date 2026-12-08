@@ -3,6 +3,18 @@
 from __future__ import annotations
 
 MAX_ATTEMPTS = 3
+# Live time-decomposition trainings reserve about 6830 MB and show about 7332 MiB in nvidia-smi.
+GPU_TRAIN_MIB = 7500
+GPU_FREE_MARGIN_MIB = 2048
+
+
+def gpu_has_room(memory_free_mib: float, job_mib: float = GPU_TRAIN_MIB, margin_mib: float = GPU_FREE_MARGIN_MIB) -> bool:
+    """Free memory must cover one of our jobs and still leave a margin.
+
+    Another user's process on the card does not reject it. The caller places at most
+    one of this queue's jobs on each card.
+    """
+    return float(memory_free_mib) >= float(job_mib) + float(margin_mib)
 
 
 def tightest_remaining(host_available: int, ancestors: list[tuple[str, int | None]]) -> tuple[int, str]:
