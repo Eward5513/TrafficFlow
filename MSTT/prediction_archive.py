@@ -146,8 +146,13 @@ def monitor_archives_ok(
     seeds: list[int],
     checkpoint_sha: str,
     counts: Mapping[str, int] | None = None,
+    allow_legacy: bool = False,
 ) -> tuple[bool, str]:
-    """True only when validation and test each have every seed, with fields, counts, and this checkpoint."""
+    """True only when validation and test each have every seed, with fields, counts, and this checkpoint.
+
+    ``allow_legacy`` accepts a complete archive that predates the identity sidecar. Fields, row counts,
+    and window indexes are still checked; only the checkpoint identity is unavailable.
+    """
     run_dir = Path(run_dir)
     try:
         for split in ("validation", "test"):
@@ -158,7 +163,16 @@ def monitor_archives_ok(
                     return False, f"{split} seed {seed} archive is missing or empty"
                 identity_path = path.with_suffix(".identity.json")
                 if not identity_path.is_file():
-                    return False, f"{split} seed {seed} archive has no checkpoint identity"
+                    if not allow_legacy:
+                        return False, f"{split} seed {seed} archive has no checkpoint identity"
+                    if counts is not None and split in counts:
+                        count = int(counts[split])
+                    else:
+                        with np.load(path) as payload:
+                            count = _row_count(payload["pred_raw"]) if "pred_raw" in payload.files else 0
+                    verify_npz(path, seed=int(seed), count=count)
+                    found.append(count)
+                    continue
                 identity = json.loads(identity_path.read_text(encoding="utf-8"))
                 if str(identity.get("checkpoint_sha256")) != str(checkpoint_sha):
                     return False, f"{split} seed {seed} archive is from checkpoint {identity.get('checkpoint_sha256')}"

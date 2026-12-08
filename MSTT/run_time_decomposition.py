@@ -16,6 +16,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -337,7 +338,21 @@ def owns(job: dict) -> bool:
     if job.get("start_ticks") is not None and start_ticks(int(pid)) != int(job["start_ticks"]):
         return False
     text = cmdline(int(pid))
-    return "MSTT/train.py" in text and str(job["run_id"]) in text and str(job["dataset_id"]) in text
+    if str(job["run_id"]) not in text or str(job["dataset_id"]) not in text:
+        return False
+    return "MSTT/train.py" in text or "MSTT.finish_run" in text
+
+
+def owns_task(task: dict) -> bool:
+    """A recorded audit task is still the live process the controller started."""
+    pid = task.get("pid")
+    if not alive(pid):
+        return False
+    if task.get("start_ticks") is None or start_ticks(int(pid)) != int(task["start_ticks"]):
+        return False
+    command = [str(item) for item in task.get("command") or []]
+    text = cmdline(int(pid))
+    return bool(command) and " ".join(command[1:]) in text
 
 
 def fresh_attempt(job: dict, reason: str) -> None:
@@ -393,7 +408,7 @@ def reconcile(state: dict) -> None:
             settle_job(job, count_failure=False, exit_code=None)
             continue
         if job["status"] in {"queued", "failed", "launching"} and directory is not None and directory.exists():
-            decision = classify_run(directory)
+            decision = classify_run(directory, run_id=str(job.get("run_id") or "") or None)
             if decision["action"] == "retry":
                 fresh_attempt(job, str(decision.get("reason") or "no valid last checkpoint"))
             else:
@@ -449,113 +464,42 @@ def serve_receipt(receipt: str, log_path: str, argv: list[str]) -> int:
     return int(code)
 
 
-def _file_sha256(path: Path) -> str:
-    import hashlib
+def classify_run(directory: Path | None, *, run_id: str | None = None) -> dict:
+    """Controller view of one run directory, taken from the shared file contract (MSTT/run_contract.py).
 
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    Weights alone never mean the epochs are finished. A readable last checkpoint of this run always
+    resumes it, including the zero-extra-epoch resume at the final epoch. Without one, the run needs
+    a training-end record or a continuous history with both winners before only the final artifacts
+    are filled in.
+    """
+    from MSTT.run_contract import assess_run
 
-
-def _read_object(path: Path) -> dict:
-    if not path.is_file():
-        return {}
-    try:
-        body = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-def _history_epochs(directory: Path) -> list[int]:
-    path = directory / "training_history.json"
-    if not path.is_file():
-        return []
-    try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(rows, list):
-        return []
-    found = []
-    for row in rows:
-        if isinstance(row, dict) and "epoch" in row:
-            found.append(int(row["epoch"]))
-    return found
-
-
-def _last_payload(directory: Path) -> dict | None:
-    path = directory / "last_checkpoint.pt"
-    if not path.is_file():
-        return None
-    try:
-        import torch
-
-        payload = torch.load(path, map_location="cpu", weights_only=False)
-    except Exception:  # noqa: BLE001
-        return None
-    if isinstance(payload, dict) and {"model_state_dict", "optimizer_state_dict", "epoch"} <= set(payload):
-        return payload
-    return None
-
-
-def classify_run(directory: Path | None) -> dict:
-    """Phase of one run directory. Best weights do not mean the epochs are finished."""
-    from MSTT.prediction_archive import monitor_archives_ok, plan_finish
-
-    if directory is None or not Path(directory).exists():
-        return {"action": "wait", "reason": "run directory is absent"}
-    directory = Path(directory)
-    meta = _read_object(directory / "run_metadata.json")
-    config = _read_object(directory / "resolved_config.json")
-    epochs_required = int(config.get("epochs") or meta.get("max_epochs") or 0)
-    history = _history_epochs(directory)
-    last_payload = _last_payload(directory)
-    last_epoch = int(last_payload["epoch"]) if last_payload is not None else None
-    early = bool(meta.get("early_stopped"))
-    if last_payload is not None and not early and config.get("early_stop_patience") is not None:
-        if int(last_payload.get("wait") or 0) >= int(config["early_stop_patience"]):
-            early = True
-    epochs_done = bool(epochs_required and history == list(range(epochs_required)))
-    if last_epoch is not None and epochs_required and last_epoch + 1 >= epochs_required:
-        epochs_done = True
-    if epochs_required and int(meta.get("epochs_in_history") or 0) >= epochs_required:
-        epochs_done = True
-    training_finished = str(meta.get("status") or "") in {"completed", "weights_ready"} or epochs_done or early
-    best = directory / "best_checkpoint.pt"
-    best_sha = _file_sha256(best) if best.is_file() and best.stat().st_size > 0 else None
-    raw_counts = meta.get("sample_counts")
-    counts = None
-    if isinstance(raw_counts, dict) and "validation" in raw_counts and "test" in raw_counts:
-        counts = {"validation": int(raw_counts["validation"]), "test": int(raw_counts["test"])}
-    seeds = [int(item) for item in (meta.get("evaluation_sampling_seeds") or config.get("evaluation_sampling_seeds") or MONITOR_SEEDS)]
-    if best_sha:
-        ok, reason = monitor_archives_ok(directory, seeds=seeds, checkpoint_sha=best_sha, counts=counts)
-        if ok:
-            return {"action": "accept", "reason": reason, "checkpoint_sha": best_sha}
-    if last_payload is not None and not training_finished:
+    verdict = assess_run(directory, run_id=run_id)
+    phase = verdict["phase"]
+    common = {
+        "stages": verdict.get("stages") or {}, "missing": verdict.get("missing") or {},
+        "reason": verdict.get("reason"),
+    }
+    if phase == "absent":
+        return {"action": "wait", **common}
+    if phase == "fresh":
+        return {"action": "retry", **common}
+    if phase == "complete":
+        return {"action": "accept", **common, "checkpoint_sha": verdict.get("checkpoint_sha")}
+    if phase == "resume":
+        next_epoch = int(verdict["next_epoch"])
         return {
-            "action": "resume",
-            "reason": f"last checkpoint epoch {last_epoch} of {epochs_required or '?'}",
-            "checkpoint_id": f"{directory.name}:{last_epoch}",
-            "epoch": last_epoch,
+            "action": "resume", **common, "checkpoint_id": verdict.get("checkpoint_id"),
+            "epoch": verdict.get("last_epoch"), "next_epoch": next_epoch,
+            "zero_extra_epochs": next_epoch >= int(verdict.get("epochs") or 0),
         }
-    if training_finished and best_sha:
-        plan = plan_finish(directory, seeds=seeds, counts=counts, checkpoint_sha=best_sha, require_monitor=True)
-        if plan.get("action") in {"accept_verified", "accept_historical"}:
-            return {"action": "accept", "reason": plan.get("reason") or "archives match the checkpoint"}
+    if phase == "finish":
         return {
-            "action": "finish",
-            "reason": str(plan.get("reason") or "archives missing after training"),
-            "finish_gpu": plan.get("action") != "install_capture",
-            "finish_plan": plan,
-            "checkpoint_id": best_sha,
+            "action": "finish", **common, "finish_gpu": bool(verdict.get("needs_model")),
+            "finish_steps": verdict.get("steps"),
+            "checkpoint_id": str(verdict.get("checkpoint_sha") or verdict.get("run_id") or ""),
         }
-    if best_sha:
-        return {"action": "blocked", "reason": "last checkpoint is missing or unreadable while training is unfinished"}
-    return {"action": "retry", "reason": "no valid last checkpoint"}
+    return {"action": "blocked", **common}
 
 
 def settle_job(job: dict, *, count_failure: bool, exit_code) -> str:
@@ -565,7 +509,7 @@ def settle_job(job: dict, *, count_failure: bool, exit_code) -> str:
     directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
     job["run_dir"] = None if directory is None else str(directory)
     present = directory if directory is not None and Path(directory).exists() else None
-    evidence = classify_run(present)
+    evidence = classify_run(present, run_id=str(job.get("run_id") or "") or None)
     if evidence["action"] == "wait" and count_failure:
         evidence = {"action": "retry", "reason": str(evidence.get("reason") or "run directory is absent")}
     evidence["count_failure"] = count_failure
@@ -616,11 +560,25 @@ def _log_signature(job: dict) -> str:
     return ""
 
 
+def _receipt_for(job: dict) -> dict:
+    return read_json(OPS / "receipts" / f"{job['key'].replace('|', '_')}_a{job['attempt']}.json")
+
+
 def adopt_live(state: dict) -> None:
-    """Reattach after a controller restart without minting new run ids."""
+    """Reattach after a controller restart without minting new run ids.
+
+    A job whose wrapper handle is lost is matched by its recorded pid and start ticks, then by the
+    receipt's train pid. A dead job is settled from the run directory, never re-dispatched blindly.
+    """
     for job in state["jobs"]:
         if job["status"] not in {"running", "launching"}:
             continue
+        if not owns(job):
+            train_pid = _receipt_for(job).get("pid")
+            if train_pid and alive(train_pid):
+                candidate = dict(job, pid=int(train_pid), start_ticks=None)
+                if owns(candidate):
+                    job["pid"] = int(train_pid)
         if owns(job):
             job["status"] = "running"
             job["start_ticks"] = start_ticks(int(job["pid"]))
@@ -630,6 +588,54 @@ def adopt_live(state: dict) -> None:
         job["pid"] = None
         settle_job(job, count_failure=True, exit_code=None)
         log(f"reattach settled {job['key']} status={job['status']} mode={job.get('mode')}")
+
+
+def revalidate_completed(state: dict) -> None:
+    """Old ``completed`` records are re-read against the contract at startup.
+
+    A job that still passes becomes ``accepted``. One that no longer passes goes back to
+    resume, finish, or blocked from its own evidence, and its audit tasks are released again by the planner.
+    """
+    for job in state["jobs"]:
+        if job.get("status") != "completed":
+            continue
+        directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
+        job["run_dir"] = None if directory is None else str(directory)
+        action = settle_job(job, count_failure=False, exit_code=None)
+        log(f"revalidate {job['key']} -> {action} accepted={job.get('accepted')}")
+
+
+def reap_orphan_tasks(state: dict, leases: dict, handles: dict) -> None:
+    """Settle audit tasks marked running whose Popen handle is gone.
+
+    The recorded pid and start ticks must still match the command to count as the same process.
+    Otherwise the task artifact decides: present means completed, absent means one more attempt.
+    """
+    planner = load_planner()
+    for task in state.get("tasks", []):
+        if task.get("status") != "running" or ("task:" + task["key"]) in handles:
+            continue
+        if owns_task(task):
+            continue
+        lease = leases.pop(task.get("gpu_uuid") or "", None)
+        if lease is not None:
+            lease.release()
+        if planner.task_artifact_ok(OPS, task, remote=task.get("kind") == "publish"):
+            task["status"] = "completed"
+            task["error"] = None
+            if task.get("kind") == "publish":
+                state["published"] = True
+            log(f"task adopted from artifact {task['key']}")
+        else:
+            task["attempts"] = int(task.get("attempts") or 0) + 1
+            if task["attempts"] >= MAX_ATTEMPTS:
+                task["status"] = "blocked"
+                task["error"] = "process ended without its artifact"
+            else:
+                task["status"] = "queued"
+                task["wait_reason"] = "exit_unobserved"
+            log(f"task requeued key={task['key']} status={task['status']} attempts={task['attempts']}")
+        task["pid"] = task["gpu"] = task["gpu_uuid"] = task["cpus"] = task["start_ticks"] = None
 
 
 def refresh_first_step(job: dict) -> None:
@@ -642,7 +648,10 @@ def refresh_first_step(job: dict) -> None:
         job["first_step"] = "accepted"
         job["log_offset"] = len(text)
         log(f"first step accepted {job['key']} gpu={job['gpu']} uuid={job['gpu_uuid']} cpus={job['cpus']}")
-    if job.get("storage_calibrated") is False and "epoch=0" in text:
+    epoch_started = re.search(r"\bepoch=\d+", text) is not None
+    quiet_phase = job.get("mode") == "finish" or bool(job.get("zero_extra_epochs"))
+    waited = time.time() - float(job.get("launch_time") or time.time())
+    if job.get("storage_calibrated") is False and (epoch_started or (quiet_phase and waited >= 120)):
         job["storage_calibrated"] = True
         job["rss_at_epoch0"] = rss_bytes(int(job["pid"])) if job.get("pid") else 0
         log(f"mapped rss sample {job['key']} rss={job['rss_at_epoch0']}")
@@ -674,7 +683,7 @@ def _launch_cpu_finish(state, gate, handles) -> None:
         open_attempt(job)
         job.update({
             "gpu": None, "gpu_uuid": None, "cpus": cpus, "start": now(),
-            "wait_reason": None, "storage_calibrated": True,
+            "wait_reason": None, "storage_calibrated": True, "launch_time": time.time(),
         })
         write_json(OPS / "state.json", state)
         process = spawn(job, None, cpus)
@@ -759,7 +768,7 @@ def _launch_tasks(state, gate, handles, leases) -> None:
             stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=bind,
         )
         task.update({
-            "status": "running", "pid": process.pid, "cpus": cpus, "gpu": gpu,
+            "status": "running", "pid": process.pid, "start_ticks": start_ticks(process.pid), "cpus": cpus, "gpu": gpu,
             "gpu_uuid": None if card is None else card["uuid"], "wait_reason": None, "start": now(),
         })
         handles["task:" + task["key"]] = process
@@ -841,6 +850,7 @@ def main() -> int:
         reconcile(state)
         write_json(OPS / "state.json", state)
     adopt_live(state)
+    revalidate_completed(state)
     (OPS / "scheduler.pid").write_text(str(os.getpid()), encoding="utf-8")
     log(f"scheduler pid={os.getpid()} jobs={len(state['jobs'])} budget={BUDGET}")
     handles: dict[str, subprocess.Popen] = {}
@@ -852,6 +862,14 @@ def main() -> int:
                 leases[job["gpu_uuid"]] = lease
             else:
                 log(f"could not reacquire lease {job['gpu_uuid']} for {job['key']}")
+    for task in state.get("tasks", []):
+        if task.get("status") == "running" and task.get("gpu_uuid") and owns_task(task):
+            lease = GpuLease(task["gpu_uuid"])
+            if lease.acquire({"key": task["key"], "state": "audit", "pid": task.get("pid"), "holder": os.getpid()}):
+                leases[task["gpu_uuid"]] = lease
+            else:
+                log(f"could not reacquire lease {task['gpu_uuid']} for task {task['key']}")
+    reap_orphan_tasks(state, leases, handles)
     while True:
         stop = (OPS / "STOP").is_file()
         for job in state["jobs"]:
@@ -879,14 +897,15 @@ def main() -> int:
                     job["pid"] = int(train_pid)
                     job["start_ticks"] = start_ticks(int(train_pid))
                     try:
-                        cards = query_gpus()
+                        cards = query_gpus() if job.get("gpu") is not None else {}
                     except (OSError, subprocess.CalledProcessError):
                         cards = {}
                     card = cards.get(job.get("gpu"))
-                    if card and int(train_pid) in card["pids"] and card["uuid"] == job.get("gpu_uuid"):
+                    cpu_only = job.get("gpu") is None
+                    if cpu_only or (card and int(train_pid) in card["pids"] and card["uuid"] == job.get("gpu_uuid")):
                         job["status"] = "running"
                         job["wait_reason"] = None
-                        log(f"handshake {job['key']} pid={train_pid} uuid={card['uuid']}")
+                        log(f"handshake {job['key']} pid={train_pid} uuid={None if card is None else card['uuid']}")
             elif job["status"] == "running":
                 refresh_first_step(job)
         for task in state.get("tasks", []):
@@ -899,15 +918,19 @@ def main() -> int:
                     lease = leases.pop(task["gpu_uuid"], None)
                     if lease is not None:
                         lease.release()
-                task["status"] = "completed" if process.returncode == 0 else "queued"
-                task["attempts"] = int(task.get("attempts") or 0) + (0 if process.returncode == 0 else 1)
-                if process.returncode != 0 and task["attempts"] >= MAX_ATTEMPTS:
+                succeeded = process.returncode == 0 and load_planner().task_artifact_ok(
+                    OPS, task, remote=task.get("kind") == "publish",
+                )
+                task["status"] = "completed" if succeeded else "queued"
+                task["attempts"] = int(task.get("attempts") or 0) + (0 if succeeded else 1)
+                if not succeeded and task["attempts"] >= MAX_ATTEMPTS:
                     task["status"] = "blocked"
-                    task["error"] = f"exit {process.returncode}"
-                if task["key"] == "publish" and process.returncode == 0:
+                    task["error"] = f"exit {process.returncode}" if process.returncode else "exit 0 without its artifact"
+                if task["key"] == "publish" and succeeded:
                     state["published"] = True
                 log(f"task {task['status']} {task['key']} exit={process.returncode}")
-                task["pid"] = task["gpu"] = task["gpu_uuid"] = task["cpus"] = None
+                task["pid"] = task["gpu"] = task["gpu_uuid"] = task["cpus"] = task["start_ticks"] = None
+        reap_orphan_tasks(state, leases, handles)
         roots = [os.getpid()]
         roots.extend(int(job["pid"]) for job in state["jobs"] if job["status"] == "running" and job.get("pid"))
         try:
@@ -964,6 +987,7 @@ def main() -> int:
                     job.update({
                         "gpu": gpu, "gpu_uuid": card["uuid"], "cpus": cpus,
                         "start": now(), "wait_reason": None, "storage_calibrated": False,
+                        "launch_time": time.time(),
                     })
                     write_json(OPS / "state.json", state)
                     process = spawn(job, gpu, cpus)

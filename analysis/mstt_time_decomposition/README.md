@@ -11,3 +11,19 @@
 发布只认 `audit/markers/` 里的完成记录：`identity.json`、24 个 light、24 个 decompose、选中两组各四频的 deep，以及 `report.json`。身份脚本核对 `init_identity.json` 后写 identity marker。报告在身份、24 路 light、24 路分解、选组和 8 个 deep 都在之后才写 report marker 和 `REPORT.md`。
 
 训练没跑完且 `last_checkpoint.pt` 仍包含模型、优化器和 epoch 时，同一 `run_id` 用 `--resume` 继续；best 权重不算训练结束。训练已经结束但缺 validation/test 种子 42–46 的逐 seed 归档时，只派 `MSTT.finish_run`，不重跑 100 个 epoch。归档字段、样本数、窗口索引和 best checkpoint 身份都对得上时直接复用。无法续训也不能收尾的任务记为 blocked，并带上它自己的键，其它独立任务继续。
+
+## 训练完成与验收
+
+判定只读文件，由 `MSTT/run_contract.py` 提供，控制器 `classify_run`、`MSTT.finish_run` 和训练结尾用同一份。`weights_ready` 状态和两个 best 文件都不能证明训练结束，两个 best 文件从最早几个 epoch 就存在。
+
+- `last_checkpoint.pt` 属于这个 `run_id` 且能读：一律 `--resume` 同一目录继续。epoch 37 的 last 从 38 起，history 到 99 而 last 在 98 从 99 起。last 在 99 时 `next_epoch=100`，训练循环 0 轮，直接进入正式收尾。`recover_uncommitted_best` 在续训加载 last 后执行，暂存的 best 按已提交的 last 安装或丢弃。
+- 没有 last：有 `training_finished.json`（只在最后一个 epoch 的 checkpoint 提交后写入）、或完成态元数据、或连续 history 加两个 best 与历史选择一致，才算训练结束。有进展而证据不足记为 blocked 并写明原因；目录没有任何进展按全新任务派发。
+- 训练结束后的验收项：两个 best 文件及其 epoch 与 history 选择一致；根目录与 `by_loss/` 的 validation/test 指标和 5 种子采样指标；`checkpoint_comparison.json/.csv` complete；validation/test × 种子 42–46 的归档，best 与 by_loss 各自带自己 checkpoint 的 sha（同 epoch 时 by_loss 复用根目录归档）；`monitoring/summary.json` 为 completed 且 `associations_written` 为 true，并有 associations 输出；最后写 `archive_acceptance.json`，再写 `status: completed`，最后释放 `last_checkpoint.pt`。老的无身份标记归档按旧协议核对字段、行数和窗口索引后接受。
+- 收尾只补缺项：同权重捕获直接安装（CPU）；缺哪一方的指标或归档就只评估哪一方；比较文件由两方已保存的指标重建；监控复用 `replay_level4`；只有全部其余项齐全、仅差安装或比较文件时用 CPU，其余走 GPU。已通过的项只读取。重复执行不改动已验收的目录。
+- 控制器启动时用同一份判定重新检查旧的 `completed` 任务。通过的记 `accepted`，其余回到续训、收尾或 blocked。规划器只让 `accepted` 的训练生成 light 和 decompose。任务状态里保留逐阶段记录 `stages`、缺项 `missing`、`next_epoch`。
+
+## 重启后的接管
+
+- `running` 的训练或收尾进程按记录的 pid、start ticks 和命令行（`MSTT/train.py` 或 `MSTT.finish_run`，含 run_id 与 dataset）认领；无法认领时按 run 目录证据重新判定，不盲目重派。不占显卡的收尾任务不经过 GPU 握手。
+- `running` 的审计任务没有进程句柄时：pid 与 start ticks 与命令一致就继续等待，并重新取得显卡租约；否则以产物为准。产物齐全记完成（publish 要求 `FINAL.json` 加远端 `git ls-remote` 能看到该提交），没有产物则重新排队并计一次尝试，三次后记 blocked。blocked 向下游传播，无关任务继续。
+- report 在 identity、24 个 light、24 个 decompose、select 和选中两组各四频的 8 个 deep 全部完成后才放行，publish 只依赖 report。
