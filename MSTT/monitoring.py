@@ -474,11 +474,19 @@ def _logical_module(name: str) -> str:
         "blocks.0.ffn.experts.2",
         "blocks.0.ffn.experts.3",
         "blocks.0.ffn",
+        "blocks.1.temporal",
+        "blocks.1.spatial",
+        "blocks.1.ffn.experts.0",
+        "blocks.1.ffn.experts.1",
+        "blocks.1.ffn.experts.2",
+        "blocks.1.ffn.experts.3",
+        "blocks.1.ffn",
         "head.expert_proj.experts.0",
         "head.expert_proj.experts.1",
         "head.expert_proj.experts.2",
         "head.expert_proj.experts.3",
         "head.expert_proj",
+        "stock_head",
         "head",
         "projection",
         "io_gate",
@@ -1594,6 +1602,10 @@ class RunMonitor:
             "blocks.0.ffn.experts.1": any(name.startswith("blocks.0.ffn.experts.1") for name in present),
             "blocks.0.ffn.experts.2": any(name.startswith("blocks.0.ffn.experts.2") for name in present),
             "blocks.0.ffn.experts.3": any(name.startswith("blocks.0.ffn.experts.3") for name in present),
+            "blocks.1.temporal": any(name.startswith("blocks.1.temporal") for name in present),
+            "blocks.1.spatial": any(name.startswith("blocks.1.spatial") for name in present),
+            "blocks.1.ffn": any(name.startswith("blocks.1.ffn") for name in present),
+            "stock_head": any(name == "stock_head" or name.startswith("stock_head.") for name in present),
             "embedding.value_experts": any(name.startswith("embedding.value_experts") for name in present),
             "head.expert_proj": any(name.startswith("head.expert_proj") for name in present),
             "head": any(name.startswith("head") for name in present),
@@ -1671,7 +1683,15 @@ class RunMonitor:
             ],
             "probes": self.probes,
             "validation_probe_sampling_seed": VAL_PROBE_SEED,
-            "task_gradient_parameter": "blocks.0.ffn.w_out.weight",
+            "task_gradient_parameter": (
+                {
+                    "flow": "blocks.0.ffn.w_out.weight",
+                    "stock": "blocks.1.ffn.w_out.weight",
+                    "note": "separate branch output projections, not one shared backbone",
+                }
+                if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel"
+                else "blocks.0.ffn.w_out.weight"
+            ),
             "levels": {
                 "1": "every epoch health record",
                 "2": "epoch 1 and every monitor_module_interval: one real train step plus fixed eval probes",
@@ -2001,6 +2021,10 @@ class RunMonitor:
             "blocks.0.temporal",
             "blocks.0.spatial",
             "blocks.0.ffn",
+            "blocks.1.temporal",
+            "blocks.1.spatial",
+            "blocks.1.ffn",
+            "stock_head",
             "head",
             "head.expert_proj",
             "embedding.value_experts",
@@ -2074,7 +2098,143 @@ class RunMonitor:
                 },
             )
 
+    def _branch_pass(self, block, embedded: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Replay one T→S→FFN block on an embedding that was already computed."""
+        temporal_in = block.temporal_norm(embedded)
+        temporal_out = block.temporal(temporal_in)
+        hidden = embedded + block.dropout(temporal_out)
+        spatial_in = block.spatial_norm(hidden)
+        spatial_out = block.spatial(spatial_in)
+        hidden = hidden + block.dropout(spatial_out)
+        ffn_in = block.ffn_norm(hidden)
+        ffn_before = hidden
+        ffn_out = block.ffn(ffn_in)
+        block_output = hidden + block.dropout(ffn_out)
+        return {
+            "temporal_in": temporal_in,
+            "spatial_in": spatial_in,
+            "ffn_in": ffn_in,
+            "ffn_before": ffn_before,
+            "ffn_out": ffn_out,
+            "block_output": block_output,
+        }
+
+    def _one_probe_parallel(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
+        """Merged four-state probe. Branch statistics stay labeled flow or stock."""
+        batch = self._probe_batch(probe)
+        device = self._device()
+        moved = {key: value.to(device) for key, value in batch.items()}
+        tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
+        from MSTT.trainer import _day_type
+
+        day_type = _day_type(self.model, moved)
+        self._accept_hooks = True
+        try:
+            branch = self.model.parallel_branch_forward(
+                moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=day_type,
+            )
+            embedded = branch["embedded"]
+            outputs = branch["outputs"]
+            passes = {
+                "flow": self._branch_pass(self.model.blocks[0], embedded),
+                "stock": self._branch_pass(self.model.blocks[1], embedded),
+            }
+        finally:
+            self._accept_hooks = False
+        detail = {
+            "probe_id": probe["probe_id"],
+            "split": probe["split"],
+            "sampling_seed": probe["sampling_seed"],
+            "date": probe["date"],
+            "sample_index": probe["sample_index"],
+            "target_slot": probe["target_slot"],
+            "tsf_mode": "flow_stock_parallel",
+            "embedding_parts": _embedding_part_report(self.model, embedded),
+            "projection_feature_source": "blocks.0 last hidden step",
+            "raw_channel_order": ["inflow", "outflow", "accumulation_start", "accumulation_end"],
+        }
+        branches = {}
+        for label, block_index, outputs_named in (
+            ("flow", 0, ["inflow", "outflow"]),
+            ("stock", 1, ["accumulation_start", "accumulation_end"]),
+        ):
+            passed = passes[label]
+            block = self.model.blocks[block_index]
+            record = {
+                "role": label,
+                "block": f"blocks.{block_index}",
+                "head": "head" if label == "flow" else "stock_head",
+                "outputs": outputs_named,
+            }
+            try:
+                from MSTT.monitor_ffn_capacity import summarize_ffn_capacity
+
+                record["ffn_capacity"] = summarize_ffn_capacity(
+                    block.ffn, passed["ffn_in"], passed["ffn_out"], passed["ffn_before"], passed["block_output"],
+                )
+            except Exception as exc:
+                record["ffn_capacity"] = {"applicable": False, "reason": repr(exc)}
+                self.anomalies.append(f"ffn_capacity {label} probe: {exc!r}")
+            if mechanisms or return_arrays:
+                record.update(
+                    temporal=_temporal_attention(block.temporal, passed["temporal_in"], self.road_index),
+                    spatial=_spatial_attention(block.spatial, passed["spatial_in"], self.road_index, QUERY_TIMES),
+                    response=self._response_report(passed["ffn_in"], moved, ffn=block.ffn),
+                )
+            branches[label] = record
+        detail["branches"] = branches
+        detail["ffn_capacity"] = {
+            "applicable": False,
+            "reason": "flow and stock FFN statistics are under branches.flow and branches.stock",
+        }
+        if mechanisms or return_arrays:
+            detail.update(
+                gate=self._gate_report(moved, outputs),
+                projection=self._projection_report(moved, outputs),
+                response={"applicable": False, "reason": "per-branch response is under branches.flow.response and branches.stock.response"},
+                tsf_io_gate={"applicable": False, "field": "tsf_io_gate", "reason": "flow_stock_parallel does not combine with tsf_io_gate"},
+                joint_projection={"applicable": False, "field": "joint_obs_lower_bound", "reason": "flow_stock_parallel does not combine with joint_obs_lower_bound"},
+            )
+        if return_arrays:
+            final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
+            raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
+            observed = moved["x_raw"][:, -1].detach()
+            gate_mean = None
+            gate_abs_deviation = None
+            gate = getattr(self.model.embedding, "auxiliary_gate", None)
+            if gate is not None and int(moved["x"].shape[-1]) >= 6:
+                gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
+                gate_mean = gate_values.mean(axis=-1)
+                gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
+            detail["_arrays"] = {
+                "pred": final[0].float().cpu().numpy(),
+                "true": moved["y_raw"][:, -1].detach().float().cpu().numpy(),
+                "correction": (final - raw_physical)[0].float().cpu().numpy(),
+                "count": None if observed.shape[-1] < 6 else observed[0, :, 5].float().cpu().numpy(),
+                "speed": None if observed.shape[-1] < 6 else observed[0, :, 4].float().cpu().numpy(),
+                "gate_mean": gate_mean,
+                "gate_abs_deviation": gate_abs_deviation,
+            }
+        if self._mixed_input() or self._fixed_input():
+            values = moved["x"].detach().float()
+            detail["model_input"] = {
+                "source": "tensor_passed_to_model",
+                "channels": [
+                    {
+                        "channel": name,
+                        "mean": float(values[..., index].mean()),
+                        "std": float(values[..., index].std(unbiased=False)),
+                        "min": float(values[..., index].min()),
+                        "max": float(values[..., index].max()),
+                    }
+                    for index, name in enumerate(self.run.task.input_channels)
+                ],
+            }
+        return detail
+
     def _one_probe(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
+        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+            return self._one_probe_parallel(probe, return_arrays=return_arrays, mechanisms=mechanisms)
         batch = self._probe_batch(probe)
         device = self._device()
         moved = {key: value.to(device) for key, value in batch.items()}
@@ -2391,8 +2551,9 @@ class RunMonitor:
             "field_note": "saved pred_raw is final physical; raw_pred_physical is the pre-projection physical head output",
         }
 
-    def _response_report(self, ffn_in: torch.Tensor, batch) -> dict[str, Any]:
-        ffn = self.model.blocks[0].ffn
+    def _response_report(self, ffn_in: torch.Tensor, batch, ffn=None) -> dict[str, Any]:
+        if ffn is None:
+            ffn = self.model.blocks[0].ffn
 
         def _silu(pre: torch.Tensor) -> dict[str, float]:
             pre_cpu = pre.detach().float()
@@ -2458,7 +2619,115 @@ class RunMonitor:
             self.mechanism_epochs_done.append(int(epoch_index))
         self.monitor_seconds += self._clock() - started
 
+    def _parallel_task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
+        """Per-branch FFN output gradients. The cosine is not a shared-backbone conflict."""
+        channels = tuple(self.run.channel_names)
+        if channels != STATE_CHANNELS:
+            return {
+                "applicable": False,
+                "reason": "four-task gradient comparison applies only to the four output states",
+                "output_channels": list(channels),
+            }
+        params = dict(self.model.named_parameters())
+        branch_names = {
+            "flow": "blocks.0.ffn.w_out.weight",
+            "stock": "blocks.1.ffn.w_out.weight",
+        }
+        missing = [name for name in branch_names.values() if name not in params]
+        if missing:
+            return {"applicable": False, "reason": f"missing branch parameters {missing}"}
+        branch_params = {label: params[name] for label, name in branch_names.items()}
+        witnesses = {
+            label: None if param.grad is None else param.grad.detach().flatten()[:8].cpu().clone()
+            for label, param in branch_params.items()
+        }
+        was_training = self.model.training
+        batch = self._probe_batch(probe)
+        device = self._device()
+        moved = {key: value.to(device) for key, value in batch.items()}
+        coefficient = float(self.run.config.get("projection_raw_loss_weight", 0.5))
+        try:
+            self.model.eval()
+            with torch.enable_grad():
+                tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
+                from MSTT.trainer import _day_type
+
+                outputs = self.model.forward_with_aux(
+                    moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
+                )
+                final = self.run.criterion.denormalize(outputs["final_pred"])
+                raw = self.run.criterion.denormalize(outputs["raw_pred"])
+                truth = moved["y_raw"][:, -1].float()
+                losses = []
+                grads = {label: [] for label in branch_names}
+                targets = [branch_params[label] for label in branch_names]
+                for index in range(4):
+                    task_loss = (final[..., index] - truth[..., index]).abs().mean() + coefficient * (
+                        raw[..., index] - truth[..., index]
+                    ).abs().mean()
+                    losses.append(float(task_loss.detach()))
+                    differentiated = torch.autograd.grad(task_loss, targets, retain_graph=index < 3, allow_unused=True)
+                    for label, grad in zip(branch_names, differentiated):
+                        grads[label].append(None if grad is None else grad.detach().float().reshape(-1).cpu())
+                    del differentiated, task_loss
+                del outputs, final, raw
+        finally:
+            self.model.train(was_training)
+        for label, param in branch_params.items():
+            after = None if param.grad is None else param.grad.detach().flatten()[:8].cpu()
+            witness = witnesses[label]
+            if witness is None:
+                unchanged = after is None
+            else:
+                unchanged = after is not None and torch.equal(witness, after)
+            if not unchanged:
+                raise RuntimeError("diagnostic task gradient wrote into parameter.grad")
+        branches = {}
+        for label, name in branch_names.items():
+            vectors = grads[label]
+            norms = [None if grad is None else float(grad.norm()) for grad in vectors]
+            pairs = []
+            nulls = 0
+            for left in range(4):
+                for right in range(left + 1, 4):
+                    first, second = vectors[left], vectors[right]
+                    if first is None or second is None or float(first.norm()) == 0.0 or float(second.norm()) == 0.0:
+                        pairs.append({"states": [STATE_CHANNELS[left], STATE_CHANNELS[right]], "cosine": None})
+                        nulls += 1
+                    else:
+                        pairs.append({
+                            "states": [STATE_CHANNELS[left], STATE_CHANNELS[right]],
+                            "cosine": float(torch.dot(first, second) / (first.norm() * second.norm())),
+                        })
+            branches[label] = {
+                "parameter": name,
+                "grad_norms": {STATE_CHANNELS[index]: norms[index] for index in range(4)},
+                "cosines": pairs,
+                "null_cosine_count": nulls,
+            }
+        return {
+            "applicable": True,
+            "scope": "flow_stock_parallel",
+            "units": "probe MAE",
+            "probe_id": probe["probe_id"],
+            "coefficient": coefficient,
+            "task_losses": {STATE_CHANNELS[index]: losses[index] for index in range(4)},
+            "task_loss_mean": float(np.mean(losses)),
+            "branches": branches,
+            "switch_modules": {
+                "applicable": False,
+                "reason": "tsf_io_gate and the joint lower bound are not part of flow_stock_parallel",
+            },
+            "note": (
+                "probe MAE on one fixed training probe, even when training uses MSE. "
+                "blocks.0 is the flow TSF and blocks.1 is the stock TSF. "
+                "Each cosine is inside that branch's FFN output projection, not a shared-backbone conflict."
+            ),
+        }
+
     def _task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
+        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+            return self._parallel_task_gradient(probe)
         channels = tuple(self.run.channel_names)
         if channels != STATE_CHANNELS:
             return {

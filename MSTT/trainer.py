@@ -533,6 +533,9 @@ class TaskRun:
         validate_config(config)
         validate_conservation_task(config, task_spec(task))
         validate_value_embedding_task(config, task_spec(task))
+        from MSTT.config import validate_tsf_mode
+
+        validate_tsf_mode(config, task_spec(task))
         self.config = dict(config)
         self.config["output_root"] = Path(output_root).as_posix()
         self.task = task_spec(task)
@@ -1634,6 +1637,9 @@ def train_task(
     validate_config(config)
     validate_conservation_task(config, task_spec(task))
     validate_value_embedding_task(config, task_spec(task))
+    from MSTT.config import validate_tsf_mode
+
+    validate_tsf_mode(config, task_spec(task))
     output_root = conservation_output_root(config, output_root)
     planned_dir = run_directory(output_root, rate, task_spec(task).name, int(config["seed"]), config)
     from reimplementation.common.data.sampling_seeds import protect_historical_results

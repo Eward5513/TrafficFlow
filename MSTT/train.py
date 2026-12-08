@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from data_root import PathLayoutError, assert_training_results_output  # noqa: E402
 from MSTT import MODEL_NAME  # noqa: E402
 from MSTT.config import (TASKS, add_config_arguments, load_config, overlay_args, rate_tag,
-                         validate_config, validate_conservation_task, validate_value_embedding_task,
+                         validate_config, validate_conservation_task, validate_tsf_mode, validate_value_embedding_task,
                          task_spec, conservation_output_root)  # noqa: E402
 
 
@@ -73,6 +73,7 @@ def main(argv: list[str] | None = None) -> dict:
     validate_config(config)
     validate_conservation_task(config, task_spec(args.task))
     validate_value_embedding_task(config, task_spec(args.task))
+    validate_tsf_mode(config, task_spec(args.task))
     # Claim the selected GPU before the multi-gigabyte window load. Otherwise
     # the card looks idle to other schedulers until the model is first moved.
     if str(config.get("device") or "").startswith("cuda"):

@@ -2,8 +2,10 @@
 
 ``forward(x [B, T, N, C_in], time_of_day [B, T], day_of_week [B, T]) -> [B, N, C_out]``.
 The model reads no files or tasks; graph and optional target scaler are injected.
-One shared TSF follows the value embedding. Four independent value MLPs, when
-selected, still feed that single TSF.
+``tsf_mode="shared"`` keeps one TSF after the value embedding. ``flow_stock_parallel``
+runs two T→S→FFN blocks on that same embedding: ``blocks.0`` predicts inflow and
+outflow, ``blocks.1`` predicts the two accumulation states, and the conservation
+projection reads the flow block's last step plus the concatenated raw prediction.
 """
 
 from __future__ import annotations
@@ -91,6 +93,7 @@ class MSTTConfig:
     staged_id_stage: str = "none"
     fixed_zero_tail_dim: int = 0
     time_layout: str = "tod_dow"
+    tsf_mode: str = "shared"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -156,6 +159,7 @@ class MSTT(nn.Module):
                 "head_type must be flatten; flatten_mlp, last, and state_token_transformer were removed, "
                 f"got {config.head_type!r}"
             )
+        self._reject_unsupported_parallel(config)
         self.embedding = InputEmbedding(
             in_channels=config.in_channels,
             d_model=base_dim,
@@ -178,14 +182,30 @@ class MSTT(nn.Module):
             staged_stage=config.staged_id_stage,
             time_layout=config.time_layout,
         )
-        self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
-        self.head = PredictionHead(
-            config.d_model,
-            config.input_window,
-            config.out_channels,
-            head_type=config.head_type,
-            norm_eps=config.norm_eps,
-        )
+        if self.parallel_tsf:
+            # Flow block first, then stock, so blocks.0 stays the traffic-flow path.
+            self.blocks = nn.ModuleList([
+                build_factorized_block(config, graph),
+                build_factorized_block(config, graph),
+            ])
+            self.head = PredictionHead(
+                config.d_model, config.input_window, 2,
+                head_type=config.head_type, norm_eps=config.norm_eps,
+            )
+            self.stock_head = PredictionHead(
+                config.d_model, config.input_window, 2,
+                head_type=config.head_type, norm_eps=config.norm_eps,
+            )
+        else:
+            self.blocks = nn.ModuleList([build_factorized_block(config, graph)])
+            self.head = PredictionHead(
+                config.d_model,
+                config.input_window,
+                config.out_channels,
+                head_type=config.head_type,
+                norm_eps=config.norm_eps,
+            )
+            self.stock_head = None
         # After the head so a run keeps embedding → block → head → adaptive.
         self.adaptive = (
             AdaptiveEmbedding(input_window=config.input_window, num_nodes=config.num_nodes,
@@ -222,6 +242,38 @@ class MSTT(nn.Module):
             from MSTT.model.road_experts import apply_road_class_experts
 
             apply_road_class_experts(self, road_class_ids)
+
+    @property
+    def parallel_tsf(self) -> bool:
+        return str(self.config.tsf_mode) == "flow_stock_parallel"
+
+    def _reject_unsupported_parallel(self, config: MSTTConfig) -> None:
+        """Conditions ``MSTTConfig`` can decide. Task name and forecast live in ``validate_tsf_mode``."""
+        mode = str(config.tsf_mode)
+        if mode not in {"shared", "flow_stock_parallel"}:
+            raise ValueError(f"tsf_mode must be 'shared' or 'flow_stock_parallel', got {mode!r}")
+        if mode == "shared":
+            return
+        reasons = []
+        if int(config.out_channels) != 4:
+            reasons.append(f"out_channels={config.out_channels}, need 4")
+        if int(config.input_window) != 12:
+            reasons.append(f"input_window={config.input_window}, need 12")
+        if str(config.conservation_mode) != "projected":
+            reasons.append(f"conservation_mode={config.conservation_mode!r}, need 'projected'")
+        if config.joint_obs_lower_bound:
+            reasons.append("joint_obs_lower_bound")
+        if config.tsf_io_gate:
+            reasons.append("tsf_io_gate")
+        if config.road_class_routing_enabled or config.road_class_expert_value or config.road_class_expert_ffn or config.road_class_expert_head:
+            reasons.append("road-class experts")
+        if str(config.pretrain_id_axis) != "none" or str(config.staged_id_stage) != "none":
+            reasons.append("identity pretraining or staged training")
+        if reasons:
+            raise ValueError(
+                "flow_stock_parallel only supports a 12-step four-state projected reconstruction; "
+                "refusing " + ", ".join(reasons)
+            )
 
     def _build_inflow_statistics(self, config: MSTTConfig, payload: Mapping[str, Any] | None):
         enabled = bool(config.use_inflow_statistics_embedding)
@@ -275,6 +327,10 @@ class MSTT(nn.Module):
         ``final_pred`` is the tensor ``forward`` returns. ``raw_pred`` is that
         head output before projection. Both are ``[B, N, C_out]``.
         """
+        if self.parallel_tsf:
+            return self.parallel_branch_forward(
+                x, time_of_day, day_of_week, observed_raw=observed_raw, day_type=day_type,
+            )["outputs"]
         hidden = self._encode(x, time_of_day, day_of_week, day_type=day_type)
         raw = self.head(hidden)
         if self.projection is None:
@@ -284,6 +340,42 @@ class MSTT(nn.Module):
                 "MSTT.forward_with_aux requires batch['x_raw'][:, -1, :, :4] when joint_obs_lower_bound is enabled"
             )
         return self.projection(hidden, raw, observed_raw=observed_raw)
+
+    def parallel_branch_forward(
+        self,
+        x,
+        time_of_day=None,
+        day_of_week=None,
+        observed_raw: torch.Tensor | None = None,
+        day_type: torch.Tensor | None = None,
+    ) -> dict[str, Any]:
+        """One shared embedding, two TSF paths, one projection.
+
+        Returned hiddens stay out of ``forward_with_aux``. ``outputs`` is the
+        projection dict training and probes both read.
+        """
+        if not self.parallel_tsf:
+            raise RuntimeError("parallel_branch_forward requires tsf_mode=flow_stock_parallel")
+        if self.projection is None or self.stock_head is None:
+            raise RuntimeError("flow_stock_parallel requires stock_head and the conservation projection")
+        embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
+        flow_hidden = self.blocks[0](embedded)
+        stock_hidden = self.blocks[1](embedded)
+        flow_raw = self.head(flow_hidden)
+        stock_raw = self.stock_head(stock_hidden)
+        raw = torch.cat((flow_raw, stock_raw), dim=-1)
+        features = flow_hidden[:, -1]
+        outputs = self.projection.project_aligned(features, raw, observed_raw)
+        return {
+            "embedded": embedded,
+            "flow_hidden": flow_hidden,
+            "stock_hidden": stock_hidden,
+            "flow_raw": flow_raw,
+            "stock_raw": stock_raw,
+            "raw": raw,
+            "projection_features": features,
+            "outputs": outputs,
+        }
 
     def _embed_shared(self, values, time_of_day=None, day_of_week=None, day_type=None) -> torch.Tensor:
         """One embedding call: value MLP, road, TOD, DOW, then adaptive.
@@ -316,6 +408,10 @@ class MSTT(nn.Module):
         return hidden
 
     def _encode(self, x, time_of_day=None, day_of_week=None, day_type=None) -> torch.Tensor:
+        if self.parallel_tsf:
+            raise RuntimeError(
+                "flow_stock_parallel has two TSF hiddens; use forward_with_aux or parallel_branch_forward"
+            )
         if x.ndim != 4:
             raise ValueError(f"x must be [B, T, N, C_in], got {tuple(x.shape)}")
         if int(x.shape[1]) != self.config.input_window:
@@ -344,8 +440,10 @@ class MSTT(nn.Module):
         backbone_ffns = [module for module in self.modules() if isinstance(module, SwiGLU)]
         summary = {
             "backbone_mode": "shared",
+            "tsf_mode": str(self.config.tsf_mode),
             "embedding": self.embedding_summary(),
             "head": self.head.describe(),
+            "stock_head": None if self.stock_head is None else self.stock_head.describe(),
             "attention_layout": str(self.config.attention_layout),
             "d_model": int(self.config.d_model),
             "temporal_causal_mask": False,
@@ -404,8 +502,35 @@ class MSTT(nn.Module):
                 "output": [int(ffn.w_out.in_features), int(ffn.w_out.out_features)],
             },
             head_projection=[int(head_proj.in_features), int(head_proj.out_features)],
+            projection_feature_source="encoded last step",
+            raw_channel_order=["inflow", "outflow", "accumulation_start", "accumulation_end"],
             trainable_parameters=self.trainable_parameter_report(),
         )
+        if self.parallel_tsf:
+            stock_proj = self.stock_head.proj
+            summary.update(
+                tsf_block_count=2,
+                branch_count=2,
+                temporal_attention_count=2,
+                spatial_attention_count=2,
+                block_order=["flow:T,S,FFN", "stock:T,S,FFN"],
+                branches={
+                    "flow": {
+                        "block": "blocks.0",
+                        "head": "head",
+                        "outputs": ["inflow", "outflow"],
+                        "head_projection": [int(head_proj.in_features), int(head_proj.out_features)],
+                    },
+                    "stock": {
+                        "block": "blocks.1",
+                        "head": "stock_head",
+                        "outputs": ["accumulation_start", "accumulation_end"],
+                        "head_projection": [int(stock_proj.in_features), int(stock_proj.out_features)],
+                    },
+                },
+                projection_feature_source="blocks.0 last hidden step",
+                hidden_fusion="none",
+            )
         if getattr(self.embedding, "identity_axis", "none") == "staged_nid_tid":
             summary["staged_parameters"] = self.staged_parameter_report()
         if getattr(self.embedding, "identity_axis", "none") == "road_week":
