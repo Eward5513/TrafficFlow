@@ -25,7 +25,7 @@ default model, or data definition while editing them.
 | Four-state control | `configs/experiment_A_separate_value_mlp_projected.json` | four value MLPs, one shared TSF, flatten head, conservation projection |
 | Speed and count gate | `configs/all_sp_c_state_aux_gate_d128_projected_all.json` | four value MLPs, 32-d gate from speed and observation count, same TSF, flatten head, projection |
 
-`tsf_mode` defaults to `shared`, one T→S→FFN block. `flow_stock_parallel` keeps that embedding and runs a second block: `blocks.0` / `head` predict inflow and outflow, `blocks.1` / `stock_head` predict the two accumulation states, and the existing projection reads the flow block's last step plus the concatenated four raw channels. It is limited to `All2All` or `AllSpC2All`, a 12-step reconstruction, and ordinary `conservation_mode=projected`.
+`tsf_mode` defaults to `shared`, one T→S→FFN block. `flow_stock_parallel` keeps that embedding and runs a second block: `blocks.0` / `head` predict inflow and outflow, `blocks.1` / `stock_head` predict the two accumulation states, and the existing projection reads the flow block's last step plus the concatenated four raw channels. It is limited to `All2All` or `AllSpC2All`, a 12-step reconstruction, and ordinary `conservation_mode=projected`. A parallel probe records each branch activation once. `ffn_capacity.jsonl` then has one row per branch (`branch`, `block`); shared rows stay one per probe. `gradient_by_stage` stores raw and final 2×2 group gradient norms on the two FFN output weights.
 
 The same gate config is reused across frequencies and penetrations by passing
 that dataset id and its observation key. `p5_p15` does not reuse the

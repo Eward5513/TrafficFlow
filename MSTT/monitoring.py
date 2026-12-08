@@ -155,6 +155,9 @@ def _jsonl_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
         row.get("probe_id") if "probe_id" in row else None,
     )
     kind = row.get("kind")
+    if kind == "ffn_capacity":
+        # Shared rows leave branch empty. Parallel rows keep flow and stock apart.
+        key = key + (row.get("branch"), row.get("block"))
     if kind in {"train_step", "update_sample"}:
         key = key + (row.get("step_index"),)
     if kind in {"moment_lag", "window_status"}:
@@ -2080,44 +2083,76 @@ class RunMonitor:
 
     def _write_ffn_capacity(self, epoch_index: int | None, details: list[dict]) -> None:
         for detail in details:
+            if detail.get("tsf_mode") == "flow_stock_parallel":
+                branches = detail.get("branches") or {}
+                for label in ("flow", "stock"):
+                    record = branches.get(label) or {}
+                    stats = record.get("ffn_capacity")
+                    if not isinstance(stats, dict):
+                        continue
+                    self._append_ffn_capacity(
+                        epoch_index, detail, stats, branch=label, block=record.get("block"),
+                    )
+                continue
             stats = detail.get("ffn_capacity")
             if not isinstance(stats, dict):
                 continue
-            _append_jsonl(
-                self.directory / "ffn_capacity.jsonl",
-                {
-                    "kind": "ffn_capacity",
-                    "run_id": self._run_id(),
-                    "epoch_index": None if epoch_index is None else int(epoch_index),
-                    "epoch_no": None if epoch_index is None else int(epoch_index) + 1,
-                    "phase": "probe",
-                    "probe_id": detail.get("probe_id"),
-                    "split": detail.get("split"),
-                    "sampling_seed": detail.get("sampling_seed"),
-                    **stats,
-                },
-            )
+            self._append_ffn_capacity(epoch_index, detail, stats)
 
-    def _branch_pass(self, block, embedded: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Replay one T→S→FFN block on an embedding that was already computed."""
-        temporal_in = block.temporal_norm(embedded)
-        temporal_out = block.temporal(temporal_in)
-        hidden = embedded + block.dropout(temporal_out)
-        spatial_in = block.spatial_norm(hidden)
-        spatial_out = block.spatial(spatial_in)
-        hidden = hidden + block.dropout(spatial_out)
-        ffn_in = block.ffn_norm(hidden)
-        ffn_before = hidden
-        ffn_out = block.ffn(ffn_in)
-        block_output = hidden + block.dropout(ffn_out)
-        return {
-            "temporal_in": temporal_in,
-            "spatial_in": spatial_in,
-            "ffn_in": ffn_in,
-            "ffn_before": ffn_before,
-            "ffn_out": ffn_out,
-            "block_output": block_output,
+    def _append_ffn_capacity(
+        self,
+        epoch_index: int | None,
+        detail: Mapping[str, Any],
+        stats: Mapping[str, Any],
+        *,
+        branch: str | None = None,
+        block: str | None = None,
+    ) -> None:
+        row = {
+            "kind": "ffn_capacity",
+            "run_id": self._run_id(),
+            "epoch_index": None if epoch_index is None else int(epoch_index),
+            "epoch_no": None if epoch_index is None else int(epoch_index) + 1,
+            "phase": "probe",
+            "probe_id": detail.get("probe_id"),
+            "split": detail.get("split"),
+            "sampling_seed": detail.get("sampling_seed"),
+            **stats,
         }
+        if branch is not None:
+            row["branch"] = branch
+            row["block"] = block
+        _append_jsonl(self.directory / "ffn_capacity.jsonl", row)
+
+    def _capture_parallel_passes(self) -> tuple[dict[str, dict[str, torch.Tensor]], list[Any]]:
+        """Read each branch's tensors from the one real forward. These hooks are not activation logs."""
+        captured: dict[str, dict[str, torch.Tensor]] = {"flow": {}, "stock": {}}
+        handles = []
+
+        def pre(bucket, key):
+            def hook(_module, inputs):
+                bucket[key] = inputs[0].detach()
+
+            return hook
+
+        def post(bucket, key):
+            def hook(_module, _inputs, output):
+                if torch.is_tensor(output):
+                    bucket[key] = output.detach()
+
+            return hook
+
+        for label, block in (("flow", self.model.blocks[0]), ("stock", self.model.blocks[1])):
+            bucket = captured[label]
+            handles.extend((
+                block.temporal.register_forward_pre_hook(pre(bucket, "temporal_in")),
+                block.spatial.register_forward_pre_hook(pre(bucket, "spatial_in")),
+                block.ffn_norm.register_forward_pre_hook(pre(bucket, "ffn_before")),
+                block.ffn_norm.register_forward_hook(post(bucket, "ffn_in")),
+                block.ffn.register_forward_hook(post(bucket, "ffn_out")),
+                block.register_forward_hook(post(bucket, "block_output")),
+            ))
+        return captured, handles
 
     def _one_probe_parallel(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
         """Merged four-state probe. Branch statistics stay labeled flow or stock."""
@@ -2128,19 +2163,30 @@ class RunMonitor:
         from MSTT.trainer import _day_type
 
         day_type = _day_type(self.model, moved)
+        passes = None
         self._accept_hooks = True
+        handles: list[Any] = []
         try:
+            passes, handles = self._capture_parallel_passes()
             branch = self.model.parallel_branch_forward(
                 moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=day_type,
             )
             embedded = branch["embedded"]
             outputs = branch["outputs"]
-            passes = {
-                "flow": self._branch_pass(self.model.blocks[0], embedded),
-                "stock": self._branch_pass(self.model.blocks[1], embedded),
-            }
         finally:
+            for handle in handles:
+                handle.remove()
             self._accept_hooks = False
+        if passes is None:
+            raise RuntimeError("parallel probe did not capture branch tensors")
+        missing = [
+            f"{label}.{key}"
+            for label, bucket in passes.items()
+            for key in ("temporal_in", "spatial_in", "ffn_before", "ffn_in", "ffn_out", "block_output")
+            if key not in bucket
+        ]
+        if missing:
+            raise RuntimeError(f"parallel probe missed tensors from the real forward: {missing}")
         detail = {
             "probe_id": probe["probe_id"],
             "split": probe["split"],
@@ -2659,17 +2705,27 @@ class RunMonitor:
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
                 losses = []
-                grads = {label: [] for label in branch_names}
+                combined = {label: [] for label in branch_names}
+                stage_grads = {
+                    stage: {label: [] for label in branch_names} for stage in ("raw", "final")
+                }
                 targets = [branch_params[label] for label in branch_names]
+                widths = {label: int(param.numel()) for label, param in branch_params.items()}
                 for index in range(4):
-                    task_loss = (final[..., index] - truth[..., index]).abs().mean() + coefficient * (
-                        raw[..., index] - truth[..., index]
-                    ).abs().mean()
-                    losses.append(float(task_loss.detach()))
-                    differentiated = torch.autograd.grad(task_loss, targets, retain_graph=index < 3, allow_unused=True)
-                    for label, grad in zip(branch_names, differentiated):
-                        grads[label].append(None if grad is None else grad.detach().float().reshape(-1).cpu())
-                    del differentiated, task_loss
+                    raw_loss = (raw[..., index] - truth[..., index]).abs().mean()
+                    final_loss = (final[..., index] - truth[..., index]).abs().mean()
+                    losses.append(float((final_loss + coefficient * raw_loss).detach()))
+                    raw_differentiated = torch.autograd.grad(
+                        raw_loss, targets, retain_graph=True, allow_unused=True,
+                    )
+                    final_differentiated = torch.autograd.grad(
+                        final_loss, targets, retain_graph=index < 3, allow_unused=True,
+                    )
+                    for label, raw_grad, final_grad in zip(branch_names, raw_differentiated, final_differentiated):
+                        stage_grads["raw"][label].append(self._flat_grad(raw_grad, widths[label]))
+                        stage_grads["final"][label].append(self._flat_grad(final_grad, widths[label]))
+                        combined[label].append(self._combine_branch_grad(raw_grad, final_grad, coefficient, widths[label]))
+                    del raw_differentiated, final_differentiated, raw_loss, final_loss
                 del outputs, final, raw
         finally:
             self.model.train(was_training)
@@ -2684,7 +2740,7 @@ class RunMonitor:
                 raise RuntimeError("diagnostic task gradient wrote into parameter.grad")
         branches = {}
         for label, name in branch_names.items():
-            vectors = grads[label]
+            vectors = combined[label]
             norms = [None if grad is None else float(grad.norm()) for grad in vectors]
             pairs = []
             nulls = 0
@@ -2714,6 +2770,7 @@ class RunMonitor:
             "task_losses": {STATE_CHANNELS[index]: losses[index] for index in range(4)},
             "task_loss_mean": float(np.mean(losses)),
             "branches": branches,
+            "gradient_by_stage": self._gradient_by_stage(stage_grads, branch_names, widths),
             "switch_modules": {
                 "applicable": False,
                 "reason": "tsf_io_gate and the joint lower bound are not part of flow_stock_parallel",
@@ -2721,8 +2778,61 @@ class RunMonitor:
             "note": (
                 "probe MAE on one fixed training probe, even when training uses MSE. "
                 "blocks.0 is the flow TSF and blocks.1 is the stock TSF. "
-                "Each cosine is inside that branch's FFN output projection, not a shared-backbone conflict."
+                "Each cosine is inside that branch's FFN output projection, not a shared-backbone conflict. "
+                "gradient_by_stage averages the two state gradients in a loss group before the L2 norm. "
+                "Those tables use physical MAE and do not multiply the raw term by projection_raw_loss_weight. "
+                "The combined branch cosines use g_final + coefficient * g_raw."
             ),
+        }
+
+    @staticmethod
+    def _flat_grad(grad: torch.Tensor | None, width: int) -> torch.Tensor:
+        if grad is None:
+            return torch.zeros(width)
+        return grad.detach().float().reshape(-1).cpu()
+
+    @staticmethod
+    def _combine_branch_grad(
+        raw_grad: torch.Tensor | None,
+        final_grad: torch.Tensor | None,
+        coefficient: float,
+        width: int,
+    ) -> torch.Tensor | None:
+        if raw_grad is None and final_grad is None:
+            return None
+        total = torch.zeros(width)
+        if final_grad is not None:
+            total = total + final_grad.detach().float().reshape(-1).cpu()
+        if raw_grad is not None:
+            total = total + float(coefficient) * raw_grad.detach().float().reshape(-1).cpu()
+        return total
+
+    @staticmethod
+    def _gradient_by_stage(
+        stage_grads: Mapping[str, Mapping[str, list[torch.Tensor]]],
+        branch_names: Mapping[str, str],
+        widths: Mapping[str, int],
+    ) -> dict[str, Any]:
+        """2×2 norms: loss group, then the FFN branch that received the gradient."""
+        groups = {"flow": (0, 1), "stock": (2, 3)}
+        stages = {}
+        for stage, by_branch in stage_grads.items():
+            table = {}
+            for loss_group, indices in groups.items():
+                table[loss_group] = {}
+                for param_branch in branch_names:
+                    vectors = [by_branch[param_branch][index] for index in indices]
+                    width = widths[param_branch]
+                    total = torch.zeros(width)
+                    for vector in vectors:
+                        total = total + (torch.zeros(width) if vector is None else vector)
+                    table[loss_group][param_branch] = float((total / len(indices)).norm())
+            stages[stage] = {"grad_norm_by_loss_group": table}
+        return {
+            "parameters": dict(branch_names),
+            "reduction": "mean of the two state gradients in the loss group, then L2",
+            "raw_scale": "physical MAE, not multiplied by projection_raw_loss_weight",
+            **stages,
         }
 
     def _task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
