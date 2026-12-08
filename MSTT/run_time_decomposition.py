@@ -37,6 +37,8 @@ TRAIN_CORES = 4
 MARGIN_BYTES = 64 * (1024 ** 3)
 MAPPED_RESERVE = 12 * (1024 ** 3)
 MAX_ATTEMPTS = 3
+# This run trains the 20 jobs only. Audit tasks stay in the state and are not dispatched.
+RUN_AUDITS = False
 MONITOR_SEEDS = [42, 43, 44, 45, 46]
 FREQS = ("30min", "1h", "2h", "day")
 GROUPS = (
@@ -1009,11 +1011,6 @@ def main() -> int:
                         break
                     if card["uuid"] in busy_uuids or not idle(card):
                         continue
-                    # One unmeasured mapped launch at a time. Adopted RSS is already inside MemAvailable.
-                    if any(job["status"] == "launching" for job in state["jobs"]):
-                        break
-                    if any(job["status"] == "running" and job.get("storage_calibrated") is False for job in state["jobs"]):
-                        break
                     lease = GpuLease(card["uuid"])
                     holder = {"key": queued[0]["key"], "state": "launching", "holder": os.getpid(), "gpu": gpu}
                     if not lease.acquire(holder):
@@ -1062,14 +1059,15 @@ def main() -> int:
             for job in state["jobs"]:
                 if job["status"] == "queued":
                     job["wait_reason"] = "stopped"
-        try:
-            planner = load_planner()
-            if planner is not None and hasattr(planner, "schedule"):
-                planner.schedule(state, OPS, PYTHON, gate)
-        except Exception as exc:  # noqa: BLE001
-            log(f"planner failed: {exc}")
-        if not stop:
-            _launch_tasks(state, gate, handles, leases)
+        if RUN_AUDITS:
+            try:
+                planner = load_planner()
+                if planner is not None and hasattr(planner, "schedule"):
+                    planner.schedule(state, OPS, PYTHON, gate)
+            except Exception as exc:  # noqa: BLE001
+                log(f"planner failed: {exc}")
+            if not stop:
+                _launch_tasks(state, gate, handles, leases)
         public = {
             "updated_at": now(), "pid": os.getpid(), "budget": BUDGET, "resources": gate, "stop": stop,
             "jobs": [{key: job.get(key) for key in (

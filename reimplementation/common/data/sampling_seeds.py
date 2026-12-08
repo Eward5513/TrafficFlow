@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 from typing import Mapping
 
+import numpy as np
+
 from data_root import (
     SAMPLING_SEEDS, TRAIN_SAMPLING_SEED, new_run_id, resolve_xuancheng_dataset,
     sampling_window_root, sampling_root_from_window, sampling_run_results_dir,

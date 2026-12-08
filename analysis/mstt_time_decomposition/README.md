@@ -6,6 +6,8 @@
 
 标准的 `--supervise` 遇到缺失的 `state.json` 会自动创建 A–E × 四频共 20 个训练任务并继续进入调度，Control 四频不进训练队列；已有的合法状态继续沿用原 run_id、checkpoint 和任务记录。已有的空文件、损坏文件或 jobs 不合法的状态不会被改写或重建，调度器写 `STATUS=blocked` 并给出具体原因。
 
+当前 `RUN_AUDITS = False`：只跑这 20 个训练，不派发 identity、light、decompose、select、report、publish。空闲的卡在同一轮里直接占上，不再等前一个任务跑完第 0 个 epoch。
+
 `KillUserProcesses` 保持默认关闭，所以登出不会杀掉这组进程。主机重启不会自动拉起，需要重新执行 `--supervise`。`STOP` 只停止新派发。
 
 新启动的训练读按日写成的只读 `.npy` 缓存，评估按 batch 累加和已有 MAE 定义相同的均值。已经在跑的 A/B 八个进程被接管，不换初始化顺序。
