@@ -195,7 +195,15 @@ def run_is_complete(run_dir: Path) -> bool:
         if not all((Path(run_dir) / name).is_file() for name in FORMAT2_REQUIRED_OUTPUTS):
             return False
         comparison = json.loads((Path(run_dir) / "checkpoint_comparison.json").read_text(encoding="utf-8"))
-        return comparison.get("status") == "complete"
+        if comparison.get("status") != "complete":
+            return False
+        if meta.get("archive_protocol") == "chunked_monitor_v1":
+            acceptance = Path(run_dir) / "archive_acceptance.json"
+            if not acceptance.is_file():
+                return False
+            body = json.loads(acceptance.read_text(encoding="utf-8"))
+            return body.get("status") == "ok"
+        return True
     return all((Path(run_dir) / name).is_file() for name in LEGACY_REQUIRED_OUTPUTS)
 
 
@@ -699,16 +707,32 @@ class TaskRun:
             from MSTT.utils.conservation_evaluation import stream_conservation_metrics
 
             capture = None
+            seed_number = _sampling_seed(loader)
+            role = str(getattr(self, "capture_role", "inflow"))
+            checkpoint_sha = str(getattr(self, "capture_sha", ""))
             if self.capture_predictions:
-                seed = getattr(loader.dataset, "data_root", None)
-                seed_name = Path(str(seed)).parents[1].name if seed is not None else "seed"
+                from MSTT.prediction_archive import capture_path
+
                 root = Path(self.capture_root) if self.capture_root else Path(self.run_dir) / "_capture"
-                capture = root / split / seed_name / f"{split}.npz"
+                capture = capture_path(root, role, checkpoint_sha or "unspecified", split, seed_number)
             metrics, packed = stream_conservation_metrics(
                 _limited(loader, limit),
                 lambda batch: predict_with_aux(model, batch, amp=amp, device=self.device),
                 criterion=self.criterion, device=self.device, config=self.config, capture_path=capture,
             )
+            if capture is not None:
+                from MSTT.prediction_archive import write_identity
+
+                identity = {
+                    "run_id": str(self.config.get("run_id") or ""),
+                    "checkpoint_sha256": checkpoint_sha,
+                    "checkpoint_role": role,
+                    "split": split,
+                    "seed": int(seed_number),
+                    "sample_count": int(packed["sample_count"]),
+                }
+                write_identity(capture, identity)
+                packed.update(identity)
             metrics["loss_name"] = self.criterion.describe()
             metrics["conservation_mode"] = self.config.get("conservation_mode", "none")
             metrics["split"] = split
@@ -1310,31 +1334,41 @@ def _branch_metric_keys(metrics: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _install_captured_predictions(root: Path, split: str, packed: Mapping[str, Any]) -> bool:
-    """Copy one-seed captures into the published prediction tree. Returns whether any existed."""
-    found = False
-    bodies = []
+def _file_sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sampling_seed(loader) -> int:
+    root = getattr(getattr(loader, "dataset", None), "data_root", None)
+    if root is not None:
+        for part in Path(str(root)).parts:
+            if part.startswith("seed_") and part[5:].isdigit():
+                return int(part[5:])
+    return 42
+
+
+def _install_captured_predictions(root: Path, split: str, packed: Mapping[str, Any], *, checkpoint_sha: str) -> bool:
+    """Install real captures under an explicit seed. A path with no arrays is not an archive."""
+    from MSTT.prediction_archive import ArchiveError, install_capture
+
     report = packed.get("sampling_predictions") if isinstance(packed, Mapping) else None
-    if isinstance(report, Mapping):
-        bodies.extend(report.values())
-    bodies.append(packed)
-    for body in bodies:
-        if not isinstance(body, Mapping):
-            continue
-        source = body.get("prediction_file")
-        if not source:
-            continue
-        path = Path(str(source))
-        if not path.is_file():
-            continue
-        seed_name = path.parent.name
-        destination = root / "predictions" / seed_name / f"{split}.npz"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(".tmp.npz")
-        temporary.write_bytes(path.read_bytes())
-        os.replace(temporary, destination)
-        found = True
-    return found
+    if not isinstance(report, Mapping) or not report:
+        raise ArchiveError(f"{split} evaluation has no per-seed captures")
+    for seed, body in report.items():
+        if not isinstance(body, Mapping) or not body.get("prediction_file"):
+            raise ArchiveError(f"{split} seed {seed} has no capture file")
+        install_capture(
+            Path(str(body["prediction_file"])),
+            Path(root) / "predictions" / f"seed_{int(seed)}" / f"{split}.npz",
+            seed=int(seed), checkpoint_sha=checkpoint_sha, split=split,
+        )
+    return True
 
 
 def _save_split(
@@ -1347,10 +1381,18 @@ def _save_split(
     output_dir: Path | None = None,
     seed_archives: bool = True,
 ) -> None:
+    from MSTT.prediction_archive import has_memory_arrays
+
     root = Path(output_dir) if output_dir is not None else run.run_dir
     report = packed.get("sampling_metrics") if isinstance(packed, Mapping) else None
-    captured = _install_captured_predictions(root, split, packed) if save_predictions else False
-    if seed_archives and not captured:
+    monitor_required = bool(run.config.get("monitor_enabled")) and bool(run.config.get("chunked_eval"))
+    need_archives = bool(seed_archives) and (bool(save_predictions) or monitor_required)
+    captured = False
+    if need_archives and not has_memory_arrays(packed):
+        captured = _install_captured_predictions(
+            root, split, packed, checkpoint_sha=str(getattr(run, "capture_sha", "")),
+        )
+    if seed_archives and has_memory_arrays(packed):
         save_sampling_outputs(root, split, packed)
     elif isinstance(report, Mapping):
         atomic_write_json(root / f"{split}_sampling_metrics.json", report)
@@ -1384,7 +1426,7 @@ def _save_split(
                     },
                 },
             )
-    if save_predictions and not captured:
+    if save_predictions and has_memory_arrays(packed):
         save_mstt_predictions(root / f"{split}_predictions.npz", packed)
 
 
@@ -1859,6 +1901,10 @@ def train_task(
         limit = cfg.get("max_eval_batches")
         run.capture_predictions = bool(cfg.get("chunked_eval"))
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
+        run.capture_role = "inflow"
+        inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
+        run.capture_sha = inflow_sha
+        run.inflow_capture_sha = inflow_sha
         model.load_state_dict(inflow_ckpt["model_state_dict"])
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
         if inflow_applicable:
@@ -1881,6 +1927,8 @@ def train_task(
                 float(expected_loss["val_objective_loss"]),
             )
         else:
+            run.capture_role = "by_loss"
+            run.capture_sha = _file_sha256(run_dir / BEST_BY_LOSS_FILE)
             model.load_state_dict(loss_ckpt["model_state_dict"])
             loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
             _check_reloaded_metric(
@@ -1941,7 +1989,8 @@ def train_task(
             selection_metric=str(cfg["selection_metric"]),
             clock=clock,
             extra={
-                "status": "completed",
+                "status": "weights_ready",
+                "archive_protocol": "chunked_monitor_v1" if cfg.get("chunked_eval") and cfg.get("monitor_enabled") else "historical",
                 "checkpoint_format": CHECKPOINT_FORMAT,
                 "task": run.task.name,
                 "input_type": run.task.input_type,
@@ -1978,24 +2027,43 @@ def train_task(
         for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
             metadata[key] = max([metadata.get(key) or 0.0] + [row.get(key) or 0.0 for row in history])
         atomic_write_json(run_dir / "run_metadata.json", metadata)
+        if monitor.active():
+            if monitor.level >= 3:
+                monitor.on_best(model)
+            if monitor.level >= 4:
+                monitor.on_predictions_ready(model)
+            monitor.finish()
+        if metadata.get("archive_protocol") == "chunked_monitor_v1":
+            from MSTT.prediction_archive import verify_seed_coverage
+
+            seeds = [int(item) for item in cfg["evaluation_sampling_seeds"]]
+            counts = {split: int(run.package["sample_counts"][split]) for split in ("validation", "test")}
+            verify_seed_coverage(
+                run_dir, seeds=seeds, splits=("validation", "test"),
+                checkpoint_sha=str(run.inflow_capture_sha), counts=counts,
+            )
+            atomic_write_json(run_dir / "archive_acceptance.json", {
+                "status": "ok",
+                "protocol": "chunked_monitor_v1",
+                "checkpoint_sha256": str(run.inflow_capture_sha),
+                "seeds": seeds,
+            })
+        metadata["status"] = "completed"
+        atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
         release_resume_files(run_dir)
-        if monitor.active():
-            try:
-                if monitor.level >= 3:
-                    monitor.on_best(model)
-                if monitor.level >= 4:
-                    monitor.on_predictions_ready(model)
-                monitor.finish()
-            except Exception as exc:
-                monitor.anomalies.append(repr(exc))
-                monitor._summary("monitor_pending")
-                raise
     except Exception as exc:
         if not training_finalized:
+            weights_ready = (run_dir / BEST_BY_INFLOW_FILE).is_file() and (run_dir / BEST_BY_LOSS_FILE).is_file()
             atomic_write_json(
                 run_dir / "run_metadata.json",
-                {"status": "failed", "reason": repr(exc), "task": run.task.name, "penetration": run.rate},
+                {
+                    "status": "weights_ready" if weights_ready else "failed",
+                    "reason": repr(exc),
+                    "task": run.task.name,
+                    "penetration": run.rate,
+                    "archive_protocol": "chunked_monitor_v1" if cfg.get("chunked_eval") and cfg.get("monitor_enabled") else None,
+                },
             )
             if monitor.active():
                 monitor.fail(exc)

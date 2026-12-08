@@ -74,6 +74,8 @@ def save_sampling_outputs(output_dir: Path, split: str, packed: dict) -> None:
     atomic_write_json(output_dir / f"{split}_sampling_metrics.json", report)
     for seed, prediction in packed["sampling_predictions"].items():
         arrays = {k: v for k, v in prediction.items() if isinstance(v, np.ndarray)}
+        if not arrays:
+            continue
         atomic_write_npz(output_dir / "predictions" / f"seed_{seed}" / f"{split}.npz", **arrays)
 
 

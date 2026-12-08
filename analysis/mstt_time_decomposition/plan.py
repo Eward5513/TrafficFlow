@@ -117,7 +117,9 @@ def schedule(state, ops, python, gate) -> None:
             merged.append(task)
         else:
             merged.append(task)
-    state["tasks"] = merged
+    from MSTT.queue_logic import propagate_blocked
+
+    state["tasks"] = propagate_blocked(merged, state.get("jobs", []))
     if gate.get("headroom", 0) < 0 or int(gate.get("cpu_room", 0)) < 2:
         return
     if any(job["status"] in {"queued", "launching"} for job in state.get("jobs", [])):

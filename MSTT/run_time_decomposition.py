@@ -161,19 +161,24 @@ def mem_available() -> int:
     return 0
 
 
-def cgroup_remaining() -> int | None:
+def cgroup_ancestors() -> list[tuple[str, int | None]]:
+    """Remainder under every ancestor. ``None`` means that level has no finite cap."""
     current = Path("/proc/self/cgroup").read_text().strip().split(":")[-1]
     node = Path("/sys/fs/cgroup") / current.lstrip("/")
+    found = []
     while True:
         limit_path = node / "memory.max"
         if limit_path.is_file():
             text = limit_path.read_text().strip()
-            if text != "max":
+            if text == "max":
+                found.append((str(node), None))
+            else:
                 used = int((node / "memory.current").read_text())
-                return max(0, int(text) - used)
+                found.append((str(node), max(0, int(text) - used)))
         if node == Path("/sys/fs/cgroup"):
-            return None
+            break
         node = node.parent
+    return found
 
 
 def pressure_full() -> float:
@@ -437,24 +442,41 @@ def serve_receipt(receipt: str, log_path: str, argv: list[str]) -> int:
 
 
 def note_exit(job: dict, code) -> None:
+    from MSTT.prediction_archive import plan_finish
+    from MSTT.queue_logic import record_failure
+
     directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
     job["run_dir"] = None if directory is None else str(directory)
+    job["pid"] = job["wrapper_pid"] = job["gpu"] = job["gpu_uuid"] = job["cpus"] = None
     if complete_dir(directory):
         job["status"] = "completed"
         job["wait_reason"] = None
         job["error"] = None
         log(f"train completed {job['key']} exit={code} run_id={job['run_id']}")
-    elif valid_last(directory) and int(job.get("attempt") or 1) < MAX_ATTEMPTS:
+        return
+    if code is None:
         job["status"] = "queued"
+        job["resume"] = valid_last(directory)
+        job["wait_reason"] = "exit_unobserved"
+        log(f"train exit unobserved {job['key']}; not counted as a failure")
+        return
+    plan = plan_finish(directory, seeds=[42, 43, 44, 45, 46], count=1, checkpoint_sha=None) if directory is not None else {"action": "incomplete"}
+    if plan["action"] in {"accept_historical", "accept_verified"}:
+        job["status"] = "completed"
+        job["wait_reason"] = None
+        return
+    if plan["action"] in {"install_capture", "replay_from_best"}:
+        job["status"] = "finish_planned"
+        job["finish_plan"] = plan
+        job["wait_reason"] = "finish_planned"
+        log(f"finish planned {job['key']} action={plan['action']} run_id={job['run_id']}")
+        return
+    signature = _log_signature(job) or f"exit {code}"
+    outcome = record_failure(job, signature, str(job.get("run_id") or ""))
+    if outcome == "queued" and valid_last(directory):
         job["resume"] = True
         job["wait_reason"] = "waiting_for_gpu"
-        job["error"] = f"exit {code}; last checkpoint kept"
-        log(f"train interrupted {job['key']} exit={code}; will resume {job['run_id']}")
-    else:
-        signature = _log_signature(job)
-        job["error"] = signature or f"exit {code}"
-        fresh_attempt(job, job["error"])
-    job["pid"] = job["wrapper_pid"] = job["gpu"] = job["gpu_uuid"] = job["cpus"] = None
+    log(f"train {outcome} {job['key']} exit={code} failures={job.get('failure_count')} run_id={job['run_id']}")
 
 
 def _log_signature(job: dict) -> str:
@@ -513,7 +535,9 @@ def refresh_first_step(job: dict) -> None:
 
 
 def _launch_tasks(state, gate, handles, leases) -> None:
-    if gate["headroom"] < 512 * 1024 ** 2 or gate["cpu_room"] < 2:
+    from MSTT.queue_logic import admit
+
+    if gate["cpu_room"] < 2:
         return
     done = {task["key"] for task in state.get("tasks", []) if task.get("status") == "completed"}
     training_waiting = any(job["status"] in {"queued", "launching"} for job in state["jobs"])
@@ -527,6 +551,10 @@ def _launch_tasks(state, gate, handles, leases) -> None:
             continue
         if task.get("needs_gpu") and training_waiting:
             task["wait_reason"] = "training_has_priority"
+            continue
+        reserve = int(task.get("reserve_bytes") or 0)
+        if not admit(int(gate["headroom"]), reserve):
+            task["wait_reason"] = "waiting_for_ram"
             continue
         cpus = pick_cpus(2, used)
         if len(cpus) < 2:
@@ -551,6 +579,14 @@ def _launch_tasks(state, gate, handles, leases) -> None:
                 return
             lease = GpuLease(card["uuid"])
             if not lease.acquire({"key": task["key"], "state": "audit", "holder": os.getpid()}):
+                continue
+            try:
+                occupied = query_gpus()[gpu]
+            except (OSError, subprocess.CalledProcessError, KeyError):
+                lease.release()
+                continue
+            if not idle(occupied) or occupied["uuid"] != card["uuid"]:
+                lease.release()
                 continue
         else:
             lease = None
@@ -590,13 +626,19 @@ def load_planner():
 
 
 def admission(state: dict, sample: dict) -> dict:
-    available = mem_available()
-    remaining = cgroup_remaining()
-    if remaining is not None:
-        available = min(available, remaining)
-    launching = [job for job in state["jobs"] if job["status"] == "launching"]
-    reserved = MAPPED_RESERVE * len(launching)
-    reserved += sum(int(task.get("reserve_bytes") or 0) for task in state.get("tasks", []) if task.get("status") == "launching")
+    from MSTT.queue_logic import tightest_remaining, unrealized_reserve
+
+    ancestors = cgroup_ancestors()
+    available, source = tightest_remaining(mem_available(), ancestors)
+    reserved = 0
+    for job in state["jobs"]:
+        if job["status"] in {"launching", "running"}:
+            reserved += unrealized_reserve(job["status"], MAPPED_RESERVE, rss_bytes(int(job["pid"])) if job.get("pid") else 0)
+    for task in state.get("tasks", []):
+        if task.get("status") in {"launching", "running"}:
+            reserved += unrealized_reserve(
+                task["status"], int(task.get("reserve_bytes") or 0), rss_bytes(int(task["pid"])) if task.get("pid") else 0,
+            )
     headroom = available - MARGIN_BYTES - reserved
     committed = sum(len(job.get("cpus") or []) for job in state["jobs"] if job["status"] in {"running", "launching"})
     committed += sum(len(task.get("cpus") or []) for task in state.get("tasks", []) if task.get("status") == "running")
@@ -607,7 +649,7 @@ def admission(state: dict, sample: dict) -> dict:
     if pressure_full() > 20.0:
         headroom = min(headroom, 0)
     return {
-        "mem_available": available, "margin": MARGIN_BYTES, "reserved": reserved, "headroom": headroom,
+        "mem_available": available, "memory_constraint": source, "margin": MARGIN_BYTES, "reserved": reserved, "headroom": headroom,
         "external_cores": round(external, 2), "committed_cores": committed, "cpu_room": room,
         "mapped_reserve": MAPPED_RESERVE, "pressure_full_avg10": pressure_full(),
         "host_busy": round(sample["host_busy"], 2), "own_busy": round(sample["own_busy"], 2),
@@ -748,13 +790,24 @@ def main() -> int:
                     holder = {"key": queued[0]["key"], "state": "launching", "holder": os.getpid(), "gpu": gpu}
                     if not lease.acquire(holder):
                         continue
+                    try:
+                        occupied = query_gpus()[gpu]
+                    except (OSError, subprocess.CalledProcessError, KeyError):
+                        lease.release()
+                        continue
+                    if not idle(occupied) or occupied["uuid"] != card["uuid"]:
+                        lease.release()
+                        continue
                     cpus = pick_cpus(min(TRAIN_CORES, gate["cpu_room"]), used)
                     if len(cpus) < 2:
                         lease.release()
                         continue
+                    from MSTT.queue_logic import open_attempt
+
                     job = queued.pop(0)
+                    open_attempt(job)
                     job.update({
-                        "status": "launching", "gpu": gpu, "gpu_uuid": card["uuid"], "cpus": cpus,
+                        "gpu": gpu, "gpu_uuid": card["uuid"], "cpus": cpus,
                         "start": now(), "wait_reason": None, "storage_calibrated": False,
                     })
                     write_json(OPS / "state.json", state)

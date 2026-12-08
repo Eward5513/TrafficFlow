@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from analysis.mstt_time_decomposition.common import already, done, tensor_sha, write_json
-from analysis.mstt_time_decomposition.components import decompose, energy, grid_from_state
+from analysis.mstt_time_decomposition.components import component_report, grid_from_state
 
 
 def main() -> int:
@@ -28,12 +28,18 @@ def main() -> int:
     layout = str(config.get("time_layout") or "tod_dow")
     checkpoint = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
     vector = grid_from_state(checkpoint["model_state_dict"], layout)
+    from analysis.mstt_time_decomposition.components import decompose
+
     parts = decompose(vector)
-    centered = vector - parts["mean"]
+    reported = component_report(vector)
     payload = {
         "group": args.group, "frequency": args.frequency, "layout": layout,
+        "formula_version": "time-decomp-v2",
         "shape": list(vector.shape),
-        "energy": {name: energy(part, centered) for name, part in parts.items() if name != "mean"},
+        "energy": reported["energy"],
+        "energy_sum": reported["energy_sum"],
+        "zero_total_energy": reported["zero_total_energy"],
+        "hour_reconstructs_slot_max_abs": reported["hour_reconstructs_slot_max_abs"],
         "interaction_max_abs": float(np.max(np.abs(parts["interaction"]))),
         "within_hour_max_abs": float(np.max(np.abs(parts["within"]))),
         "node_sha256": _one(checkpoint["model_state_dict"], "node_embedding.weight"),
