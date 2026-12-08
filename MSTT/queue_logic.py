@@ -164,6 +164,73 @@ def publish_evidence_ok(markers: dict[str, dict], selection: dict | None) -> tup
         body = markers.get(key)
         if not isinstance(body, dict) or body.get("status") != "completed":
             return False, f"{key} is missing or not completed"
+        if key.startswith("light|") and int(body.get("files") or 0) != 10:
+            return False, f"{key} does not cover 10 captures"
         if key.startswith("deep|") and body.get("formula_version") != "time-decomp-v2":
             return False, f"{key} uses an old scoring formula"
+        if key == "report" and int(body.get("deep") or 0) != 8:
+            return False, "report was marked before the eight deep outputs"
     return True, "ok"
+
+
+def apply_run_recovery(job: dict, evidence: dict) -> str:
+    """Apply one stopped run's disk evidence to the queue job.
+
+    A best checkpoint does not skip remaining epochs. Finish-only is queued
+    only after the epoch record says training itself is done. ``count_failure``
+    spends the existing attempt budget; reclassifying ``finish_planned`` does not.
+    """
+    action = str(evidence.get("action") or "blocked")
+    if action == "accept":
+        job["status"] = "completed"
+        job["wait_reason"] = None
+        job["error"] = None
+        job["mode"] = None
+        job["resume"] = False
+        job["finish_gpu"] = False
+        return "completed"
+    if action == "resume":
+        if evidence.get("count_failure"):
+            outcome = record_failure(
+                job, str(evidence.get("signature") or "exit"), str(evidence.get("checkpoint_id") or job.get("run_id") or ""),
+            )
+            if outcome == "blocked":
+                job["mode"] = None
+                job["resume"] = False
+                job["upstream"] = job.get("key")
+                return "blocked"
+        job["status"] = "queued"
+        job["mode"] = "resume"
+        job["resume"] = True
+        job["finish_gpu"] = False
+        job["wait_reason"] = "waiting_for_gpu"
+        return "resume"
+    if action == "finish":
+        if evidence.get("count_failure") and evidence.get("exit_code") not in (0, None):
+            outcome = record_failure(
+                job, str(evidence.get("signature") or "exit"), str(evidence.get("checkpoint_id") or job.get("run_id") or ""),
+            )
+            if outcome == "blocked":
+                job["mode"] = None
+                job["resume"] = False
+                job["upstream"] = job.get("key")
+                return "blocked"
+        job["status"] = "queued"
+        job["mode"] = "finish"
+        job["resume"] = False
+        job["finish_gpu"] = bool(evidence.get("finish_gpu"))
+        job["finish_plan"] = evidence.get("finish_plan")
+        job["wait_reason"] = "waiting_for_gpu" if job["finish_gpu"] else "waiting_for_cpu"
+        return "finish"
+    if action == "wait":
+        if job.get("status") not in {"queued", "launching"}:
+            job["status"] = "queued"
+        job["wait_reason"] = str(evidence.get("reason") or job.get("wait_reason") or "waiting_for_gpu")
+        return "wait"
+    job["status"] = "blocked"
+    job["mode"] = None
+    job["resume"] = False
+    job["upstream"] = job.get("key")
+    job["error"] = str(evidence.get("reason") or "cannot continue")
+    job["wait_reason"] = None
+    return "blocked"

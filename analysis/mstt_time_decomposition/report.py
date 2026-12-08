@@ -4,27 +4,39 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
-from analysis.mstt_time_decomposition.common import FREQS, GROUPS
+from analysis.mstt_time_decomposition.common import FREQS, GROUPS, mark_named
+
+REPORT_DIR = Path(__file__).resolve().parent / "report"
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ops", required=True)
-    args = parser.parse_args()
-    ops = Path(args.ops)
+def _inputs(ops: Path) -> tuple[dict, dict, dict, dict, dict]:
+    identity_path = ops / "audit" / "init_identity.json"
+    if not identity_path.is_file():
+        raise SystemExit("report refused: identity summary is missing")
     light = {f"{group}_{frequency}": _read(ops / "audit" / "light" / f"{group}_{frequency}.json")
              for group in ("Control", *GROUPS) for frequency in FREQS}
     decompose = {f"{group}_{frequency}": _read(ops / "audit" / "decompose" / f"{group}_{frequency}.json")
                  for group in ("Control", *GROUPS) for frequency in FREQS}
     selection = _read(ops / "audit" / "selection.json")
+    groups = list(selection.get("groups") or [])
+    if len(groups) != 2:
+        raise SystemExit("report refused: selection does not name two groups")
     deep = {}
-    for group in selection.get("groups", []):
+    for group in groups:
         for frequency in FREQS:
             deep[f"{group}_{frequency}"] = _read(ops / "audit" / "deep" / f"{group}_{frequency}.json")
-    identity = _read(ops / "audit" / "init_identity.json") if (ops / "audit" / "init_identity.json").is_file() else {}
-    report_dir = Path("analysis/mstt_time_decomposition/report")
+    if len(deep) != 8:
+        raise SystemExit("report refused: deep outputs are incomplete")
+    return light, decompose, selection, deep, _read(identity_path)
+
+
+def write_report(ops: Path, *, report_dir: Path | None = None) -> None:
+    """Write REPORT.md only after identity, 24 light, 24 decompose, selection, and 8 deep outputs exist."""
+    light, decompose, selection, deep, identity = _inputs(ops)
+    report_dir = Path(report_dir) if report_dir is not None else REPORT_DIR
     report_dir.mkdir(parents=True, exist_ok=True)
     lines = [
         "# 时间表示分解",
@@ -51,9 +63,65 @@ def main() -> int:
         "",
         "本轮只覆盖宣城、当前划分和这一次训练初始化。",
     ]
-    (report_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (report_dir / "selection.json").write_text(json.dumps(selection, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    text = "\n".join(lines) + "\n"
+    if "blob/" in text or "## 深度替换" not in text or "## 表的成分" not in text:
+        raise SystemExit("report refused: generated text is missing its required sections")
+    _atomic_text(report_dir / "REPORT.md", text)
+    _atomic_text(report_dir / "selection.json", json.dumps(selection, ensure_ascii=False, indent=2) + "\n")
+    mark_named(ops, "report", {"groups": selection["groups"], "deep": len(deep), "light": len(light), "decompose": len(decompose)})
+
+
+def report_ready(ops: Path) -> bool:
+    from MSTT.queue_logic import publish_evidence_ok
+
+    marker = Path(ops) / "audit" / "markers" / "report.json"
+    report = REPORT_DIR / "REPORT.md"
+    if not marker.is_file() or not report.is_file():
+        return False
+    try:
+        body = json.loads(marker.read_text(encoding="utf-8"))
+        selection = json.loads((Path(ops) / "audit" / "selection.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    markers = {"report": body}
+    identity = Path(ops) / "audit" / "markers" / "identity.json"
+    if identity.is_file():
+        try:
+            markers["identity"] = json.loads(identity.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return False
+    for kind in ("light", "decompose", "deep"):
+        folder = Path(ops) / "audit" / "markers"
+        if not folder.is_dir():
+            return False
+        for path in folder.glob(f"{kind}_*.json"):
+            stem = path.stem
+            _prefix, group, frequency = stem.split("_", 2)
+            try:
+                markers[f"{kind}|{group}|{frequency}"] = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                return False
+    ok, _reason = publish_evidence_ok(markers, selection)
+    text = report.read_text(encoding="utf-8")
+    return ok and "blob/" not in text and "## 深度替换" in text
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ops", required=True)
+    args = parser.parse_args()
+    ops = Path(args.ops)
+    if report_ready(ops):
+        return 0
+    write_report(ops)
     return 0
+
+
+def _atomic_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
 
 
 def _read(path: Path) -> dict:

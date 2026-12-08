@@ -83,6 +83,13 @@ def install_capture(source: Path, destination: Path, *, seed: int, checkpoint_sh
     _copy_replace(identity_path, Path(destination).with_suffix(".identity.json"))
 
 
+def _row_count(array) -> int:
+    values = np.asarray(array)
+    if values.ndim == 0:
+        return 0
+    return int(values.shape[0])
+
+
 def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | None = None) -> None:
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
@@ -97,6 +104,10 @@ def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | Non
         sample_index = np.asarray(payload["sample_index"]).reshape(-1)
         if int(sample_index.shape[0]) != int(count) or len(set(sample_index.tolist())) != int(count):
             raise ArchiveError(f"seed {seed} sample_index values are not unique")
+        for key in ("day_index", "window_start_slot", "target_slot"):
+            rows = _row_count(payload[key])
+            if rows != int(count):
+                raise ArchiveError(f"seed {seed} {key} has {rows} rows, expected {count}")
         if day_index is not None and not np.array_equal(np.asarray(payload["day_index"]).reshape(-1), np.asarray(day_index).reshape(-1)):
             raise ArchiveError(f"seed {seed} day_index does not match the manifest")
 
@@ -129,46 +140,89 @@ def has_memory_arrays(packed: Mapping) -> bool:
     return any(isinstance(value, np.ndarray) for body in bodies for value in body.values())
 
 
-def plan_finish(run_dir: Path, *, seeds: list[int], count: int, checkpoint_sha: str | None) -> dict:
+def monitor_archives_ok(
+    run_dir: Path,
+    *,
+    seeds: list[int],
+    checkpoint_sha: str,
+    counts: Mapping[str, int] | None = None,
+) -> tuple[bool, str]:
+    """True only when validation and test each have every seed, with fields, counts, and this checkpoint."""
+    run_dir = Path(run_dir)
+    try:
+        for split in ("validation", "test"):
+            found: list[int] = []
+            for seed in seeds:
+                path = run_dir / "predictions" / f"seed_{int(seed)}" / f"{split}.npz"
+                if not path.is_file() or path.stat().st_size == 0:
+                    return False, f"{split} seed {seed} archive is missing or empty"
+                identity_path = path.with_suffix(".identity.json")
+                if not identity_path.is_file():
+                    return False, f"{split} seed {seed} archive has no checkpoint identity"
+                identity = json.loads(identity_path.read_text(encoding="utf-8"))
+                if str(identity.get("checkpoint_sha256")) != str(checkpoint_sha):
+                    return False, f"{split} seed {seed} archive is from checkpoint {identity.get('checkpoint_sha256')}"
+                if int(identity.get("seed")) != int(seed) or str(identity.get("split")) != str(split):
+                    return False, f"{split} seed {seed} identity is {identity.get('split')} seed {identity.get('seed')}"
+                count = int(identity["sample_count"])
+                verify_npz(path, seed=int(seed), count=count)
+                found.append(count)
+            if len(set(found)) != 1:
+                return False, f"{split} sample counts differ across seeds"
+            if counts is not None and int(counts[split]) != found[0]:
+                return False, f"{split} archive count {found[0]} != metadata {int(counts[split])}"
+    except (ArchiveError, OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return False, str(exc)
+    return True, "installed archives match the checkpoint"
+
+
+def plan_finish(
+    run_dir: Path,
+    *,
+    seeds: list[int],
+    count: int | None = None,
+    counts: Mapping[str, int] | None = None,
+    checkpoint_sha: str | None = None,
+    require_monitor: bool = False,
+) -> dict:
     """Decide how a stopped run can be finished. This does not read datasets or launch training."""
     run_dir = Path(run_dir)
     meta_path = run_dir / "run_metadata.json"
     meta = {}
     if meta_path.is_file():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    if meta.get("status") == "completed" and meta.get("archive_protocol") != ARCHIVE_PROTOCOL:
+    if counts is None and count is not None:
+        counts = {"validation": int(count), "test": int(count)}
+    if meta.get("status") == "completed" and meta.get("archive_protocol") != ARCHIVE_PROTOCOL and not require_monitor:
         return {"action": "accept_historical", "reason": "completed before the chunked archive protocol"}
-    acceptance = run_dir / "archive_acceptance.json"
-    if acceptance.is_file():
-        body = json.loads(acceptance.read_text(encoding="utf-8"))
-        if body.get("status") == "ok" and body.get("checkpoint_sha256") == checkpoint_sha:
-            return {"action": "accept_verified", "reason": "archive acceptance matches the checkpoint"}
     if checkpoint_sha:
-        try:
-            verify_seed_coverage(
-                run_dir, seeds=seeds, splits=("validation", "test"), checkpoint_sha=checkpoint_sha,
-                counts={"validation": count, "test": count},
-            )
-        except ArchiveError:
-            pass
-        else:
-            return {"action": "accept_verified", "reason": "installed archives match the checkpoint"}
+        ok, reason = monitor_archives_ok(run_dir, seeds=seeds, checkpoint_sha=checkpoint_sha, counts=counts)
+        if ok:
+            return {"action": "accept_verified", "reason": reason}
         capture_root = run_dir / "_capture" / "inflow" / checkpoint_sha
         captures = list(capture_root.glob("*/seed_*/*.npz")) if capture_root.is_dir() else []
-        identified = []
+        needed = {(split, int(seed)) for split in ("validation", "test") for seed in seeds}
+        found: dict[tuple[str, int], str] = {}
         for path in captures:
             sidecar = path.with_suffix(".identity.json")
             if not sidecar.is_file():
                 continue
             identity = json.loads(sidecar.read_text(encoding="utf-8"))
-            if str(identity.get("checkpoint_sha256")) == str(checkpoint_sha):
-                identified.append(path.as_posix())
-        if identified:
-            return {"action": "install_capture", "captures": identified, "reason": "captures name this checkpoint"}
+            if str(identity.get("checkpoint_sha256")) != str(checkpoint_sha):
+                continue
+            key = (str(identity.get("split")), int(identity.get("seed")))
+            if key in needed:
+                found[key] = path.as_posix()
+        if set(found) == needed:
+            return {
+                "action": "install_capture",
+                "captures": [found[key] for key in sorted(needed)],
+                "reason": "captures name this checkpoint",
+            }
     if (run_dir / "best_checkpoint.pt").is_file():
         return {
             "action": "replay_from_best",
             "checkpoint": (run_dir / "best_checkpoint.pt").as_posix(),
-            "reason": "weights exist but no capture identifies this checkpoint",
+            "reason": "weights exist but the ten seed archives do not identify this checkpoint",
         }
-    return {"action": "incomplete", "reason": "no historical completion and no best checkpoint"}
+    return {"action": "incomplete", "reason": "no monitored archives and no best checkpoint"}
