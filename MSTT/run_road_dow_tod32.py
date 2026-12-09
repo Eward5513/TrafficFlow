@@ -29,7 +29,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath  # noqa: E402
 from MSTT import run_id_joint as J  # noqa: E402
 
 OPS_NAME = "mstt_road_dow_tod32"
@@ -38,13 +39,13 @@ OPS = J.OPS_ROOT / OPS_NAME
 J.OPS_NAME = OPS_NAME
 J.OPS = OPS
 
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+PYTHON = sys.executable
 CONFIG = PROJECT_ROOT / "MSTT/configs/road_dow_tod/road_dow_tod32.json"
 EXPERIMENT = "state_aux_gate_road_dow_tod32_projected_all_monitor"
 CONTROL_EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 AUDIT_PACKAGE = "analysis.mstt_road_dow_tod32"
 AUDIT_DIR = PROJECT_ROOT / "analysis/mstt_road_dow_tod32"
-AUDIT_DATA = data_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME
+AUDIT_DATA = LazyPath(lambda: output_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME)
 DATASETS = (
     ("30min", "variable_30min_p5_p15"),
     ("1h", "variable_1h_p5_p15"),
@@ -144,7 +145,7 @@ def load_state(allowed: list[int]) -> dict:
 
 
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()

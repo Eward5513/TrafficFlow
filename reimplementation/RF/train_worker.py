@@ -12,9 +12,9 @@ def main(config_path: str) -> None:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     os.environ["NUMEXPR_NUM_THREADS"] = "1"
-    code_root = "/home/tzhang174/TrafficFlow"
-    if code_root not in sys.path:
-        sys.path.insert(0, code_root)
+    checkout = Path(__file__).resolve().parents[2]
+    if str(checkout) not in sys.path:
+        sys.path.insert(0, str(checkout))
     import json
 
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))

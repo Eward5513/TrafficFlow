@@ -21,15 +21,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath, scheduler_dir  # noqa: E402
 
-OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_ad32_p5_p35"
-AB_STATE = (
-    data_root()
-    / "xuancheng26" / "training_results_3s" / "operations"
-    / "mstt_ad32_io_gate_joint_projection" / "state.json"
-)
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+OPS = LazyPath(lambda: scheduler_dir("mstt_ad32_p5_p35"))
+AB_STATE = LazyPath(lambda: scheduler_dir("mstt_ad32_io_gate_joint_projection") / "state.json")
+PYTHON = sys.executable
 CONFIG = PROJECT_ROOT / "MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
 EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 DATASETS = (
@@ -197,7 +194,7 @@ def load_state(allowed: list[int]) -> dict:
 
 
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()

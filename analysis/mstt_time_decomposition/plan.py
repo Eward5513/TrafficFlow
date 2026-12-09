@@ -29,12 +29,18 @@ def _task(key, kind, command, depends, *, gpu=False, reserve=2 * 1024 ** 3):
 
 
 def _control_dir(frequency: str) -> str:
+    from data_root import output_root
+
     dataset = f"variable_{frequency}_p5_p15"
-    return (
-        "/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/"
-        f"{dataset}/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/"
-        f"{CONTROL_EXPERIMENT}/seed_42/{CONTROLS[frequency]}"
+    rel = (
+        Path("xuancheng26/training_results_3s/datasets")
+        / dataset
+        / "physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15"
+        / CONTROL_EXPERIMENT
+        / "seed_42"
+        / CONTROLS[frequency]
     )
+    return str(output_root() / rel)
 
 
 def schedule(state, ops, python, gate) -> None:

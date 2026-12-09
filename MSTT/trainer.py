@@ -529,6 +529,7 @@ class TaskRun:
     def __init__(self, config: Mapping[str, Any], *, task: str, rate: str, output_root: Path, splits=SPLITS) -> None:
         from data_root import SAMPLING_SEEDS
 
+        official_output = dict(config).get("official_output_root")
         config = configure_sampling(config, model_name="MSTT", allowed_train_sampling_seeds=SAMPLING_SEEDS)
         validate_config(config)
         validate_conservation_task(config, task_spec(task))
@@ -537,7 +538,8 @@ class TaskRun:
 
         validate_tsf_mode(config, task_spec(task))
         self.config = dict(config)
-        self.config["output_root"] = Path(output_root).as_posix()
+        self.config["output_root"] = str(official_output) if official_output else Path(output_root).as_posix()
+        self.config.pop("official_output_root", None)
         self.task = task_spec(task)
         self.rate = rate_tag(rate)
         self.seed = int(config["seed"])
@@ -1810,6 +1812,9 @@ def train_task(
     recovery_note = recover_uncommitted_best(run_dir)
     if recovery_note:
         print(f"[MSTT] {recovery_note}", flush=True)
+    from data_root import relativize_config_paths
+
+    saved_config = relativize_config_paths(saved_config)
     atomic_write_json(run_dir / "resolved_config.json", saved_config)
     _write_reference_config_diff(run_dir, saved_config)
     param_count = model.parameter_count()

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import numpy as np
 import torch
-from data_root import CODE_ROOT as PROJECT_ROOT
+from data_root import code_root
 from reimplementation.common.data.r_only_npz_dataset import build_dataloader, loss_scale
 from reimplementation.common.data.state_windows import open_split_dataset, read_state_target_scaler
 from reimplementation.common.evaluation import collect_split_predictions, compute_raw_metrics
@@ -102,7 +102,7 @@ def build_predictor(name: str, config: dict, device: torch.device):
             return _model(batch["x"])
 
     elif name == "s2s_gcn_lstm":
-        graph = validate_s2s_graph(config, project_root=PROJECT_ROOT)
+        graph = validate_s2s_graph(config, project_root=code_root())
         model = build_s2s(config, graph["adjacency"]).to(device)
 
         def predict(batch, _model=model):
@@ -133,7 +133,7 @@ def build_predictor(name: str, config: dict, device: torch.device):
         from reimplementation.asttn.engine import collect_data_info as asttn_info
         from reimplementation.asttn.engine import predict_batch as asttn_predict
 
-        info = asttn_info(Path(config["data_root"]), config, project_root=PROJECT_ROOT)
+        info = asttn_info(Path(config["data_root"]), config, project_root=code_root())
         model = build_asttn(config, info["spatial_embedding"]).to(device)
 
         def predict(batch, _model=model, _config=config):
@@ -144,7 +144,7 @@ def build_predictor(name: str, config: dict, device: torch.device):
         from reimplementation.stjgcn.engine import collect_data_info as stjgcn_info
         from reimplementation.stjgcn.engine import predict_batch as stjgcn_predict
 
-        info = stjgcn_info(Path(config["data_root"]), config, project_root=PROJECT_ROOT)
+        info = stjgcn_info(Path(config["data_root"]), config, project_root=code_root())
         model = build_stjgcn(config).to(device)
         adjacency_fw = torch.from_numpy(np.asarray(info["A_fw"], dtype=np.float32)).to(device)
         adjacency_bw = torch.from_numpy(np.asarray(info["A_bw"], dtype=np.float32)).to(device)
@@ -161,7 +161,7 @@ def build_predictor(name: str, config: dict, device: torch.device):
             return model(payload["history"].to(device), **model_kwargs_from_payload(payload, device))
     elif name == "pdformer":
         from reimplementation.pdformer.engine import build_model, collect_graph_info, assemble_batch_x, _weekday_args
-        graph = collect_graph_info(config, allow_test_only=False, project_root=PROJECT_ROOT)
+        graph = collect_graph_info(config, allow_test_only=False, project_root=code_root())
         model = build_model(config, graph).to(device)
         day = _weekday_args(config, Path(config["data_root"]))
         def predict(batch):

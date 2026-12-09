@@ -35,7 +35,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath  # noqa: E402
 from MSTT import run_id_joint as J  # noqa: E402
 
 OPS_NAME = "mstt_road_tod32_nid32"
@@ -43,10 +44,10 @@ OPS = J.OPS_ROOT / OPS_NAME
 J.OPS_NAME = OPS_NAME
 J.OPS = OPS
 
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+PYTHON = sys.executable
 AUDIT_PACKAGE = "analysis.mstt_road_tod32_nid32"
 AUDIT_DIR = PROJECT_ROOT / "analysis/mstt_road_tod32_nid32"
-AUDIT_DATA = data_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME
+AUDIT_DATA = LazyPath(lambda: output_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME)
 MASTER_CONFIG = PROJECT_ROOT / "MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
 GROUPS = (
     {"group": "A", "name": "RoadTOD32", "experiment_id": "state_aux_gate_road_tod32_projected_all_monitor",
@@ -458,7 +459,7 @@ def load_state(allowed: list[int]) -> dict:
 
 
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
@@ -594,7 +595,7 @@ def _diff(left: dict, right: dict) -> dict:
 
 def reference_runs(job: dict) -> dict[str, Path | None]:
     spec = group_of(job["group"])
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     found: dict[str, Path | None] = {}
     for experiment in spec["references"]:
         matches = sorted(path for path in root.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")

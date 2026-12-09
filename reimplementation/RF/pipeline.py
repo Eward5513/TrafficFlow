@@ -22,13 +22,13 @@ from reimplementation.RF.data_loader import (
 from reimplementation.RF.metrics import regression_report
 from reimplementation.RF.model import N_CLUSTERS, N_ESTIMATORS, RFEstimator
 
-RESULTS_ROOT = Path(
-    os.environ.get(
-        "XUANCHENG_RF_RESULTS_ROOT",
-        str(__import__("data_root").xuancheng26_model_results_3s_dir("RF")),
-    )
-).expanduser().resolve()
-CODE_ROOT = Path("/home/tzhang174/TrafficFlow")
+def results_root() -> Path:
+    raw = os.environ.get("XUANCHENG_RF_RESULTS_ROOT")
+    if raw:
+        return Path(raw).expanduser().resolve()
+    from data_root import xuancheng26_model_results_3s_dir
+
+    return xuancheng26_model_results_3s_dir("RF")
 
 
 class RunError(RuntimeError):
@@ -55,18 +55,15 @@ def _rss_mib() -> float | None:
 
 
 def _assert_output(path: Path) -> None:
+    from data_root import code_root, output_root, tmp_root
+
     resolved = path.resolve()
-    code = CODE_ROOT.resolve()
+    code = code_root().resolve()
     if resolved == code or code in resolved.parents:
         raise RunError(f"refusing to write into the git tree: {resolved}")
-    legacy = RESULTS_ROOT.resolve()
-    from data_root import xuancheng26_training_results_3s_root
-
-    canonical = xuancheng26_training_results_3s_root().resolve()
-    under_legacy = resolved == legacy or legacy in resolved.parents
-    under_canonical = "RF" in resolved.parts and (resolved == canonical or canonical in resolved.parents)
-    if not under_legacy and not under_canonical:
-        raise RunError(f"refusing to write outside {legacy} or {canonical}: {resolved}")
+    allowed = (results_root().resolve(), output_root().resolve(), tmp_root().resolve())
+    if not any(resolved == root or root in resolved.parents for root in allowed):
+        raise RunError(f"refusing to write outside the RF results, output, or temp root: {resolved}")
 
 
 _FITTED_FILENAMES = (

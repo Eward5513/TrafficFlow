@@ -1,9 +1,20 @@
-"""Separate the git checkout from generated TrafficFlow data.
+"""Resolve TrafficFlow paths from four absolute runtime roots.
 
-``CODE_ROOT`` is ``/home/tzhang174/TrafficFlow`` (scripts, configs, tests, docs).
-``DATA_ROOT`` is ``/data5/tzhang174/TrafficFlow`` (OCR, simulation, prepared
-training files, and training results). Override the data disk with
-``TRAFFICFLOW_DATA_ROOT``.
+The roots are environment variables. They are read when a path is used, not
+when this module is imported. Importing this file does not touch the disks.
+
+``TRAFFICFLOW_DATA_ROOT``
+    Input root. Windows, scalers, graphs, manifests, and other source data.
+``TRAFFICFLOW_OUTPUT_ROOT``
+    Official output root. Published checkpoints, metrics, and historical results.
+``TRAFFICFLOW_TMP_ROOT``
+    Local temp root. One directory per task, plus scheduler control state.
+``TRAFFICFLOW_CODE_ROOT``
+    This checkout. It must resolve to the directory that contains this file.
+
+Entry points may put the checkout that contains ``__file__`` on ``sys.path``
+so this module can be imported. After that, code assets and subprocess working
+directories come from ``TRAFFICFLOW_CODE_ROOT``.
 
 SUMO ``sumocfg`` paths stay relative to each config file.
 """
@@ -15,8 +26,14 @@ import os
 import re
 from pathlib import Path
 
-CODE_ROOT = Path(__file__).resolve().parent
-DEFAULT_DATA_ROOT = Path("/data5/tzhang174/TrafficFlow")
+# Checkout that holds this file. Used to import the module and to verify the
+# code-root variable. It is not a data, output, or temp location.
+_CHECKOUT = Path(__file__).resolve().parent
+
+ENV_DATA_ROOT = "TRAFFICFLOW_DATA_ROOT"
+ENV_OUTPUT_ROOT = "TRAFFICFLOW_OUTPUT_ROOT"
+ENV_TMP_ROOT = "TRAFFICFLOW_TMP_ROOT"
+ENV_CODE_ROOT = "TRAFFICFLOW_CODE_ROOT"
 
 DATA_PREFIXES = ("ocr_data/", "simulation_data/", "training_data/", "training_results/")
 MODEL_NAMES = (
@@ -63,17 +80,59 @@ class PathLayoutError(RuntimeError):
     """Raised when a path would mix the code checkout with the data disk."""
 
 
+def _required_root(name: str, *, must_exist: bool) -> Path:
+    """Return one configured root. Errors name the variable and the raw value."""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        raise PathLayoutError(f"{name} is missing or empty: {raw!r}")
+    text = str(raw).strip()
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise PathLayoutError(f"{name} must be an absolute directory, got {text!r}")
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise PathLayoutError(f"{name} cannot be resolved: {text!r} ({exc})") from exc
+    if must_exist:
+        if not resolved.is_dir():
+            raise PathLayoutError(f"{name} is not an existing directory: {text!r} -> {resolved}")
+    elif resolved.exists() and not resolved.is_dir():
+        raise PathLayoutError(f"{name} is not a directory: {text!r} -> {resolved}")
+    return resolved
+
+
 def code_root() -> Path:
-    return CODE_ROOT
+    """Checkout named by ``TRAFFICFLOW_CODE_ROOT``. It must be this file's directory."""
+    resolved = _required_root(ENV_CODE_ROOT, must_exist=True)
+    if resolved != _CHECKOUT:
+        raise PathLayoutError(
+            f"{ENV_CODE_ROOT} does not match this checkout: "
+            f"{os.environ.get(ENV_CODE_ROOT)!r} -> {resolved}, checkout is {_CHECKOUT}"
+        )
+    return resolved
 
 
 def data_root() -> Path:
-    env = os.environ.get("TRAFFICFLOW_DATA_ROOT", "").strip()
-    if env:
-        return Path(env).expanduser().resolve()
-    if DEFAULT_DATA_ROOT.is_dir():
-        return DEFAULT_DATA_ROOT.resolve()
-    return CODE_ROOT
+    """Input root named by ``TRAFFICFLOW_DATA_ROOT``. The directory must already exist."""
+    return _required_root(ENV_DATA_ROOT, must_exist=True)
+
+
+def output_root() -> Path:
+    """Official output root named by ``TRAFFICFLOW_OUTPUT_ROOT``.
+
+    The directory is created when a task publishes, not merely because the
+    root was read.
+    """
+    return _required_root(ENV_OUTPUT_ROOT, must_exist=False)
+
+
+def tmp_root() -> Path:
+    """Local temp root named by ``TRAFFICFLOW_TMP_ROOT``.
+
+    Task directories and control state are created under it when a task or
+    scheduler needs them.
+    """
+    return _required_root(ENV_TMP_ROOT, must_exist=False)
 
 
 def ocr_data_dir() -> Path:
@@ -81,11 +140,7 @@ def ocr_data_dir() -> Path:
 
 
 def simulation_data_dir() -> Path:
-    candidate = data_root() / "simulation_data"
-    legacy = CODE_ROOT / "analysis" / "simulation" / "data"
-    if candidate.is_dir() or not legacy.is_dir():
-        return candidate
-    return legacy
+    return data_root() / "simulation_data"
 
 
 def training_data_root() -> Path:
@@ -99,11 +154,7 @@ def shared_training_data_dir() -> Path:
 
 def training_data_dir() -> Path:
     """Prepared NPZ package. Keep the historical name used by train scripts."""
-    candidate = shared_training_data_dir()
-    legacy = CODE_ROOT / "reimplementation" / "stgcn" / "prepared_data" / "r-only"
-    if candidate.is_dir() or not legacy.is_dir():
-        return candidate
-    return legacy
+    return shared_training_data_dir()
 
 
 def model_training_data_dir(model_name: str) -> Path:
@@ -129,7 +180,7 @@ def stgcn_adjacency_dir() -> Path:
 
 
 def training_results_root() -> Path:
-    return data_root() / "training_results"
+    return output_root() / "training_results"
 
 
 def model_training_results_dir(model_name: str) -> Path:
@@ -140,13 +191,13 @@ def model_training_results_dir(model_name: str) -> Path:
 
 
 def xuancheng26_training_results_root() -> Path:
-    """Xuancheng26 checkpoints and metrics. Separate from the shared results root."""
-    return data_root() / "xuancheng26" / "training_results"
+    """Retired non-3s Xuancheng result tree. Callers must not write it."""
+    return output_root() / "xuancheng26" / "training_results"
 
 
 def xuancheng26_training_results_3s_root() -> Path:
-    """Checkpoints for the Xuancheng26 3-second-phase batch."""
-    return data_root() / "xuancheng26" / "training_results_3s"
+    """Published Xuancheng26 3-second-phase results under the output root."""
+    return output_root() / "xuancheng26" / "training_results_3s"
 
 
 def xuancheng26_model_results_dir(model_name: str) -> Path:
@@ -211,18 +262,21 @@ def xuancheng26_model_config(model_name: str) -> Path:
 
 
 def r_graph_dir() -> Path:
-    return CODE_ROOT / "analysis" / "graph" / "r_graph"
+    return code_root() / "analysis" / "graph" / "r_graph"
 
 
 def runtime_roots() -> dict[str, str]:
     return {
         "code_root": str(code_root()),
         "data_root": str(data_root()),
+        "output_root": str(output_root()),
+        "tmp_root": str(tmp_root()),
         "ocr_data": str(ocr_data_dir()),
         "simulation_data": str(simulation_data_dir()),
         "training_data": str(training_data_root()),
         "shared_training_data": str(shared_training_data_dir()),
         "training_results": str(training_results_root()),
+        "xuancheng26_training_results_3s": str(xuancheng26_training_results_3s_root()),
     }
 
 
@@ -270,7 +324,7 @@ def assert_training_results_output(path: Path, *, model_name: str | None = None)
             "xuancheng26/training_results is retired; write Xuancheng runs under "
             f"{xuancheng26_training_results_3s_root()}"
         )
-    shanghai_results = (data_root() / "shanghai_sim" / "training_results").resolve()
+    shanghai_results = (output_root() / "shanghai_sim" / "training_results").resolve()
     allowed_roots = (
         training_results_root().resolve(),
         shanghai_results,
@@ -327,22 +381,167 @@ def map_legacy_relative(posix: str) -> str | None:
     return None
 
 
+# Longest marker wins. The retired non-3s Xuancheng tree is recognized only so it can be rejected.
+_CANONICAL_MARKERS: tuple[tuple[str, str], ...] = (
+    ("xuancheng26/training_results_3s", "output"),
+    ("xuancheng26/training_data_3s", "input"),
+    ("shanghai_sim/training_results", "output"),
+    ("xuancheng26/training_results", "retired"),
+    ("training_results", "output"),
+    ("training_data", "input"),
+    ("simulation_data", "input"),
+    ("ocr_data", "input"),
+)
+
+_ROLE_ENV = {
+    "input": ENV_DATA_ROOT,
+    "output": ENV_OUTPUT_ROOT,
+    "code": ENV_CODE_ROOT,
+    "tmp": ENV_TMP_ROOT,
+}
+
+_CONFIG_PATH_ROLES = {
+    "sampling_root": "input",
+    "data_root": "input",
+    "graph_path": "input",
+    "r_nodes": "input",
+    "inflow_statistics_path": "input",
+    "road_class_path": "input",
+    "output_root": "output",
+    "official_output_root": "output",
+    "staged_parent_run_dir": "output",
+    "staged_parent_checkpoint": "output",
+    "reference_config_path": "code",
+}
+
+
+def root_for_role(role: str) -> Path:
+    if role == "input":
+        return data_root()
+    if role == "output":
+        return output_root()
+    if role == "code":
+        return code_root()
+    if role == "tmp":
+        return tmp_root()
+    raise PathLayoutError(f"unknown path role {role!r}")
+
+
+def canonical_suffix(value: str | Path) -> tuple[str, str] | None:
+    """Return ``(role, suffix)`` for a known project suffix, if one is present."""
+    text = Path(value).as_posix()
+    found: tuple[str, str, str] | None = None
+    for marker, role in _CANONICAL_MARKERS:
+        index = text.find(marker)
+        if index < 0:
+            continue
+        if index > 0 and text[index - 1] != "/":
+            continue
+        if found is None or len(marker) > len(found[0]):
+            found = (marker, role, text[index:])
+    if found is None:
+        return None
+    return found[1], found[2]
+
+
+def resolve_role_path(value: str | Path, *, role: str, parameter: str) -> Path:
+    """Resolve one path against the root for ``role``.
+
+    Relative values live under that root. An absolute value already inside the
+    root is kept. An older absolute value is accepted when its canonical suffix
+    belongs to the same role. Anything else names the parameter and the root.
+    """
+    if role == "retired":
+        raise PathLayoutError(
+            f"{parameter} uses retired xuancheng26/training_results, which is not a 3s result: {value!r}"
+        )
+    root = root_for_role(role)
+    raw = Path(value).expanduser()
+    if not raw.is_absolute():
+        if any(part == ".." for part in raw.parts):
+            raise PathLayoutError(f"{parameter} escapes {_ROLE_ENV[role]} {root}: {value!r}")
+        resolved = (root / raw).resolve()
+    else:
+        resolved = raw.resolve()
+        root_resolved = root.resolve()
+        if resolved == root_resolved or _is_relative_to(resolved, root):
+            return resolved
+        found = canonical_suffix(raw)
+        if found is None:
+            raise PathLayoutError(f"{parameter} is outside {_ROLE_ENV[role]} {root}: {value!r}")
+        found_role, suffix = found
+        if found_role == "retired":
+            raise PathLayoutError(
+                f"{parameter} uses retired xuancheng26/training_results, which is not a 3s result: {value!r}"
+            )
+        if found_role != role:
+            raise PathLayoutError(
+                f"{parameter} belongs to the {found_role} root, not {_ROLE_ENV[role]} {root}: {value!r}"
+            )
+        resolved = (root / suffix).resolve()
+    root_resolved = root.resolve()
+    if resolved != root_resolved and not _is_relative_to(resolved, root):
+        raise PathLayoutError(f"{parameter} escapes {_ROLE_ENV[role]} {root}: {value!r}")
+    return resolved
+
+
+def bind_runtime_config(config: dict) -> dict:
+    """Resolve known path fields. Empty values stay empty. Call this at task start."""
+    for key, role in _CONFIG_PATH_ROLES.items():
+        value = config.get(key)
+        if value is None or str(value).strip() == "":
+            continue
+        config[key] = resolve_role_path(value, role=role, parameter=key).as_posix()
+    return config
+
+
+def relativize_config_paths(config: dict) -> dict:
+    """Store project paths relative to their root so a remount can resolve them again."""
+    stored = dict(config)
+    for key, role in _CONFIG_PATH_ROLES.items():
+        value = stored.get(key)
+        if value is None or str(value).strip() == "":
+            continue
+        raw = Path(str(value)).expanduser()
+        if not raw.is_absolute():
+            if any(part == ".." for part in raw.parts):
+                raise PathLayoutError(f"{key} escapes its {role} root: {value!r}")
+            stored[key] = raw.as_posix()
+            continue
+        root = root_for_role(role).resolve()
+        resolved = raw.resolve()
+        try:
+            stored[key] = resolved.relative_to(root).as_posix()
+            continue
+        except ValueError:
+            pass
+        found = canonical_suffix(raw)
+        if found is not None and found[0] == role:
+            stored[key] = found[1]
+    return stored
+
+
 def resolve_repo_or_data_path(project_root: Path, value: str | Path) -> Path:
-    """Resolve a config path against the data disk, with in-repo fallback."""
+    """Resolve a config path against the input root, output root, or code root."""
     path = Path(value)
     if path.is_absolute():
-        return path
+        found = canonical_suffix(path)
+        if found is None:
+            return path
+        role, suffix = found
+        return resolve_role_path(suffix, role=role, parameter="path")
     posix = path.as_posix()
     mapped = map_legacy_relative(posix)
     if mapped is not None:
-        new_path = (data_root() / mapped).resolve()
-        old_path = (Path(project_root) / posix).resolve()
-        if new_path.exists() or not old_path.exists():
-            return new_path
-        return old_path
-    if posix.startswith(DATA_PREFIXES):
-        return (data_root() / posix).resolve()
-    return (Path(project_root) / path).resolve()
+        return resolve_role_path(mapped, role="input", parameter="path")
+    if posix.startswith(DATA_PREFIXES) or posix.startswith("xuancheng26/") or posix.startswith("shanghai_sim/"):
+        found = canonical_suffix(posix)
+        if found is not None:
+            role, suffix = found
+            return resolve_role_path(suffix, role=role, parameter="path")
+        return resolve_role_path(posix, role="input", parameter="path")
+    del project_root
+    return resolve_role_path(path, role="code", parameter="path")
 
 
 SAMPLING_SEEDS = (42, 43, 44, 45, 46)

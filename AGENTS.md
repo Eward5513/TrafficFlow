@@ -35,12 +35,26 @@ ocr -> analysis/road_network + analysis/matching
 Read `README.md` for the conceptual workflow, but treat the current scripts and
 their constants as authoritative when documentation and code disagree.
 
-Keep the git checkout and the data disk separate:
+Keep the git checkout and the data disks separate. `data_root.py` reads four
+absolute directories from the environment when a path is used. They are not
+filled in at import.
 
-- `CODE_ROOT` = `/home/tzhang174/TrafficFlow` — scripts, JSON configs, tests, docs
-- `DATA_ROOT` = `/data5/tzhang174/TrafficFlow` — `ocr_data/`, `simulation_data/`,
-  `training_data/`, `training_results/` (`data_root.py`, override with
-  `TRAFFICFLOW_DATA_ROOT`)
+- `TRAFFICFLOW_CODE_ROOT` — this checkout. It must be the directory that
+  contains `data_root.py`.
+- `TRAFFICFLOW_DATA_ROOT` — input root. Windows, scalers, graphs, and manifests
+  live under `xuancheng26/training_data_3s/`.
+- `TRAFFICFLOW_OUTPUT_ROOT` — official results. Published runs live under
+  `xuancheng26/training_results_3s/`. The same prefix may also be the input
+  root; the input and result subtrees stay distinct.
+- `TRAFFICFLOW_TMP_ROOT` — local task directories
+  (`trafficflow/tasks/<task-id>/`) and scheduler control
+  (`trafficflow/control/`, including the shared `gpu_uuid_locks`).
+
+A training task writes its canonical result under the temp directory, and
+`task_runtime.py` publishes that one result onto the output root after the
+existing completion check. Publish does not delete the temp root, another
+task, or the control directory. Retry a failed publish with the same run id;
+do not start a second training run to copy an already finished result.
 
 Do not copy scripts onto the data disk. Do not write checkpoints, NPZ windows,
 or training logs into the git tree. SUMO `sumocfg` paths stay relative to each
