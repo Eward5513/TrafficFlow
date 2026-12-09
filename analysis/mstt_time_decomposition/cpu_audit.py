@@ -1,7 +1,8 @@
-"""Shared CPU resolution, weight load, and one-batch forward for the time audit.
+"""Shared CPU resolution, weight load, and the offline time audit.
 
-``startup_check`` stops after one real validation sample. ``execute`` is the
-offline audit and is not called by the startup check.
+``startup_check`` stops after one real validation sample. ``execute`` runs
+inventory and identity on the coordinator, then three process pools: 24 light
+workers, 24 decomposition workers, and 8 deep workers.
 """
 
 from __future__ import annotations
@@ -64,19 +65,30 @@ _TORCH_READY = False
 
 
 class AuditStop(RuntimeError):
-    def __init__(self, stage: str, key: str, path: str, detail: str) -> None:
+    def __init__(self, stage: str, key: str = "", path: str = "", detail: str = "") -> None:
         self.stage = stage
         self.key = key
         self.path = path
         self.detail = detail
-        super().__init__(f"{stage} [{key}] {path}: {detail}")
+        super().__init__(stage, key, path, detail)
+
+    def __str__(self) -> str:
+        return f"{self.stage} [{self.key}] {self.path}: {self.detail}"
 
 
+COORDINATOR_INTRA_THREADS = 1
+STAGE_POOLS = {
+    "light": {"tasks": 24, "workers": 24, "intra_threads": 5},
+    "decompose": {"tasks": 24, "workers": 24, "intra_threads": 5},
+    "deep": {"tasks": 8, "workers": 8, "intra_threads": 15},
+}
 TORCH_THREAD_RELATION = (
-    "One process runs the audit. ATen intra-op uses OpenMP, so OMP_NUM_THREADS and "
-    "torch.set_num_threads are the same pool and are both set to --cpu-threads. "
-    "MKL_NUM_THREADS uses that same width. OpenBLAS, BLIS, NumExpr, and VECLIB stay at 1. "
-    "Torch inter-op is 1. DataLoader workers stay 0."
+    "The coordinator keeps one Torch intra-op thread. Each batch is a spawn pool "
+    "that is closed before the next batch starts. Light and decomposition use 24 "
+    "workers at 5 intra-op threads. Deep intervention uses 8 workers at 15. "
+    "OMP_NUM_THREADS, MKL_NUM_THREADS, and torch.set_num_threads share that width. "
+    "OpenBLAS, BLIS, NumExpr, and VECLIB stay at 1. Torch inter-op is 1. "
+    "DataLoader workers stay 0."
 )
 
 
@@ -780,6 +792,8 @@ def _environment(threads: int) -> dict:
     token.write_text("ok", encoding="utf-8")
     token.unlink()
     import numpy  # noqa: F401
+    if int(threads) == COORDINATOR_INTRA_THREADS:
+        _assert_coordinator_threads()
     return info
 
 
@@ -931,10 +945,13 @@ def _as_nodes(array: np.ndarray) -> np.ndarray:
 
 
 def _stratum(error: np.ndarray, true: np.ndarray, mask: np.ndarray) -> dict:
+    error = np.asarray(error)
+    true = np.asarray(true)
+    mask = np.asarray(mask)
     if mask.dtype != bool:
         mask = mask.astype(bool)
-    if error.ndim == 2 and mask.ndim == 1:
-        mask = mask[:, None]
+    if mask.shape != error.shape and not (mask.ndim == 1 and error.ndim == 2 and mask.shape[0] == error.shape[0]):
+        raise AuditStop("light", "", "", f"stratum mask {mask.shape} does not match error {error.shape}")
     chosen_error = error[mask]
     chosen_true = true[mask]
     count = int(chosen_error.size)
@@ -1273,27 +1290,30 @@ def run_light_one(ops: Path, record: dict) -> None:
     })
 
 
-def run_decompose(ops: Path, records: list[dict]) -> None:
+def run_decompose_one(ops: Path, record: dict) -> None:
+    """Decompose one checkpoint and write only that run's result and marker."""
     from analysis.mstt_time_decomposition.components import grid_from_state
     from analysis.mstt_time_decomposition.decompose import commit_decompose, decompose_payload
 
+    ops = Path(ops)
+    run_dir = Path(record["run_dir"])
+    digest = sha256_file(run_dir / "best_checkpoint.pt")
+    existing = ops / "audit" / "decompose" / f"{record['group']}_{record['frequency']}.json"
+    if existing.is_file():
+        body, error = _try_json(existing)
+        if not error and isinstance(body, dict) and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA:
+            return
+    payload_state = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
+    layout = str(record["layout"])
+    vector = grid_from_state(payload_state["model_state_dict"], layout)
+    payload = decompose_payload(record["group"], record["frequency"], layout, payload_state["model_state_dict"], vector)
+    payload["checkpoint_sha256"] = digest
+    commit_decompose(ops, record["group"], record["frequency"], payload)
+
+
+def run_decompose(ops: Path, records: list[dict]) -> None:
     for record in records:
-        print(f"AUDIT_STAGE start stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
-        run_dir = Path(record["run_dir"])
-        digest = sha256_file(run_dir / "best_checkpoint.pt")
-        existing = ops / "audit" / "decompose" / f"{record['group']}_{record['frequency']}.json"
-        if existing.is_file():
-            body, error = _try_json(existing)
-            if not error and isinstance(body, dict) and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA:
-                print(f"AUDIT_STAGE done stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
-                continue
-        payload_state = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
-        layout = str(record["layout"])
-        vector = grid_from_state(payload_state["model_state_dict"], layout)
-        payload = decompose_payload(record["group"], record["frequency"], layout, payload_state["model_state_dict"], vector)
-        payload["checkpoint_sha256"] = digest
-        commit_decompose(ops, record["group"], record["frequency"], payload)
-        print(f"AUDIT_STAGE done stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
+        run_decompose_one(ops, record)
 
 
 def run_deep(ops: Path, record: dict) -> None:
@@ -1388,6 +1408,69 @@ def _cost(name: str) -> int:
     return intervene_cost(name)
 
 
+def run_deep_probe(ops: Path, record: dict) -> None:
+    """One validation batch: native replace, restore, and one interaction removal."""
+    from analysis.mstt_time_decomposition.components import decompose, grid_from_state
+    from analysis.mstt_time_decomposition.intervene import _Editor, _forward
+    from MSTT.trainer import move_batch, predict_with_aux
+
+    ops = Path(ops)
+    run_dir = Path(record["run_dir"])
+    run, model, payload = load_cpu_model(run_dir)
+    if int(run.config.get("num_workers") or 0) != 0:
+        raise AuditStop("probe", record["key"], str(run_dir), "DataLoader workers are not 0")
+    layout = str(record["layout"])
+    vector = grid_from_state(payload["model_state_dict"], layout)
+    parts = decompose(vector)
+    native_grid = torch.tensor(np.asarray(vector), dtype=torch.float32)
+    removed = torch.tensor(np.asarray(vector - parts["interaction"]), dtype=torch.float32)
+    batch_size = cpu_forward_batch_size(run.config)
+    window = Path(run.data_root)
+    reference: dict[str, np.ndarray] = {}
+    batches = _day_batches(window, "validation", 42, batch_size, reference)
+    try:
+        batch = next(batches)
+    except StopIteration as exc:
+        raise AuditStop("probe", record["key"], str(window), "validation seed 42 has no batch") from exc
+    editor = _Editor(model)
+    try:
+        with torch.inference_mode():
+            moved = move_batch(batch, run.device)
+            native = _forward(model, moved, predict_with_aux, run)
+            editor.grid = native_grid
+            replaced = _forward(model, moved, predict_with_aux, run)
+            editor.grid = None
+            restored = _forward(model, moved, predict_with_aux, run)
+            restore_gap = max(
+                float((replaced - native).abs().max()),
+                float((restored - native).abs().max()),
+            )
+            if restore_gap > 1e-6:
+                raise AuditStop("probe", record["key"], str(run_dir), f"native reconcile gap {restore_gap}")
+            editor.grid = removed
+            intervened = _forward(model, moved, predict_with_aux, run)
+            editor.grid = None
+            intervention_gap = float((intervened - native).abs().max())
+            rows = int(moved["y_raw"].shape[0])
+    finally:
+        editor.close()
+    write_json(ops / "audit" / "probe_deep" / f"{record['group']}_{record['frequency']}.json", {
+        "probe": True,
+        "group": record["group"],
+        "frequency": record["frequency"],
+        "key": record["key"],
+        "layout": layout,
+        "cpu_batch_size": batch_size,
+        "batch_rows": rows,
+        "restore_max_abs": restore_gap,
+        "intervention": "remove_interaction",
+        "intervention_max_abs": intervention_gap,
+        "torch_intra_threads": int(torch.get_num_threads()),
+        "pid": os.getpid(),
+        "dataloader_workers": 0,
+    })
+
+
 class _CoordinatorLock:
     def __init__(self, ops: Path) -> None:
         ops.mkdir(parents=True, exist_ok=True)
@@ -1454,17 +1537,20 @@ def _require_products(ops: Path, records: list[dict], selection: dict) -> None:
         raise AuditStop("report", "", str(ops), "refusing the report; missing " + ", ".join(missing))
 
 
-def _stage(state: str, stage: str, record: dict) -> None:
-    print(
-        f"AUDIT_STAGE {state} stage={stage} group={record['group']} frequency={record['frequency']}",
-        flush=True,
-    )
-
-
-def _runtime_document(args) -> dict:
-    cpu_threads = int(getattr(args, "cpu_threads", 8) or 8)
+def _runtime_document(assignments: list[dict] | None = None) -> dict:
+    stages = []
+    for name in ("light", "decompose", "deep"):
+        spec = STAGE_POOLS[name]
+        stages.append({
+            "stage": name,
+            "tasks": spec["tasks"],
+            "workers": spec["workers"],
+            "intra_threads": spec["intra_threads"],
+            "operator_budget": spec["workers"] * spec["intra_threads"],
+            "coordinator_intra_threads": COORDINATOR_INTRA_THREADS,
+        })
     return {
-        "cpu_threads": cpu_threads,
+        "coordinator_intra_threads": COORDINATOR_INTRA_THREADS,
         "torch_intra_threads": int(torch.get_num_threads()),
         "torch_interop_threads": int(torch.get_num_interop_threads()),
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
@@ -1474,29 +1560,130 @@ def _runtime_document(args) -> dict:
         "numexpr_num_threads": os.environ.get("NUMEXPR_NUM_THREADS"),
         "veclib_maximum_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
         "dataloader_workers": 0,
-        "execution": "one process, one run at a time",
+        "execution": "sequential pools: light 24x5, decompose 24x5, deep 8x15; coordinator intra-op 1",
+        "stages": stages,
+        "assignments": list(assignments or []),
         "torch_thread_relation": TORCH_THREAD_RELATION,
     }
 
 
+def _assert_coordinator_threads() -> None:
+    if os.environ.get("OMP_NUM_THREADS") != "1" or os.environ.get("MKL_NUM_THREADS") != "1":
+        raise AuditStop(
+            "environment", "", "",
+            f"coordinator OMP={os.environ.get('OMP_NUM_THREADS')} MKL={os.environ.get('MKL_NUM_THREADS')}",
+        )
+    for key in ("OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        if os.environ.get(key) != "1":
+            raise AuditStop("environment", "", "", f"coordinator {key}={os.environ.get(key)}")
+    if int(torch.get_num_threads()) != COORDINATOR_INTRA_THREADS or int(torch.get_num_interop_threads()) != 1:
+        raise AuditStop(
+            "environment", "", "",
+            f"coordinator Torch intra={torch.get_num_threads()} interop={torch.get_num_interop_threads()}",
+        )
+
+
+def run_pool(stage: str, records: list[dict], ops: Path, *, workers: int, intra_threads: int) -> list[dict]:
+    """Run one stage in a spawn pool and close it before returning."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    from analysis.mstt_time_decomposition.cpu_audit_worker import init_worker, run_assigned
+
+    ops = Path(ops)
+    workers = int(workers)
+    intra_threads = int(intra_threads)
+    print(
+        f"AUDIT_BATCH start stage={stage} workers={workers} intra_threads={intra_threads} tasks={len(records)}",
+        flush=True,
+    )
+    ctx = mp.get_context("spawn")
+    results: list[dict] = []
+    failure: BaseException | None = None
+    executor = ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=ctx,
+        initializer=init_worker,
+        initargs=(intra_threads,),
+    )
+    try:
+        futures = {
+            executor.submit(run_assigned, stage, record, str(ops), intra_threads): record
+            for record in records
+        }
+        for future in as_completed(futures):
+            record = futures[future]
+            try:
+                outcome = future.result()
+            except AuditStop as exc:
+                failure = exc
+                break
+            except BaseException as exc:
+                if isinstance(exc, KeyboardInterrupt):
+                    failure = exc
+                    break
+                failure = AuditStop(
+                    stage,
+                    str(record.get("key") or ""),
+                    str(record.get("run_dir") or ""),
+                    f"{type(exc).__name__}: {exc}",
+                )
+                break
+            if int(outcome["torch_intra_threads"]) != intra_threads or int(outcome["torch_interop_threads"]) != 1:
+                failure = AuditStop(
+                    stage, str(record.get("key") or ""), "",
+                    f"worker intra={outcome['torch_intra_threads']} interop={outcome['torch_interop_threads']}",
+                )
+                break
+            if int(outcome["pid"]) == os.getpid():
+                failure = AuditStop(stage, str(record.get("key") or ""), "", "task ran in the coordinator process")
+                break
+            results.append(outcome)
+        if failure is not None:
+            for pending in futures:
+                pending.cancel()
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+    if failure is not None:
+        raise failure
+    pids = ",".join(str(row["pid"]) for row in results)
+    print(
+        f"AUDIT_BATCH done stage={stage} workers={workers} intra_threads={intra_threads} "
+        f"tasks={len(results)} pids={pids}",
+        flush=True,
+    )
+    return results
+
+
+def _pool_stage(stage: str, records: list[dict], ops: Path) -> list[dict]:
+    spec = STAGE_POOLS[stage]
+    if len(records) != int(spec["tasks"]) or int(spec["workers"]) != int(spec["tasks"]):
+        raise AuditStop(
+            stage, "", str(ops),
+            f"{stage} expected {spec['tasks']} tasks and workers, got {len(records)} tasks and {spec['workers']} workers",
+        )
+    if int(spec["workers"]) * int(spec["intra_threads"]) != 120:
+        raise AuditStop(stage, "", str(ops), f"{stage} operator budget is not 120")
+    return run_pool(
+        stage, records, ops,
+        workers=int(spec["workers"]),
+        intra_threads=int(spec["intra_threads"]),
+    )
+
+
 def execute(args) -> int:
-    """Offline audit in one process. Not invoked by ``--startup-check``."""
+    """Offline audit. Not invoked by ``--startup-check``."""
     stage = "environment"
     ops = formal_directory()
     lock = None
-    cpu_threads = max(1, int(getattr(args, "cpu_threads", 8) or 8))
+    assignments: list[dict] = []
     try:
-        configure_torch(cpu_threads)
+        configure_torch(COORDINATOR_INTRA_THREADS)
         if Path.cwd().resolve() != code_root():
             raise AuditStop("environment", "", str(Path.cwd()), "cwd is not the code root")
-        if int(torch.get_num_threads()) != cpu_threads or int(torch.get_num_interop_threads()) != 1:
-            raise AuditStop(
-                "environment", "", "",
-                f"Torch intra={torch.get_num_threads()} interop={torch.get_num_interop_threads()}, "
-                f"requested intra={cpu_threads} interop=1",
-            )
+        _assert_coordinator_threads()
         lock = _CoordinatorLock(ops)
-        write_json(ops / "audit" / "runtime.json", _runtime_document(args))
+        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
         stage = "inventory"
         records, gaps, source = locate_runs(getattr(args, "source_state", None))
         _data, data_gaps = inspect_data()
@@ -1517,12 +1704,11 @@ def execute(args) -> int:
         _data, _unused = inspect_data()
         write_json(ops / "audit" / "training_support.json", {"frequencies": _data["training_support"]})
         stage = "light"
-        for record in records:
-            _stage("start", "light", record)
-            run_light_one(ops, record)
-            _stage("done", "light", record)
+        assignments.extend(_pool_stage("light", records, ops))
+        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
         stage = "decompose"
-        run_decompose(ops, records)
+        assignments.extend(_pool_stage("decompose", records, ops))
+        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
         stage = "select"
         from analysis.mstt_time_decomposition.select import choose
 
@@ -1532,18 +1718,19 @@ def execute(args) -> int:
         write_json(ops / "audit" / "selection.json", selection)
         stage = "deep"
         by_key = {row["key"]: row for row in records}
-        for group in selection["groups"]:
-            for frequency in FREQS:
-                record = by_key[f"{group}|{frequency}"]
-                _stage("start", "deep", record)
-                run_deep(ops, record)
-                _stage("done", "deep", record)
+        deep_records = [
+            by_key[f"{group}|{frequency}"]
+            for group in selection["groups"]
+            for frequency in FREQS
+        ]
+        assignments.extend(_pool_stage("deep", deep_records, ops))
+        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
         stage = "report"
         _require_products(ops, records, selection)
         from analysis.mstt_time_decomposition.report import write_report
 
         write_report(ops, report_dir=ops / "report")
-        write_json(ops / "audit" / "runtime.json", _runtime_document(args))
+        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
     except AuditStop as exc:
         ops.mkdir(parents=True, exist_ok=True)
         write_json(ops / "audit" / "failure.json", {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail})
