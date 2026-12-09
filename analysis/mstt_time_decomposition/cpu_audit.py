@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import ast
 import csv
+import fcntl
 import json
+import math
 import os
 import socket
 import struct
@@ -23,6 +25,7 @@ for _thread_key in (
     "OMP_NUM_THREADS",
     "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
+    "BLIS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS",
 ):
@@ -69,12 +72,28 @@ class AuditStop(RuntimeError):
         super().__init__(f"{stage} [{key}] {path}: {detail}")
 
 
+TORCH_THREAD_RELATION = (
+    "One process runs the audit. ATen intra-op uses OpenMP, so OMP_NUM_THREADS and "
+    "torch.set_num_threads are the same pool and are both set to --cpu-threads. "
+    "MKL_NUM_THREADS uses that same width. OpenBLAS, BLIS, NumExpr, and VECLIB stay at 1. "
+    "Torch inter-op is 1. DataLoader workers stay 0."
+)
+
+
 def configure_torch(threads: int) -> None:
     global _TORCH_READY
     torch.set_num_threads(max(1, int(threads)))
     if not _TORCH_READY:
-        torch.set_num_interop_threads(1)
+        try:
+            torch.set_num_interop_threads(1)
+        except RuntimeError:
+            pass
         _TORCH_READY = True
+
+
+def cpu_forward_batch_size(config: dict) -> int:
+    """CPU deep forwards use the smaller of the saved eval batch and 8."""
+    return max(1, min(int(config["eval_batch_size"]), 8))
 
 
 def startup_directory() -> Path:
@@ -1007,6 +1026,7 @@ def _score_archive(run_dir: Path, frequency: str, split: str, seed: int, calenda
         missing = sorted(required - names)
         if missing:
             raise AuditStop("light", f"{split}/seed_{seed}", str(path), f"missing fields {missing}")
+        # pred_raw is the physical projected output. raw_pred_physical is the pre-projection output.
         pred = np.array(handle["pred_raw"], copy=True)
         true = np.array(handle["y_raw"], copy=True)
         raw = np.array(handle["raw_pred_physical"], copy=True) if "raw_pred_physical" in names else None
@@ -1029,13 +1049,21 @@ def _score_archive(run_dir: Path, frequency: str, split: str, seed: int, calenda
     return scored
 
 
+def _finite_mae(value: float, *, stage: str, key: str, path: str, split: str, seed: int | None, label: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        seed_text = "" if seed is None else f" seed {seed}"
+        raise AuditStop(stage, key, path, f"{split}{seed_text} {label} is {number}")
+    return number
+
+
 def _equal_weight(rows: list[dict]) -> dict:
     keys = rows[0]["metrics"].keys()
     combined = {}
     for key in keys:
         values = [float(row["metrics"][key]) for row in rows]
-        combined[key] = float(np.nanmean(values))
-    combined["seeds"] = {str(42 + index): float(row["metrics"]["inflow_mae"]) for index, row in enumerate(rows)}
+        combined[key] = float(sum(values) / len(values))
+    combined["seeds"] = {str(int(row["seed"])): float(row["metrics"]["inflow_mae"]) for row in rows}
     combined["sample_count"] = int(sum(row["count"] for row in rows))
     return combined
 
@@ -1054,26 +1082,52 @@ def score_run_archives(record: dict) -> dict:
         class_error = str(exc)
     run_dir = Path(record["run_dir"])
     digest = sha256_file(run_dir / "best_checkpoint.pt")
-    archived = record.get("archived_checkpoint_sha256")
-    if archived and digest != archived:
-        raise AuditStop("light", record["key"], str(run_dir / "best_checkpoint.pt"), f"sha256 {digest} != archived {archived}")
+    archived = record.get("archived_checkpoint_sha256") or None
+    recorded = record.get("recorded_checkpoint_sha256") or None
+    references = []
+    if archived:
+        references.append(("archived_checkpoint_sha256", archived))
+    if recorded:
+        references.append(("recorded_checkpoint_sha256", recorded))
+    for name, value in references:
+        if digest != value:
+            raise AuditStop("light", record["key"], str(run_dir / "best_checkpoint.pt"), f"sha256 {digest} != {name} {value}")
+    legacy_identity = None
+    if record.get("contract") == "legacy" and not references:
+        legacy_identity = "measured_sha_only"
     metrics = {}
     strata = {}
     for split in SPLITS:
-        rows = [_score_archive(run_dir, record["frequency"], split, seed, calendar, classes) for seed in SEEDS]
+        rows = []
+        for seed in SEEDS:
+            scored = _score_archive(run_dir, record["frequency"], split, seed, calendar, classes)
+            _finite_mae(
+                scored["metrics"]["inflow_mae"], stage="light", key=record["key"], path=str(run_dir),
+                split=split, seed=seed, label="projected inflow MAE",
+            )
+            scored["seed"] = seed
+            rows.append(scored)
         metrics[split] = _equal_weight(rows)
-        archived_metrics = _load_json(run_dir / f"{split}_sampling_metrics.json")
-        previous = float(archived_metrics["mean"]["inflow_mae"])
+        archived_path = run_dir / f"{split}_sampling_metrics.json"
+        archived_metrics = _load_json(archived_path)
+        previous = _finite_mae(
+            archived_metrics["mean"]["inflow_mae"], stage="light", key=record["key"], path=str(archived_path),
+            split=split, seed=None, label="archived mean inflow MAE",
+        )
         gap = abs(float(metrics[split]["inflow_mae"]) - previous)
         metrics[split]["archived_inflow_mae"] = previous
         metrics[split]["archive_gap"] = gap
         if gap > ARCHIVE_ATOL:
-            raise AuditStop("light", record["key"], str(run_dir / f"{split}_sampling_metrics.json"), f"inflow MAE gap {gap} exceeds {ARCHIVE_ATOL}")
-        for index, seed in enumerate(SEEDS):
-            per_seed = float(archived_metrics["per_seed"][str(seed)]["inflow_mae"])
-            seed_gap = abs(float(rows[index]["metrics"]["inflow_mae"]) - per_seed)
+            raise AuditStop("light", record["key"], str(archived_path), f"inflow MAE gap {gap} exceeds {ARCHIVE_ATOL}")
+        for row in rows:
+            seed = int(row["seed"])
+            per_seed = _finite_mae(
+                archived_metrics["per_seed"][str(seed)]["inflow_mae"], stage="light", key=record["key"],
+                path=str(archived_path), split=split, seed=seed, label="archived reference inflow MAE",
+            )
+            seed_gap = abs(float(row["metrics"]["inflow_mae"]) - per_seed)
             if seed_gap > ARCHIVE_ATOL:
-                raise AuditStop("light", record["key"], str(run_dir), f"{split} seed {seed} inflow gap {seed_gap}")
+                raise AuditStop("light", record["key"], str(archived_path), f"{split} seed {seed} inflow gap {seed_gap}")
         strata[split] = {"per_seed": [row["strata"] for row in rows]}
     if class_error:
         strata["road_group_error"] = class_error
@@ -1088,6 +1142,9 @@ def score_run_archives(record: dict) -> dict:
         "metrics": metrics,
         "strata": strata,
         "contract": record.get("contract"),
+        "archived_checkpoint_sha256": archived,
+        "recorded_checkpoint_sha256": recorded,
+        "legacy_identity_evidence": legacy_identity,
     }
 
 
@@ -1142,7 +1199,7 @@ def replay_run(record: dict, ops: Path) -> dict:
     from MSTT.trainer import move_batch, predict_with_aux
 
     window = Path(run.data_root)
-    batch_size = int(run.config["eval_batch_size"])
+    batch_size = cpu_forward_batch_size(run.config)
     digest = sha256_file(run_dir / "best_checkpoint.pt")
     metrics = {}
     calls = 0
@@ -1199,20 +1256,21 @@ def _light_current(ops: Path, record: dict, digest: str) -> bool:
     )
 
 
-def run_light(ops: Path, records: list[dict]) -> None:
-    for record in records:
-        digest = sha256_file(Path(record["run_dir"]) / "best_checkpoint.pt")
-        if _light_current(ops, record, digest):
-            continue
-        missing = _prediction_files(Path(record["run_dir"]) / "predictions")[1]
-        summary = replay_run(record, ops) if missing else score_run_archives(record)
-        write_json(ops / "audit" / "light" / f"{record['group']}_{record['frequency']}.json", summary)
-        write_json(ops / "audit" / "markers" / f"light_{record['group']}_{record['frequency']}.json", {
-            "status": "completed",
-            "checkpoint_sha256": summary["checkpoint_sha256"],
-            "source": summary["source"],
-            "formula_version": FORMULA,
-        })
+def run_light_one(ops: Path, record: dict) -> None:
+    """Score one run and write only that run's light result and marker."""
+    ops = Path(ops)
+    digest = sha256_file(Path(record["run_dir"]) / "best_checkpoint.pt")
+    if _light_current(ops, record, digest):
+        return
+    missing = _prediction_files(Path(record["run_dir"]) / "predictions")[1]
+    summary = replay_run(record, ops) if missing else score_run_archives(record)
+    write_json(ops / "audit" / "light" / f"{record['group']}_{record['frequency']}.json", summary)
+    write_json(ops / "audit" / "markers" / f"light_{record['group']}_{record['frequency']}.json", {
+        "status": "completed",
+        "checkpoint_sha256": summary["checkpoint_sha256"],
+        "source": summary["source"],
+        "formula_version": FORMULA,
+    })
 
 
 def run_decompose(ops: Path, records: list[dict]) -> None:
@@ -1220,12 +1278,14 @@ def run_decompose(ops: Path, records: list[dict]) -> None:
     from analysis.mstt_time_decomposition.decompose import commit_decompose, decompose_payload
 
     for record in records:
+        print(f"AUDIT_STAGE start stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
         run_dir = Path(record["run_dir"])
         digest = sha256_file(run_dir / "best_checkpoint.pt")
         existing = ops / "audit" / "decompose" / f"{record['group']}_{record['frequency']}.json"
         if existing.is_file():
             body, error = _try_json(existing)
             if not error and isinstance(body, dict) and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA:
+                print(f"AUDIT_STAGE done stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
                 continue
         payload_state = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
         layout = str(record["layout"])
@@ -1233,6 +1293,7 @@ def run_decompose(ops: Path, records: list[dict]) -> None:
         payload = decompose_payload(record["group"], record["frequency"], layout, payload_state["model_state_dict"], vector)
         payload["checkpoint_sha256"] = digest
         commit_decompose(ops, record["group"], record["frequency"], payload)
+        print(f"AUDIT_STAGE done stage=decompose group={record['group']} frequency={record['frequency']}", flush=True)
 
 
 def run_deep(ops: Path, record: dict) -> None:
@@ -1276,7 +1337,7 @@ def run_deep(ops: Path, record: dict) -> None:
     restore_gap = 0.0
     reference: dict[str, dict[str, np.ndarray]] = {"validation": {}, "test": {}}
     window = Path(run.data_root)
-    batch_size = int(run.config["eval_batch_size"])
+    batch_size = cpu_forward_batch_size(run.config)
     try:
         with torch.inference_mode():
             for split in SPLITS:
@@ -1313,6 +1374,7 @@ def run_deep(ops: Path, record: dict) -> None:
     body = {
         "group": record["group"], "frequency": record["frequency"], "layout": layout,
         "formula_version": FORMULA, "checkpoint_sha256": digest,
+        "cpu_batch_size": batch_size,
         "restore_max_abs": restore_gap, "scores": _export(scores),
         "chosen_on_validation": chosen,
         "test_of_chosen": _mean_inflow(scores[chosen]["test"]) if chosen in scores else None,
@@ -1326,22 +1388,122 @@ def _cost(name: str) -> int:
     return intervene_cost(name)
 
 
+class _CoordinatorLock:
+    def __init__(self, ops: Path) -> None:
+        ops.mkdir(parents=True, exist_ok=True)
+        self.path = ops / ".coordinator.lock"
+        self.handle = self.path.open("a+")
+        try:
+            fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            self.handle.close()
+            raise AuditStop(
+                "environment", "", str(self.path),
+                "another formal audit coordinator already holds this output directory",
+            ) from exc
+        self.handle.seek(0)
+        self.handle.truncate()
+        self.handle.write(f"{os.getpid()}\n")
+        self.handle.flush()
+
+    def close(self) -> None:
+        try:
+            fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.handle.close()
+
+
+def _product_ok(ops: Path, kind: str, record: dict) -> bool:
+    marker = ops / "audit" / "markers" / f"{kind}_{record['group']}_{record['frequency']}.json"
+    body_path = ops / "audit" / kind / f"{record['group']}_{record['frequency']}.json"
+    mark, mark_error = _try_json(marker)
+    body, body_error = _try_json(body_path)
+    if mark_error or body_error or not isinstance(mark, dict) or not isinstance(body, dict):
+        return False
+    if mark.get("status") != "completed" or not body.get("checkpoint_sha256"):
+        return False
+    if kind in {"decompose", "deep"} and body.get("formula_version") != FORMULA:
+        return False
+    if kind == "light":
+        for split in SPLITS:
+            value = ((body.get("metrics") or {}).get(split) or {}).get("inflow_mae")
+            try:
+                ok = value is not None and math.isfinite(float(value))
+            except (TypeError, ValueError):
+                ok = False
+            if not ok:
+                return False
+    return True
+
+
+def _require_products(ops: Path, records: list[dict], selection: dict) -> None:
+    missing = []
+    for record in records:
+        for kind in ("light", "decompose"):
+            if not _product_ok(ops, kind, record):
+                missing.append(f"{kind}|{record['key']}")
+    by_key = {row["key"]: row for row in records}
+    for group in selection["groups"]:
+        for frequency in FREQS:
+            record = by_key[f"{group}|{frequency}"]
+            if not _product_ok(ops, "deep", record):
+                missing.append(f"deep|{record['key']}")
+    if len(selection["groups"]) != 2:
+        missing.append("select")
+    if missing:
+        raise AuditStop("report", "", str(ops), "refusing the report; missing " + ", ".join(missing))
+
+
+def _stage(state: str, stage: str, record: dict) -> None:
+    print(
+        f"AUDIT_STAGE {state} stage={stage} group={record['group']} frequency={record['frequency']}",
+        flush=True,
+    )
+
+
+def _runtime_document(args) -> dict:
+    cpu_threads = int(getattr(args, "cpu_threads", 8) or 8)
+    return {
+        "cpu_threads": cpu_threads,
+        "torch_intra_threads": int(torch.get_num_threads()),
+        "torch_interop_threads": int(torch.get_num_interop_threads()),
+        "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
+        "mkl_num_threads": os.environ.get("MKL_NUM_THREADS"),
+        "openblas_num_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
+        "blis_num_threads": os.environ.get("BLIS_NUM_THREADS"),
+        "numexpr_num_threads": os.environ.get("NUMEXPR_NUM_THREADS"),
+        "veclib_maximum_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
+        "dataloader_workers": 0,
+        "execution": "one process, one run at a time",
+        "torch_thread_relation": TORCH_THREAD_RELATION,
+    }
+
+
 def execute(args) -> int:
-    """Offline audit. Not invoked by ``--startup-check``."""
+    """Offline audit in one process. Not invoked by ``--startup-check``."""
     stage = "environment"
     ops = formal_directory()
+    lock = None
+    cpu_threads = max(1, int(getattr(args, "cpu_threads", 8) or 8))
     try:
-        configure_torch(max(1, int(getattr(args, "cpu_threads", 1) or 1)))
+        configure_torch(cpu_threads)
         if Path.cwd().resolve() != code_root():
             raise AuditStop("environment", "", str(Path.cwd()), "cwd is not the code root")
+        if int(torch.get_num_threads()) != cpu_threads or int(torch.get_num_interop_threads()) != 1:
+            raise AuditStop(
+                "environment", "", "",
+                f"Torch intra={torch.get_num_threads()} interop={torch.get_num_interop_threads()}, "
+                f"requested intra={cpu_threads} interop=1",
+            )
+        lock = _CoordinatorLock(ops)
+        write_json(ops / "audit" / "runtime.json", _runtime_document(args))
         stage = "inventory"
         records, gaps, source = locate_runs(getattr(args, "source_state", None))
         _data, data_gaps = inspect_data()
         gaps.extend(data_gaps)
-        ops.mkdir(parents=True, exist_ok=True)
         write_json(ops / "audit" / "manifest.json", {"source_state": source, "runs": records, "gaps": gaps})
         write_json(ops / "state.json", _projection(records))
-        if gaps or any(row.get("status") != "located" for row in records):
+        if gaps or any(row.get("status") != "located" for row in records) or len(records) != 24:
             raise AuditStop("inventory", "", str(ops / "audit" / "manifest.json"), "one or more runs are missing, conflicting, or incomplete")
         stage = "identity"
         from analysis.mstt_time_decomposition.identity import write_fresh_identity
@@ -1355,25 +1517,33 @@ def execute(args) -> int:
         _data, _unused = inspect_data()
         write_json(ops / "audit" / "training_support.json", {"frequencies": _data["training_support"]})
         stage = "light"
-        run_light(ops, records)
+        for record in records:
+            _stage("start", "light", record)
+            run_light_one(ops, record)
+            _stage("done", "light", record)
         stage = "decompose"
         run_decompose(ops, records)
         stage = "select"
         from analysis.mstt_time_decomposition.select import choose
 
         selection = choose(ops)
-        if any(group == "Control" for group in selection["groups"]):
-            raise AuditStop("select", "", str(ops), "selection included Control")
+        if any(group == "Control" for group in selection["groups"]) or len(selection["groups"]) != 2:
+            raise AuditStop("select", "", str(ops), "selection did not name two A–E groups")
         write_json(ops / "audit" / "selection.json", selection)
         stage = "deep"
         by_key = {row["key"]: row for row in records}
         for group in selection["groups"]:
             for frequency in FREQS:
-                run_deep(ops, by_key[f"{group}|{frequency}"])
+                record = by_key[f"{group}|{frequency}"]
+                _stage("start", "deep", record)
+                run_deep(ops, record)
+                _stage("done", "deep", record)
         stage = "report"
+        _require_products(ops, records, selection)
         from analysis.mstt_time_decomposition.report import write_report
 
         write_report(ops, report_dir=ops / "report")
+        write_json(ops / "audit" / "runtime.json", _runtime_document(args))
     except AuditStop as exc:
         ops.mkdir(parents=True, exist_ok=True)
         write_json(ops / "audit" / "failure.json", {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail})
@@ -1384,5 +1554,8 @@ def execute(args) -> int:
         write_json(ops / "audit" / "failure.json", {"stage": stage, "detail": f"{type(exc).__name__}: {exc}"})
         print(f"AUDIT_FAILED stage={stage} detail={type(exc).__name__}: {exc}", flush=True)
         return 1
+    finally:
+        if lock is not None:
+            lock.close()
     print(f"AUDIT_OK {ops / 'report' / 'REPORT.md'}", flush=True)
     return 0

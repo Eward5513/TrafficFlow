@@ -22,18 +22,23 @@
 
 读取优先级：可选 `--source-state` 指向只读的原训练 `state.json`；否则若本机 `TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_time_decomposition/state.json` 已经存在，用它的 A–E `run_id` 消歧。没有源状态时，只看每个 `seed_42` 父目录的直接子目录。Control 只用 `plan.CONTROLS` 里的四个 run_id。旧 `job.run_dir` 不作为打开路径。
 
-`--startup-check` 只盘点 20 个新增 run 和 4 个 Control、核对四频数据路径，并对唯一的 A × 30min、validation、采样种子 42 做一次 `predict_with_aux`。它不调用 identity、light、decompose、select、deep 或 report。回执写在 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_time_decomposition_cpu_startup/startup_check.json`。通过时打印 `STARTUP_CHECK_OK` 并退出 0。
+`--startup-check` 只盘点 20 个新增 run 和 4 个 Control、核对四频数据路径，并对唯一的 A × 30min、validation、采样种子 42 做一次 `predict_with_aux`。它保持单进程、单 Torch 线程、单样本，不调用 identity、light、decompose、select、deep 或 report。回执写在 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_time_decomposition_cpu_startup/startup_check.json`。通过时打印 `STARTUP_CHECK_OK` 并退出 0。
 
 ```bash
 cd "$TRAFFICFLOW_CODE_ROOT"
-python -m analysis.mstt_time_decomposition.run_cpu_audit --startup-check
+/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python -u \
+  -m analysis.mstt_time_decomposition.run_cpu_audit --startup-check
 ```
 
-`--run` 才执行正式阶段：身份、24 路 light、24 路分解、选择、8 路深度干预、报告。正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，不用仓库里的 `REPORT_DIR`。它不发布、不改训练队列。缺件或对账失败停在当前阶段。`--cpu-threads` 只对 `--run` 生效，默认 1。
+`--run` 在一个进程里按顺序做盘点、身份、24 路 light、24 路分解、选组、8 路深度干预和报告。`--cpu-threads` 是这个进程的 Torch intra-op 上限，默认 8，空格和等号都可以写。启动时先把 `OMP_NUM_THREADS` 和 `MKL_NUM_THREADS` 设成同一个数，再导入 Torch，并把 inter-op 设为 1。OpenBLAS、BLIS、NumExpr、VECLIB 固定为 1，DataLoader workers 为 0。缺件、SHA 不符或 MAE 非有限值时写 `audit/failure.json` 并停止，不生成报告。24 路 light、24 路分解和 8 路 deep 都齐全后才打印 `AUDIT_OK`。同一正式目录用文件锁避免两个 `--run` 同时写。
+
+正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，实际线程设置写在 `audit/runtime.json`。训练目录和数据目录只读。CPU 深度前向批大小是训练 `eval_batch_size` 和 8 的较小值。
 
 ```bash
 cd "$TRAFFICFLOW_CODE_ROOT"
-python -m analysis.mstt_time_decomposition.run_cpu_audit --run
+/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python -u \
+  -m analysis.mstt_time_decomposition.run_cpu_audit \
+  --run --cpu-threads 8
 ```
 
 ## 训练完成与验收
