@@ -14,8 +14,10 @@ through. Logs: ``<output_root>/_logs/<rate>_<task>.log``.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -70,9 +72,34 @@ def summarize(output_root: Path) -> None:
     print(f"{len(merged)} rows -> {output_root / 'overall_summary.csv'}")
 
 
+def _deferred_result(log_path: Path) -> tuple[str, str, bool] | None:
+    """Read the last train.py summary. The log handle is already closed."""
+    task_id = result_rel = None
+    smoke = False
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        text = line.strip()
+        if not text.startswith("TRAFFICFLOW_RESULT "):
+            continue
+        try:
+            payload = json.loads(text.split(" ", 1)[1])
+        except (IndexError, json.JSONDecodeError):
+            continue
+        if payload.get("result_rel"):
+            result_rel = str(payload["result_rel"])
+            task_id = Path(result_rel).name
+            smoke = bool(payload.get("smoke"))
+    if task_id is None or result_rel is None:
+        return None
+    return task_id, result_rel, smoke
+
+
 def run_job(task: str, rate: str, gpu: int | None, device: str, passthrough: list[str], log_dir: Path) -> int:
-    command = [sys.executable, str(TRAIN_SCRIPT), "--task", task, "--penetration", rate, *passthrough]
-    env = dict(os.environ)
+    from data_root import code_root
+    from task_runtime import publish_result, runtime_env, working_result
+    from MSTT.train import _mstt_contract
+
+    command = [sys.executable, str(TRAIN_SCRIPT), "--task", task, "--penetration", rate, "--defer-publish", *passthrough]
+    env = runtime_env()
     env["PYTHONUNBUFFERED"] = "1"
     if gpu is not None:
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
@@ -84,8 +111,21 @@ def run_job(task: str, rate: str, gpu: int | None, device: str, passthrough: lis
     with log_path.open("a", encoding="utf-8") as handle:
         handle.write(f"[{time.strftime('%Y-%m-%dT%H:%M:%S')}] gpu={gpu} cmd={' '.join(command)}\n")
         handle.flush()
-        status = subprocess.run(command, cwd=str(PROJECT_ROOT), env=env, stdout=handle, stderr=subprocess.STDOUT).returncode
+        status = subprocess.run(command, cwd=str(code_root()), env=env, stdout=handle, stderr=subprocess.STDOUT).returncode
         handle.write(f"[{time.strftime('%Y-%m-%dT%H:%M:%S')}] exit={status}\n")
+    if status == 0:
+        found = _deferred_result(log_path)
+        if found is not None:
+            task_id, result_rel, smoke = found
+            if not smoke:
+                destination = working_result(task_id, result_rel)
+                if destination.is_dir():
+                    shutil.copy2(log_path, destination / "launcher.log")
+                try:
+                    publish_result(task_id, result_rel, contract=_mstt_contract)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[run_experiments] publish pending {task} {rate}: {exc}", flush=True)
+                    status = 2
     print(f"[run_experiments] {task} {rate} gpu={gpu} exit={status} log={log_path}", flush=True)
     return status
 
@@ -104,7 +144,9 @@ def main(argv=None) -> int:
         print(f"  {rate} {task}")
     if args.dry_run:
         return 0
-    log_dir = output_root / "_logs"
+    from task_runtime import scheduler_dir
+
+    log_dir = scheduler_dir("mstt_run_experiments") / "_logs"
     pending: "queue.Queue[tuple[str, str]]" = queue.Queue()
     for job in jobs:
         pending.put(job)

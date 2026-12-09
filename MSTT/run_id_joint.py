@@ -36,16 +36,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath, control_dir  # noqa: E402
 
 OPS_NAME = "mstt_id_joint"
-OPS_ROOT = data_root() / "xuancheng26" / "training_results_3s" / "operations"
+OPS_ROOT = LazyPath(control_dir)
 OPS = OPS_ROOT / OPS_NAME
 LOCK_DIR = OPS_ROOT / "gpu_uuid_locks"
 AUDIT_PACKAGE = "analysis.mstt_id_joint_audit"
 AUDIT_DIR = PROJECT_ROOT / "analysis/mstt_id_joint_audit"
-AUDIT_DATA = data_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+AUDIT_DATA = LazyPath(lambda: output_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME)
+PYTHON = sys.executable
 CONFIG = PROJECT_ROOT / "MSTT/configs/id_joint/joint_nid16_tow16_value32_tsf64_ffn176.json"
 EXPERIMENT = "joint_nid16_tow16_value32_tsf64_ffn176"
 DATASETS = (
@@ -453,7 +454,7 @@ def load_state(allowed: list[int]) -> dict:
 
 # ------------------------------------------------------------------ run directories and verification
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
@@ -462,7 +463,7 @@ def locate_run(job: dict) -> Path | None:
 
 
 def finished_elsewhere(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     found = []
     for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/*"):
         if "_smoke" in path.parts or not path.is_dir():

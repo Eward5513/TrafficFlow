@@ -26,7 +26,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath, control_dir  # noqa: E402
 
 BASELINE = PROJECT_ROOT / "MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
 DATASETS = (
@@ -35,8 +36,8 @@ DATASETS = (
     ("2h", "variable_2h_p5_p15"),
     ("day", "variable_day_p5_p15"),
 )
-OPS_ROOT = data_root() / "xuancheng26" / "training_results_3s" / "operations"
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+OPS_ROOT = LazyPath(control_dir)
+PYTHON = sys.executable
 CONFIG_DIR = PROJECT_ROOT / "MSTT/configs/id_pretrain"
 BATCHES = {
     "ffn64": {
@@ -301,7 +302,7 @@ def artifact_matches(job: dict, path: Path) -> bool:
 
 
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
@@ -312,7 +313,7 @@ def locate_run(job: dict) -> Path | None:
 def finished_elsewhere(job: dict) -> Path | None:
     from MSTT.trainer import run_is_complete
 
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/*")
         if "_smoke" not in path.parts and path.is_dir() and run_is_complete(path) and artifact_matches(job, path)

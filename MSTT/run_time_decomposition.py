@@ -28,11 +28,12 @@ PROJECT = Path(__file__).resolve().parents[1]
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import new_run_id  # noqa: E402
+from task_runtime import LazyPath, gpu_lock_dir, scheduler_dir  # noqa: E402
 
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", "/home/tzhang174/miniforge3/envs/trafficflow/bin/python")
-OPS = data_root() / "xuancheng26/training_results_3s/operations/mstt_time_decomposition"
-LOCK_DIR = data_root() / "xuancheng26/training_results_3s/operations/gpu_uuid_locks"
+PYTHON = sys.executable
+OPS = LazyPath(lambda: scheduler_dir("mstt_time_decomposition"))
+LOCK_DIR = LazyPath(gpu_lock_dir)
 AUDIT = PROJECT / "analysis/mstt_time_decomposition"
 BUDGET = 100
 TRAIN_CORES = 4
@@ -301,14 +302,16 @@ def train_argv(job: dict) -> list[str]:
 def job_dir(job: dict) -> Path | None:
     try:
         from MSTT.config import load_config
-        from MSTT.trainer import run_directory
+        from MSTT.train import mstt_locations, resolve_output_root
 
         config = load_config(config_path(job))
         config["run_id"] = job["run_id"]
         config["dataset_id"] = job["dataset_id"]
         config["experiment_id"] = job["experiment_id"]
-        return run_directory(config["output_root"], "p5_p15", "AllSpC2All", int(config["seed"]), config)
-    except Exception as exc:  # noqa: BLE001
+        official = resolve_output_root(config, explicit_conservation=config.get("conservation_mode") not in (None, "none"))
+        visible = mstt_locations(config, "AllSpC2All", "p5_p15", official)["visible"]
+        return Path(visible)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
         log(f"run directory lookup failed {job['key']}: {exc}")
         return None
 
@@ -445,7 +448,10 @@ def spawn(job: dict, gpu: int | None, cpus: list[int]) -> subprocess.Popen:
         PYTHON, str(Path(__file__).resolve()), "--receipt", str(receipt), "--log", str(log_path),
         "--", *train_argv(job),
     ]
-    env = dict(os.environ)
+    from data_root import code_root
+    from task_runtime import runtime_env
+
+    env = runtime_env()
     env["CUDA_VISIBLE_DEVICES"] = "" if gpu is None else str(gpu)
     env["PYTHONUNBUFFERED"] = "1"
     threads = str(min(len(cpus), 4))
@@ -457,13 +463,15 @@ def spawn(job: dict, gpu: int | None, cpus: list[int]) -> subprocess.Popen:
     def bind() -> None:
         os.sched_setaffinity(0, wanted)
 
-    return subprocess.Popen(argv, cwd=str(PROJECT), env=env, stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=bind)
+    return subprocess.Popen(argv, cwd=str(code_root()), env=env, stdin=subprocess.DEVNULL, start_new_session=True, preexec_fn=bind)
 
 
 def serve_receipt(receipt: str, log_path: str, argv: list[str]) -> int:
     path = Path(receipt)
     handle = Path(log_path).open("a", encoding="utf-8")
-    proc = subprocess.Popen(argv, cwd=str(PROJECT), stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    from data_root import code_root
+
+    proc = subprocess.Popen(argv, cwd=str(code_root()), stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     write_json(path, {"pid": proc.pid, "state": "running", "argv": argv})
     code = proc.wait()
     write_json(path, {"pid": proc.pid, "state": "exited", "exit_code": code, "argv": argv})
@@ -512,8 +520,8 @@ def settle_job(job: dict, *, count_failure: bool, exit_code) -> str:
     """Controller decision for one job. Callers are note_exit, reconcile, adopt, and recover_stuck."""
     from MSTT.queue_logic import apply_run_recovery
 
-    directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
-    job["run_dir"] = None if directory is None else str(directory)
+    directory = job_dir(job)
+    job["run_dir"] = None if directory is None or not Path(directory).exists() else str(directory)
     present = directory if directory is not None and Path(directory).exists() else None
     evidence = classify_run(present, run_id=str(job.get("run_id") or "") or None)
     if evidence["action"] == "wait" and count_failure:
@@ -547,8 +555,8 @@ def recover_stuck(state: dict) -> None:
 
 def note_exit(job: dict, code) -> None:
     """Controller exit path. Resume, finish-only, accept, or block from the run directory."""
-    directory = Path(job["run_dir"]) if job.get("run_dir") else job_dir(job)
-    job["run_dir"] = None if directory is None else str(directory)
+    directory = job_dir(job)
+    job["run_dir"] = None if directory is None or not Path(directory).exists() else str(directory)
     job["pid"] = job["wrapper_pid"] = job["gpu"] = job["gpu_uuid"] = job["cpus"] = None
     settle_job(job, count_failure=code is not None, exit_code=code)
 

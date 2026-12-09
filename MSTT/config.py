@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from data_root import xuancheng26_model_results_3s_dir, xuancheng26_training_3s_root, xuancheng26_sampling_root, sampling_window_root
+from data_root import bind_runtime_config, output_root
 
 STATE_CHANNELS = ("inflow", "outflow", "accumulation_start", "accumulation_end")
 # Input-only extension. It is not a prediction target and not a baseline state type.
@@ -262,14 +262,14 @@ DATA_DEFAULTS: dict[str, Any] = {
     # Any other id is kept, so a new run does not share that directory.
     "experiment_id": "baseline",
     "dataset_id": "fixed_uniform",
-    "sampling_root": str(xuancheng26_sampling_root()),
+    "sampling_root": "xuancheng26/training_data_3s/datasets/fixed_uniform/sampling_seeds",
     "model_seed": 42,
     "train_sampling_seed": 42,
     "evaluation_sampling_seeds": [42, 43, 44, 45, 46],
-    "data_root": sampling_window_root(xuancheng26_sampling_root()).as_posix(),
-    "graph_path": (xuancheng26_training_3s_root() / "graph" / "r_graph.npz").as_posix(),
-    "r_nodes": (xuancheng26_training_3s_root() / "graph" / "r_nodes.csv").as_posix(),
-    "output_root": xuancheng26_model_results_3s_dir("MSTT").as_posix(),
+    "data_root": "xuancheng26/training_data_3s/datasets/fixed_uniform/sampling_seeds/seed_42/flow/window_data",
+    "graph_path": "xuancheng26/training_data_3s/graph/r_graph.npz",
+    "r_nodes": "xuancheng26/training_data_3s/graph/r_nodes.csv",
+    "output_root": "xuancheng26/training_results_3s/MSTT",
     "num_nodes": 1406,
     "target_mode": "last-observed-step",
     "inflow_statistics_path": "",
@@ -361,7 +361,7 @@ def load_config(path: Path | None) -> dict[str, Any]:
         _reject_monitor_conflict(payload, f"config file {path}")
         config.update(payload)
         finalize_monitor(config, payload)
-    return config
+    return bind_runtime_config(config)
 
 
 def _parse_bool(text: str) -> bool:
@@ -1219,7 +1219,9 @@ def conservation_output_root(config: Mapping[str, Any], root: Path, *, explicit:
     """Opt-in experiment roots; an omitted switch preserves historical Mode A paths."""
     mode = config.get("conservation_mode", "none")
     root = Path(root).expanduser()
-    base = Path(DATA_DEFAULTS["output_root"])
+    if not root.is_absolute():
+        root = output_root() / root
+    base = output_root() / "xuancheng26" / "training_results_3s" / "MSTT"
     if (mode != "none" or explicit) and root.resolve() == base.resolve():
         root = root / f"v0.2_concat_A2A_{mode}"
     for part in root.parts:

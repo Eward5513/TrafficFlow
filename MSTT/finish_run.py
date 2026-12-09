@@ -20,18 +20,71 @@ if str(PROJECT) not in sys.path:
 from MSTT.run_contract import assess_run  # noqa: E402
 
 
+def _temp_tasks() -> Path:
+    from data_root import tmp_root
+
+    return tmp_root() / "trafficflow" / "tasks"
+
+
+def _locate_run(run_dir: Path) -> Path:
+    """Prefer a published run, then the same result still sitting in the temp root."""
+    from data_root import canonical_suffix, output_root, resolve_role_path
+
+    raw = Path(run_dir).expanduser()
+    temp_tasks = _temp_tasks()
+    if raw.is_absolute():
+        found = canonical_suffix(raw)
+        if found is not None and found[0] == "output":
+            official = resolve_role_path(found[1], role="output", parameter="--run-dir")
+            if official.exists():
+                return official
+            if temp_tasks.is_dir():
+                for child in temp_tasks.iterdir():
+                    candidate = child / found[1]
+                    if candidate.exists():
+                        return candidate
+            return official
+    resolved = raw.resolve()
+    if temp_tasks.exists() and (resolved == temp_tasks.resolve() or temp_tasks.resolve() in resolved.parents):
+        return resolved
+    official_root = output_root().resolve()
+    if (resolved == official_root or official_root in resolved.parents) and resolved.exists():
+        return resolved
+    return resolved
+
+
 def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     """Return the structured outcome. Raises SystemExit when the run cannot be completed."""
-    run_dir = Path(run_dir)
+    from task_runtime import publish_result, validate_task_id
+
+    run_dir = _locate_run(Path(run_dir))
     verdict = assess_run(run_dir)
     phase = verdict["phase"]
+    temp_tasks = _temp_tasks()
+    in_temp = temp_tasks.exists() and temp_tasks.resolve() in run_dir.resolve().parents
     if phase == "complete":
-        return {"run_dir": run_dir.as_posix(), "status": "already_complete", "stages": verdict["stages"]}
+        if not in_temp:
+            return {"run_dir": run_dir.as_posix(), "status": "already_complete", "stages": verdict["stages"]}
+        task_id = validate_task_id(run_dir.resolve().relative_to(temp_tasks.resolve()).parts[0])
+        rel = run_dir.resolve().relative_to((temp_tasks / task_id).resolve())
+        from MSTT.train import _mstt_contract
+
+        published = publish_result(task_id, rel, contract=_mstt_contract)
+        return {"run_dir": published.as_posix(), "status": "published", "stages": verdict["stages"]}
     if phase != "finish":
         raise SystemExit(f"{run_dir.name}: cannot finish from phase {phase}: {verdict.get('reason')}")
     from MSTT.trainer import finalize_run
 
-    return finalize_run(run_dir, device=device)
+    finished = finalize_run(run_dir, device=device)
+    if in_temp:
+        task_id = validate_task_id(run_dir.resolve().relative_to(temp_tasks.resolve()).parts[0])
+        rel = run_dir.resolve().relative_to((temp_tasks / task_id).resolve())
+        from MSTT.train import _mstt_contract
+
+        published = publish_result(task_id, rel, contract=_mstt_contract)
+        finished["run_dir"] = published.as_posix()
+        finished["status"] = "published"
+    return finished
 
 
 def main(argv: list[str] | None = None) -> int:

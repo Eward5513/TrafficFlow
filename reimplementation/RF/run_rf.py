@@ -19,13 +19,11 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-CODE_ROOT = Path("/home/tzhang174/TrafficFlow")
+CODE_ROOT = Path(__file__).resolve().parents[2]
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 
 from data_root import xuancheng26_model_results_3s_dir, xuancheng26_training_3s_root
-RESULTS_ROOT = xuancheng26_model_results_3s_dir("RF")
-DEFAULT_TRAINING_ROOT = xuancheng26_training_3s_root()
 DEFAULT_RATES = ["p05", "p10", "p20", "p30", "p40", "p50", "p70"]
 
 
@@ -171,8 +169,8 @@ def main(argv: list[str] | None = None) -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--dataset-id", default="fixed_uniform")
-    parser.add_argument("--training-root", type=Path, default=DEFAULT_TRAINING_ROOT)
-    parser.add_argument("--results-root", type=Path, default=RESULTS_ROOT)
+    parser.add_argument("--training-root", type=Path, default=None)
+    parser.add_argument("--results-root", type=Path, default=None)
     parser.add_argument("--penetrations", nargs="*", default=None)
     parser.add_argument("--input-type", default="inflow")
     parser.add_argument("--target-type", default="inflow")
@@ -194,8 +192,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--kmeans-n-init", type=int, default=10)
     parser.add_argument("--n-clusters", type=int, default=50)
     args = parser.parse_args(argv)
-    RESULTS_ROOT = args.results_root.expanduser().resolve()
-    training_root = args.training_root.expanduser().resolve()
+    from data_root import resolve_role_path
+    from task_runtime import mirror_official_output
+
+    official_results = resolve_role_path(
+        args.results_root or xuancheng26_model_results_3s_dir("RF"),
+        role="output",
+        parameter="--results-root",
+    )
+    RESULTS_ROOT = mirror_official_output(official_results, publish="_smoke" not in official_results.parts)
+    training_root = (args.training_root or xuancheng26_training_3s_root()).expanduser().resolve()
     os.environ["XUANCHENG_RF_TRAINING_ROOT"] = str(training_root)
     os.environ["XUANCHENG_RF_RESULTS_ROOT"] = str(RESULTS_ROOT)
     if args.self_test:

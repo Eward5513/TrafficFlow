@@ -19,11 +19,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import data_root, new_run_id  # noqa: E402
+from data_root import data_root, new_run_id, output_root  # noqa: E402
+from task_runtime import LazyPath, scheduler_dir  # noqa: E402
 from MSTT.data.forecast import PAIRED_PROTOCOL, PARTIAL_SOURCE, RECON_SOURCE, RECONSTRUCTOR_RUNS  # noqa: E402
 
-OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_ad32_forecast_h1_p5_p15"
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+OPS = LazyPath(lambda: scheduler_dir("mstt_ad32_forecast_h1_p5_p15"))
+PYTHON = sys.executable
 DIRECT_CONFIG = PROJECT_ROOT / "MSTT/configs/adaptive32_forecast_h1/direct.json"
 RECON_CONFIG = PROJECT_ROOT / "MSTT/configs/adaptive32_forecast_h1/recon_then_forecast.json"
 DATASETS = (
@@ -174,7 +175,7 @@ def load_state(allowed: list[int]) -> dict:
 
 
 def locate_run(job: dict) -> Path | None:
-    root = data_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
+    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
         path for path in root.glob(
             f"physical_*/MSTT/*/{job.get('penetration', 'p5_p15')}/{job['experiment_id']}/seed_42/{job['run_id']}"

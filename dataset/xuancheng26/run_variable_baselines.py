@@ -166,12 +166,6 @@ def read_json(path: Path) -> dict | None:
 
 
 def training_python() -> Path:
-    override = os.environ.get("TRAFFICFLOW_PYTHON")
-    if override:
-        return Path(override)
-    conda = Path("/home/tzhang174/miniforge3/envs/trafficflow/bin/python3")
-    if conda.is_file():
-        return conda
     return Path(sys.executable)
 
 
@@ -496,8 +490,11 @@ def command_for(task: dict, python: Path, training_root: Path, results_root: Pat
 
 
 def child_env(task: dict, gpu_index: int, threads: int) -> dict[str, str]:
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(CODE)
+    from data_root import code_root
+    from task_runtime import runtime_env
+
+    env = runtime_env()
+    env["PYTHONPATH"] = str(code_root())
     env["PYTHONUNBUFFERED"] = "1"
     text = str(threads)
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
@@ -695,7 +692,11 @@ def load_tasks(ops: Path) -> list[dict] | None:
 
 
 def operations_dir(results_root: Path, campaign_id: str) -> Path:
-    return results_root / "operations" / campaign_id
+    """Scheduler state stays on this machine. The results root is not the queue."""
+    from task_runtime import scheduler_dir
+
+    del results_root
+    return scheduler_dir("baselines_" + campaign_id)
 
 
 def drain_messages(ops: Path) -> object:
@@ -846,6 +847,13 @@ def adopt_running(tasks: list[dict]) -> tuple[dict[int, str], set[str]]:
 
 
 def finish_task(task: dict, exit_code: int | None) -> None:
+    from data_root import output_root
+    from task_runtime import publish_mirror_of
+
+    try:
+        publish_mirror_of(output_root() / "xuancheng26" / "training_results_3s" / str(task["model"]))
+    except Exception as exc:  # noqa: BLE001
+        task["publish_error"] = str(exc)
     complete, reason = artifacts_complete(task)
     task["finished_at"] = stamp()
     task["exit_code"] = exit_code
@@ -887,9 +895,11 @@ def launch_task(
         f"threads={threads}\ncommand={' '.join(command)}\n"
     )
     handle.flush()
+    from data_root import code_root
+
     proc = subprocess.Popen(
         command,
-        cwd=CODE,
+        cwd=str(code_root()),
         env=child_env(task, visible_gpu, threads),
         stdout=handle,
         stderr=subprocess.STDOUT,

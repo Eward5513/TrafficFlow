@@ -100,15 +100,17 @@ def resolve_path(project_root: Path, value: str | Path) -> Path:
 
 
 def resolve_training_output(project_root: Path, value: str | Path, *, model_name: str) -> Path:
+    """Validate the official output directory and return this run's temp mirror."""
     from reimplementation.common.data.sampling_seeds import protect_historical_results
-    protect_historical_results(resolve_repo_or_data_path(project_root, value))
+    from task_runtime import mirror_official_output
+
+    official = resolve_repo_or_data_path(project_root, value)
+    protect_historical_results(official)
     try:
-        return assert_training_results_output(
-            resolve_repo_or_data_path(project_root, value),
-            model_name=model_name,
-        )
+        official = assert_training_results_output(official, model_name=model_name)
     except PathLayoutError as exc:
         raise ReimplementationError(str(exc)) from exc
+    return mirror_official_output(official, publish="_smoke" not in Path(official).parts)
 
 
 def parameter_sha256(model: torch.nn.Module) -> str:

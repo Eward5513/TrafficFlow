@@ -46,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", type=Path, default=None, help="explicit checkpoint to resume from")
     parser.add_argument("--gpu", type=int, default=None, help="shortcut for --device cuda:<gpu>")
     parser.add_argument("--run-id", dest="run_id", default=None, help="reuse one persisted run id")
+    parser.add_argument(
+        "--defer-publish",
+        action="store_true",
+        help="write the temp run but leave publishing to the parent process",
+    )
     add_config_arguments(parser)
     return parser
 
@@ -62,6 +67,61 @@ def apply_explicit_run_id(config: dict, args: argparse.Namespace) -> dict:
     return config
 
 
+def mstt_locations(config: dict, task: str, rate: str, official_base: Path) -> dict[str, object]:
+    """One canonical result path, plus its temp and published directories."""
+    from data_root import new_run_id, output_root
+    from MSTT.trainer import is_smoke, run_directory, run_is_complete
+    from task_runtime import task_dir, validate_task_id
+
+    if not config.get("run_id"):
+        config["run_id"] = new_run_id("MSTT", str(config.get("dataset_id") or "fixed_uniform"))
+    task_id = validate_task_id(str(config["run_id"]))
+    official_run = run_directory(official_base, rate, task, int(config["seed"]), config)
+    root = output_root().resolve()
+    result_rel = official_run.resolve().relative_to(root)
+    base_rel = official_base.resolve().relative_to(root)
+    work = task_dir(task_id)
+    temp_run = work / result_rel
+    official_complete = official_run.exists() and run_is_complete(official_run)
+    temp_complete = temp_run.exists() and run_is_complete(temp_run)
+    if official_complete:
+        visible = official_run
+    elif temp_run.exists() or not official_run.exists():
+        visible = temp_run
+    else:
+        visible = official_run
+    return {
+        "task_id": task_id,
+        "result_rel": result_rel,
+        "official_base": official_base,
+        "official_run": official_run,
+        "temp_run": temp_run,
+        "write_base": work / base_rel,
+        "visible": visible,
+        "smoke": bool(is_smoke(config) or "_smoke" in official_base.parts),
+        "official_complete": official_complete,
+        "temp_complete": temp_complete,
+    }
+
+
+def _mstt_contract(path: Path) -> None:
+    from MSTT.run_contract import assess_run
+
+    verdict = assess_run(path)
+    if verdict.get("phase") != "complete":
+        raise PathLayoutError(
+            f"MSTT run is not publishable ({verdict.get('phase')}): {verdict.get('reason')} ({path})"
+        )
+
+
+def publish_mstt_run(places: dict[str, object]) -> Path:
+    from task_runtime import publish_result
+
+    if places["smoke"]:
+        raise PathLayoutError(f"smoke runs stay in the temp root: {places['temp_run']}")
+    return publish_result(str(places["task_id"]), Path(places["result_rel"]), contract=_mstt_contract)
+
+
 def main(argv: list[str] | None = None) -> dict:
     from MSTT.utils.threads import apply_thread_cap
 
@@ -74,29 +134,48 @@ def main(argv: list[str] | None = None) -> dict:
     validate_conservation_task(config, task_spec(args.task))
     validate_value_embedding_task(config, task_spec(args.task))
     validate_tsf_mode(config, task_spec(args.task))
-    # Claim the selected GPU before the multi-gigabyte window load. Otherwise
-    # the card looks idle to other schedulers until the model is first moved.
-    if str(config.get("device") or "").startswith("cuda"):
-        import torch
+    from data_root import output_root as official_root
+    from MSTT.trainer import summary_from_disk, train_task
+    from task_runtime import begin_task
 
-        torch.cuda.set_device(torch.device(config["device"]))
-        torch.empty(1, device=config["device"])
-    output_root = resolve_output_root(
+    official_base = resolve_output_root(
         config,
         explicit_conservation=args.task in {"All2All", "AllSpC2All"} and getattr(args, "conservation_mode", None) is not None,
     )
-    config["output_root"] = output_root.as_posix()
-    from MSTT.trainer import train_task
+    places = mstt_locations(config, args.task, rate_tag(args.penetration), official_base)
+    config["official_output_root"] = Path(places["official_base"]).resolve().relative_to(official_root().resolve()).as_posix()
+    config["output_root"] = config["official_output_root"]
+    if places["official_complete"] and not args.overwrite:
+        summary = summary_from_disk(Path(places["official_run"]))
+    elif places["temp_complete"] and not args.overwrite and (places["smoke"] or args.defer_publish):
+        summary = summary_from_disk(Path(places["temp_run"]))
+    elif places["temp_complete"] and not args.overwrite:
+        summary = summary_from_disk(publish_mstt_run(places))
+    else:
+        # Claim the selected GPU before the multi-gigabyte window load. Otherwise
+        # the card looks idle to other schedulers until the model is first moved.
+        if str(config.get("device") or "").startswith("cuda"):
+            import torch
 
-    summary = train_task(
-        config,
-        task=args.task,
-        rate=rate_tag(args.penetration),
-        output_root=output_root,
-        overwrite=bool(args.overwrite),
-        resume=args.resume,
-    )
-    print(json.dumps({key: summary.get(key) for key in ("task", "rate", "best_epoch", "test_mae", "test_rmse", "test_wape", "run_dir")}, indent=2))
+            torch.cuda.set_device(torch.device(config["device"]))
+            torch.empty(1, device=config["device"])
+        begin_task(str(places["task_id"]))
+        summary = train_task(
+            config,
+            task=args.task,
+            rate=rate_tag(args.penetration),
+            output_root=Path(places["write_base"]),
+            overwrite=bool(args.overwrite),
+            resume=args.resume,
+        )
+        if not places["smoke"] and not args.defer_publish:
+            summary = summary_from_disk(publish_mstt_run(places))
+    summary["result_rel"] = Path(places["result_rel"]).as_posix()
+    summary["run_dir"] = Path(summary.get("run_dir") or places["visible"]).as_posix()
+    if not places["smoke"] and not args.defer_publish and Path(places["official_run"]).exists():
+        summary["run_dir"] = Path(places["official_run"]).as_posix()
+    print(json.dumps({key: summary.get(key) for key in ("task", "rate", "best_epoch", "test_mae", "test_rmse", "test_wape", "run_dir", "result_rel", "smoke")}, indent=2))
+    print("TRAFFICFLOW_RESULT " + json.dumps({"result_rel": summary.get("result_rel"), "smoke": bool(summary.get("smoke"))}))
     return summary
 
 

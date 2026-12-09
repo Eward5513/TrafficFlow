@@ -18,7 +18,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data_root import new_run_id, xuancheng26_model_results_3s_dir
+from data_root import new_run_id
+from task_runtime import LazyPath, scheduler_dir
 
 EXPERIMENT = "state_aux_gate_d128_projected_all_train_sampling43_mixed_norm_e_monitor"
 GPU_INDEXES = (0, 1, 2, 3)
@@ -30,9 +31,9 @@ DATASETS = (
 )
 POLL_SECONDS = 15
 MAX_ATTEMPTS = 2
-OPS = xuancheng26_model_results_3s_dir("MSTT").parent / "operations" / EXPERIMENT
+OPS = LazyPath(lambda: scheduler_dir(EXPERIMENT))
 CONFIG = PROJECT_ROOT / "MSTT" / "configs" / "all_sp_c_state_aux_gate_d128_projected_mixed_norm_e.json"
-PYTHON = os.environ.get("TRAFFICFLOW_PYTHON", sys.executable)
+PYTHON = sys.executable
 
 
 def query_pids() -> dict[int, set[int]]:

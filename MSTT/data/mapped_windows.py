@@ -43,7 +43,9 @@ DISK_MARGIN = 20 * (1024 ** 3)
 
 
 def cache_root() -> Path:
-    return data_root() / "xuancheng26/training_results_3s/operations/mstt_time_decomposition/window_cache"
+    from task_runtime import scheduler_dir
+
+    return scheduler_dir("mstt_time_decomposition") / "window_cache"
 
 
 class MappedStateWindows(Dataset):
