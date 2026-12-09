@@ -30,15 +30,23 @@ cd "$TRAFFICFLOW_CODE_ROOT"
   -m analysis.mstt_time_decomposition.run_cpu_audit --startup-check
 ```
 
-`--run` 在一个进程里按顺序做盘点、身份、24 路 light、24 路分解、选组、8 路深度干预和报告。`--cpu-threads` 是这个进程的 Torch intra-op 上限，默认 8，空格和等号都可以写。启动时先把 `OMP_NUM_THREADS` 和 `MKL_NUM_THREADS` 设成同一个数，再导入 Torch，并把 inter-op 设为 1。OpenBLAS、BLIS、NumExpr、VECLIB 固定为 1，DataLoader workers 为 0。缺件、SHA 不符或 MAE 非有限值时写 `audit/failure.json` 并停止，不生成报告。24 路 light、24 路分解和 8 路 deep 都齐全后才打印 `AUDIT_OK`。同一正式目录用文件锁避免两个 `--run` 同时写。
+`--run` 由协调进程先做盘点、`state.json`、身份和训练支持清单。协调进程的 Torch intra-op 固定为 1。然后按三批进程池执行，上一批关闭后才开下一批：
 
-正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，实际线程设置写在 `audit/runtime.json`。训练目录和数据目录只读。CPU 深度前向批大小是训练 `eval_batch_size` 和 8 的较小值。
+| 阶段 | 任务数 | 同时运行 | 每任务 intra-op | 算子线程预算 |
+| --- | ---: | ---: | ---: | ---: |
+| 盘点、身份、选组、报告 | 1 | 1 | 1 | 1 |
+| 轻量审计 | 24 | 24 | 5 | 120 |
+| 时间分解 | 24 | 24 | 5 | 120 |
+| 深度干预 | 8 | 8 | 15 | 120 |
+
+轻量和分解都完成后，协调进程按原规则选出两组，再把这 8 条深度干预同时派发。并发数和线程宽度写在代码里，正式命令只有 `--run`。worker 用 `spawn`，初始化时先设 `OMP_NUM_THREADS`、`MKL_NUM_THREADS` 和空的 `CUDA_VISIBLE_DEVICES`，再导入 Torch。OpenBLAS、BLIS、NumExpr、VECLIB 固定为 1，inter-op 固定为 1，DataLoader workers 为 0。每条任务的开始和结束日志带阶段、组、频率和 worker PID。缺件、SHA 不符或 MAE 非有限值时由协调进程写 `audit/failure.json` 并停止，不生成报告。24 路 light、24 路分解和 8 路 deep 都齐全后才打印 `AUDIT_OK`。同一正式目录用文件锁避免两个 `--run` 同时写。
+
+正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，各阶段的固定配置和任务 PID 写在 `audit/runtime.json`。训练目录和数据目录只读。CPU 深度前向批大小是训练 `eval_batch_size` 和 8 的较小值。
 
 ```bash
 cd "$TRAFFICFLOW_CODE_ROOT"
 /mnt/gpu2Data/tzhang174/env/trafficflow/bin/python -u \
-  -m analysis.mstt_time_decomposition.run_cpu_audit \
-  --run --cpu-threads 8
+  -m analysis.mstt_time_decomposition.run_cpu_audit --run
 ```
 
 ## 训练完成与验收
