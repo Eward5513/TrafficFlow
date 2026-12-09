@@ -1318,6 +1318,8 @@ def run_decompose(ops: Path, records: list[dict]) -> None:
 
 def run_deep(ops: Path, record: dict) -> None:
     from analysis.mstt_time_decomposition.components import grid_from_state
+
+    ops = Path(ops)
     from analysis.mstt_time_decomposition.intervene import (
         _Editor,
         _add,
@@ -1683,6 +1685,9 @@ def execute(args) -> int:
             raise AuditStop("environment", "", str(Path.cwd()), "cwd is not the code root")
         _assert_coordinator_threads()
         lock = _CoordinatorLock(ops)
+        stale_failure = ops / "audit" / "failure.json"
+        if stale_failure.is_file():
+            stale_failure.unlink()
         write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
         stage = "inventory"
         records, gaps, source = locate_runs(getattr(args, "source_state", None))
