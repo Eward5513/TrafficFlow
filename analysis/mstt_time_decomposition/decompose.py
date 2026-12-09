@@ -9,7 +9,12 @@ from pathlib import Path
 import numpy as np
 
 from analysis.mstt_time_decomposition.common import already, done, tensor_sha, write_json
-from analysis.mstt_time_decomposition.components import component_report, grid_from_state
+from analysis.mstt_time_decomposition.components import (
+    EXPECTED_TIME_PARAMETERS,
+    grid_diagnostics,
+    grid_from_state,
+    time_parameter_count,
+)
 
 
 def main() -> int:
@@ -28,12 +33,20 @@ def main() -> int:
     layout = str(config.get("time_layout") or "tod_dow")
     checkpoint = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
     vector = grid_from_state(checkpoint["model_state_dict"], layout)
+    payload = decompose_payload(args.group, args.frequency, layout, checkpoint["model_state_dict"], vector)
+    commit_decompose(ops, args.group, args.frequency, payload)
+    return 0
+
+
+def decompose_payload(group: str, frequency: str, layout: str, state: dict, vector: np.ndarray) -> dict:
+    """One finished checkpoint's time-table decomposition. The caller loaded the weights."""
     from analysis.mstt_time_decomposition.components import decompose
 
     parts = decompose(vector)
-    reported = component_report(vector)
-    payload = {
-        "group": args.group, "frequency": args.frequency, "layout": layout,
+    reported = grid_diagnostics(vector)
+    counted = time_parameter_count(state, layout)
+    return {
+        "group": group, "frequency": frequency, "layout": layout,
         "formula_version": "time-decomp-v2",
         "shape": list(vector.shape),
         "energy": reported["energy"],
@@ -42,13 +55,14 @@ def main() -> int:
         "hour_reconstructs_slot_max_abs": reported["hour_reconstructs_slot_max_abs"],
         "interaction_max_abs": float(np.max(np.abs(parts["interaction"]))),
         "within_hour_max_abs": float(np.max(np.abs(parts["within"]))),
-        "node_sha256": _one(checkpoint["model_state_dict"], "node_embedding.weight"),
-        "ffn_sha256": _one(checkpoint["model_state_dict"], "ffn.w_gate.weight"),
-        "adaptive_sha256": _one(checkpoint["model_state_dict"], "adaptive_embedding"),
-        "head_sha256": _one(checkpoint["model_state_dict"], "head.proj.weight"),
+        "diagnostics": reported,
+        "time_parameter_count": counted,
+        "expected_time_parameter_count": EXPECTED_TIME_PARAMETERS[layout],
+        "node_sha256": _one(state, "node_embedding.weight"),
+        "ffn_sha256": _one(state, "ffn.w_gate.weight"),
+        "adaptive_sha256": _one(state, "adaptive_embedding"),
+        "head_sha256": _one(state, "head.proj.weight"),
     }
-    commit_decompose(ops, args.group, args.frequency, payload)
-    return 0
 
 
 def commit_decompose(ops: Path, group: str, frequency: str, payload: dict) -> None:

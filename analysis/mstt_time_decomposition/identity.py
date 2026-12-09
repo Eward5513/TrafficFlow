@@ -67,15 +67,13 @@ def identity_ready(ops: Path) -> bool:
     return True
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--ops", required=True)
-    args = parser.parse_args()
-    ops = Path(args.ops)
+def write_fresh_identity(ops: Path, *, rebuild: bool = False) -> None:
+    """Record a fresh CPU initialisation. An existing valid summary is rechecked, not rebuilt."""
+    ops = Path(ops)
     target = ops / "audit" / "init_identity.json"
-    if target.is_file():
+    if target.is_file() and not rebuild:
         commit_identity(ops, json.loads(target.read_text(encoding="utf-8")))
-        return 0
+        return
     from MSTT.config import load_config, task_spec
     from MSTT.data.graph import load_r_graph
     from MSTT.model import MSTT
@@ -121,7 +119,15 @@ def main() -> int:
         "note": "NID is initialised after the placeholder TOD/DOW burn, so it is not claimed to match Control. Modules created after that burn are compared by hash.",
         "rows": rows,
         "matches_control": agreement,
+        "evidence": "fresh_cpu_init",
     })
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ops", required=True)
+    args = parser.parse_args()
+    write_fresh_identity(Path(args.ops))
     return 0
 
 

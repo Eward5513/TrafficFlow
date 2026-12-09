@@ -1,0 +1,1388 @@
+"""Shared CPU resolution, weight load, and one-batch forward for the time audit.
+
+``startup_check`` stops after one real validation sample. ``execute`` is the
+offline audit and is not called by the startup check.
+"""
+
+from __future__ import annotations
+
+import ast
+import csv
+import json
+import os
+import socket
+import struct
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+for _thread_key in (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_thread_key, "1")
+
+import torch
+
+from analysis.mstt_time_decomposition.common import sha256_file, write_json
+from analysis.mstt_time_decomposition.plan import CONTROL_EXPERIMENT, CONTROLS
+from data_root import (
+    bind_runtime_config,
+    code_root,
+    data_root,
+    output_root,
+    sampling_root_from_window,
+    sampling_window_root,
+    tmp_root,
+)
+from MSTT.run_time_decomposition import FREQS, GROUPS
+from MSTT.time_calendar import CALENDAR, load_calendar
+from reimplementation.common.data.state_windows import ALL_SP_C_CHANNELS
+
+SEEDS = (42, 43, 44, 45, 46)
+SPLITS = ("validation", "test")
+PHYSICAL = "independent_fcd_v1"
+OBSERVATION = "p5_p15"
+NODES = 1406
+ARCHIVE_ATOL = 1e-3
+FORMULA = "time-decomp-v2"
+RUNS_CSV = Path(__file__).resolve().parents[1] / "mstt_tod_hourly_cpu_audit" / "tables" / "runs.csv"
+LAYOUTS = {group: layout for group, layout, _experiment in GROUPS}
+LAYOUTS["Control"] = "tod_dow"
+EXPERIMENTS = {group: experiment for group, _layout, experiment in GROUPS}
+EXPERIMENTS["Control"] = CONTROL_EXPERIMENT
+_TORCH_READY = False
+
+
+class AuditStop(RuntimeError):
+    def __init__(self, stage: str, key: str, path: str, detail: str) -> None:
+        self.stage = stage
+        self.key = key
+        self.path = path
+        self.detail = detail
+        super().__init__(f"{stage} [{key}] {path}: {detail}")
+
+
+def configure_torch(threads: int) -> None:
+    global _TORCH_READY
+    torch.set_num_threads(max(1, int(threads)))
+    if not _TORCH_READY:
+        torch.set_num_interop_threads(1)
+        _TORCH_READY = True
+
+
+def startup_directory() -> Path:
+    return tmp_root() / "trafficflow" / "audits" / "mstt_time_decomposition_cpu_startup"
+
+
+def formal_directory() -> Path:
+    return output_root() / "xuancheng26" / "training_results_3s" / "audits" / "mstt_time_decomposition_cpu"
+
+
+def git_head(root: Path) -> str:
+    pointer = root / ".git"
+    git_dir = pointer
+    if pointer.is_file():
+        line = pointer.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            raise AuditStop("environment", "", str(pointer), f"unrecognized git pointer {line}")
+        git_dir = Path(line.split(":", 1)[1].strip())
+        if not git_dir.is_absolute():
+            git_dir = (root / git_dir).resolve()
+    head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    if not head.startswith("ref:"):
+        return head
+    ref = head.split(" ", 1)[1]
+    search = [git_dir]
+    common_file = git_dir / "commondir"
+    if common_file.is_file():
+        common = Path(common_file.read_text(encoding="utf-8").strip())
+        if not common.is_absolute():
+            common = (git_dir / common).resolve()
+        search.append(common)
+    for base in search:
+        loose = base / ref
+        if loose.is_file():
+            return loose.read_text(encoding="utf-8").strip()
+        packed = base / "packed-refs"
+        if not packed.is_file():
+            continue
+        for line in packed.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#") or line.startswith("^"):
+                continue
+            sha, name = line.split(" ", 1)
+            if name == ref:
+                return sha
+    raise AuditStop("environment", "", str(git_dir / "HEAD"), f"cannot resolve {ref}")
+
+
+def _npy_header(handle) -> dict:
+    magic = handle.read(6)
+    if magic != b"\x93NUMPY":
+        raise RuntimeError("member is not an npy array")
+    major, _minor = struct.unpack("BB", handle.read(2))
+    if major == 1:
+        length = struct.unpack("<H", handle.read(2))[0]
+    else:
+        length = struct.unpack("<I", handle.read(4))[0]
+    return ast.literal_eval(handle.read(length).decode("latin1").strip())
+
+
+def read_npy_leading(path: Path, member: str, rows: int) -> tuple[np.ndarray, tuple[int, ...]]:
+    """Read the first ``rows`` of one uncompressed NPZ member. The rest stays on disk."""
+    path = Path(path)
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(member)
+        if info.compress_type != zipfile.ZIP_STORED:
+            raise RuntimeError(f"{path} {member} is compressed")
+        with archive.open(member, "r") as handle:
+            header = _npy_header(handle)
+            if header.get("fortran_order"):
+                raise RuntimeError(f"{path} {member} is fortran-ordered")
+            shape = tuple(int(value) for value in header["shape"])
+            dtype = np.dtype(header["descr"])
+            if not shape:
+                take = 1
+                out_shape: tuple[int, ...] = ()
+            else:
+                if rows < 1 or rows > int(shape[0]):
+                    raise RuntimeError(f"{path} {member} cannot take {rows} rows from {shape}")
+                rest = int(np.prod(shape[1:], dtype=np.int64)) if len(shape) > 1 else 1
+                take = int(rows) * rest
+                if len(shape) == 1 and rows == 1:
+                    out_shape = ()
+                elif len(shape) == 1:
+                    out_shape = (rows,)
+                elif rows == 1:
+                    out_shape = shape[1:]
+                else:
+                    out_shape = (rows, *shape[1:])
+            blob = handle.read(take * dtype.itemsize)
+    if len(blob) != take * dtype.itemsize:
+        raise RuntimeError(f"{path} {member} ended before {rows} rows")
+    array = np.frombuffer(blob, dtype=dtype).copy().reshape(out_shape)
+    return array, shape
+
+
+def _load_json(path: Path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _try_json(path: Path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8")), None
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, str(exc)
+
+
+def official_parent(frequency: str, experiment: str) -> Path:
+    dataset = f"variable_{frequency}_p5_p15"
+    return (
+        output_root()
+        / "xuancheng26/training_results_3s/datasets"
+        / dataset
+        / f"physical_{PHYSICAL}/MSTT/in_all_sp_c__out_all/{OBSERVATION}"
+        / experiment
+        / "seed_42"
+    )
+
+
+def _children(parent: Path) -> list[Path]:
+    if not parent.is_dir():
+        return []
+    return sorted(path for path in parent.iterdir() if path.is_dir())
+
+
+def _source_jobs(path: Path | None) -> tuple[dict | None, list[dict]]:
+    if path is None:
+        return None, []
+    body, error = _try_json(path)
+    if error or not isinstance(body, dict):
+        return None, [{
+            "key": "*",
+            "path": str(path),
+            "finding": "source state is unreadable",
+            "reason": error or "state.json is not an object",
+        }]
+    jobs = {}
+    gaps = []
+    for job in body.get("jobs") or []:
+        if not isinstance(job, dict):
+            continue
+        group, frequency = job.get("group"), job.get("frequency")
+        if group not in LAYOUTS or frequency not in FREQS or group == "Control":
+            continue
+        key = f"{group}|{frequency}"
+        if key in jobs:
+            gaps.append({
+                "key": key,
+                "path": str(path),
+                "finding": "source state lists more than one job",
+                "reason": f"run ids {jobs[key].get('run_id')} and {job.get('run_id')}",
+            })
+            continue
+        jobs[key] = job
+    return jobs, gaps
+
+
+def _recorded_control_sha() -> dict[str, str]:
+    found = {}
+    if not RUNS_CSV.is_file():
+        return found
+    with RUNS_CSV.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            run_id = str(row.get("run_id") or "")
+            if run_id in CONTROLS.values():
+                found[run_id] = str(row.get("checkpoint_sha256") or "")
+    return found
+
+
+def _history_ok(path: Path) -> tuple[bool, str]:
+    body, error = _try_json(path)
+    if error or not isinstance(body, list):
+        return False, error or "training_history.json is not a list"
+    epochs = [int(row["epoch"]) for row in body if isinstance(row, dict) and "epoch" in row]
+    if epochs != list(range(100)):
+        return False, f"history epochs are {epochs[:3]}...{epochs[-3:]} ({len(epochs)} rows), expected 0..99"
+    return True, "epochs 0..99"
+
+
+def _prediction_files(prediction_root: Path) -> tuple[list[str], list[str]]:
+    present, missing = [], []
+    for seed in SEEDS:
+        for split in SPLITS:
+            path = prediction_root / f"seed_{seed}" / f"{split}.npz"
+            (present if path.is_file() else missing).append(str(path))
+    return present, missing
+
+
+def _identity_sidecars(run_dir: Path) -> tuple[str | None, list[str]]:
+    shas = []
+    missing = []
+    for seed in SEEDS:
+        for split in SPLITS:
+            path = run_dir / "predictions" / f"seed_{seed}" / f"{split}.identity.json"
+            if not path.is_file():
+                missing.append(str(path))
+                continue
+            body, error = _try_json(path)
+            if error or not isinstance(body, dict) or not body.get("checkpoint_sha256"):
+                missing.append(f"{path}: {error or 'no checkpoint_sha256'}")
+                continue
+            shas.append(str(body["checkpoint_sha256"]))
+    if missing:
+        return None, missing
+    unique = set(shas)
+    if len(unique) != 1:
+        return None, [f"identity sidecars disagree: {sorted(unique)}"]
+    return shas[0], []
+
+
+def _inspect(group: str, frequency: str, run_dir: Path, *, explicit: bool, recorded_sha: str) -> tuple[dict, list[dict]]:
+    key = f"{group}|{frequency}"
+    reasons = []
+    config, error = _try_json(run_dir / "resolved_config.json")
+    meta, meta_error = _try_json(run_dir / "run_metadata.json")
+    if error or not isinstance(config, dict):
+        reasons.append(f"resolved_config.json: {error or 'not an object'}")
+        config = {}
+    if meta_error or not isinstance(meta, dict):
+        reasons.append(f"run_metadata.json: {meta_error or 'not an object'}")
+        meta = {}
+    layout = str(config.get("time_layout") or "tod_dow")
+    if layout != LAYOUTS[group]:
+        reasons.append(f"time_layout {layout} != {LAYOUTS[group]}")
+    if str(config.get("experiment_id") or "") != EXPERIMENTS[group]:
+        reasons.append(f"experiment_id {config.get('experiment_id')} != {EXPERIMENTS[group]}")
+    if str(config.get("dataset_id") or "") != f"variable_{frequency}_p5_p15":
+        reasons.append(f"dataset_id {config.get('dataset_id')}")
+    if str(config.get("task") or "") != "AllSpC2All" or str(config.get("penetration") or "") != OBSERVATION:
+        reasons.append(f"task/penetration {config.get('task')}/{config.get('penetration')}")
+    if str(config.get("physical_definition_version") or "") != PHYSICAL:
+        reasons.append(f"physical_definition_version {config.get('physical_definition_version')}")
+    if int(config.get("model_seed") or config.get("seed") or -1) != 42 or int(config.get("train_sampling_seed") or -1) != 42:
+        reasons.append("model or train sampling seed is not 42")
+    if [int(item) for item in config.get("evaluation_sampling_seeds") or []] != list(SEEDS):
+        reasons.append(f"evaluation seeds {config.get('evaluation_sampling_seeds')}")
+    if int(config.get("epochs") or 0) != 100 or config.get("early_stop_patience") is not None:
+        reasons.append(f"epochs {config.get('epochs')} early_stop_patience {config.get('early_stop_patience')}")
+    if str(config.get("run_id") or run_dir.name) != run_dir.name:
+        reasons.append(f"config run_id {config.get('run_id')} != directory {run_dir.name}")
+    if meta.get("status") != "completed" or int(meta.get("epochs_in_history") or 0) != 100 or meta.get("early_stopped") is not False:
+        reasons.append(
+            f"metadata status={meta.get('status')} epochs={meta.get('epochs_in_history')} early_stopped={meta.get('early_stopped')}"
+        )
+    if str(meta.get("run_id") or run_dir.name) != run_dir.name:
+        reasons.append(f"metadata run_id {meta.get('run_id')}")
+    history_ok, history_reason = _history_ok(run_dir / "training_history.json")
+    if not history_ok:
+        reasons.append(history_reason)
+    comparison, comparison_error = _try_json(run_dir / "checkpoint_comparison.json")
+    if comparison_error or not isinstance(comparison, dict) or comparison.get("status") != "complete":
+        reasons.append(f"checkpoint_comparison: {comparison_error or comparison}")
+        comparison = comparison if isinstance(comparison, dict) else {}
+    summary, summary_error = _try_json(run_dir / "monitoring" / "summary.json")
+    if summary_error or not isinstance(summary, dict) or summary.get("status") != "completed" or summary.get("associations_written") is not True:
+        reasons.append(f"monitoring/summary.json: {summary_error or summary}")
+    missing_files = [name for name in (
+        "best_checkpoint.pt", "best_by_loss_checkpoint.pt", "training_finished.json", "archive_acceptance.json",
+    ) if not (run_dir / name).is_file()]
+    _present, missing_predictions = _prediction_files(run_dir / "predictions")
+    if missing_predictions:
+        reasons.append("missing prediction archives: " + ", ".join(missing_predictions))
+    contract = "chunked_monitor_v1"
+    legacy = []
+    archived_sha = None
+    if group == "Control":
+        contract = "legacy"
+        for name in ("training_finished.json", "archive_acceptance.json"):
+            if name in missing_files:
+                legacy.append(f"{name} is absent; formal check reads prediction fields, row counts, and window indexes, and compares best_checkpoint.pt to {RUNS_CSV.name}")
+                missing_files.remove(name)
+        sidecar_sha, sidecar_gaps = _identity_sidecars(run_dir)
+        if sidecar_sha is None:
+            legacy.append("prediction identity sidecars are absent; the new chunked_monitor_v1 contract is not claimed")
+        else:
+            archived_sha = sidecar_sha
+        if not recorded_sha:
+            legacy.append(f"{RUNS_CSV.name} has no sha256 for {run_dir.name}")
+    else:
+        if missing_files:
+            reasons.append("missing files: " + ", ".join(missing_files))
+        acceptance, acceptance_error = _try_json(run_dir / "archive_acceptance.json")
+        if acceptance_error or not isinstance(acceptance, dict) or acceptance.get("status") != "ok" or acceptance.get("protocol") != "chunked_monitor_v1":
+            reasons.append(f"archive_acceptance: {acceptance_error or acceptance}")
+        elif [int(item) for item in acceptance.get("seeds") or []] != list(SEEDS):
+            reasons.append(f"archive seeds {acceptance.get('seeds')}")
+        else:
+            archived_sha = str(acceptance.get("checkpoint_sha256") or "")
+        sidecar_sha, sidecar_gaps = _identity_sidecars(run_dir)
+        if sidecar_gaps:
+            reasons.append("identity sidecars: " + "; ".join(sidecar_gaps))
+        elif archived_sha and sidecar_sha != archived_sha:
+            reasons.append(f"identity sidecar sha {sidecar_sha} != archive_acceptance {archived_sha}")
+    if missing_files and group == "Control":
+        reasons.append("missing files: " + ", ".join(missing_files))
+    same_epoch = bool(comparison.get("same_epoch")) if isinstance(comparison, dict) else False
+    by_loss_root = run_dir / "by_loss" / "predictions"
+    _by_loss_present, by_loss_missing = _prediction_files(by_loss_root)
+    if not same_epoch and by_loss_missing:
+        reasons.append("checkpoints differ by epoch and by_loss predictions are missing: " + ", ".join(by_loss_missing))
+    record = {
+        "key": key,
+        "group": group,
+        "frequency": frequency,
+        "layout": LAYOUTS[group],
+        "experiment_id": EXPERIMENTS[group],
+        "run_id": run_dir.name,
+        "run_dir": str(run_dir),
+        "status": "located" if not reasons else "rejected",
+        "contract": contract,
+        "new_contract_passed": contract == "chunked_monitor_v1" and not reasons,
+        "legacy_notes": legacy,
+        "explicit_source": explicit,
+        "archived_checkpoint_sha256": archived_sha,
+        "recorded_checkpoint_sha256": recorded_sha or None,
+        "recorded_sha_source": str(RUNS_CSV) if recorded_sha else None,
+        "same_epoch": same_epoch,
+        "by_loss_prediction_reuse": "root archives" if same_epoch else str(by_loss_root),
+        "reasons": reasons,
+    }
+    gaps = [{
+        "key": key,
+        "path": str(run_dir),
+        "finding": reason,
+        "reason": reason,
+    } for reason in reasons]
+    return record, gaps
+
+
+def locate_runs(source_state: str | None) -> tuple[list[dict], list[dict], str | None]:
+    explicit = Path(source_state) if source_state else None
+    if explicit is None:
+        candidate = tmp_root() / "trafficflow" / "control" / "mstt_time_decomposition" / "state.json"
+        if candidate.is_file():
+            explicit = candidate
+    jobs, gaps = _source_jobs(explicit)
+    recorded = _recorded_control_sha()
+    records = []
+    keys = [(group, frequency) for group, _layout, _experiment in GROUPS for frequency in FREQS]
+    keys.extend(("Control", frequency) for frequency in FREQS)
+    for group, frequency in keys:
+        key = f"{group}|{frequency}"
+        parent = official_parent(frequency, EXPERIMENTS[group])
+        children = _children(parent)
+        names = [path.name for path in children]
+        if group == "Control":
+            run_id = CONTROLS[frequency]
+            chosen = parent / run_id
+            explicit_source = True
+            if not chosen.is_dir():
+                gaps.append({
+                    "key": key, "path": str(parent), "finding": "named control run is absent",
+                    "reason": f"expected direct child {run_id}; found {names}",
+                })
+                records.append({
+                    "key": key, "group": group, "frequency": frequency, "status": "missing",
+                    "run_dir": str(chosen), "run_id": run_id, "reasons": ["absent"],
+                })
+                continue
+            record, found = _inspect(group, frequency, chosen, explicit=True, recorded_sha=recorded.get(run_id, ""))
+            record["other_directories"] = [name for name in names if name != run_id]
+            records.append(record)
+            gaps.extend(found)
+            continue
+        source_job = None if jobs is None else jobs.get(key)
+        if jobs is not None and source_job is None:
+            gaps.append({
+                "key": key, "path": str(explicit), "finding": "source state has no job",
+                "reason": "A–E jobs must name the run id; the directory listing was not used",
+            })
+            records.append({"key": key, "group": group, "frequency": frequency, "status": "missing", "reasons": ["no source job"]})
+            continue
+        if source_job is not None:
+            run_id = str(source_job.get("run_id") or "")
+            chosen = parent / run_id
+            if not run_id or not chosen.is_dir():
+                gaps.append({
+                    "key": key, "path": str(parent), "finding": "source run_id is not a direct child",
+                    "reason": f"run_id {run_id}; found {names}",
+                })
+                records.append({
+                    "key": key, "group": group, "frequency": frequency, "status": "missing",
+                    "run_id": run_id, "reasons": ["source run_id is absent"],
+                })
+                continue
+            record, found = _inspect(group, frequency, chosen, explicit=True, recorded_sha="")
+            record["source_run_dir"] = source_job.get("run_dir")
+            record["other_directories"] = [name for name in names if name != run_id]
+            records.append(record)
+            gaps.extend(found)
+            continue
+        if len(children) != 1:
+            gaps.append({
+                "key": key, "path": str(parent),
+                "finding": "parent does not have exactly one direct run directory",
+                "reason": f"found {names or 'no directory'}",
+            })
+            records.append({
+                "key": key, "group": group, "frequency": frequency,
+                "status": "conflict" if len(children) > 1 else "missing",
+                "candidates": names, "reasons": ["ambiguous or absent"],
+            })
+            continue
+        record, found = _inspect(group, frequency, children[0], explicit=False, recorded_sha="")
+        records.append(record)
+        gaps.extend(found)
+    return records, gaps, None if explicit is None else str(explicit)
+
+
+def _window_root(frequency: str) -> Path:
+    dataset = data_root() / "xuancheng26/training_data_3s/datasets" / f"variable_{frequency}_p5_p15"
+    return dataset / "sampling_seeds" / "seed_42" / "flow" / "window_data"
+
+
+def inspect_data() -> tuple[dict, list[dict]]:
+    gaps = []
+    calendar_ok = CALENDAR.is_file()
+    if not calendar_ok:
+        gaps.append({"key": "calendar", "path": str(CALENDAR), "finding": "calendar is absent", "reason": "arranged_rest cannot be resolved"})
+    graph = data_root() / "xuancheng26/training_data_3s/graph/r_graph.npz"
+    nodes = data_root() / "xuancheng26/training_data_3s/graph/r_nodes.csv"
+    shared_nodes = data_root() / "xuancheng26/training_data_3s/shared/node_mapping.csv"
+    for path, label in ((graph, "graph"), (nodes, "r_nodes"), (shared_nodes, "shared node mapping")):
+        if not path.is_file():
+            gaps.append({"key": label, "path": str(path), "finding": "required data file is absent", "reason": label})
+    frequencies = {}
+    support = {}
+    calendar = load_calendar() if calendar_ok else {}
+    for frequency in FREQS:
+        dataset = data_root() / "xuancheng26/training_data_3s/datasets" / f"variable_{frequency}_p5_p15"
+        window = _window_root(frequency)
+        files = {
+            "dataset": dataset,
+            "window": window,
+            "split_manifest": window / "split_manifest.json",
+            "state_normalization": window / "state_normalization.json",
+            "all_sp_c_normalization": dataset / "all_sp_c_normalization.json",
+            "node_mapping": window / "node_mapping.csv",
+        }
+        missing = [name for name, path in files.items() if name != "dataset" and name != "window" and not path.is_file()]
+        if not dataset.is_dir():
+            missing.append("dataset")
+        if not window.is_dir():
+            missing.append("window")
+        if missing:
+            gaps.append({
+                "key": frequency, "path": str(window), "finding": "frequency data is incomplete",
+                "reason": ", ".join(missing),
+            })
+        train_days = None
+        if files["split_manifest"].is_file() and calendar:
+            manifest = _load_json(files["split_manifest"])
+            dates = [str(item) for item in manifest.get("train") or []]
+            rest = 0
+            for date in dates:
+                row = calendar.get(date)
+                if row is None:
+                    gaps.append({"key": frequency, "path": str(files["split_manifest"]), "finding": f"train date {date} is not in the calendar", "reason": "calendar"})
+                    continue
+                rest += int(row["arranged_rest"])
+            train_days = len(dates)
+            support[frequency] = {"train_days": train_days, "arranged_rest": rest, "arranged_work": train_days - rest}
+        frequencies[frequency] = {
+            "paths": {name: str(path) for name, path in files.items()},
+            "missing": missing,
+            "train_days": train_days,
+        }
+    return {
+        "graph": str(graph),
+        "r_nodes": str(nodes),
+        "shared_node_mapping": str(shared_nodes),
+        "calendar": str(CALENDAR),
+        "frequencies": frequencies,
+        "training_support": support,
+    }, gaps
+
+
+def _plan() -> dict:
+    return {
+        "identity": 1,
+        "light": 24,
+        "decompose": 24,
+        "select": 1,
+        "deep": 8,
+        "report": 1,
+        "executed": False,
+    }
+
+
+def _select_forward(records: list[dict]) -> tuple[dict | None, bool]:
+    by_key = {row["key"]: row for row in records}
+    primary = by_key.get("A|30min")
+    if primary and primary.get("status") == "located":
+        return primary, False
+    for group, _layout, _experiment in GROUPS:
+        for frequency in FREQS:
+            row = by_key.get(f"{group}|{frequency}")
+            if row and row.get("status") == "located":
+                return row, True
+    return None, False
+
+
+def cpu_config(raw: dict) -> dict:
+    config = dict(raw)
+    bind_runtime_config(config)
+    config["device"] = "cpu"
+    config["amp"] = "none"
+    config["allow_tf32"] = False
+    config["num_workers"] = 0
+    return config
+
+
+def load_cpu_model(run_dir: Path):
+    """Build the saved run on CPU with no split opened and load the main checkpoint."""
+    from MSTT.trainer import TaskRun, load_checkpoint
+
+    config = cpu_config(_load_json(run_dir / "resolved_config.json"))
+    run = TaskRun(
+        config,
+        task=str(config["task"]),
+        rate=str(config["penetration"]),
+        output_root=Path(config["output_root"]),
+        splits=(),
+    )
+    model = run.build_model()
+    payload = load_checkpoint(run_dir / "best_checkpoint.pt", map_location="cpu")
+    model.load_state_dict(payload["model_state_dict"], strict=True)
+    model.eval()
+    return run, model, payload
+
+
+def _first_window(frequency: str) -> dict:
+    window = _window_root(frequency)
+    manifest = _load_json(window / "split_manifest.json")
+    dates = [str(item) for item in manifest["validation"]]
+    calendar = load_calendar()
+    prior = 0
+    chosen = None
+    for date in dates:
+        x_path = window / OBSERVATION / "validation" / date / "all_sp_c.npz"
+        y_path = window / OBSERVATION / "validation" / date / "all.npz"
+        if x_path.is_file() and y_path.is_file():
+            chosen = (date, x_path, y_path, prior)
+            break
+        if x_path.is_file():
+            _row, shape = read_npy_leading(x_path, "x.npy", 1)
+            prior += int(shape[0])
+            del _row
+    if chosen is None:
+        raise AuditStop("sample", f"validation/{frequency}", str(window), "no validation day has both all_sp_c.npz and all.npz")
+    date, x_path, y_path, sample_index = chosen
+    x, x_shape = read_npy_leading(x_path, "x.npy", 1)
+    x_raw, _raw_shape = read_npy_leading(x_path, "x_raw.npy", 1)
+    _channel_row, channel_shape = read_npy_leading(x_path, "channels.npy", 1)
+    channels, _unused_shape = read_npy_leading(x_path, "channels.npy", int(channel_shape[0]))
+    del _channel_row, _unused_shape
+    y, y_shape = read_npy_leading(y_path, "y.npy", 1)
+    y_raw, _y_raw_shape = read_npy_leading(y_path, "y_raw.npy", 1)
+    start, _start_shape = read_npy_leading(y_path, "window_start_slot.npy", 1)
+    target, _target_shape = read_npy_leading(y_path, "target_slot.npy", 1)
+    day_index, _day_shape = read_npy_leading(y_path, "day_index.npy", 1)
+    x_start, _ = read_npy_leading(x_path, "window_start_slot.npy", 1)
+    x_target, _ = read_npy_leading(x_path, "target_slot.npy", 1)
+    names = tuple(str(item) for item in np.asarray(channels).tolist())
+    if names != tuple(ALL_SP_C_CHANNELS):
+        raise AuditStop("sample", date, str(x_path), f"channels {names} != {tuple(ALL_SP_C_CHANNELS)}")
+    if tuple(x.shape) != (12, NODES, 6) or tuple(x_raw.shape) != (12, NODES, 6) or int(x_shape[0]) < 1:
+        raise AuditStop("sample", date, str(x_path), f"x shape {tuple(x.shape)} full {x_shape}")
+    if tuple(y.shape) != (1, NODES, 4) or tuple(y_raw.shape) != (1, NODES, 4):
+        raise AuditStop("sample", date, str(y_path), f"y shape {tuple(y.shape)} full {y_shape}")
+    if int(start) != int(x_start) or int(target) != int(x_target):
+        raise AuditStop("sample", date, str(y_path), "input and target slots differ")
+    if int(target) != int(start) + 11:
+        raise AuditStop("sample", date, str(y_path), f"target_slot {int(target)} != window_start_slot {int(start)} + 11")
+    row = calendar.get(date)
+    if row is None:
+        raise AuditStop("sample", date, str(CALENDAR), "date is not in the calendar")
+    weekday = datetime.strptime(date, "%Y_%m_%d").weekday()
+    if int(row["dow"]) != weekday or int(day_index) % 7 != int(row["dow"]):
+        raise AuditStop("sample", date, str(y_path), f"day_index {int(day_index)} does not match calendar dow {row['dow']}")
+    from reimplementation.common.data.r_only_npz_dataset import invert_target
+    from reimplementation.common.data.state_windows import read_all_sp_c_input_scaler, read_state_target_scaler
+
+    in_mean, in_std = read_all_sp_c_input_scaler(window, OBSERVATION)
+    recovered_x = np.asarray(x, dtype=np.float64) * in_std + in_mean
+    if float(np.max(np.abs(recovered_x - np.asarray(x_raw, dtype=np.float64)))) > ARCHIVE_ATOL:
+        raise AuditStop("sample", date, str(x_path), "x is not the all_sp_c z-score of x_raw")
+    mean_y, std_y = read_state_target_scaler(window, "all")
+    recovered_y = np.asarray(invert_target(y, mean_y, std_y), dtype=np.float64)
+    if float(np.max(np.abs(recovered_y - np.asarray(y_raw, dtype=np.float64)))) > ARCHIVE_ATOL:
+        raise AuditStop("sample", date, str(y_path), "y does not invert to y_raw with the train scaler")
+    day_type = int(row["arranged_rest"])
+    batch = {
+        "x": torch.from_numpy(np.asarray(x, dtype=np.float32)).unsqueeze(0),
+        "x_raw": torch.from_numpy(np.asarray(x_raw, dtype=np.float32)).unsqueeze(0),
+        "y": torch.from_numpy(np.asarray(y, dtype=np.float32)).unsqueeze(0),
+        "y_raw": torch.from_numpy(np.asarray(y_raw, dtype=np.float32)).unsqueeze(0),
+        "day_index": torch.tensor([int(day_index)], dtype=torch.int64),
+        "window_start_slot": torch.tensor([int(start)], dtype=torch.int64),
+        "target_slot": torch.tensor([int(target)], dtype=torch.int64),
+        "sample_index": torch.tensor([int(sample_index)], dtype=torch.int64),
+        "day_type": torch.tensor([day_type], dtype=torch.int64),
+    }
+    return {
+        "date": date,
+        "day_type": day_type,
+        "day_type_source": "arranged_rest",
+        "window_start_slot": int(start),
+        "target_slot": int(target),
+        "sample_index": int(sample_index),
+        "day_index": int(day_index),
+        "x_path": str(x_path),
+        "y_path": str(y_path),
+        "batch": batch,
+    }
+
+
+def _forward_once(run, model, batch) -> dict:
+    from MSTT.model.conservation import conservation_residual
+    from MSTT.trainer import move_batch, predict_with_aux
+
+    moved = move_batch(batch, run.device)
+    with torch.inference_mode():
+        outputs = predict_with_aux(model, moved, amp="none", device=run.device)
+    final = outputs.get("final_pred")
+    raw = outputs.get("raw_pred")
+    if final is None or raw is None:
+        raise AuditStop("forward", "", "", f"predict_with_aux keys {sorted(outputs)}")
+    if tuple(final.shape) != (1, 1, NODES, 4) or tuple(raw.shape) != (1, 1, NODES, 4):
+        raise AuditStop("forward", "", "", f"final {tuple(final.shape)} raw {tuple(raw.shape)}")
+    devices = {}
+    finite = True
+    for name, value in outputs.items():
+        if not torch.is_tensor(value):
+            continue
+        devices[name] = str(value.device)
+        if value.device.type != "cpu" or not torch.isfinite(value).all():
+            finite = False
+    if not finite:
+        raise AuditStop("forward", "", "", f"non-finite or non-cpu outputs {devices}")
+    physical = run.criterion.denormalize(final)
+    raw_physical = run.criterion.denormalize(raw)
+    final_residual = conservation_residual(physical)
+    raw_residual = conservation_residual(raw_physical)
+    return {
+        "fields": sorted(outputs),
+        "shapes": {name: list(value.shape) for name, value in outputs.items() if torch.is_tensor(value)},
+        "input_shape": list(moved["x"].shape),
+        "target_shape": list(moved["y"].shape),
+        "devices": devices,
+        "finite": True,
+        "conservation_residual_max_abs": {
+            "final": float(final_residual.abs().max()),
+            "raw": float(raw_residual.abs().max()),
+        },
+    }
+
+
+def _environment(threads: int) -> dict:
+    cwd = Path.cwd().resolve()
+    root = code_root()
+    if cwd != root:
+        raise AuditStop("environment", "", str(cwd), f"cwd is not the code root {root}")
+    configure_torch(threads)
+    info = {
+        "hostname": socket.gethostname(),
+        "cwd": str(cwd),
+        "worktree": str(root),
+        "head": git_head(root),
+        "python": __import__("sys").executable,
+        "roots": {
+            "TRAFFICFLOW_CODE_ROOT": str(root),
+            "TRAFFICFLOW_DATA_ROOT": str(data_root()),
+            "TRAFFICFLOW_OUTPUT_ROOT": str(output_root()),
+            "TRAFFICFLOW_TMP_ROOT": str(tmp_root()),
+        },
+        "cuda_available": bool(torch.cuda.is_available()),
+        "torch_threads": int(torch.get_num_threads()),
+    }
+    if info["cuda_available"]:
+        raise AuditStop("environment", "", "", "CUDA is visible after CUDA_VISIBLE_DEVICES was cleared")
+    probe = startup_directory()
+    probe.mkdir(parents=True, exist_ok=True)
+    token = probe / f".write_probe.{os.getpid()}"
+    token.write_text("ok", encoding="utf-8")
+    token.unlink()
+    import numpy  # noqa: F401
+    return info
+
+
+def startup_check(args) -> int:
+    receipt = {
+        "status": "failed",
+        "mode": "startup-check",
+        "plan": _plan(),
+        "forward_calls": 0,
+        "samples": 0,
+    }
+    code = 1
+    stage = "environment"
+    try:
+        receipt.update(_environment(1))
+        stage = "inventory"
+        records, gaps, source = locate_runs(getattr(args, "source_state", None))
+        data, data_gaps = inspect_data()
+        gaps.extend(data_gaps)
+        located = [row for row in records if row.get("status") == "located"]
+        coverage_ok = len(located) == 24 and not gaps
+        receipt.update({
+            "source_state": source,
+            "runs": records,
+            "gaps": gaps,
+            "located": len(located),
+            "coverage_ok": coverage_ok,
+            "data": data,
+        })
+        chosen, substituted = _select_forward(records)
+        if chosen is None:
+            raise AuditStop("forward", "A|30min", "", "no uniquely located A–E run is available for the diagnostic forward")
+        stage = "checkpoint"
+        run_dir = Path(chosen["run_dir"])
+        checkpoint = run_dir / "best_checkpoint.pt"
+        digest = sha256_file(checkpoint)
+        archived = chosen.get("archived_checkpoint_sha256")
+        if archived and digest != archived:
+            raise AuditStop("checkpoint", chosen["key"], str(checkpoint), f"sha256 {digest} != archived {archived}")
+        stage = "sample"
+        sample = _first_window(str(chosen["frequency"]))
+        if chosen["group"] != "Control" and "day_type" not in sample["batch"]:
+            raise AuditStop("sample", chosen["key"], sample["x_path"], "day_type was not attached")
+        stage = "forward"
+        run, model, _payload = load_cpu_model(run_dir)
+        if str(run.device) != "cpu":
+            raise AuditStop("forward", chosen["key"], str(run_dir), f"device is {run.device}")
+        detail = _forward_once(run, model, sample["batch"])
+        receipt["forward_calls"] = 1
+        receipt["samples"] = 1
+        receipt["forward"] = {
+            "group": chosen["group"],
+            "frequency": chosen["frequency"],
+            "run_id": chosen["run_id"],
+            "run_dir": str(run_dir),
+            "split": "validation",
+            "sampling_seed": 42,
+            "batch": 1,
+            "substituted": substituted,
+            "substitution_reason": None if not substituted else "A|30min was not a uniquely located run",
+            "checkpoint_sha256": digest,
+            "archived_checkpoint_sha256": archived,
+            "sha_match": True if archived else None,
+            **{key: value for key, value in sample.items() if key != "batch"},
+            **detail,
+        }
+        if coverage_ok and not substituted:
+            receipt["status"] = "passed"
+            code = 0
+        else:
+            receipt["status"] = "failed"
+            receipt["failure"] = {
+                "stage": "coverage",
+                "detail": "inventory is not complete, so the forward is diagnostic only",
+            }
+    except AuditStop as exc:
+        receipt["status"] = "failed"
+        receipt["failure"] = {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail}
+    except Exception as exc:  # noqa: BLE001
+        receipt["status"] = "failed"
+        receipt["failure"] = {"stage": stage, "key": "", "path": "", "detail": f"{type(exc).__name__}: {exc}"}
+    path = startup_directory() / "startup_check.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, receipt)
+    except OSError as exc:
+        print(f"startup receipt failed: {exc}", flush=True)
+        return 1
+    if code == 0 and receipt.get("forward_calls") == 1 and receipt.get("samples") == 1:
+        print("STARTUP_CHECK_OK", flush=True)
+        print(str(path), flush=True)
+        return 0
+    failure = receipt.get("failure") or {}
+    print(
+        f"STARTUP_CHECK_FAILED stage={failure.get('stage', stage)} key={failure.get('key', '')} "
+        f"path={failure.get('path', '')} detail={failure.get('detail', '')}",
+        flush=True,
+    )
+    print(str(path), flush=True)
+    return code
+
+
+def _projection(records: list[dict]) -> dict:
+    return {
+        "kind": "mstt_time_decomposition_cpu_projection",
+        "note": "Local run directories for this audit. This file is not the training queue state.",
+        "jobs": [
+            {
+                "key": row["key"],
+                "group": row["group"],
+                "frequency": row["frequency"],
+                "run_id": row.get("run_id"),
+                "run_dir": row.get("run_dir"),
+                "status": "completed" if row.get("status") == "located" else row.get("status"),
+                "accepted": row.get("status") == "located",
+            }
+            for row in records
+        ],
+    }
+
+
+def _running_metrics(pred: np.ndarray, true: np.ndarray) -> dict:
+    from MSTT.utils.conservation_evaluation import _RunningMoments
+
+    pred = np.asarray(pred)
+    true = np.asarray(true)
+    if pred.shape != true.shape:
+        raise AuditStop("light", "", "", f"prediction {pred.shape} != target {true.shape}")
+    overall = _RunningMoments()
+    overall.add(pred, true)
+    metrics = overall.as_metrics()
+    names = ("inflow", "outflow", "accumulation_start", "accumulation_end")
+    if int(pred.shape[-1]) == 4:
+        for index, name in enumerate(names):
+            box = _RunningMoments()
+            box.add(pred[..., index], true[..., index])
+            for key, value in box.as_metrics().items():
+                metrics[f"{name}_{key}"] = value
+    return {key: float(value) for key, value in metrics.items()}
+
+
+def _as_nodes(array: np.ndarray) -> np.ndarray:
+    array = np.asarray(array)
+    if array.ndim == 4 and int(array.shape[1]) == 1:
+        array = array[:, 0]
+    if array.ndim != 3 or int(array.shape[-1]) != 4 or int(array.shape[1]) != NODES:
+        raise AuditStop("light", "", "", f"expected [samples, {NODES}, 4], got {array.shape}")
+    return array
+
+
+def _stratum(error: np.ndarray, true: np.ndarray, mask: np.ndarray) -> dict:
+    if mask.dtype != bool:
+        mask = mask.astype(bool)
+    if error.ndim == 2 and mask.ndim == 1:
+        mask = mask[:, None]
+    chosen_error = error[mask]
+    chosen_true = true[mask]
+    count = int(chosen_error.size)
+    return {
+        "count": count,
+        "abs": float(np.abs(chosen_error).sum()) if count else 0.0,
+        "true_abs": float(np.abs(chosen_true).sum()) if count else 0.0,
+        "mae": float(np.mean(np.abs(chosen_error))) if count else None,
+    }
+
+
+def _score_arrays(pred, true, raw, slots, starts, dates, calendar, classes, zero) -> dict:
+    from MSTT.model.conservation import conservation_residual
+
+    pred = _as_nodes(pred)
+    true = _as_nodes(true)
+    metrics = _running_metrics(pred, true)
+    raw_metrics = None
+    if raw is not None:
+        raw = _as_nodes(raw)
+        raw_metrics = _running_metrics(raw, true)
+        metrics["raw_inflow_mae"] = raw_metrics["inflow_mae"]
+        metrics["projected_minus_raw_inflow_mae"] = float(metrics["inflow_mae"] - raw_metrics["inflow_mae"])
+    slots = np.asarray(slots).reshape(-1)
+    starts = np.asarray(starts).reshape(-1)
+    if slots.shape[0] != pred.shape[0] or starts.shape[0] != pred.shape[0]:
+        raise AuditStop("light", "", "", "slot vector does not match the prediction rows")
+    day_ids = np.concatenate([[0], np.cumsum(starts[1:] <= starts[:-1])]).astype(np.int64)
+    if int(day_ids.max()) + 1 != len(dates):
+        raise AuditStop("light", "", "", f"{int(day_ids.max()) + 1} window days != {len(dates)} manifest dates")
+    inflow_error = np.abs(pred[..., 0] - true[..., 0])
+    inflow_true = true[..., 0]
+    hour = slots // 12
+    pieces = {
+        "morning": _stratum(inflow_error, inflow_true, (hour >= 7) & (hour < 9)),
+        "evening": _stratum(inflow_error, inflow_true, (hour >= 17) & (hour < 19)),
+        "hour_boundary": _stratum(inflow_error, inflow_true, (slots % 12) <= 1),
+    }
+    by_date = {}
+    by_day_type = {0: [], 1: []}
+    for index, date in enumerate(dates):
+        mask = day_ids == index
+        by_date[date] = _stratum(inflow_error, inflow_true, mask)
+        kind = int(calendar[date]["arranged_rest"])
+        by_day_type[kind].append(mask)
+    pieces["by_date"] = by_date
+    pieces["day_type"] = {
+        str(kind): _stratum(inflow_error, inflow_true, np.logical_or.reduce(masks) if masks else np.zeros(pred.shape[0], dtype=bool))
+        for kind, masks in by_day_type.items()
+    }
+    if classes is not None:
+        pieces["road_group"] = {
+            str(class_id): _stratum(inflow_error, inflow_true, np.broadcast_to(classes == class_id, inflow_error.shape))
+            for class_id in sorted(set(int(item) for item in np.asarray(classes).tolist()))
+        }
+    if zero is not None:
+        pieces["observation_zero"] = _stratum(inflow_error, inflow_true, zero)
+        pieces["observation_nonzero"] = _stratum(inflow_error, inflow_true, ~zero)
+    final_residual = conservation_residual(torch.from_numpy(np.ascontiguousarray(pred)))
+    metrics["conservation_residual_mean_abs"] = float(final_residual.abs().mean())
+    if raw is not None:
+        raw_residual = conservation_residual(torch.from_numpy(np.ascontiguousarray(raw)))
+        metrics["raw_conservation_residual_mean_abs"] = float(raw_residual.abs().mean())
+    return {"metrics": metrics, "strata": pieces, "count": int(pred.shape[0])}
+
+
+def _observation_zero(window: Path, split: str, seed: int, dates: list[str], day_ids: np.ndarray) -> np.ndarray:
+    channel = ALL_SP_C_CHANNELS.index("speed_observation_count")
+    zero = np.zeros((int(day_ids.shape[0]), NODES), dtype=bool)
+    root = sampling_window_root(sampling_root_from_window(window), seed)
+    for index, date in enumerate(dates):
+        path = root / OBSERVATION / split / date / "all_sp_c.npz"
+        rows = np.flatnonzero(day_ids == index)
+        with np.load(path) as handle:
+            observed = np.asarray(handle["x_raw"][:, -1, :, channel])
+        if observed.shape != (rows.shape[0], NODES):
+            raise AuditStop("light", f"{split}/seed_{seed}", str(path), f"observation rows {observed.shape} != {rows.shape[0]}")
+        zero[rows] = observed == 0
+    return zero
+
+
+def _score_archive(run_dir: Path, frequency: str, split: str, seed: int, calendar, classes) -> dict:
+    path = run_dir / "predictions" / f"seed_{seed}" / f"{split}.npz"
+    if not path.is_file():
+        raise AuditStop("light", f"{split}/seed_{seed}", str(path), "archived prediction is absent")
+    with np.load(path) as handle:
+        names = set(handle.files)
+        required = {"pred_raw", "y_raw", "window_start_slot", "target_slot", "sample_index"}
+        missing = sorted(required - names)
+        if missing:
+            raise AuditStop("light", f"{split}/seed_{seed}", str(path), f"missing fields {missing}")
+        pred = np.array(handle["pred_raw"], copy=True)
+        true = np.array(handle["y_raw"], copy=True)
+        raw = np.array(handle["raw_pred_physical"], copy=True) if "raw_pred_physical" in names else None
+        starts = np.array(handle["window_start_slot"], copy=True).reshape(-1)
+        slots = np.array(handle["target_slot"], copy=True).reshape(-1)
+        sample_index = np.array(handle["sample_index"], copy=True).reshape(-1)
+    if not np.array_equal(sample_index, np.arange(sample_index.shape[0])):
+        raise AuditStop("light", f"{split}/seed_{seed}", str(path), "sample_index is not the manifest window order")
+    manifest = _load_json(_window_root(frequency) / "split_manifest.json")
+    dates = [str(item) for item in manifest[split]]
+    day_ids = np.concatenate([[0], np.cumsum(starts[1:] <= starts[:-1])]).astype(np.int64)
+    zero = _observation_zero(_window_root(frequency), split, seed, dates, day_ids)
+    scored = _score_arrays(pred, true, raw, slots, starts, dates, calendar, classes, zero)
+    identity = path.with_suffix(".identity.json")
+    if identity.is_file():
+        body = _load_json(identity)
+        if int(body.get("sample_count") or -1) not in (-1, scored["count"]):
+            if int(body.get("sample_count") or -1) != scored["count"]:
+                raise AuditStop("light", f"{split}/seed_{seed}", str(identity), f"sample_count {body.get('sample_count')} != {scored['count']}")
+    return scored
+
+
+def _equal_weight(rows: list[dict]) -> dict:
+    keys = rows[0]["metrics"].keys()
+    combined = {}
+    for key in keys:
+        values = [float(row["metrics"][key]) for row in rows]
+        combined[key] = float(np.nanmean(values))
+    combined["seeds"] = {str(42 + index): float(row["metrics"]["inflow_mae"]) for index, row in enumerate(rows)}
+    combined["sample_count"] = int(sum(row["count"] for row in rows))
+    return combined
+
+
+def score_run_archives(record: dict) -> dict:
+    calendar = load_calendar()
+    classes = None
+    class_error = None
+    try:
+        from MSTT.data.road_flow_classes import default_class_path, load_road_classes
+
+        path = default_class_path()
+        if path.is_file():
+            classes = np.asarray(load_road_classes(path)["road_class_id"])
+    except (OSError, ValueError, KeyError) as exc:
+        class_error = str(exc)
+    run_dir = Path(record["run_dir"])
+    digest = sha256_file(run_dir / "best_checkpoint.pt")
+    archived = record.get("archived_checkpoint_sha256")
+    if archived and digest != archived:
+        raise AuditStop("light", record["key"], str(run_dir / "best_checkpoint.pt"), f"sha256 {digest} != archived {archived}")
+    metrics = {}
+    strata = {}
+    for split in SPLITS:
+        rows = [_score_archive(run_dir, record["frequency"], split, seed, calendar, classes) for seed in SEEDS]
+        metrics[split] = _equal_weight(rows)
+        archived_metrics = _load_json(run_dir / f"{split}_sampling_metrics.json")
+        previous = float(archived_metrics["mean"]["inflow_mae"])
+        gap = abs(float(metrics[split]["inflow_mae"]) - previous)
+        metrics[split]["archived_inflow_mae"] = previous
+        metrics[split]["archive_gap"] = gap
+        if gap > ARCHIVE_ATOL:
+            raise AuditStop("light", record["key"], str(run_dir / f"{split}_sampling_metrics.json"), f"inflow MAE gap {gap} exceeds {ARCHIVE_ATOL}")
+        for index, seed in enumerate(SEEDS):
+            per_seed = float(archived_metrics["per_seed"][str(seed)]["inflow_mae"])
+            seed_gap = abs(float(rows[index]["metrics"]["inflow_mae"]) - per_seed)
+            if seed_gap > ARCHIVE_ATOL:
+                raise AuditStop("light", record["key"], str(run_dir), f"{split} seed {seed} inflow gap {seed_gap}")
+        strata[split] = {"per_seed": [row["strata"] for row in rows]}
+    if class_error:
+        strata["road_group_error"] = class_error
+    return {
+        "group": record["group"],
+        "frequency": record["frequency"],
+        "run_id": record["run_id"],
+        "checkpoint_sha256": digest,
+        "source": "archived_predictions",
+        "formula_version": FORMULA,
+        "archive_tolerance": ARCHIVE_ATOL,
+        "metrics": metrics,
+        "strata": strata,
+        "contract": record.get("contract"),
+    }
+
+
+def _day_batches(window: Path, split: str, seed: int, batch_size: int, reference: dict[str, np.ndarray]):
+    """Yield one day's batches. Seed 42 fills ``reference``; every other seed must match those labels."""
+    root = sampling_window_root(sampling_root_from_window(window), seed)
+    manifest = _load_json(root / "split_manifest.json")
+    dates = [str(item) for item in manifest[split]]
+    calendar = load_calendar()
+    offset = 0
+    for date in dates:
+        x_path = root / OBSERVATION / split / date / "all_sp_c.npz"
+        y_path = root / OBSERVATION / split / date / "all.npz"
+        with np.load(x_path) as incoming, np.load(y_path) as outgoing:
+            arrays = {
+                "x": np.array(incoming["x"], copy=True),
+                "x_raw": np.array(incoming["x_raw"], copy=True),
+                "y": np.array(outgoing["y"], copy=True),
+                "y_raw": np.array(outgoing["y_raw"], copy=True),
+                "day_index": np.array(outgoing["day_index"], copy=True).reshape(-1),
+                "window_start_slot": np.array(outgoing["window_start_slot"], copy=True).reshape(-1),
+                "target_slot": np.array(outgoing["target_slot"], copy=True).reshape(-1),
+            }
+        count = int(arrays["x"].shape[0])
+        if seed == 42:
+            reference[date] = arrays["y_raw"]
+        elif date not in reference or not np.array_equal(arrays["y_raw"], reference[date]):
+            raise AuditStop("replay", f"{split}/seed_{seed}", str(y_path), "labels differ from sampling seed 42")
+        rest = int(calendar[date]["arranged_rest"])
+        for begin in range(0, count, batch_size):
+            end = min(count, begin + batch_size)
+            index = np.arange(offset + begin, offset + end, dtype=np.int64)
+            batch = {
+                "x": torch.from_numpy(arrays["x"][begin:end]),
+                "x_raw": torch.from_numpy(arrays["x_raw"][begin:end]),
+                "y": torch.from_numpy(arrays["y"][begin:end]),
+                "y_raw": torch.from_numpy(arrays["y_raw"][begin:end]),
+                "day_index": torch.from_numpy(arrays["day_index"][begin:end].astype(np.int64, copy=False)),
+                "window_start_slot": torch.from_numpy(arrays["window_start_slot"][begin:end].astype(np.int64, copy=False)),
+                "target_slot": torch.from_numpy(arrays["target_slot"][begin:end].astype(np.int64, copy=False)),
+                "sample_index": torch.from_numpy(index),
+                "day_type": torch.full((end - begin,), rest, dtype=torch.int64),
+            }
+            yield batch
+        offset += count
+
+
+def replay_run(record: dict, ops: Path) -> dict:
+    """CPU replay used only when an archived prediction is missing. Writes under ``ops``."""
+    run_dir = Path(record["run_dir"])
+    run, model, _payload = load_cpu_model(run_dir)
+    from MSTT.trainer import move_batch, predict_with_aux
+
+    window = Path(run.data_root)
+    batch_size = int(run.config["eval_batch_size"])
+    digest = sha256_file(run_dir / "best_checkpoint.pt")
+    metrics = {}
+    calls = 0
+    with torch.inference_mode():
+        for split in SPLITS:
+            reference: dict[str, np.ndarray] = {}
+            collected = []
+            for seed in SEEDS:
+                preds, raws, trues = [], [], []
+                for batch in _day_batches(window, split, seed, batch_size, reference):
+                    moved = move_batch(batch, run.device)
+                    outputs = predict_with_aux(model, moved, amp="none", device=run.device)
+                    calls += 1
+                    preds.append(run.criterion.denormalize(outputs["final_pred"]).cpu().numpy())
+                    raws.append(run.criterion.denormalize(outputs["raw_pred"]).cpu().numpy())
+                    trues.append(moved["y_raw"].cpu().numpy())
+                pred = np.concatenate(preds, axis=0)
+                true = np.concatenate(trues, axis=0)
+                raw = np.concatenate(raws, axis=0)
+                collected.append(_running_metrics(_as_nodes(pred), _as_nodes(true)) | {
+                    "raw_inflow_mae": _running_metrics(_as_nodes(raw), _as_nodes(true))["inflow_mae"],
+                })
+                destination = ops / "audit" / "replay" / f"{record['group']}_{record['frequency']}" / split / f"seed_{seed}"
+                destination.mkdir(parents=True, exist_ok=True)
+                np.savez(destination / f"{split}.npz", pred_raw=pred, y_raw=true, raw_pred_physical=raw)
+            metrics[split] = {
+                "inflow_mae": float(np.mean([row["inflow_mae"] for row in collected])),
+                "seeds": {str(seed): float(row["inflow_mae"]) for seed, row in zip(SEEDS, collected)},
+            }
+    summary = {
+        "group": record["group"], "frequency": record["frequency"], "run_id": record["run_id"],
+        "checkpoint_sha256": digest, "source": "cpu_replay", "formula_version": FORMULA,
+        "forward_calls": calls, "metrics": metrics, "strata": {"note": "replay stored predictions under audit/replay; strata are read back from those files by a later light pass"},
+    }
+    del model, run
+    return summary
+
+
+def _light_current(ops: Path, record: dict, digest: str) -> bool:
+    path = ops / "audit" / "light" / f"{record['group']}_{record['frequency']}.json"
+    marker = ops / "audit" / "markers" / f"light_{record['group']}_{record['frequency']}.json"
+    if not path.is_file() or not marker.is_file():
+        return False
+    body, error = _try_json(path)
+    mark, mark_error = _try_json(marker)
+    if error or mark_error or not isinstance(body, dict) or not isinstance(mark, dict):
+        return False
+    return (
+        mark.get("status") == "completed"
+        and body.get("checkpoint_sha256") == digest
+        and body.get("formula_version") == FORMULA
+        and "inflow_mae" in (body.get("metrics") or {}).get("validation", {})
+        and "inflow_mae" in (body.get("metrics") or {}).get("test", {})
+    )
+
+
+def run_light(ops: Path, records: list[dict]) -> None:
+    for record in records:
+        digest = sha256_file(Path(record["run_dir"]) / "best_checkpoint.pt")
+        if _light_current(ops, record, digest):
+            continue
+        missing = _prediction_files(Path(record["run_dir"]) / "predictions")[1]
+        summary = replay_run(record, ops) if missing else score_run_archives(record)
+        write_json(ops / "audit" / "light" / f"{record['group']}_{record['frequency']}.json", summary)
+        write_json(ops / "audit" / "markers" / f"light_{record['group']}_{record['frequency']}.json", {
+            "status": "completed",
+            "checkpoint_sha256": summary["checkpoint_sha256"],
+            "source": summary["source"],
+            "formula_version": FORMULA,
+        })
+
+
+def run_decompose(ops: Path, records: list[dict]) -> None:
+    from analysis.mstt_time_decomposition.components import grid_from_state
+    from analysis.mstt_time_decomposition.decompose import commit_decompose, decompose_payload
+
+    for record in records:
+        run_dir = Path(record["run_dir"])
+        digest = sha256_file(run_dir / "best_checkpoint.pt")
+        existing = ops / "audit" / "decompose" / f"{record['group']}_{record['frequency']}.json"
+        if existing.is_file():
+            body, error = _try_json(existing)
+            if not error and isinstance(body, dict) and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA:
+                continue
+        payload_state = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
+        layout = str(record["layout"])
+        vector = grid_from_state(payload_state["model_state_dict"], layout)
+        payload = decompose_payload(record["group"], record["frequency"], layout, payload_state["model_state_dict"], vector)
+        payload["checkpoint_sha256"] = digest
+        commit_decompose(ops, record["group"], record["frequency"], payload)
+
+
+def run_deep(ops: Path, record: dict) -> None:
+    from analysis.mstt_time_decomposition.components import grid_from_state
+    from analysis.mstt_time_decomposition.intervene import (
+        _Editor,
+        _add,
+        _export,
+        _forward,
+        _grids,
+        _mean_channels,
+        _mean_inflow,
+        _seed_inflow,
+        check_decomposition,
+        commit_deep,
+        select_compression,
+    )
+    from analysis.mstt_time_decomposition.components import decompose
+    from MSTT.trainer import move_batch, predict_with_aux
+
+    run_dir = Path(record["run_dir"])
+    digest = sha256_file(run_dir / "best_checkpoint.pt")
+    marker = ops / "audit" / "markers" / f"deep_{record['group']}_{record['frequency']}.json"
+    if marker.is_file():
+        previous, error = _try_json(marker)
+        body, body_error = _try_json(ops / "audit" / "deep" / f"{record['group']}_{record['frequency']}.json")
+        if (
+            not error and not body_error and isinstance(previous, dict) and isinstance(body, dict)
+            and previous.get("status") == "completed" and previous.get("formula_version") == FORMULA
+            and body.get("checkpoint_sha256") == digest
+        ):
+            return
+    run, model, payload = load_cpu_model(run_dir)
+    layout = str(record["layout"])
+    vector = grid_from_state(payload["model_state_dict"], layout)
+    parts = decompose(vector)
+    check_decomposition(vector, parts)
+    grids = _grids(vector, parts, hour_native=layout in {"hour_daytype", "joint_hour"})
+    editor = _Editor(model)
+    scores: dict = {}
+    restore_gap = 0.0
+    reference: dict[str, dict[str, np.ndarray]] = {"validation": {}, "test": {}}
+    window = Path(run.data_root)
+    batch_size = int(run.config["eval_batch_size"])
+    try:
+        with torch.inference_mode():
+            for split in SPLITS:
+                for seed in SEEDS:
+                    for batch in _day_batches(window, split, seed, batch_size, reference[split]):
+                        batch = move_batch(batch, run.device)
+                        native = _forward(model, batch, predict_with_aux, run)
+                        _add(scores, "model", split, seed, native, batch["y_raw"])
+                        editor.grid = grids["native"]
+                        replaced = _forward(model, batch, predict_with_aux, run)
+                        editor.grid = None
+                        restored = _forward(model, batch, predict_with_aux, run)
+                        restore_gap = max(
+                            restore_gap,
+                            float((replaced - native).abs().max()),
+                            float((restored - native).abs().max()),
+                        )
+                        if restore_gap > 1e-6:
+                            raise AuditStop("deep", record["key"], str(run_dir), f"native reconcile gap {restore_gap}")
+                        for name, grid in grids.items():
+                            if name == "native":
+                                _add(scores, name, split, seed, replaced, batch["y_raw"])
+                                continue
+                            editor.grid = grid
+                            pred = _forward(model, batch, predict_with_aux, run)
+                            _add(scores, name, split, seed, pred, batch["y_raw"])
+                        editor.grid = None
+    finally:
+        editor.close()
+    chosen = select_compression(
+        {name: _seed_inflow(table["validation"]) for name, table in scores.items()},
+        {name: _cost(name) for name in scores},
+    )
+    body = {
+        "group": record["group"], "frequency": record["frequency"], "layout": layout,
+        "formula_version": FORMULA, "checkpoint_sha256": digest,
+        "restore_max_abs": restore_gap, "scores": _export(scores),
+        "chosen_on_validation": chosen,
+        "test_of_chosen": _mean_inflow(scores[chosen]["test"]) if chosen in scores else None,
+        "test_channels": _mean_channels(scores[chosen]["test"]) if chosen in scores else None,
+    }
+    commit_deep(ops, record["group"], record["frequency"], body)
+
+
+def _cost(name: str) -> int:
+    from analysis.mstt_time_decomposition.intervene import _cost as intervene_cost
+    return intervene_cost(name)
+
+
+def execute(args) -> int:
+    """Offline audit. Not invoked by ``--startup-check``."""
+    stage = "environment"
+    ops = formal_directory()
+    try:
+        configure_torch(max(1, int(getattr(args, "cpu_threads", 1) or 1)))
+        if Path.cwd().resolve() != code_root():
+            raise AuditStop("environment", "", str(Path.cwd()), "cwd is not the code root")
+        stage = "inventory"
+        records, gaps, source = locate_runs(getattr(args, "source_state", None))
+        _data, data_gaps = inspect_data()
+        gaps.extend(data_gaps)
+        ops.mkdir(parents=True, exist_ok=True)
+        write_json(ops / "audit" / "manifest.json", {"source_state": source, "runs": records, "gaps": gaps})
+        write_json(ops / "state.json", _projection(records))
+        if gaps or any(row.get("status") != "located" for row in records):
+            raise AuditStop("inventory", "", str(ops / "audit" / "manifest.json"), "one or more runs are missing, conflicting, or incomplete")
+        stage = "identity"
+        from analysis.mstt_time_decomposition.identity import write_fresh_identity
+
+        write_fresh_identity(ops)
+        write_json(ops / "audit" / "run_evidence.json", {
+            "evidence": "saved_run_directories",
+            "note": "Fresh init hashes in init_identity.json are a new CPU draw. They are not the historical checkpoints, and Control is not claimed to share A–E initial parameters.",
+            "runs": records,
+        })
+        _data, _unused = inspect_data()
+        write_json(ops / "audit" / "training_support.json", {"frequencies": _data["training_support"]})
+        stage = "light"
+        run_light(ops, records)
+        stage = "decompose"
+        run_decompose(ops, records)
+        stage = "select"
+        from analysis.mstt_time_decomposition.select import choose
+
+        selection = choose(ops)
+        if any(group == "Control" for group in selection["groups"]):
+            raise AuditStop("select", "", str(ops), "selection included Control")
+        write_json(ops / "audit" / "selection.json", selection)
+        stage = "deep"
+        by_key = {row["key"]: row for row in records}
+        for group in selection["groups"]:
+            for frequency in FREQS:
+                run_deep(ops, by_key[f"{group}|{frequency}"])
+        stage = "report"
+        from analysis.mstt_time_decomposition.report import write_report
+
+        write_report(ops, report_dir=ops / "report")
+    except AuditStop as exc:
+        ops.mkdir(parents=True, exist_ok=True)
+        write_json(ops / "audit" / "failure.json", {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail})
+        print(f"AUDIT_FAILED stage={exc.stage} key={exc.key} path={exc.path} detail={exc.detail}", flush=True)
+        return 1
+    except Exception as exc:  # noqa: BLE001
+        ops.mkdir(parents=True, exist_ok=True)
+        write_json(ops / "audit" / "failure.json", {"stage": stage, "detail": f"{type(exc).__name__}: {exc}"})
+        print(f"AUDIT_FAILED stage={stage} detail={type(exc).__name__}: {exc}", flush=True)
+        return 1
+    print(f"AUDIT_OK {ops / 'report' / 'REPORT.md'}", flush=True)
+    return 0

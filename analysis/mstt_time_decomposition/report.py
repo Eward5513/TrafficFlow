@@ -51,9 +51,17 @@ def write_report(ops: Path, *, report_dir: Path | None = None) -> None:
         "",
         _table(light),
         "",
+        "## 对照",
+        "",
+        _contrasts(light),
+        "",
         "## 表的成分",
         "",
         _energy(decompose),
+        "",
+        _parameters(decompose),
+        "",
+        _support(ops),
         "",
         "## 深度替换",
         "",
@@ -160,6 +168,58 @@ def _table(light) -> str:
             cells.append(f"{_mae(light[f'{group}_{frequency}'], 'validation'):.4f}")
         rows.append("|" + group + "|" + "|".join(cells) + "|")
     return "\n".join(rows)
+
+
+def _contrasts(light) -> str:
+    """Δ is the candidate minus the reference. A negative value is a lower inflow MAE."""
+    pairs = (
+        ("A", "Control", "官方日型替换星期"),
+        ("B", "A", "分表小时化"),
+        ("D", "C", "联合表小时化"),
+        ("C", "A", "同时刻的联合相对分表"),
+        ("D", "B", "同小时的联合相对分表"),
+        ("E", "A", "混合表相对日型分表"),
+        ("E", "D", "混合表相对小时联合"),
+    )
+    header = "|对照|含义|" + "|".join(FREQS) + "|"
+    sep = "|---|---|" + "|".join("---:" for _ in FREQS) + "|"
+    rows = [
+        "Δ = 候选 − 参照，单位是验证集五采样种子等权的 projected inflow MAE。负数表示误差下降。day 单独成列，不并进其它频率。",
+        "",
+        header,
+        sep,
+    ]
+    for left, right, meaning in pairs:
+        cells = []
+        for frequency in FREQS:
+            delta = _mae(light[f"{left}_{frequency}"], "validation") - _mae(light[f"{right}_{frequency}"], "validation")
+            cells.append(f"{delta:.4f}")
+        rows.append(f"|{left}−{right}|{meaning}|" + "|".join(cells) + "|")
+    return "\n".join(rows)
+
+
+def _parameters(decompose) -> str:
+    rows = ["|组|频率|时间表参数量|预期参数量|", "|---|---|---:|---:|"]
+    for group in ("Control", *GROUPS):
+        for frequency in FREQS:
+            body = decompose[f"{group}_{frequency}"]
+            counted = body.get("time_parameter_count")
+            expected = body.get("expected_time_parameter_count")
+            rows.append(f"|{group}|{frequency}|{counted if counted is not None else ''}|{expected if expected is not None else ''}|")
+    return "\n".join(rows)
+
+
+def _support(ops: Path) -> str:
+    path = Path(ops) / "audit" / "training_support.json"
+    if not path.is_file():
+        return ""
+    body = json.loads(path.read_text(encoding="utf-8"))
+    lines = ["## 训练日支持", ""]
+    for frequency, item in body.get("frequencies", {}).items():
+        lines.append(
+            f"- {frequency}: 训练日 {item.get('train_days')} 天，安排休息 {item.get('arranged_rest')}，工作 {item.get('arranged_work')}。"
+        )
+    return "\n".join(lines)
 
 
 def _energy(decompose) -> str:
