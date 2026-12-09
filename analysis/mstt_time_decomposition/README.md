@@ -16,6 +16,26 @@
 
 训练没跑完且 `last_checkpoint.pt` 仍包含模型、优化器和 epoch 时，同一 `run_id` 用 `--resume` 继续；best 权重不算训练结束。训练已经结束但缺 validation/test 种子 42–46 的逐 seed 归档时，只派 `MSTT.finish_run`，不重跑 100 个 epoch。归档字段、样本数、窗口索引和 best checkpoint 身份都对得上时直接复用。无法续训也不能收尾的任务记为 blocked，并带上它自己的键，其它独立任务继续。
 
+## CPU2 审计入口
+
+`python -m analysis.mstt_time_decomposition.run_cpu_audit` 是独立入口。必须且只能选 `--startup-check` 或 `--run`。四个根从当前环境读取，不写死机器路径。旧的 `light` / `intervene` 默认仍按原设备走；CPU 入口自己把 `device=cpu`、`amp=none`、`allow_tf32=false`、`num_workers=0` 绑进内存里的配置。
+
+读取优先级：可选 `--source-state` 指向只读的原训练 `state.json`；否则若本机 `TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_time_decomposition/state.json` 已经存在，用它的 A–E `run_id` 消歧。没有源状态时，只看每个 `seed_42` 父目录的直接子目录。Control 只用 `plan.CONTROLS` 里的四个 run_id。旧 `job.run_dir` 不作为打开路径。
+
+`--startup-check` 只盘点 20 个新增 run 和 4 个 Control、核对四频数据路径，并对唯一的 A × 30min、validation、采样种子 42 做一次 `predict_with_aux`。它不调用 identity、light、decompose、select、deep 或 report。回执写在 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_time_decomposition_cpu_startup/startup_check.json`。通过时打印 `STARTUP_CHECK_OK` 并退出 0。
+
+```bash
+cd "$TRAFFICFLOW_CODE_ROOT"
+python -m analysis.mstt_time_decomposition.run_cpu_audit --startup-check
+```
+
+`--run` 才执行正式阶段：身份、24 路 light、24 路分解、选择、8 路深度干预、报告。正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，不用仓库里的 `REPORT_DIR`。它不发布、不改训练队列。缺件或对账失败停在当前阶段。`--cpu-threads` 只对 `--run` 生效，默认 1。
+
+```bash
+cd "$TRAFFICFLOW_CODE_ROOT"
+python -m analysis.mstt_time_decomposition.run_cpu_audit --run
+```
+
 ## 训练完成与验收
 
 判定只读文件，由 `MSTT/run_contract.py` 提供，控制器 `classify_run`、`MSTT.finish_run` 和训练结尾用同一份。`weights_ready` 状态和两个 best 文件都不能证明训练结束，两个 best 文件从最早几个 epoch 就存在。

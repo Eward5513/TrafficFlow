@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--group", required=True)
     parser.add_argument("--frequency", required=True)
     parser.add_argument("--ops", required=True)
+    parser.add_argument("--run-dir", default=None)
     args = parser.parse_args()
     ops = Path(args.ops)
     marker = ops / "audit" / "markers" / f"deep_{args.group}_{args.frequency}.json"
@@ -37,12 +38,14 @@ def main() -> int:
     selection = json.loads((ops / "audit" / "selection.json").read_text(encoding="utf-8"))
     if args.group not in selection["groups"]:
         raise SystemExit(f"{args.group} was not selected")
-    run_dir = _run_dir(ops, args.group, args.frequency)
+    run_dir = _run_dir(ops, args.group, args.frequency, args.run_dir)
     from MSTT.data.dataset import build_loader
     from MSTT.trainer import TaskRun, load_checkpoint, move_batch, predict_with_aux
+    from data_root import bind_runtime_config
     from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
 
     config = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    bind_runtime_config(config)
     config["window_storage"] = "mapped"
     config["chunked_eval"] = True
     run = TaskRun(config, task=config["task"], rate=config["penetration"], output_root=config["output_root"], splits=("validation",))
@@ -309,7 +312,12 @@ def _cost(name: str) -> int:
     return 0
 
 
-def _run_dir(ops: Path, group: str, frequency: str) -> Path:
+def _run_dir(ops: Path, group: str, frequency: str, explicit: str | None = None) -> Path:
+    if explicit:
+        path = Path(explicit)
+        if not (path / "resolved_config.json").is_file():
+            raise SystemExit(f"run directory has no resolved_config.json: {path}")
+        return path
     state = json.loads((ops / "state.json").read_text(encoding="utf-8"))
     for job in state["jobs"]:
         if job["group"] == group and job["frequency"] == frequency and job.get("run_dir"):

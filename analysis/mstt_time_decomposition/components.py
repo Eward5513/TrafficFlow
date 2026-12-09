@@ -95,3 +95,85 @@ def component_report(vector: np.ndarray) -> dict:
         "energy_sum": None if zero else float(sum(value for value in reported.values() if value is not None)),
         "hour_reconstructs_slot_max_abs": slot_gap,
     }
+
+
+EXPECTED_TIME_PARAMETERS = {
+    "tod_dow": 2360,
+    "tod_daytype": 2320,
+    "hour_daytype": 208,
+    "joint_slot": 9216,
+    "joint_hour": 768,
+    "tod_jointhour": 2688,
+}
+
+_TIME_SUFFIXES = {
+    "tod_dow": ("tod_embedding.weight", "dow_embedding.weight"),
+    "tod_daytype": ("time_tables.tod", "time_tables.daytype"),
+    "hour_daytype": ("time_tables.hour", "time_tables.daytype"),
+    "joint_slot": ("time_tables.joint",),
+    "joint_hour": ("time_tables.joint",),
+    "tod_jointhour": ("time_tables.tod", "time_tables.jointhour"),
+}
+
+
+def time_parameter_count(state: dict, layout: str) -> int:
+    """Parameter count of the Time16 tables for one layout."""
+    suffixes = _TIME_SUFFIXES[layout]
+
+    def get(suffix: str):
+        matches = [value for key, value in state.items() if str(key).endswith(suffix)]
+        if len(matches) != 1:
+            raise KeyError(suffix)
+        return matches[0]
+
+    total = 0
+    for suffix in suffixes:
+        value = get(suffix)
+        array = value.detach().cpu().numpy() if hasattr(value, "detach") else np.asarray(value)
+        total += int(array.size)
+    return total
+
+
+def _hour_split(part: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    array = np.asarray(part, dtype=np.float64)
+    if int(array.shape[1]) % 12 != 0:
+        raise ValueError("slot axis is not a multiple of 12")
+    folded = array.reshape(array.shape[0], array.shape[1] // 12, 12, array.shape[-1])
+    hour = folded.mean(axis=2)
+    broadcast = np.repeat(hour, 12, axis=1)
+    return broadcast, array - broadcast
+
+
+def _within_hour_max_abs(part: np.ndarray) -> float:
+    _, within = _hour_split(part)
+    return float(np.max(np.abs(within)))
+
+
+def grid_diagnostics(vector: np.ndarray) -> dict:
+    """Rank, spectrum, and hour split of T and R. Energies use ``component_report``."""
+    parts = decompose(vector)
+    reported = component_report(vector)
+    centered = np.asarray(vector, dtype=np.float64) - parts["mean"]
+    flat = centered.reshape(-1, centered.shape[-1])
+    singular = np.linalg.svd(flat, compute_uv=False)
+    squares = np.square(singular)
+    total = float(squares.sum())
+    if total == 0.0:
+        fractions: list[float] = []
+        rank = 0.0
+    else:
+        fractions = [float(value) for value in (squares / total)]
+        rank = float((total * total) / float(np.square(squares).sum()))
+    interaction_hour, interaction_within = _hour_split(parts["interaction"])
+    reported.update({
+        "effective_rank": rank,
+        "singular_value": [float(value) for value in singular],
+        "singular_energy_fraction": fractions,
+        "hour_energy": energy(parts["hour"], centered),
+        "within_energy": energy(parts["within"], centered),
+        "interaction_hour_energy": energy(interaction_hour, centered),
+        "interaction_within_energy": energy(interaction_within, centered),
+        "interaction_within_hour_max_abs": _within_hour_max_abs(parts["interaction"]),
+        "slot_within_hour_max_abs": _within_hour_max_abs(parts["slot"]),
+    })
+    return reported

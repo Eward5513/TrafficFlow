@@ -34,6 +34,9 @@ def main() -> int:
     from MSTT.trainer import TaskRun, load_checkpoint
 
     config = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    from data_root import bind_runtime_config
+
+    bind_runtime_config(config)
     config["window_storage"] = "mapped"
     config["chunked_eval"] = True
     config["device"] = "cuda:0" if _cuda() else "cpu"
