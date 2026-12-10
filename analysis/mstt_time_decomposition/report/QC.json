@@ -1,0 +1,102 @@
+{
+  "status": "passed_with_notes",
+  "manifest_sha256": "988e8d41253d5ed0b34490f86e20bb60bb82a36ffbf4d674a6ec85afc72e0b83",
+  "manifest_path": "analysis/mstt_time_decomposition/report/MANIFEST.json",
+  "checks": [
+    {
+      "name": "light count",
+      "status": "pass",
+      "detail": "24 files"
+    },
+    {
+      "name": "decompose count",
+      "status": "pass",
+      "detail": "24 files"
+    },
+    {
+      "name": "deep count",
+      "status": "pass",
+      "detail": "['C_1h', 'C_2h', 'C_30min', 'C_day', 'E_1h', 'E_2h', 'E_30min', 'E_day']"
+    },
+    {
+      "name": "copy sha256",
+      "status": "pass",
+      "detail": "mismatches=0"
+    },
+    {
+      "name": "checkpoint and parameter identity",
+      "status": "pass",
+      "detail": "24 light/decompose pairs match"
+    },
+    {
+      "name": "model versus native stored MAE",
+      "status": "pass",
+      "detail": "max abs 0.0"
+    },
+    {
+      "name": "restore threshold",
+      "status": "pass",
+      "detail": "all restore_max_abs <= 1e-06"
+    },
+    {
+      "name": "intervention coverage",
+      "status": "pass",
+      "detail": "22 stored interventions on every deep file; none skipped"
+    },
+    {
+      "name": "sampling seeds",
+      "status": "pass",
+      "detail": "42-46 present"
+    },
+    {
+      "name": "hour reconstruction",
+      "status": "pass",
+      "detail": "max abs below 1e-8"
+    },
+    {
+      "name": "stored effective rank",
+      "status": "pass",
+      "detail": "matches singular values"
+    },
+    {
+      "name": "archive inflow versus deep model inflow",
+      "status": "pass",
+      "detail": "all eight runs are within the existing 1e-3 archive tolerance"
+    },
+    {
+      "name": "csv matches source json",
+      "status": "pass",
+      "detail": "checked inflow means and leading singular values"
+    },
+    {
+      "name": "layout duplicate rows",
+      "status": "pass",
+      "detail": "rows=18336 unique=18336"
+    },
+    {
+      "name": "nonfinite values",
+      "status": "pass",
+      "detail": "none in summarized scalars"
+    },
+    {
+      "name": "secrets and large files",
+      "status": "pass",
+      "detail": "no private keys and no file over 50 MB"
+    }
+  ],
+  "notes": [
+    "strata 条目本身没有采样种子字段。CSV 按产物生成顺序把 per_seed 的五个位置标成 42、43、44、45、46，并在 seed_id_source 标明。",
+    "逐种子指标只存了 inflow MAE。四通道 MAE、RMSE 和守恒残差是五采样种子等权均值。",
+    "原始目录没有时间嵌入矩阵、分解矩阵、模型权重或逐样本预测张量。",
+    "coordinator.log 记录了第一次深度启动的路径类型错误。当前 8 份深度 JSON 来自随后完成的那次运行，输出目录里已经没有 failure.json。",
+    "init_identity.json 是 fresh_cpu_init，不能当作历史训练初始化已经对齐的证据。",
+    "深度 JSON 里的 inflow_mae 与 channels[0] 最大相差约 4e-7。CSV 分别保存为 metric=mae 和 metric=channel_mae，没有把两者覆盖成同一个数。"
+  ],
+  "not_submitted": [
+    {
+      "source_path": "/data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu/.coordinator.lock",
+      "reason": "empty coordinator lock file, not an audit measurement",
+      "size_bytes": 8
+    }
+  ]
+}

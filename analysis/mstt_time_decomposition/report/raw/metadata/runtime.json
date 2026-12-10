@@ -1,0 +1,546 @@
+{
+  "coordinator_intra_threads": 1,
+  "torch_intra_threads": 1,
+  "torch_interop_threads": 1,
+  "omp_num_threads": "1",
+  "mkl_num_threads": "1",
+  "openblas_num_threads": "1",
+  "blis_num_threads": "1",
+  "numexpr_num_threads": "1",
+  "veclib_maximum_threads": "1",
+  "dataloader_workers": 0,
+  "execution": "sequential pools: light 24x5, decompose 24x5, deep 8x15; coordinator intra-op 1",
+  "stages": [
+    {
+      "stage": "light",
+      "tasks": 24,
+      "workers": 24,
+      "intra_threads": 5,
+      "operator_budget": 120,
+      "coordinator_intra_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "tasks": 24,
+      "workers": 24,
+      "intra_threads": 5,
+      "operator_budget": 120,
+      "coordinator_intra_threads": 1
+    },
+    {
+      "stage": "deep",
+      "tasks": 8,
+      "workers": 8,
+      "intra_threads": 15,
+      "operator_budget": 120,
+      "coordinator_intra_threads": 1
+    }
+  ],
+  "assignments": [
+    {
+      "stage": "light",
+      "key": "A|30min",
+      "group": "A",
+      "frequency": "30min",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "A|1h",
+      "group": "A",
+      "frequency": "1h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "A|2h",
+      "group": "A",
+      "frequency": "2h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "A|day",
+      "group": "A",
+      "frequency": "day",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "B|30min",
+      "group": "B",
+      "frequency": "30min",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "B|1h",
+      "group": "B",
+      "frequency": "1h",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "B|2h",
+      "group": "B",
+      "frequency": "2h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "B|day",
+      "group": "B",
+      "frequency": "day",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "C|30min",
+      "group": "C",
+      "frequency": "30min",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "C|1h",
+      "group": "C",
+      "frequency": "1h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "C|2h",
+      "group": "C",
+      "frequency": "2h",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "C|day",
+      "group": "C",
+      "frequency": "day",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "D|30min",
+      "group": "D",
+      "frequency": "30min",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "D|1h",
+      "group": "D",
+      "frequency": "1h",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "D|2h",
+      "group": "D",
+      "frequency": "2h",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "D|day",
+      "group": "D",
+      "frequency": "day",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "E|30min",
+      "group": "E",
+      "frequency": "30min",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "E|1h",
+      "group": "E",
+      "frequency": "1h",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "E|2h",
+      "group": "E",
+      "frequency": "2h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "E|day",
+      "group": "E",
+      "frequency": "day",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "Control|30min",
+      "group": "Control",
+      "frequency": "30min",
+      "pid": 1310469,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "Control|2h",
+      "group": "Control",
+      "frequency": "2h",
+      "pid": 1310490,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "Control|1h",
+      "group": "Control",
+      "frequency": "1h",
+      "pid": 1310492,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "light",
+      "key": "Control|day",
+      "group": "Control",
+      "frequency": "day",
+      "pid": 1310481,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "A|30min",
+      "group": "A",
+      "frequency": "30min",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "A|1h",
+      "group": "A",
+      "frequency": "1h",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "A|2h",
+      "group": "A",
+      "frequency": "2h",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "A|day",
+      "group": "A",
+      "frequency": "day",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "B|1h",
+      "group": "B",
+      "frequency": "1h",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "B|30min",
+      "group": "B",
+      "frequency": "30min",
+      "pid": 1310622,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "B|2h",
+      "group": "B",
+      "frequency": "2h",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "B|day",
+      "group": "B",
+      "frequency": "day",
+      "pid": 1310622,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "C|30min",
+      "group": "C",
+      "frequency": "30min",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "C|1h",
+      "group": "C",
+      "frequency": "1h",
+      "pid": 1310622,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "C|2h",
+      "group": "C",
+      "frequency": "2h",
+      "pid": 1310621,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "C|day",
+      "group": "C",
+      "frequency": "day",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "D|30min",
+      "group": "D",
+      "frequency": "30min",
+      "pid": 1310622,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "D|1h",
+      "group": "D",
+      "frequency": "1h",
+      "pid": 1310613,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "D|2h",
+      "group": "D",
+      "frequency": "2h",
+      "pid": 1310616,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "E|30min",
+      "group": "E",
+      "frequency": "30min",
+      "pid": 1310621,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "E|1h",
+      "group": "E",
+      "frequency": "1h",
+      "pid": 1310603,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "E|2h",
+      "group": "E",
+      "frequency": "2h",
+      "pid": 1310622,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "D|day",
+      "group": "D",
+      "frequency": "day",
+      "pid": 1310605,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "E|day",
+      "group": "E",
+      "frequency": "day",
+      "pid": 1310613,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "Control|30min",
+      "group": "Control",
+      "frequency": "30min",
+      "pid": 1310623,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "Control|2h",
+      "group": "Control",
+      "frequency": "2h",
+      "pid": 1310616,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "Control|1h",
+      "group": "Control",
+      "frequency": "1h",
+      "pid": 1310611,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "decompose",
+      "key": "Control|day",
+      "group": "Control",
+      "frequency": "day",
+      "pid": 1310621,
+      "torch_intra_threads": 5,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "C|day",
+      "group": "C",
+      "frequency": "day",
+      "pid": 1310738,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "C|30min",
+      "group": "C",
+      "frequency": "30min",
+      "pid": 1310735,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "C|2h",
+      "group": "C",
+      "frequency": "2h",
+      "pid": 1310739,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "E|30min",
+      "group": "E",
+      "frequency": "30min",
+      "pid": 1310736,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "C|1h",
+      "group": "C",
+      "frequency": "1h",
+      "pid": 1310737,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "E|2h",
+      "group": "E",
+      "frequency": "2h",
+      "pid": 1310734,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "E|1h",
+      "group": "E",
+      "frequency": "1h",
+      "pid": 1310731,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    },
+    {
+      "stage": "deep",
+      "key": "E|day",
+      "group": "E",
+      "frequency": "day",
+      "pid": 1310740,
+      "torch_intra_threads": 15,
+      "torch_interop_threads": 1
+    }
+  ],
+  "torch_thread_relation": "The coordinator keeps one Torch intra-op thread. Each batch is a spawn pool that is closed before the next batch starts. Light and decomposition use 24 workers at 5 intra-op threads. Deep intervention uses 8 workers at 15. OMP_NUM_THREADS, MKL_NUM_THREADS, and torch.set_num_threads share that width. OpenBLAS, BLIS, NumExpr, and VECLIB stay at 1. Torch inter-op is 1. DataLoader workers stay 0."
+}
