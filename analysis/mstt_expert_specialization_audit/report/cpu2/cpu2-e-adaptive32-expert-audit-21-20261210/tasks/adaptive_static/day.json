@@ -1,0 +1,90 @@
+{
+  "status": "completed",
+  "kind": "adaptive_static",
+  "key": "adaptive_static/day",
+  "frequency": "day",
+  "formula_version": "adaptive-anova-v1",
+  "checkpoint_sha256": "b93dab92fe9322a5aa1df2bbe1f00ee9cc9de262634f53b482d9f39a26004859",
+  "config_sha256": "04e6f11555d207f4681190634c72becf3b815cbfbdff5fc57520d5d8bc305c69",
+  "run_id": "20261208T170949_c53c3cc0_e",
+  "identity": "20261208T170949_c53c3cc0_e",
+  "decomposition": {
+    "shape": [
+      12,
+      1406,
+      32
+    ],
+    "max_abs_reconstruction": 1.1102230246251565e-16,
+    "marginal_mean_abs": {
+      "road": 1.497932487705492e-16,
+      "position": 4.625929269271485e-18,
+      "interaction_over_time": 7.401486830834377e-17,
+      "interaction_over_road": 2.58278857444581e-16
+    },
+    "energy": {
+      "mu": 515.3305249795817,
+      "road": 1601.0856022038067,
+      "position": 181.27744635537675,
+      "interaction": 5157.850192318931
+    },
+    "energy_total": 7455.543765857696,
+    "energy_share": {
+      "mu": 0.06912044797315967,
+      "road": 0.21475101649002468,
+      "position": 0.02431445003187133,
+      "interaction": 0.6918140855049444
+    },
+    "energy_gap": 0.0,
+    "frobenius_norm": {
+      "mu": 22.70089260314783,
+      "road": 40.01356772650758,
+      "position": 13.46393131129902,
+      "interaction": 71.81817452650088
+    },
+    "spectra": {
+      "road_[N,D]": {
+        "reshape": [
+          1406,
+          32
+        ],
+        "effective_rank": 7.413500354251164,
+        "effective_rank_formula": "exp(entropy of normalized squared singular values)"
+      },
+      "position_[T,D]": {
+        "reshape": [
+          12,
+          32
+        ],
+        "effective_rank": 3.4392699703837453,
+        "effective_rank_formula": "exp(entropy of normalized squared singular values)"
+      },
+      "interaction_[T*N,D]": {
+        "reshape": [
+          16872,
+          32
+        ],
+        "effective_rank": 26.901764008674824,
+        "effective_rank_formula": "exp(entropy of normalized squared singular values)"
+      }
+    },
+    "interaction_reshape": "[T*N, D], roads and positions flattened, width kept",
+    "note": "Rows are relative history positions, not absolute clock time."
+  },
+  "overlap": {
+    "nid_cka": 0.6812222088830024,
+    "permuted_road_cka": 0.0019230574136977106,
+    "behavior_cka": 0.45493218115954104,
+    "flow_quantile_cka": 0.901858572242308,
+    "random_cka": 0.0026515593018032525
+  },
+  "road_spectrum_effective_rank": 7.413500354251164,
+  "roads": 1406,
+  "road_vector_path": "/data/tzhang174/trafficflow-local/tmp/trafficflow/audits/mstt_expert_specialization_audit/cpu2-e-adaptive32-expert-audit-21-20261210/arrays/adaptive_static_day_road.npy",
+  "denominator": {
+    "parameters": 539904,
+    "roads": 1406
+  },
+  "init_displacement": "unavailable",
+  "note": "Group comparisons are added after the light batch. The checkpoint is not loaded again.",
+  "group_comparisons": "behavior, flow quantile and random groups from the shared relations task"
+}
