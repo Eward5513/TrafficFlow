@@ -1,8 +1,9 @@
 """Shared CPU resolution, weight load, and the offline time audit.
 
 ``startup_check`` stops after one real validation sample. ``execute`` runs
-inventory and identity on the coordinator, then three process pools: 24 light
-workers, 24 decomposition workers, and 8 deep workers.
+inventory and identity on the coordinator, then three subprocess batches:
+24 light processes, 24 decomposition processes, and 8 deep processes. Each
+batch is started together and waited out before the next batch starts.
 """
 
 from __future__ import annotations
@@ -13,8 +14,13 @@ import fcntl
 import json
 import math
 import os
+import re
+import signal
 import socket
 import struct
+import subprocess
+import sys
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -65,15 +71,32 @@ _TORCH_READY = False
 
 
 class AuditStop(RuntimeError):
-    def __init__(self, stage: str, key: str = "", path: str = "", detail: str = "") -> None:
+    def __init__(
+        self,
+        stage: str,
+        key: str = "",
+        path: str = "",
+        detail: str = "",
+        *,
+        outcomes: list | None = None,
+    ) -> None:
         self.stage = stage
         self.key = key
         self.path = path
         self.detail = detail
+        self.outcomes = list(outcomes or [])
         super().__init__(stage, key, path, detail)
 
     def __str__(self) -> str:
         return f"{self.stage} [{self.key}] {self.path}: {self.detail}"
+
+
+class _CoordinatorStop(BaseException):
+    """Raised when the coordinator is signalled while workers may be alive."""
+
+    def __init__(self, signum: int) -> None:
+        self.signum = int(signum)
+        super().__init__(self.signum)
 
 
 COORDINATOR_INTRA_THREADS = 1
@@ -83,12 +106,19 @@ STAGE_POOLS = {
     "deep": {"tasks": 8, "workers": 8, "intra_threads": 15},
 }
 TORCH_THREAD_RELATION = (
-    "The coordinator keeps one Torch intra-op thread. Each batch is a spawn pool "
-    "that is closed before the next batch starts. Light and decomposition use 24 "
-    "workers at 5 intra-op threads. Deep intervention uses 8 workers at 15. "
-    "OMP_NUM_THREADS, MKL_NUM_THREADS, and torch.set_num_threads share that width. "
-    "OpenBLAS, BLIS, NumExpr, and VECLIB stay at 1. Torch inter-op is 1. "
-    "DataLoader workers stay 0."
+    "The coordinator keeps one Torch intra-op thread. Each batch starts one Python "
+    "process per task and waits until every process in that batch has exited before "
+    "the next batch starts. Light and decomposition launch 24 processes at 5 intra-op "
+    "threads. Deep intervention launches 8 processes at 15. OMP_NUM_THREADS, "
+    "MKL_NUM_THREADS, and torch.set_num_threads share that width. OpenBLAS, BLIS, "
+    "NumExpr, and VECLIB stay at 1. Torch inter-op is 1. DataLoader workers stay 0."
+)
+_AUDIT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_AUXILIARY_THREADS = (
+    "OPENBLAS_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
 )
 
 
@@ -112,8 +142,42 @@ def startup_directory() -> Path:
     return tmp_root() / "trafficflow" / "audits" / "mstt_time_decomposition_cpu_startup"
 
 
-def formal_directory() -> Path:
-    return output_root() / "xuancheng26" / "training_results_3s" / "audits" / "mstt_time_decomposition_cpu"
+def validate_audit_id(audit_id: str) -> str:
+    """Accept one ordinary directory name and reject paths."""
+    text = str(audit_id or "")
+    if text != text.strip() or Path(text).name != text or not _AUDIT_ID.fullmatch(text):
+        raise AuditStop("environment", "", text, "audit id must be one ordinary directory name")
+    return text
+
+
+def audit_directory(audit_id: str, *, root: Path | None = None) -> Path:
+    """Round directory under ``report/cpu2``. ``root`` defaults to the code checkout."""
+    name = validate_audit_id(audit_id)
+    base = code_root() if root is None else Path(root)
+    return base / "analysis" / "mstt_time_decomposition" / "report" / "cpu2" / name
+
+
+def fresh_audit_id(root: Path | None = None, *, today: str | None = None) -> str:
+    """Next unused ``cpu2-time-decomposition-YYYYMMDD-NN`` under ``report/cpu2``."""
+    base = code_root() if root is None else Path(root)
+    day = today or datetime.now().strftime("%Y%m%d")
+    parent = base / "analysis" / "mstt_time_decomposition" / "report" / "cpu2"
+    for number in range(1, 100):
+        candidate = f"cpu2-time-decomposition-{day}-{number:02d}"
+        if not (parent / candidate).exists():
+            return candidate
+    raise AuditStop("environment", "", str(parent), f"no free audit id on {day}")
+
+
+def resolve_audit_id(audit_id: str | None, *, root: Path | None = None) -> str:
+    if audit_id:
+        return validate_audit_id(audit_id)
+    return fresh_audit_id(root)
+
+
+def formal_directory(audit_id: str) -> Path:
+    """Code-tree output for one formal CPU audit. Training archives stay on ``official_parent``."""
+    return audit_directory(audit_id)
 
 
 def git_head(root: Path) -> str:
@@ -1210,7 +1274,21 @@ def _day_batches(window: Path, split: str, seed: int, batch_size: int, reference
 
 
 def replay_run(record: dict, ops: Path) -> dict:
-    """CPU replay used only when an archived prediction is missing. Writes under ``ops``."""
+    """CPU replay. ``ops`` must already be a directory under the temp root.
+
+    The formal light batch does not call this. A caller that still wants a replay
+    passes its own temp output root so the NPZ files stay off the code tree.
+    """
+    ops = Path(ops)
+    try:
+        ops.resolve().relative_to(tmp_root().resolve())
+    except ValueError as exc:
+        raise AuditStop(
+            "light",
+            str(record.get("key") or ""),
+            str(ops),
+            "replay output must be a directory under TRAFFICFLOW_TMP_ROOT",
+        ) from exc
     run_dir = Path(record["run_dir"])
     run, model, _payload = load_cpu_model(run_dir)
     from MSTT.trainer import move_batch, predict_with_aux
@@ -1266,6 +1344,7 @@ def _light_current(ops: Path, record: dict, digest: str) -> bool:
         return False
     return (
         mark.get("status") == "completed"
+        and body.get("source") == "archived_predictions"
         and body.get("checkpoint_sha256") == digest
         and body.get("formula_version") == FORMULA
         and "inflow_mae" in (body.get("metrics") or {}).get("validation", {})
@@ -1274,13 +1353,20 @@ def _light_current(ops: Path, record: dict, digest: str) -> bool:
 
 
 def run_light_one(ops: Path, record: dict) -> None:
-    """Score one run and write only that run's light result and marker."""
+    """Score one run from its prediction archive and write only that run's files."""
     ops = Path(ops)
     digest = sha256_file(Path(record["run_dir"]) / "best_checkpoint.pt")
     if _light_current(ops, record, digest):
         return
     missing = _prediction_files(Path(record["run_dir"]) / "predictions")[1]
-    summary = replay_run(record, ops) if missing else score_run_archives(record)
+    if missing:
+        raise AuditStop(
+            "light",
+            str(record.get("key") or ""),
+            missing[0],
+            "archived predictions are missing; the light batch does not start a CPU replay",
+        )
+    summary = score_run_archives(record)
     write_json(ops / "audit" / "light" / f"{record['group']}_{record['frequency']}.json", summary)
     write_json(ops / "audit" / "markers" / f"light_{record['group']}_{record['frequency']}.json", {
         "status": "completed",
@@ -1299,9 +1385,15 @@ def run_decompose_one(ops: Path, record: dict) -> None:
     run_dir = Path(record["run_dir"])
     digest = sha256_file(run_dir / "best_checkpoint.pt")
     existing = ops / "audit" / "decompose" / f"{record['group']}_{record['frequency']}.json"
-    if existing.is_file():
+    marker = ops / "audit" / "markers" / f"decompose_{record['group']}_{record['frequency']}.json"
+    if existing.is_file() and marker.is_file():
         body, error = _try_json(existing)
-        if not error and isinstance(body, dict) and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA:
+        mark, mark_error = _try_json(marker)
+        if (
+            not error and not mark_error and isinstance(body, dict) and isinstance(mark, dict)
+            and mark.get("status") == "completed"
+            and body.get("checkpoint_sha256") == digest and body.get("formula_version") == FORMULA
+        ):
             return
     payload_state = torch.load(run_dir / "best_checkpoint.pt", map_location="cpu", weights_only=False)
     layout = str(record["layout"])
@@ -1498,6 +1590,19 @@ class _CoordinatorLock:
             self.handle.close()
 
 
+def _sha_matches(record: dict, digest: str) -> bool:
+    """Product hash agrees with this round's archived and recorded checkpoint identity."""
+    if not digest:
+        return False
+    archived = record.get("archived_checkpoint_sha256") or None
+    recorded = record.get("recorded_checkpoint_sha256") or None
+    if archived and digest != archived:
+        return False
+    if recorded and digest != recorded:
+        return False
+    return True
+
+
 def _product_ok(ops: Path, kind: str, record: dict) -> bool:
     marker = ops / "audit" / "markers" / f"{kind}_{record['group']}_{record['frequency']}.json"
     body_path = ops / "audit" / kind / f"{record['group']}_{record['frequency']}.json"
@@ -1505,11 +1610,14 @@ def _product_ok(ops: Path, kind: str, record: dict) -> bool:
     body, body_error = _try_json(body_path)
     if mark_error or body_error or not isinstance(mark, dict) or not isinstance(body, dict):
         return False
-    if mark.get("status") != "completed" or not body.get("checkpoint_sha256"):
+    digest = str(body.get("checkpoint_sha256") or "")
+    if mark.get("status") != "completed" or not _sha_matches(record, digest):
         return False
-    if kind in {"decompose", "deep"} and body.get("formula_version") != FORMULA:
+    if body.get("formula_version") != FORMULA:
         return False
     if kind == "light":
+        if body.get("source") != "archived_predictions":
+            return False
         for split in SPLITS:
             value = ((body.get("metrics") or {}).get(split) or {}).get("inflow_mae")
             try:
@@ -1521,18 +1629,36 @@ def _product_ok(ops: Path, kind: str, record: dict) -> bool:
     return True
 
 
+def _product_digest(ops: Path, kind: str, record: dict) -> str:
+    body, error = _try_json(ops / "audit" / kind / f"{record['group']}_{record['frequency']}.json")
+    if error or not isinstance(body, dict):
+        return ""
+    return str(body.get("checkpoint_sha256") or "")
+
+
 def _require_products(ops: Path, records: list[dict], selection: dict) -> None:
     missing = []
+    light_digest = {}
     for record in records:
         for kind in ("light", "decompose"):
             if not _product_ok(ops, kind, record):
                 missing.append(f"{kind}|{record['key']}")
+        light = _product_digest(ops, "light", record)
+        decomposed = _product_digest(ops, "decompose", record)
+        if light and decomposed and light != decomposed:
+            missing.append(f"checkpoint|{record['key']}")
+        light_digest[record["key"]] = light
     by_key = {row["key"]: row for row in records}
     for group in selection["groups"]:
         for frequency in FREQS:
-            record = by_key[f"{group}|{frequency}"]
+            key = f"{group}|{frequency}"
+            record = by_key[key]
             if not _product_ok(ops, "deep", record):
                 missing.append(f"deep|{record['key']}")
+                continue
+            deep = _product_digest(ops, "deep", record)
+            if light_digest.get(key) and deep and deep != light_digest[key]:
+                missing.append(f"checkpoint|deep|{key}")
     if len(selection["groups"]) != 2:
         missing.append("select")
     if missing:
@@ -1546,9 +1672,8 @@ def _runtime_document(assignments: list[dict] | None = None) -> dict:
         stages.append({
             "stage": name,
             "tasks": spec["tasks"],
-            "workers": spec["workers"],
+            "processes": spec["workers"],
             "intra_threads": spec["intra_threads"],
-            "operator_budget": spec["workers"] * spec["intra_threads"],
             "coordinator_intra_threads": COORDINATOR_INTRA_THREADS,
         })
     return {
@@ -1562,7 +1687,10 @@ def _runtime_document(assignments: list[dict] | None = None) -> dict:
         "numexpr_num_threads": os.environ.get("NUMEXPR_NUM_THREADS"),
         "veclib_maximum_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
         "dataloader_workers": 0,
-        "execution": "sequential pools: light 24x5, decompose 24x5, deep 8x15; coordinator intra-op 1",
+        "execution": (
+            "three subprocess batches, one process per task; "
+            "light 24x5, decompose 24x5, deep 8x15; coordinator intra-op 1"
+        ),
         "stages": stages,
         "assignments": list(assignments or []),
         "torch_thread_relation": TORCH_THREAD_RELATION,
@@ -1585,110 +1713,537 @@ def _assert_coordinator_threads() -> None:
         )
 
 
-def run_pool(stage: str, records: list[dict], ops: Path, *, workers: int, intra_threads: int) -> list[dict]:
-    """Run one stage in a spawn pool and close it before returning."""
-    import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor, as_completed
-
-    from analysis.mstt_time_decomposition.cpu_audit_worker import init_worker, run_assigned
-
-    ops = Path(ops)
-    workers = int(workers)
-    intra_threads = int(intra_threads)
-    print(
-        f"AUDIT_BATCH start stage={stage} workers={workers} intra_threads={intra_threads} tasks={len(records)}",
-        flush=True,
-    )
-    ctx = mp.get_context("spawn")
-    results: list[dict] = []
-    failure: BaseException | None = None
-    executor = ProcessPoolExecutor(
-        max_workers=workers,
-        mp_context=ctx,
-        initializer=init_worker,
-        initargs=(intra_threads,),
-    )
-    try:
-        futures = {
-            executor.submit(run_assigned, stage, record, str(ops), intra_threads): record
-            for record in records
-        }
-        for future in as_completed(futures):
-            record = futures[future]
-            try:
-                outcome = future.result()
-            except AuditStop as exc:
-                failure = exc
-                break
-            except BaseException as exc:
-                if isinstance(exc, KeyboardInterrupt):
-                    failure = exc
-                    break
-                failure = AuditStop(
-                    stage,
-                    str(record.get("key") or ""),
-                    str(record.get("run_dir") or ""),
-                    f"{type(exc).__name__}: {exc}",
-                )
-                break
-            if int(outcome["torch_intra_threads"]) != intra_threads or int(outcome["torch_interop_threads"]) != 1:
-                failure = AuditStop(
-                    stage, str(record.get("key") or ""), "",
-                    f"worker intra={outcome['torch_intra_threads']} interop={outcome['torch_interop_threads']}",
-                )
-                break
-            if int(outcome["pid"]) == os.getpid():
-                failure = AuditStop(stage, str(record.get("key") or ""), "", "task ran in the coordinator process")
-                break
-            results.append(outcome)
-        if failure is not None:
-            for pending in futures:
-                pending.cancel()
-    finally:
-        executor.shutdown(wait=True, cancel_futures=True)
-    if failure is not None:
-        raise failure
-    pids = ",".join(str(row["pid"]) for row in results)
-    print(
-        f"AUDIT_BATCH done stage={stage} workers={workers} intra_threads={intra_threads} "
-        f"tasks={len(results)} pids={pids}",
-        flush=True,
-    )
-    return results
+def _task_key(record: dict) -> str:
+    return str(record.get("key") or f"{record['group']}|{record['frequency']}")
 
 
-def _pool_stage(stage: str, records: list[dict], ops: Path) -> list[dict]:
+def expected_task_keys() -> set[str]:
+    groups = [group for group, _layout, _experiment in GROUPS]
+    groups.append("Control")
+    return {f"{group}|{frequency}" for group in groups for frequency in FREQS}
+
+
+def _require_formal_coverage(stage: str, records: list[dict]) -> None:
+    """Reject a formal batch that repeats a key or drops one of the planned runs."""
+    if stage not in STAGE_POOLS:
+        raise AuditStop(stage, "", "", f"unknown stage {stage}")
     spec = STAGE_POOLS[stage]
-    if len(records) != int(spec["tasks"]) or int(spec["workers"]) != int(spec["tasks"]):
-        raise AuditStop(
-            stage, "", str(ops),
-            f"{stage} expected {spec['tasks']} tasks and workers, got {len(records)} tasks and {spec['workers']} workers",
-        )
-    if int(spec["workers"]) * int(spec["intra_threads"]) != 120:
-        raise AuditStop(stage, "", str(ops), f"{stage} operator budget is not 120")
-    return run_pool(
-        stage, records, ops,
-        workers=int(spec["workers"]),
-        intra_threads=int(spec["intra_threads"]),
+    if int(spec["workers"]) != int(spec["tasks"]):
+        raise AuditStop(stage, "", "", f"{stage} must launch one process per task")
+    keys = [_task_key(record) for record in records]
+    duplicates = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicates:
+        raise AuditStop(stage, duplicates[0], "", f"duplicate task keys {duplicates}")
+    if len(records) != int(spec["tasks"]):
+        raise AuditStop(stage, "", "", f"{stage} expected {spec['tasks']} tasks, got {len(records)}")
+    if stage in {"light", "decompose"}:
+        if set(keys) != expected_task_keys():
+            raise AuditStop(stage, "", "", f"{stage} does not cover the 24 runs")
+        return
+    if stage == "deep":
+        groups: list[str] = []
+        known = {group for group, _layout, _experiment in GROUPS}
+        for record in records:
+            group = str(record["group"])
+            if group not in groups:
+                groups.append(group)
+        if len(groups) != 2 or any(group not in known for group in groups):
+            raise AuditStop(stage, "", "", f"deep groups {groups} are not two A–E groups")
+        expected = {f"{group}|{frequency}" for group in groups for frequency in FREQS}
+        if set(keys) != expected:
+            raise AuditStop(stage, "", "", "deep tasks do not cover both selected groups at every frequency")
+        return
+    raise AuditStop(stage, "", "", f"unknown stage {stage}")
+
+
+def _worker_env(intra_threads: int) -> dict[str, str]:
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = ""
+    env["OMP_NUM_THREADS"] = str(int(intra_threads))
+    env["MKL_NUM_THREADS"] = str(int(intra_threads))
+    for key in _AUXILIARY_THREADS:
+        env[key] = "1"
+    return env
+
+
+def default_worker_argv(
+    stage: str,
+    record: dict,
+    ops: Path,
+    intra_threads: int,
+    task_path: Path,
+    receipt_path: Path,
+) -> list[str]:
+    """Argument list for one audit process. ``record`` is carried by ``task_path``."""
+    del record
+    return [
+        sys.executable,
+        "-u",
+        "-m",
+        "analysis.mstt_time_decomposition.cpu_audit_worker",
+        "--stage",
+        str(stage),
+        "--task",
+        str(task_path),
+        "--ops",
+        str(Path(ops)),
+        "--intra-threads",
+        str(int(intra_threads)),
+        "--receipt",
+        str(receipt_path),
+    ]
+
+
+def _reap(processes: list[subprocess.Popen]) -> None:
+    """Stop every process that is still running, then wait until it is gone."""
+    pending = [proc for proc in processes if proc.poll() is None]
+    for proc in pending:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    deadline = time.monotonic() + 5
+    for proc in pending:
+        if proc.poll() is not None:
+            continue
+        remaining = deadline - time.monotonic()
+        try:
+            proc.wait(timeout=max(0.1, remaining))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            proc.wait()
+
+
+def _batch_work_root(audit_id: str) -> Path:
+    return tmp_root() / "trafficflow" / "audits" / "mstt_time_decomposition_cpu" / validate_audit_id(audit_id)
+
+
+def run_batch(
+    stage: str,
+    records: list[dict],
+    ops: Path,
+    *,
+    intra_threads: int,
+    work_root: Path,
+    argv_builder=None,
+) -> list[dict]:
+    """Start every task in this batch, then wait until all of them exit."""
+    ops = Path(ops)
+    work_root = Path(work_root)
+    intra_threads = int(intra_threads)
+    builder = argv_builder or default_worker_argv
+    keys = [_task_key(record) for record in records]
+    duplicates = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicates:
+        raise AuditStop(stage, duplicates[0], str(ops), f"duplicate task keys {duplicates}")
+    work_root.mkdir(parents=True, exist_ok=True)
+    print(
+        f"AUDIT_BATCH start stage={stage} processes={len(records)} intra_threads={intra_threads} tasks={len(records)}",
+        flush=True,
     )
+    launched: list[dict] = []
+    outcomes: list[dict] = []
+    try:
+        for record in records:
+            key = _task_key(record)
+            group = str(record["group"])
+            frequency = str(record["frequency"])
+            slot = work_root / f"{group}_{frequency}"
+            slot.mkdir(parents=True, exist_ok=True)
+            task_path = slot / "task.json"
+            receipt_path = slot / "receipt.json"
+            log_path = slot / "worker.log"
+            write_json(task_path, record)
+            argv = list(builder(stage, record, ops, intra_threads, task_path, receipt_path))
+            if not argv or any(not isinstance(part, str) for part in argv):
+                raise AuditStop(stage, key, str(log_path), "worker command must be a list of strings")
+            handle = log_path.open("w", encoding="utf-8")
+            try:
+                try:
+                    proc = subprocess.Popen(
+                        argv,
+                        cwd=str(code_root()),
+                        env=_worker_env(intra_threads),
+                        stdout=handle,
+                        stderr=subprocess.STDOUT,
+                        stdin=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except OSError as exc:
+                    raise AuditStop(stage, key, str(log_path), f"failed to start worker: {exc}") from exc
+            finally:
+                handle.close()
+            launched.append({
+                "proc": proc,
+                "key": key,
+                "group": group,
+                "frequency": frequency,
+                "log": str(log_path),
+                "receipt": receipt_path,
+            })
+            print(
+                f"AUDIT_TASK start stage={stage} group={group} frequency={frequency} pid={proc.pid}",
+                flush=True,
+            )
+        for item in launched:
+            code = item["proc"].wait()
+            print(
+                f"AUDIT_TASK exit stage={stage} group={item['group']} frequency={item['frequency']} "
+                f"pid={item['proc'].pid} exit={code}",
+                flush=True,
+            )
+            receipt, receipt_error = _try_json(item["receipt"])
+            intra = None if not isinstance(receipt, dict) else receipt.get("torch_intra_threads")
+            inter = None if not isinstance(receipt, dict) else receipt.get("torch_interop_threads")
+            outcomes.append({
+                "stage": stage,
+                "key": item["key"],
+                "group": item["group"],
+                "frequency": item["frequency"],
+                "pid": int(item["proc"].pid),
+                "exit_code": int(code),
+                "log": item["log"],
+                "torch_intra_threads": intra,
+                "torch_interop_threads": inter,
+                "receipt_error": receipt_error,
+            })
+    except BaseException:
+        _reap([item["proc"] for item in launched])
+        raise
+    failures = []
+    for outcome in outcomes:
+        if outcome["exit_code"] != 0:
+            failures.append(outcome)
+            continue
+        if outcome["torch_intra_threads"] != intra_threads or outcome["torch_interop_threads"] != 1:
+            outcome["problem"] = (
+                f"torch intra={outcome['torch_intra_threads']} interop={outcome['torch_interop_threads']}"
+            )
+            failures.append(outcome)
+            continue
+        if int(outcome["pid"]) == os.getpid():
+            outcome["problem"] = "task ran in the coordinator process"
+            failures.append(outcome)
+    if failures:
+        first = failures[0]
+        detail = "; ".join(
+            f"{row['key']} exit={row['exit_code']} log={row['log']}"
+            + (f" {row['problem']}" if row.get("problem") else "")
+            for row in failures
+        )
+        raise AuditStop(stage, str(first["key"]), str(first["log"]), detail, outcomes=outcomes)
+    pids = ",".join(str(row["pid"]) for row in outcomes)
+    print(
+        f"AUDIT_BATCH done stage={stage} processes={len(outcomes)} intra_threads={intra_threads} "
+        f"tasks={len(outcomes)} pids={pids}",
+        flush=True,
+    )
+    return outcomes
+
+
+def run_formal_stage(stage: str, records: list[dict], ops: Path, audit_id: str) -> list[dict]:
+    """Launch one formal batch after its task keys are complete and unique."""
+    _require_formal_coverage(stage, records)
+    spec = STAGE_POOLS[stage]
+    return run_batch(
+        stage,
+        records,
+        ops,
+        intra_threads=int(spec["intra_threads"]),
+        work_root=_batch_work_root(audit_id) / stage,
+    )
+
+
+def drive_batches(plans: list[dict], ops: Path, *, work_root: Path, argv_builder, finalize=None) -> list[dict]:
+    """Run plans in order. ``finalize`` runs only after every plan has returned."""
+    assignments: list[dict] = []
+    for plan in plans:
+        assignments.extend(run_batch(
+            str(plan["stage"]),
+            list(plan["records"]),
+            ops,
+            intra_threads=int(plan["intra_threads"]),
+            work_root=Path(work_root) / str(plan["stage"]),
+            argv_builder=argv_builder,
+        ))
+    if finalize is not None:
+        finalize(assignments)
+    return assignments
+
+
+def _arm_stop_signals() -> dict:
+    def handler(signum, _frame):
+        raise _CoordinatorStop(signum)
+
+    previous = {}
+    for number in (signal.SIGINT, signal.SIGTERM):
+        previous[number] = signal.signal(number, handler)
+    return previous
+
+
+def _restore_stop_signals(previous: dict) -> None:
+    for number, old in previous.items():
+        signal.signal(number, old)
+
+
+def record_failure(ops: Path, exc: AuditStop, *, audit_id: str = "") -> None:
+    ops = Path(ops)
+    ops.mkdir(parents=True, exist_ok=True)
+    payload = {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail}
+    if audit_id:
+        payload["audit_id"] = audit_id
+    if exc.outcomes:
+        payload["outcomes"] = exc.outcomes
+    write_json(ops / "audit" / "failure.json", payload)
+
+
+def _listed_for_commit(relative: str) -> bool:
+    if relative.startswith(".") or "/." in relative:
+        return False
+    if relative.endswith(".tmp") or ".tmp." in relative:
+        return False
+    if relative in {"COMMIT_MANIFEST.json", "audit/failure.json", "audit/success.json", ".coordinator.lock"}:
+        return False
+    if relative.startswith("audit/replay/") or relative.startswith("audit/probe_deep/"):
+        return False
+    return True
+
+
+def _round_stage(relative: str) -> str:
+    if relative == "REPORT.md":
+        return "report"
+    if relative in {"selection.json", "audit/selection.json"}:
+        return "select"
+    if relative == "state.json":
+        return "inventory"
+    if relative.startswith("audit/light/"):
+        return "light"
+    if relative.startswith("audit/decompose/"):
+        return "decompose"
+    if relative.startswith("audit/deep/"):
+        return "deep"
+    if relative.startswith("audit/markers/"):
+        name = Path(relative).name
+        for kind in ("light", "decompose", "deep", "report", "identity"):
+            if name.startswith(kind):
+                return kind
+        return "marker"
+    named = {
+        "audit/runtime.json": "runtime",
+        "audit/manifest.json": "inventory",
+        "audit/run_evidence.json": "identity",
+        "audit/training_support.json": "inventory",
+        "audit/init_identity.json": "identity",
+    }
+    return named.get(relative, "metadata")
+
+
+def write_commit_manifest(ops: Path, *, root: Path | None = None) -> dict:
+    """Repo-relative paths for this round, with a stage and the file total."""
+    ops = Path(ops)
+    base = (code_root() if root is None else Path(root)).resolve()
+    rows = []
+    for path in sorted(ops.rglob("*")):
+        if not path.is_file():
+            continue
+        relative_round = path.relative_to(ops).as_posix()
+        if not _listed_for_commit(relative_round):
+            continue
+        rows.append({
+            "path": path.resolve().relative_to(base).as_posix(),
+            "round_path": relative_round,
+            "stage": _round_stage(relative_round),
+            "bytes": path.stat().st_size,
+        })
+    rows.sort(key=lambda row: row["path"])
+    body = {
+        "audit_id": ops.name,
+        "file_count": len(rows),
+        "commit_also": ["COMMIT_MANIFEST.json", "audit/success.json"],
+        "exclude": [".coordinator.lock", "audit/failure.json", "audit/replay/"],
+        "files": rows,
+    }
+    write_json(ops / "COMMIT_MANIFEST.json", body)
+    return body
+
+
+def verify_commit_manifest(ops: Path, manifest: dict, *, root: Path | None = None) -> None:
+    ops = Path(ops)
+    base = (code_root() if root is None else Path(root)).resolve()
+    files = manifest.get("files")
+    if not isinstance(files, list) or int(manifest.get("file_count") or -1) != len(files):
+        raise AuditStop(
+            "report", ops.name, str(ops / "COMMIT_MANIFEST.json"),
+            "manifest file_count does not match the file list",
+        )
+    seen = set()
+    for row in files:
+        repo_path = str(row.get("path") or "")
+        if not repo_path or repo_path in seen or repo_path.startswith("/") or ".." in Path(repo_path).parts:
+            raise AuditStop("report", ops.name, repo_path, "manifest path is not a relative repo path")
+        seen.add(repo_path)
+        path = base / repo_path
+        if not path.is_file():
+            raise AuditStop("report", ops.name, repo_path, "listed file is missing")
+        if path.stat().st_size != int(row.get("bytes") or -1):
+            raise AuditStop("report", ops.name, repo_path, "listed byte size does not match")
+        if not row.get("stage"):
+            raise AuditStop("report", ops.name, repo_path, "listed file has no stage")
+    on_disk, error = _try_json(ops / "COMMIT_MANIFEST.json")
+    if error or not isinstance(on_disk, dict) or int(on_disk.get("file_count") or -1) != len(files):
+        raise AuditStop("report", ops.name, str(ops / "COMMIT_MANIFEST.json"), "manifest on disk does not match")
+
+
+def _receipt_body(ops: Path) -> dict | None:
+    body, error = _try_json(Path(ops) / "audit" / "success.json")
+    if error or not isinstance(body, dict) or body.get("status") != "passed":
+        return None
+    return body
+
+
+def round_is_complete(ops: Path) -> bool:
+    """True only when the success receipt, report, and manifest agree."""
+    ops = Path(ops)
+    body = _receipt_body(ops)
+    if body is None:
+        return False
+    if body.get("audit_id") != ops.name or body.get("report") != "REPORT.md" or body.get("manifest") != "COMMIT_MANIFEST.json":
+        return False
+    report = ops / "REPORT.md"
+    manifest_path = ops / "COMMIT_MANIFEST.json"
+    if not report.is_file() or report.stat().st_size <= 0 or not manifest_path.is_file():
+        return False
+    manifest, error = _try_json(manifest_path)
+    if error or not isinstance(manifest, dict):
+        return False
+    return int(body.get("file_count") or -1) == int(manifest.get("file_count") or -2)
+
+
+def seal_round(ops: Path, *, audit_id: str, root: Path | None = None, code_head: str | None = None) -> dict:
+    """Write and re-read the manifest, then write the success receipt."""
+    ops = Path(ops)
+    manifest = write_commit_manifest(ops, root=root)
+    verify_commit_manifest(ops, manifest, root=root)
+    report = ops / "REPORT.md"
+    listed = ops / "COMMIT_MANIFEST.json"
+    if not report.is_file() or report.stat().st_size <= 0:
+        raise AuditStop("report", audit_id, str(report), "report is missing before the success receipt")
+    if not listed.is_file():
+        raise AuditStop("report", audit_id, str(listed), "manifest is missing before the success receipt")
+    text = report.read_text(encoding="utf-8")
+    if not text.strip() or "blob/" in text:
+        raise AuditStop("report", audit_id, str(report), "report failed re-check")
+    again, error = _try_json(listed)
+    if error or not isinstance(again, dict) or int(again.get("file_count") or -1) != len(again.get("files") or []):
+        raise AuditStop("report", audit_id, str(listed), f"manifest failed re-check: {error or 'count'}")
+    receipt = {
+        "status": "passed",
+        "audit_id": audit_id,
+        "report": "REPORT.md",
+        "manifest": "COMMIT_MANIFEST.json",
+        "file_count": int(again["file_count"]),
+        "code_head": code_head,
+    }
+    write_json(ops / "audit" / "success.json", receipt)
+    if not round_is_complete(ops):
+        raise AuditStop("report", audit_id, str(ops / "audit" / "success.json"), "success receipt failed re-check")
+    return receipt
+
+
+def _report_appendix() -> str:
+    links = (
+        ("选组", "audit/selection.json"),
+        ("线程与 PID", "audit/runtime.json"),
+        ("run 与 checkpoint", "audit/manifest.json"),
+        ("身份", "audit/init_identity.json"),
+        ("证据", "audit/run_evidence.json"),
+        ("训练日支持", "audit/training_support.json"),
+        ("提交清单", "COMMIT_MANIFEST.json"),
+    )
+    lines = ["## 复核", "", "路径相对本轮目录。"]
+    for label, relative in links:
+        if relative.startswith("/") or ".." in Path(relative).parts:
+            raise AuditStop("report", "", relative, "report link is not relative to the round directory")
+        lines.append(f"- [{label}]({relative})")
+    return "\n".join(lines)
+
+
+def _write_runtime(ops: Path, assignments: list[dict], audit_id: str) -> None:
+    document = _runtime_document(assignments)
+    document.update({
+        "audit_id": audit_id,
+        "code_head": git_head(code_root()),
+        "formula_version": FORMULA,
+        "seeds": list(SEEDS),
+        "splits": list(SPLITS),
+        "roots": {
+            "TRAFFICFLOW_CODE_ROOT": str(code_root()),
+            "TRAFFICFLOW_DATA_ROOT": str(data_root()),
+            "TRAFFICFLOW_OUTPUT_ROOT": str(output_root()),
+            "TRAFFICFLOW_TMP_ROOT": str(tmp_root()),
+        },
+    })
+    write_json(ops / "audit" / "runtime.json", document)
+
+
+def finalize_round(ops: Path, records: list[dict], selection: dict, assignments: list[dict], audit_id: str) -> None:
+    """Write the Chinese report and the commit manifest, then the success receipt."""
+    _require_products(ops, records, selection)
+    from analysis.mstt_time_decomposition.report import write_report
+
+    write_report(ops, report_dir=ops, appendix=_report_appendix())
+    _write_runtime(ops, assignments, audit_id)
+    text = (ops / "REPORT.md").read_text(encoding="utf-8")
+    if "## 深度替换" not in text or "## 表的成分" not in text or "## 复核" not in text or "blob/" in text:
+        raise AuditStop("report", audit_id, str(ops / "REPORT.md"), "report is missing a required section")
+    seal_round(ops, audit_id=audit_id, code_head=git_head(code_root()))
+
+
+def _kept_report(ops: Path) -> str:
+    return (ops.resolve().relative_to(code_root().resolve()) / "REPORT.md").as_posix()
 
 
 def execute(args) -> int:
     """Offline audit. Not invoked by ``--startup-check``."""
     stage = "environment"
-    ops = formal_directory()
+    ops: Path | None = None
     lock = None
+    signals = None
     assignments: list[dict] = []
+    audit_id = ""
     try:
+        signals = _arm_stop_signals()
         configure_torch(COORDINATOR_INTRA_THREADS)
         if Path.cwd().resolve() != code_root():
             raise AuditStop("environment", "", str(Path.cwd()), "cwd is not the code root")
         _assert_coordinator_threads()
+        audit_id = resolve_audit_id(getattr(args, "audit_id", None))
+        ops = formal_directory(audit_id)
+        if _receipt_body(ops) is not None and not round_is_complete(ops):
+            raise AuditStop(
+                "environment", audit_id, str(ops / "audit" / "success.json"),
+                "success receipt is present but the report or manifest does not match; leaving the directory in place",
+            )
+        if round_is_complete(ops):
+            print(f"AUDIT_KEPT {_kept_report(ops)}", flush=True)
+            return 0
         lock = _CoordinatorLock(ops)
+        if round_is_complete(ops):
+            print(f"AUDIT_KEPT {_kept_report(ops)}", flush=True)
+            return 0
         stale_failure = ops / "audit" / "failure.json"
         if stale_failure.is_file():
             stale_failure.unlink()
-        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
+        _write_runtime(ops, assignments, audit_id)
         stage = "inventory"
         records, gaps, source = locate_runs(getattr(args, "source_state", None))
         _data, data_gaps = inspect_data()
@@ -1709,11 +2264,11 @@ def execute(args) -> int:
         _data, _unused = inspect_data()
         write_json(ops / "audit" / "training_support.json", {"frequencies": _data["training_support"]})
         stage = "light"
-        assignments.extend(_pool_stage("light", records, ops))
-        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
+        assignments.extend(run_formal_stage("light", records, ops, audit_id))
+        _write_runtime(ops, assignments, audit_id)
         stage = "decompose"
-        assignments.extend(_pool_stage("decompose", records, ops))
-        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
+        assignments.extend(run_formal_stage("decompose", records, ops, audit_id))
+        _write_runtime(ops, assignments, audit_id)
         stage = "select"
         from analysis.mstt_time_decomposition.select import choose
 
@@ -1728,26 +2283,51 @@ def execute(args) -> int:
             for group in selection["groups"]
             for frequency in FREQS
         ]
-        assignments.extend(_pool_stage("deep", deep_records, ops))
-        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
+        assignments.extend(run_formal_stage("deep", deep_records, ops, audit_id))
         stage = "report"
-        _require_products(ops, records, selection)
-        from analysis.mstt_time_decomposition.report import write_report
-
-        write_report(ops, report_dir=ops / "report")
-        write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
+        finalize_round(ops, records, selection, assignments, audit_id)
     except AuditStop as exc:
-        ops.mkdir(parents=True, exist_ok=True)
-        write_json(ops / "audit" / "failure.json", {"stage": exc.stage, "key": exc.key, "path": exc.path, "detail": exc.detail})
+        if ops is None or (lock is None and "already holds" in exc.detail):
+            print(f"AUDIT_FAILED stage={exc.stage} key={exc.key} path={exc.path} detail={exc.detail}", flush=True)
+            return 1
+        if exc.outcomes:
+            known = {(row.get("stage"), row.get("key"), row.get("pid")) for row in assignments}
+            assignments.extend(
+                row for row in exc.outcomes
+                if (row.get("stage"), row.get("key"), row.get("pid")) not in known
+            )
+        try:
+            if audit_id:
+                _write_runtime(ops, assignments, audit_id)
+        except (AuditStop, OSError):
+            pass
+        record_failure(ops, exc, audit_id=audit_id)
         print(f"AUDIT_FAILED stage={exc.stage} key={exc.key} path={exc.path} detail={exc.detail}", flush=True)
         return 1
+    except _CoordinatorStop as exc:
+        if ops is not None:
+            record_failure(
+                ops,
+                AuditStop("interrupted", "", str(ops), f"signal {exc.signum}"),
+                audit_id=audit_id,
+            )
+        print(f"AUDIT_FAILED stage=interrupted detail=signal {exc.signum}", flush=True)
+        return 1
     except Exception as exc:  # noqa: BLE001
-        ops.mkdir(parents=True, exist_ok=True)
-        write_json(ops / "audit" / "failure.json", {"stage": stage, "detail": f"{type(exc).__name__}: {exc}"})
+        if ops is None:
+            print(f"AUDIT_FAILED stage={stage} detail={type(exc).__name__}: {exc}", flush=True)
+            return 1
+        record_failure(
+            ops,
+            AuditStop(stage, "", str(ops), f"{type(exc).__name__}: {exc}"),
+            audit_id=audit_id,
+        )
         print(f"AUDIT_FAILED stage={stage} detail={type(exc).__name__}: {exc}", flush=True)
         return 1
     finally:
         if lock is not None:
             lock.close()
-    print(f"AUDIT_OK {ops / 'report' / 'REPORT.md'}", flush=True)
+        if signals is not None:
+            _restore_stop_signals(signals)
+    print(f"AUDIT_OK {_kept_report(ops)}", flush=True)
     return 0

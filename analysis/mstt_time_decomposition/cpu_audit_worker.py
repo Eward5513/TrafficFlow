@@ -1,13 +1,17 @@
-"""Spawn workers for one audit stage.
+"""One audit task per Python process.
 
-The module top level imports only the standard library. Torch is imported in
-``init_worker`` after that process's thread caps are set.
+The module top level imports only the standard library. The process sets its
+thread caps, then ``init_worker`` imports Torch. The coordinator starts this
+module with ``python -u -m`` and a task JSON under the temp root.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import sys
+from pathlib import Path
 
 _AUXILIARY = (
     "OPENBLAS_NUM_THREADS",
@@ -104,3 +108,54 @@ def run_assigned(stage: str, record: dict, ops: str, intra_threads: int) -> dict
         "torch_intra_threads": intra,
         "torch_interop_threads": inter,
     }
+
+
+def _write_receipt(path: str, payload: dict) -> None:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + f".{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, destination)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Read one task JSON and run it after this process's thread caps are set."""
+    parser = argparse.ArgumentParser(prog="python -m analysis.mstt_time_decomposition.cpu_audit_worker")
+    parser.add_argument("--stage", required=True)
+    parser.add_argument("--task", required=True)
+    parser.add_argument("--ops", required=True)
+    parser.add_argument("--intra-threads", required=True, type=int)
+    parser.add_argument("--receipt", required=True)
+    args = parser.parse_args(argv)
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["OMP_NUM_THREADS"] = str(args.intra_threads)
+    os.environ["MKL_NUM_THREADS"] = str(args.intra_threads)
+    for key in _AUXILIARY:
+        os.environ[key] = "1"
+    record = json.loads(Path(args.task).read_text(encoding="utf-8"))
+    ops = Path(args.ops)
+    try:
+        init_worker(args.intra_threads)
+        receipt = run_assigned(args.stage, record, str(ops), args.intra_threads)
+    except Exception as exc:
+        payload = {
+            "stage": args.stage,
+            "key": str(record.get("key") or ""),
+            "group": str(record.get("group") or ""),
+            "frequency": str(record.get("frequency") or ""),
+            "pid": os.getpid(),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        try:
+            _write_receipt(args.receipt, payload)
+        except OSError:
+            pass
+        return 1
+    receipt = dict(receipt)
+    receipt["exit_code"] = 0
+    _write_receipt(args.receipt, receipt)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
