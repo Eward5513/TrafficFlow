@@ -1,8 +1,9 @@
 """CPU2 entry for the time-decomposition audit.
 
 Parse arguments first. The coordinator sets numeric-library threads to 1 and
-hides CUDA before importing Torch. Spawned workers set their own caps.
-``--startup-check`` stays one process, one thread, and one sample.
+hides CUDA before importing Torch. Each batch is a set of ``Popen`` processes
+that set their own caps. ``--startup-check`` stays one process, one thread,
+and one sample.
 """
 
 from __future__ import annotations
@@ -29,9 +30,15 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--startup-check", action="store_true", help="inventory the 24 runs and forward one validation sample, then exit")
     mode.add_argument(
         "--run", action="store_true",
-        help="inventory, identity, light pool, decompose pool, select, deep pool, and report",
+        help="inventory, identity, light batch, decompose batch, select, deep batch, and report",
     )
     parser.add_argument("--source-state", default=None, help="read-only training state.json used only to disambiguate run ids")
+    parser.add_argument(
+        "--audit-id",
+        default=None,
+        help="ordinary directory name under analysis/mstt_time_decomposition/report/cpu2; "
+        "the default is a new cpu2-time-decomposition-YYYYMMDD-NN",
+    )
     return parser
 
 

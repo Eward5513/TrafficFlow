@@ -33,11 +33,14 @@ def _inputs(ops: Path) -> tuple[dict, dict, dict, dict, dict]:
     return light, decompose, selection, deep, _read(identity_path)
 
 
-def write_report(ops: Path, *, report_dir: Path | None = None) -> None:
+def write_report(ops: Path, *, report_dir: Path | None = None, appendix: str | None = None) -> None:
     """Write REPORT.md only after identity, 24 light, 24 decompose, selection, and 8 deep outputs exist."""
     light, decompose, selection, deep, identity = _inputs(ops)
     report_dir = Path(report_dir) if report_dir is not None else REPORT_DIR
     report_dir.mkdir(parents=True, exist_ok=True)
+    if appendix:
+        if "blob/" in appendix or appendix.lstrip().startswith("/") or "\n/" in appendix:
+            raise SystemExit("report refused: appendix must use relative paths")
     lines = [
         "# 时间表示分解",
         "",
@@ -71,6 +74,8 @@ def write_report(ops: Path, *, report_dir: Path | None = None) -> None:
         "",
         "本轮只覆盖宣城、当前划分和这一次训练初始化。",
     ]
+    if appendix:
+        lines.extend(["", appendix])
     text = "\n".join(lines) + "\n"
     if "blob/" in text or "## 深度替换" not in text or "## 表的成分" not in text:
         raise SystemExit("report refused: generated text is missing its required sections")

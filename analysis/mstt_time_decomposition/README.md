@@ -18,11 +18,20 @@
 
 ## CPU2 审计入口
 
-`python -m analysis.mstt_time_decomposition.run_cpu_audit` 是独立入口。必须且只能选 `--startup-check` 或 `--run`。四个根从当前环境读取，不写死机器路径。旧的 `light` / `intervene` 默认仍按原设备走；CPU 入口自己把 `device=cpu`、`amp=none`、`allow_tf32=false`、`num_workers=0` 绑进内存里的配置。
+`python -m analysis.mstt_time_decomposition.run_cpu_audit` 是独立入口。必须且只能选 `--startup-check` 或 `--run`。四个根从当前环境读取。CPU2 上预期为：
 
-读取优先级：可选 `--source-state` 指向只读的原训练 `state.json`；否则若本机 `TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_time_decomposition/state.json` 已经存在，用它的 A–E `run_id` 消歧。没有源状态时，只看每个 `seed_42` 父目录的直接子目录。Control 只用 `plan.CONTROLS` 里的四个 run_id。旧 `job.run_dir` 不作为打开路径。
+| 环境变量 | CPU2 路径 | 用途 |
+| --- | --- | --- |
+| `TRAFFICFLOW_CODE_ROOT` | `/mnt/gpu2Data/tzhang174/worktrees/cpu2` | 代码，以及正式审计落在仓库里的结果 |
+| `TRAFFICFLOW_DATA_ROOT` | `/data/tzhang174/TrafficFlow` | 3s 窗口、scaler、划分、节点顺序，只读 |
+| `TRAFFICFLOW_OUTPUT_ROOT` | `/data/tzhang174/TrafficFlow` | 通过 `official_parent()` 读取历史训练、checkpoint 和预测归档，只读 |
+| `TRAFFICFLOW_TMP_ROOT` | `/data/tzhang174/trafficflow-local/tmp` | 任务入参、子进程日志和其它运行临时文件 |
 
-`--startup-check` 只盘点 20 个新增 run 和 4 个 Control、核对四频数据路径，并对唯一的 A × 30min、validation、采样种子 42 做一次 `predict_with_aux`。它保持单进程、单 Torch 线程、单样本，不调用 identity、light、decompose、select、deep 或 report。回执写在 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_time_decomposition_cpu_startup/startup_check.json`。通过时打印 `STARTUP_CHECK_OK` 并退出 0。
+协调进程使用 `/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python`。子进程继承同一组根。正式命令从 code root 执行。`formal_directory()` 指向本轮审计目录；`official_parent()` 仍指向历史训练档案，不改全局输出根。旧的 `light` / `intervene` 默认仍按原设备走；CPU 入口自己把 `device=cpu`、`amp=none`、`allow_tf32=false`、`num_workers=0` 绑进内存里的配置。
+
+`--source-state` 仍是只读消歧。没有源状态时，若 `TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_time_decomposition/state.json` 已存在，用它的 A–E `run_id`；否则只看每个 `seed_42` 父目录的直接子目录。Control 只用 `plan.CONTROLS`。旧 `job.run_dir` 不作为打开路径。
+
+`--startup-check` 保持单进程、单 Torch 线程、单样本：盘点 20 个新增 run 和 4 个 Control、核对四频数据，并对唯一的 A × 30min、validation、采样种子 42 做一次 `predict_with_aux`。不调用 identity、light、decompose、select、deep 或 report。回执在 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_time_decomposition_cpu_startup/startup_check.json`。通过时打印 `STARTUP_CHECK_OK` 并退出 0。
 
 ```bash
 cd "$TRAFFICFLOW_CODE_ROOT"
@@ -30,24 +39,39 @@ cd "$TRAFFICFLOW_CODE_ROOT"
   -m analysis.mstt_time_decomposition.run_cpu_audit --startup-check
 ```
 
-`--run` 由协调进程先做盘点、`state.json`、身份和训练支持清单。协调进程的 Torch intra-op 固定为 1。然后按三批进程池执行，上一批关闭后才开下一批：
+`--run` 由协调进程顺序完成盘点、身份和训练支持。协调进程的 Torch intra-op 为 1。随后用标准库 `subprocess.Popen` 分三批启动，每批一条任务一个进程，这一批全部退出后才启动下一批。CPU2 的 128 核都可以用。下面的进程数和每进程线程数是阶段配置，不检查线程乘积，也不做整机线程总数校验、进程池、有界队列或绑核。
 
-| 阶段 | 任务数 | 同时运行 | 每任务 intra-op | 算子线程预算 |
-| --- | ---: | ---: | ---: | ---: |
-| 盘点、身份、选组、报告 | 1 | 1 | 1 | 1 |
-| 轻量审计 | 24 | 24 | 5 | 120 |
-| 时间分解 | 24 | 24 | 5 | 120 |
-| 深度干预 | 8 | 8 | 15 | 120 |
+| 阶段 | 任务数 | 同时启动 | 每进程 intra-op |
+| --- | ---: | ---: | ---: |
+| 盘点、身份、选组、报告 | 1 | 1 | 1 |
+| 轻量审计 | 24 | 24 | 5 |
+| 时间分解 | 24 | 24 | 5 |
+| 深度干预 | 8 | 8 | 15 |
 
-轻量和分解都完成后，协调进程按原规则选出两组，再把这 8 条深度干预同时派发。并发数和线程宽度写在代码里，正式命令只有 `--run`。worker 用 `spawn`，初始化时先设 `OMP_NUM_THREADS`、`MKL_NUM_THREADS` 和空的 `CUDA_VISIBLE_DEVICES`，再导入 Torch。OpenBLAS、BLIS、NumExpr、VECLIB 固定为 1，inter-op 固定为 1，DataLoader workers 为 0。每条任务的开始和结束日志带阶段、组、频率和 worker PID。缺件、SHA 不符或 MAE 非有限值时由协调进程写 `audit/failure.json` 并停止，不生成报告。24 路 light、24 路分解和 8 路 deep 都齐全后才打印 `AUDIT_OK`。同一正式目录用文件锁避免两个 `--run` 同时写。
+轻量批只读已有预测归档并计算指标和分层误差。归档缺失时盘点失败，不在这 24 路里启动整套 CPU replay。分解批读取 checkpoint。两组按原规则选完后，深度批对选中的两组各四频做真实前向；CPU 批大小仍是 `min(eval_batch_size, 8)`。同一 `(group, frequency)` 的已有结果，只有 checkpoint 身份、公式版本和 marker 都通过时才复用。
 
-正式目录是 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_time_decomposition_cpu`。报告写在该目录的 `report/`，各阶段的固定配置和任务 PID 写在 `audit/runtime.json`。训练目录和数据目录只读。CPU 深度前向批大小是训练 `eval_batch_size` 和 8 的较小值。
+每个子进程在导入 Torch / NumPy 前设置 `CUDA_VISIBLE_DEVICES=""`，并把 `OMP_NUM_THREADS`、`MKL_NUM_THREADS` 和 Torch intra-op 设成该批的 5 或 15。inter-op 为 1。OpenBLAS、BLIS、NumExpr、VECLIB 为 1。DataLoader workers 为 0。子进程只写自己的结果和 marker。日志写到 TMP，避免未消费的管道堵住。单条失败时收齐本批退出状态，记下失败键和日志路径，退出非零，不启动后续阶段。协调进程被中断，或只成功启动了一部分子进程时，先回收已启动的子进程，再释放审计锁。
+
+正式结果写入：
+
+`$TRAFFICFLOW_CODE_ROOT/analysis/mstt_time_decomposition/report/cpu2/<audit-id>/`
+
+`--audit-id` 只接受普通目录名。缺省时生成 `cpu2-time-decomposition-YYYYMMDD-NN`，所以原来的 `--run` 仍能单独使用。该目录已经有成功回执时保留原版本，不覆盖。未完成的一轮要显式传入同一个 `--audit-id` 再跑，并沿用原来的锁和缓存校验。中断后留下的旧 `REPORT.md` 不是成功。成功只认报告和 `COMMIT_MANIFEST.json` 复核通过之后写下的 `audit/success.json`。回执写完后打印 `AUDIT_OK` 和仓库相对报告路径。
+
+本轮目录包含 24 个 `audit/light/`、24 个 `audit/decompose/`、8 个 `audit/deep/` 及对应 marker。根上有中文 `REPORT.md`、`selection.json` 和 `COMMIT_MANIFEST.json`。清单给出应提交的仓库相对路径、阶段和文件总量；另加清单本身和 `audit/success.json`。`audit/failure.json` 和 `.coordinator.lock` 留在本地，不进清单。checkpoint、窗口、归档 NPZ、逐样本张量和长日志留在数据盘或 TMP。
+
+已经提交的历史归档仍在 `analysis/mstt_time_decomposition/report/` 根目录，新一轮不写进那个根目录。
+
+训练目录和数据目录只读。各阶段配置、Torch 线程和任务 PID 写在 `audit/runtime.json`。
 
 ```bash
 cd "$TRAFFICFLOW_CODE_ROOT"
 /mnt/gpu2Data/tzhang174/env/trafficflow/bin/python -u \
-  -m analysis.mstt_time_decomposition.run_cpu_audit --run
+  -m analysis.mstt_time_decomposition.run_cpu_audit --run \
+  --audit-id cpu2-time-decomposition-YYYYMMDD-NN
 ```
+
+正式入口只负责审计和落盘。结果核对后再单独做本地 Git 提交：按清单逐项核对，提交列出的文件、`COMMIT_MANIFEST.json` 和 `audit/success.json`。不要提交失败记录和锁。不要调用 `publish.py`，它会 fetch、push 和 ls-remote。推到 GitHub 由人在有凭据的主机上做。
 
 ## 训练完成与验收
 
