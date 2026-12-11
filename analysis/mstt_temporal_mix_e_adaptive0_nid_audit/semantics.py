@@ -31,21 +31,33 @@ MORNING = (7 * 12, 9 * 12)
 EVENING = (17 * 12, 19 * 12)
 
 
-def train_cache(destination: Path, roads: dict[str, Any], *, rerun: bool = False) -> dict[str, Any]:
-    fingerprint = canonical_sha({"roads": roads["road_ids_sha256"], "channels": CHANNELS, "day_type": "arranged_rest"})
+def train_cache(destination: Path, roads: dict[str, Any], train_dates: list[str], *, rerun: bool = False) -> dict[str, Any]:
+    """Read full-state targets for the verified Adaptive0 train dates. The calendar supplies ``arranged_rest`` only."""
+    requested = [str(day) for day in train_dates]
+    fingerprint = canonical_sha({
+        "roads": roads["road_ids_sha256"], "channels": CHANNELS, "day_type": "arranged_rest",
+        "train_dates": requested,
+    })
     marker = destination / "done.json"
     if not rerun and done_matches(marker, fingerprint) and (destination / "roads.npz").is_file() and (destination / "adjacency.npy").is_file():
-        return {"status": "complete", "cached": True, "fingerprint": fingerprint}
+        cached = read_json(destination / "coverage.json", {})
+        if isinstance(cached, dict) and cached.get("status") == "complete":
+            return cached
     from MSTT.time_calendar import load_calendar
 
     calendar = load_calendar()
-    train_dates = [date for date, row in sorted(calendar.items()) if row.get("split") == "train"]
     root = _target_root()
     files = {path.stem: path for path in sorted(root.glob("*.npz"))} if root.is_dir() else {}
-    missing = [date for date in train_dates if date not in files]
-    skipped = [name for name in files if name not in set(train_dates)]
-    if not train_dates or len(missing) == len(train_dates):
-        payload = {"status": "missing", "reason": f"train targets missing under {root}", "missing_dates": missing}
+    missing = [date for date in requested if date not in files or date not in calendar]
+    skipped = [name for name in files if name not in set(requested)]
+    if not requested or len(missing) == len(requested):
+        payload = {
+            "status": "missing",
+            "reason": f"verified train targets missing under {root}",
+            "verified_train_dates": requested,
+            "train_dates": [],
+            "missing_dates": missing,
+        }
         atomic_json(destination / "coverage.json", payload)
         return payload
     sum_state = np.zeros((N_NODES, 4), dtype=np.float64)
@@ -54,9 +66,9 @@ def train_cache(destination: Path, roads: dict[str, Any], *, rerun: bool = False
     curve = np.zeros((2, SLOTS, N_NODES, 4), dtype=np.float64)
     curve_days = np.zeros(2, dtype=np.int64)
     used = []
-    for date in train_dates:
+    for date in requested:
         path = files.get(date)
-        if path is None:
+        if path is None or date not in calendar:
             continue
         with np.load(path) as payload:
             if "edge_ids" not in payload.files or "full_raw" not in payload.files:
@@ -93,12 +105,13 @@ def train_cache(destination: Path, roads: dict[str, Any], *, rerun: bool = False
         "status": "complete",
         "fingerprint": fingerprint,
         "target_root": root.as_posix(),
+        "verified_train_dates": requested,
         "train_dates": used,
         "missing_dates": missing,
         "skipped_non_train_files": skipped,
         "work_days": int(curve_days[0]),
         "rest_days": int(curve_days[1]),
-        "day_type": "calendar arranged_rest; 0 work, 1 rest; weekend was not used",
+        "day_type": "arranged_rest from the official calendar for the verified Adaptive0 train dates; the calendar train list is not the date source",
         "count_policy": "one full-state file per train date; sampling seeds are not repeated",
         "cv_definition": "population std/mean; null when the mean is 0",
         "observed_speed": "unavailable; sequence targets have no speed channel",
