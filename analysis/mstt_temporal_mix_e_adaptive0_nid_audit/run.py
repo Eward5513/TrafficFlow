@@ -20,6 +20,24 @@ def main(argv: list[str] | None = None) -> int:
     explicit_audit_id = bool(args.audit_id)
     args.frequencies = _frequencies(args.frequencies or ",".join(FREQUENCIES))
     four = tuple(args.frequencies) == FREQUENCIES
+    if args.workers is None:
+        args.workers = 24 if four and args.stage == "cpu" else 4
+    if args.gpu_parallel is None:
+        args.gpu_parallel = 4 if four else 2
+    if four and args.stage in {"cpu", "gpu"} and (args.gpu_parallel != 4 or args.gpu_wait):
+        raise SystemExit(
+            "four-frequency replay requires --gpu-parallel 4 and does not accept --gpu-wait. "
+            "Use one-shot dispatch on four free GPUs."
+        )
+    if args.stage == "cpu":
+        args.available_logical_cpus = len(os.sched_getaffinity(0))
+        args.operator_thread_budget = args.workers * args.threads
+        if four and args.operator_thread_budget > args.available_logical_cpus:
+            raise SystemExit(
+                f"four-frequency CPU audit requests {args.workers} workers × {args.threads} threads "
+                f"= {args.operator_thread_budget} operator threads with affinity to {args.available_logical_cpus} logical CPUs; "
+                "set smaller explicit --workers and/or --threads"
+            )
     default_id = FOUR_FREQUENCY_AUDIT_ID if four else "adaptive0-nid-" + "-".join(args.frequencies)
     args.audit_id = safe_id(args.audit_id or default_id)
     if not four and args.audit_id == FOUR_FREQUENCY_AUDIT_ID:
@@ -55,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage == "gpu-frequency":
         if args.frequency not in args.frequencies or args.gpu is None:
             raise SystemExit("gpu-frequency requires a valid --frequency and --gpu")
+        if four and (args.gpu_lease_fd is None or not args.gpu_attempt_id):
+            raise SystemExit("four-frequency workers must be launched by --stage gpu with an inherited lease")
         from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.gpu_replay import run_frequency
 
         return run_frequency(args)
@@ -143,25 +163,26 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--k", type=int)
     parser.add_argument("--selection-id", help="optional version for a selected classification")
     parser.add_argument("--two-frequency-report", type=Path)
-    parser.add_argument("--gpu-parallel", type=int, default=2)
+    parser.add_argument("--gpu-parallel", type=int, choices=range(1, 5), help="default: 4 for four frequencies, 2 otherwise")
     parser.add_argument("--gpu-candidate", action="append", default=[], help="extra candidate, e.g. raw:7")
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, help="CPU cluster workers; default: 24 for four frequencies, 4 otherwise")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--cluster-seed-start", type=int, default=42)
     parser.add_argument("--cluster-seed-count", type=int, default=20)
     parser.add_argument("--min-class-fraction", type=float, default=0.01)
     parser.add_argument("--rerun", action="store_true")
     parser.add_argument("--gpu-replay", action="store_true")
-    parser.add_argument("--gpu-wait", action="store_true")
+    parser.add_argument("--gpu-wait", action="store_true", help="wait for free GPUs in a partial audit")
     parser.add_argument("--gpus", default="")
     parser.add_argument("--gpu", type=int)
     parser.add_argument("--gpu-lease-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--gpu-attempt-id", help=argparse.SUPPRESS)
     parser.add_argument("--recover-validation", action="store_true")
     parser.add_argument("--frequency")
     parser.add_argument("--gpu-windows", type=int, default=128)
     parser.add_argument("--poll-seconds", type=int, default=20)
     args = parser.parse_args(argv)
-    if args.workers < 1 or args.threads < 1:
+    if (args.workers is not None and args.workers < 1) or args.threads < 1:
         raise SystemExit("--workers and --threads must be positive")
     if args.cluster_seed_count != 20 or args.cluster_seed_start != 42:
         raise SystemExit("this audit keeps KMeans seeds 42..61; change the constants together with the report rule")
@@ -169,8 +190,6 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         raise SystemExit("--min-class-fraction must sit between 0 and 0.5")
     if not 1 <= args.gpu_windows <= 128:
         raise SystemExit("--gpu-windows must be between 1 and 128")
-    if not 1 <= args.gpu_parallel <= 4:
-        raise SystemExit("--gpu-parallel must be between 1 and 4")
     return args
 
 

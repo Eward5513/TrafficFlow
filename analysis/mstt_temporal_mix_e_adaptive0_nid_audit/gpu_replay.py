@@ -14,9 +14,11 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 
@@ -24,6 +26,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     N_NODES,
     NID_DIM,
     FOCUS_CANDIDATES,
+    FREQUENCIES,
     FOUR_FREQUENCY_SCOPE,
     K_GRID,
     PREPROCESSES,
@@ -41,26 +44,128 @@ BANDS = ((0, 72, "night"), (72, 120, "morning"), (120, 192, "midday"), (192, 240
 RANDOM_SEEDS = (42, 43, 44)
 RECONCILE_ATOL = 1e-3
 REPLAY_ATOL = 1e-5
+REPLAY_FILES = ("windows.json", "intervention_summary.csv", "intervention_windows.csv")
 
 
 def schedule(namespace: Any) -> int:
-    """Lease each GPU before dispatch and hold it until the worker exits."""
-    from MSTT.run_temporal_mix_e_adaptive0 import GpuLease, query_gpus
-
     cache = Path(namespace.cache)
     report = Path(namespace.report)
     frequencies = list(namespace.frequencies)
+    four = tuple(frequencies) == FREQUENCIES
     manifest = read_json(report / "manifest.json", {})
     if read_json(report / "QC.json", {}).get("status") != "pass" or manifest.get("frequencies") != frequencies:
         raise ValueError("GPU replay requires passing CPU QC for the same complete frequency list")
+    if four and manifest.get("scope") != FOUR_FREQUENCY_SCOPE:
+        raise ValueError("one-shot replay requires a four-frequency CPU manifest")
     wanted = {int(item) for item in namespace.gpus.split(",")} if namespace.gpus else None
     coverage = read_json(report / "coverage.json", {})
-    coverage["gpu"] = {frequency: {"status": "pending"} for frequency in frequencies}
-    pending = list(frequencies)
+    states = {frequency: {"status": "pending"} for frequency in frequencies}
+    coverage["gpu"] = states
+    attempt_id = uuid4().hex
+    if four:
+        _dispatch_four(namespace, wanted, states, attempt_id)
+    else:
+        _dispatch_partial(namespace, wanted, states, attempt_id)
+    summary = []
+    completed = {frequency for frequency, state in states.items() if state["status"] == "complete"}
+    for frequency in frequencies:
+        if frequency in completed:
+            summary.extend({"frequency": frequency, **row} for row in read_csv(cache / "gpu" / frequency / "intervention_summary.csv"))
+    coverage["gpu_complete_frequencies"] = len(completed)
+    write_csv(report / "tables" / "gpu_intervention_summary.csv", summary)
+    atomic_json(report / "coverage.json", coverage)
+    if namespace.recover_validation and completed:
+        from .pipeline import refresh_validation
+
+        coverage["validation_errors"] = refresh_validation(cache, report, frequencies, replay_frequencies=completed)
+        atomic_json(report / "coverage.json", coverage)
+    from .report import write_report
+
+    write_report(report)
+    return 0 if len(completed) == len(frequencies) else 2
+
+
+def _dispatch_four(namespace, wanted, states, attempt_id) -> None:
+    """Acquire and recheck all four leases before launching the batch."""
+    from MSTT.run_temporal_mix_e_adaptive0 import GpuLease, query_gpus
+
+    processes = {}
+    try:
+        with ExitStack() as stack:
+            if _stop_requested():
+                _mark_pending(states, "stopped", "audit STOP file present before GPU discovery")
+                return
+            cards = query_gpus()
+            free = _free_cards(cards, wanted)
+            locked = {}
+            uuids = set()
+            for gpu in free:
+                uuid = cards[gpu]["uuid"]
+                if uuid in uuids:
+                    continue
+                frequency = FREQUENCIES[len(locked)]
+                try:
+                    lease = GpuLease(uuid, {"owner": "adaptive0-nid-audit", "frequency": frequency, "pid": os.getpid()})
+                except BlockingIOError:
+                    continue
+                # Closing our copy releases an unused lock and leaves an inherited
+                # lock held by the child. Explicit LOCK_UN would unlock both copies.
+                stack.callback(lease.handle.close)
+                locked[frequency] = lease
+                uuids.add(uuid)
+                states[frequency].update(gpu=gpu, gpu_uuid=uuid)
+                if len(locked) == len(FREQUENCIES):
+                    break
+            if len(locked) != len(FREQUENCIES):
+                _mark_pending(
+                    states, "not_dispatched",
+                    f"required four free and unlocked GPUs; found {len(free)} visible free candidates and acquired {len(locked)} UUID locks",
+                )
+                return
+
+            current = query_gpus()
+            still_free = set(_free_cards(current, wanted))
+            changed = [
+                state["gpu"] for state in states.values()
+                if state["gpu"] not in still_free or current[state["gpu"]]["uuid"] != state["gpu_uuid"]
+            ]
+            if changed:
+                _mark_pending(states, "not_dispatched", f"GPU UUID, visibility or process state changed before dispatch: {changed}")
+                return
+            for frequency, lease in locked.items():
+                if _stop_requested():
+                    _mark_pending(states, "stopped", "audit STOP file present before worker spawn")
+                    break
+                state = states[frequency]
+                try:
+                    processes[frequency] = _spawn(namespace, frequency, state["gpu"], lease.handle.fileno(), attempt_id)
+                except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+                    lease.handle.close()
+                    state.update(status="dispatch_failed", reason=str(exc))
+                else:
+                    state.update(status="dispatched")
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        _mark_pending(states, "not_dispatched", f"GPU discovery, locking or pre-dispatch check failed: {exc}")
+    finally:
+        for frequency, process in processes.items():
+            states[frequency].update(_worker_status(namespace, frequency, process.wait(), attempt_id))
+
+
+def _mark_pending(states, status, reason) -> None:
+    for state in states.values():
+        if state["status"] == "pending":
+            state.update(status=status, reason=reason)
+
+
+def _dispatch_partial(namespace, wanted, states, attempt_id) -> None:
+    """Keep the historical wave and optional wait behavior for partial audits."""
+    from MSTT.run_temporal_mix_e_adaptive0 import GpuLease, query_gpus
+
+    pending = list(states)
     while pending:
         if _stop_requested():
             for frequency in pending:
-                coverage["gpu"][frequency] = {"status": "stopped", "reason": "audit STOP file present"}
+                states[frequency] = {"status": "stopped", "reason": "audit STOP file present"}
             break
         processes = []
         try:
@@ -71,7 +176,7 @@ def schedule(namespace: Any) -> int:
                 raise ValueError("there are no visible requested GPUs")
         except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             for frequency in pending:
-                coverage["gpu"][frequency] = {"status": "gpu_probe_failed", "reason": str(exc)}
+                states[frequency] = {"status": "gpu_probe_failed", "reason": str(exc)}
             break
         try:
             for gpu in _free_cards(cards, wanted):
@@ -85,7 +190,7 @@ def schedule(namespace: Any) -> int:
                     continue
                 except OSError as exc:
                     for unavailable in pending:
-                        coverage["gpu"][unavailable] = {"status": "gpu_lock_failed", "reason": str(exc)}
+                        states[unavailable] = {"status": "gpu_lock_failed", "reason": str(exc)}
                     pending.clear()
                     break
                 try:
@@ -93,17 +198,17 @@ def schedule(namespace: Any) -> int:
                     if gpu not in _free_cards(current, wanted) or current[gpu]["uuid"] != uuid or _stop_requested():
                         lease.release()
                         continue
-                    process = _spawn(namespace, frequency, gpu, lease.handle.fileno())
-                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    process = _spawn(namespace, frequency, gpu, lease.handle.fileno(), attempt_id)
+                except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
                     lease.release()
-                    coverage["gpu"][frequency] = {"status": "dispatch_failed", "gpu": gpu, "reason": str(exc)}
+                    states[frequency] = {"status": "dispatch_failed", "gpu": gpu, "reason": str(exc)}
                 else:
                     processes.append((frequency, gpu, process, lease))
+                # Each spawn attempt consumes this frequency, including a failed Popen.
                 pending.pop(0)
             for frequency, gpu, process, _lease in processes:
                 code = process.wait()
-                done = read_status(cache / "gpu" / frequency / "status.json")
-                coverage["gpu"][frequency] = {"gpu": gpu, **_worker_status(code, done)}
+                states[frequency] = {"gpu": gpu, **_worker_status(namespace, frequency, code, attempt_id)}
         finally:
             for _frequency, _gpu, process, lease in processes:
                 if process.poll() is None:
@@ -112,38 +217,37 @@ def schedule(namespace: Any) -> int:
                     lease.handle.close()
                 else:
                     lease.release()
-        atomic_json(report / "coverage.json", coverage)
         if not processes and pending:
             if _stop_requested():
                 continue
             if not namespace.gpu_wait:
                 for frequency in pending:
-                    coverage["gpu"][frequency] = {"status": "skipped_no_gpu", "reason": "no free and unlocked requested card"}
+                    states[frequency] = {"status": "skipped_no_gpu", "reason": "no free and unlocked requested card"}
                 break
             time.sleep(max(5, int(namespace.poll_seconds)))
-    summary = []
-    for frequency, status in coverage["gpu"].items():
-        if status.get("status") == "complete":
-            summary.extend({"frequency": frequency, **row} for row in read_csv(cache / "gpu" / frequency / "intervention_summary.csv"))
-    coverage["gpu_complete_frequencies"] = sum(item.get("status") == "complete" for item in coverage["gpu"].values())
-    if namespace.recover_validation:
-        from .pipeline import refresh_validation
-
-        coverage["validation_errors"] = refresh_validation(cache, report, frequencies)
-    write_csv(report / "tables" / "gpu_intervention_summary.csv", summary)
-    atomic_json(report / "coverage.json", coverage)
-    from .report import write_report
-
-    write_report(report)
-    return 0 if coverage["gpu_complete_frequencies"] == len(frequencies) else 2
 
 
-def _worker_status(code: int, done: dict) -> dict:
-    if code == 0 and done.get("status") == "complete":
-        return done
-    if done and done.get("status") not in {"running", "complete"}:
-        return done
-    return {"status": "failed", "reason": f"worker exit {code}; no complete replay status"}
+def _worker_status(namespace, frequency, code, attempt_id) -> dict:
+    cache = Path(namespace.cache) / "gpu" / frequency
+    done = read_status(cache / "status.json")
+    if done.get("attempt_id") == attempt_id:
+        if code == 0 and done.get("status") == "complete":
+            if done.get("fingerprint") and _replay_files_match(cache, done):
+                return {**done, "exit_code": code}
+            return {"status": "failed", "exit_code": code, "reason": "incomplete replay files or hash mismatch"}
+        if done.get("status") in {"blocked", "stopped", "failed", "invalid", "skipped"}:
+            return {**done, "exit_code": code}
+    return {"status": "failed", "exit_code": code, "reason": f"worker exit {code}; no valid status for this dispatch"}
+
+
+def _replay_files_match(cache: Path, status: dict) -> bool:
+    hashes = status.get("files_sha256")
+    if not isinstance(hashes, dict) or set(hashes) != set(REPLAY_FILES):
+        return False
+    try:
+        return all((cache / name).stat().st_size > 0 and file_sha256(cache / name) == hashes[name] for name in REPLAY_FILES)
+    except OSError:
+        return False
 
 
 def run_frequency(namespace: Any) -> int:
@@ -154,14 +258,16 @@ def run_frequency(namespace: Any) -> int:
     gpu = int(namespace.gpu)
     cache = Path(namespace.cache) / "gpu" / frequency
     cache.mkdir(parents=True, exist_ok=True)
-    cards = query_gpus()
-    if gpu not in _free_cards(cards, {gpu}):
-        atomic_json(cache / "status.json", {"status": "blocked", "reason": f"GPU {gpu} is busy or absent"})
-        return 2
-    uuid = cards[gpu]["uuid"]
+    status_path = cache / "status.json"
+    attempt = {"attempt_id": namespace.gpu_attempt_id}
     handoff = namespace.gpu_lease_fd
     lease = None
     try:
+        cards = query_gpus()
+        if gpu not in _free_cards(cards, {gpu}):
+            atomic_json(status_path, {**attempt, "status": "blocked", "reason": f"GPU {gpu} is busy or absent"})
+            return 2
+        uuid = cards[gpu]["uuid"]
         if handoff is None:
             lease = GpuLease(uuid, {"owner": "adaptive0-nid-audit", "frequency": frequency, "pid": os.getpid()})
         else:
@@ -169,12 +275,17 @@ def run_frequency(namespace: Any) -> int:
                 raise RuntimeError("inherited GPU lease does not match the selected UUID")
             fcntl.flock(handoff, fcntl.LOCK_EX | fcntl.LOCK_NB)
         cards = query_gpus()
-        if gpu not in _free_cards(cards, {gpu}) or cards[gpu]["uuid"] != uuid or _stop_requested():
-            raise RuntimeError(f"GPU {gpu} became unavailable or audit STOP file appeared")
+        if _stop_requested():
+            atomic_json(status_path, {**attempt, "status": "stopped", "reason": "audit STOP file present before replay"})
+            return 2
+        if gpu not in _free_cards(cards, {gpu}) or cards[gpu]["uuid"] != uuid:
+            raise RuntimeError(f"GPU {gpu} became unavailable before replay")
         os.environ["CUDA_VISIBLE_DEVICES"] = uuid
-        return _replay(namespace, frequency, cache)
+        code = _replay(namespace, frequency, cache)
+        atomic_json(status_path, {**read_status(status_path), **attempt})
+        return code
     except Exception as exc:
-        atomic_json(cache / "status.json", {"status": "failed", "reason": str(exc)})
+        atomic_json(status_path, {**attempt, "status": "failed", "reason": str(exc)})
         raise
     finally:
         if lease:
@@ -276,10 +387,7 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
     done = read_status(cache / "status.json")
     if (
         not namespace.recover_validation and done.get("status") == "complete" and done.get("fingerprint") == signature
-        and done.get("files_sha256") and all(
-            (cache / name).is_file() and file_sha256(cache / name) == digest
-            for name, digest in done["files_sha256"].items()
-        )
+        and _replay_files_match(cache, done)
     ):
         return 0
     atomic_json(cache / "status.json", {"status": "running", "fingerprint": signature})
@@ -355,9 +463,7 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
         "baseline_inflow_mae": baseline,
         "fingerprint": signature,
         "validation_recovery": recovered,
-        "files_sha256": {name: file_sha256(cache / name) for name in (
-            "windows.json", "intervention_summary.csv", "intervention_windows.csv",
-        )},
+        "files_sha256": {name: file_sha256(cache / name) for name in REPLAY_FILES},
         "note": "results do not change the CPU labels",
     })
     return 0
@@ -732,7 +838,7 @@ def _free_cards(cards: dict[int, dict], wanted: set[int] | None) -> list[int]:
     return [index for index in _visible_cards(cards, wanted) if not cards[index]["pids"]]
 
 
-def _spawn(namespace: Any, frequency: str, gpu: int, lease_fd: int) -> subprocess.Popen:
+def _spawn(namespace: Any, frequency: str, gpu: int, lease_fd: int, attempt_id: str) -> subprocess.Popen:
     command = [
         sys.executable, "-m", "analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run",
         "--stage", "gpu-frequency",
@@ -741,6 +847,7 @@ def _spawn(namespace: Any, frequency: str, gpu: int, lease_fd: int) -> subproces
         "--frequencies", ",".join(namespace.frequencies),
         "--gpu", str(gpu),
         "--gpu-lease-fd", str(lease_fd),
+        "--gpu-attempt-id", attempt_id,
         "--gpu-windows", str(namespace.gpu_windows),
         "--threads", str(namespace.threads),
         "--resolved-cache", str(namespace.cache),
@@ -758,6 +865,7 @@ def _spawn(namespace: Any, frequency: str, gpu: int, lease_fd: int) -> subproces
         return subprocess.Popen(
             command, cwd=REPO, env=env, stdout=handle, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, pass_fds=(lease_fd,),
+            start_new_session=tuple(namespace.frequencies) == FREQUENCIES,
         )
 
 
@@ -769,5 +877,8 @@ def _stop_requested() -> bool:
 
 
 def read_status(path: Path) -> dict[str, Any]:
-    payload = read_json(path, {})
+    try:
+        payload = read_json(path, {})
+    except UnicodeDecodeError:
+        return {}
     return payload if isinstance(payload, dict) else {}

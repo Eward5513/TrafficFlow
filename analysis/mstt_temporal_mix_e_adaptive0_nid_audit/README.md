@@ -45,30 +45,34 @@ RUNS
 
 python -m "$audit_module" --audit-id "$audit_id" \
   --frequencies 30min,1h,2h,day --archive-root "$TRAFFICFLOW_OUTPUT_ROOT" \
-  --cache-dir "$audit_cache" --workers 4 --threads 4 "${audit_args[@]}"
+  --cache-dir "$audit_cache" --workers 24 --threads 4 "${audit_args[@]}"
 ```
 
 四频发现限定在显式 `--archive-root` 或 `TRAFFICFLOW_OUTPUT_ROOT`，按已发布的 dataset/task/observation/experiment/seed 目录定位。省略显式映射时，仅在匹配目录有唯一通过验收的 run 时选用。多个完整记录需要用 `--run` 或 `--reference` 指定。若在另一台机器上已有定向传输的归档镜像，将该镜像根传给 `--archive-root` 并调整显式路径。
 
-盘点时 CPU affinity 为 0–127。示例用 4 个 worker，每个 worker 至多 4 个 BLAS/OpenMP 线程。可按启动时的 `nproc`、负载和 NFS 吞吐量调整。每个分片的 20 个 draw 串行执行。重型缓存位于 `--cache-dir/<audit_id>`，默认四频使用 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_temporal_mix_e_adaptive0_nid_audit/<audit_id>`。失败后用相同参数恢复，分片依据 checkpoint、NID、算法、种子及产物哈希复用。共识缓存包含频率集合。通过 QC 后若要重做 CPU 审计，请换 audit ID。
+GPU1 盘点时 CPU affinity 为 0–127。四频 CPU 默认 24 个分片 worker，每个 4 个算子线程，名义预算为 96 个算子线程。该预算只计 worker 的算子线程。入口在导入数值库前设置线程限制，spawn worker 继承这些值。若预算超过启动进程的 affinity，入口会提示显式调小 `--workers` 或 `--threads`。每个分片内的 20 个 draw 串行执行。四组来源（主 Adaptive0、E、独立 NID FFN96、Adaptive0 的 loss checkpoint）均有效时，共 480 个分片和 9600 次 KMeans，其中主实验有 120 个分片和 2400 次 KMeans。
+
+重型缓存位于 `--cache-dir/<audit_id>`，默认四频使用 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_temporal_mix_e_adaptive0_nid_audit/<audit_id>`。失败后用相同参数恢复，分片依据 checkpoint、NID、算法、种子及产物哈希复用。共识缓存包含频率集合。通过 QC 后若要重做 CPU 审计，请换 audit ID。
 
 ## 可选 GPU replay
 
-使用与 CPU 同一个审计 ID 和缓存。省略 `--gpus` 时从当前可见卡中探测空卡。用 `--gpus` 可限制为实际物理卡编号。默认最多同时派发两卡，每卡一个频率 worker。派发前持有训练调度器共用的 UUID 锁并复查 GPU 进程。GPU 阶段需要与训练一致且可写的 `TRAFFICFLOW_TMP_ROOT`，`--cache-dir` 仅指定审计计算缓存。所有频率的完成、未调度和身份失败写入 coverage，未齐四频时 GPU 阶段单独返回非零。以现有 checkpoint 做冻结前向，每频干预最多 128 个固定验证窗口。
+CPU QC 通过后，使用同一个审计 ID 和缓存。四频 replay 需要一次取得 4 张当前可见空卡的 UUID 锁，并在整体复查后一次派发，一频一卡。省略 `--gpus` 时从当前可见卡中按物理编号选择，`--gpus` 可进一步限制物理卡编号。四频模式固定 `--gpu-parallel 4`，不接受 `--gpu-wait`。GPU 阶段需要与训练一致且可写的 `TRAFFICFLOW_TMP_ROOT`，`--cache-dir` 仅指定审计计算缓存。卡号和实际状态写入 `coverage.json`，只有四频全部有效完成时返回 0。每频 worker 默认使用 4 个 CPU 算子线程，干预最多使用 128 个固定验证窗口。
 
 ```bash
 python -m "$audit_module" --stage gpu --audit-id "$audit_id" \
   --frequencies 30min,1h,2h,day --cache-dir "$audit_cache" \
-  --gpu-parallel 2 --gpu-windows 128 --threads 4 --gpu-wait
+  --gpu-parallel 4 --gpu-windows 128 --threads 4
 ```
 
-`TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_temporal_mix_e_adaptive0_nid_audit/STOP` 停止派发和等卡，已派发的 worker 会收尾。replay 候选包含 raw K=4、row_l2 K=5，raw K=7 通过原筛查时加入，另保留排名靠前的最多两个互异候选。`--gpu-candidate raw:7` 可显式加候选。若已验收的 run 缺少审计所需的可读验证归档，可以加 `--recover-validation`，把通过相应 seed 原指标核对的预测写入本地缓存，然后刷新验证误差表。若问题先导致 `assess_run` 不接受主 run，应先恢复 CPU2 上完整发布的原 run。GPU 执行冻结推理，类别来自 CPU 已核验的候选。
+`TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_temporal_mix_e_adaptive0_nid_audit/STOP` 阻止后续派发，已派发的 worker 会收尾。若四张卡未锁齐或复查失败，本批不派发。单次启动失败会记录原因，已启动的 worker 继续收尾。历史非四频模式仍支持分批及显式等卡。
+
+Replay 候选包含 raw K=4、row_l2 K=5，raw K=7 通过原筛查时加入，另保留排名靠前的最多两个互异候选。`--gpu-candidate raw:7` 可显式加候选。若已验收的 run 缺少审计所需的可读验证归档，可以加 `--recover-validation`，把通过相应 seed 原指标核对的预测写入本地缓存，然后用本批完成频率的恢复预测刷新验证误差表。若问题先导致 `assess_run` 不接受主 run，应先恢复 CPU2 上完整发布的原 run。GPU 执行冻结推理，类别来自 CPU 已核验的候选。
 
 ## 报告与选择
 
 轻量产物位于 `analysis/mstt_temporal_mix_e_adaptive0_nid_audit/report/<audit_id>/`。四频 QC 需要 4 个主 run、120 个完整主分片、每候选 6 个频率对和 30 个可加载地图。候选的 scope 为 `four_frequency_provisional`。原 K 筛选、排名和 Pareto 保留在 `provisional_recommendation.json`，其 `selected` 是暂定推荐或 null。
 
-- `tables/partition_agreement.csv` 给出每候选的六对主频率 ARI/NMI。 `shared_embedding_candidates.csv` 还给出最差频率对、含 day 与其余频率对的平均 ARI、规模、道路稳定性、历史变类比例、流量与形状证据及配对误差覆盖。
+- `tables/partition_agreement.csv` 给出每候选的六对主频率 ARI/NMI。 `shared_embedding_candidates.csv` 还给出最差频率对、含 day 与其余频率对的平均 ARI、规模、道路稳定性、历史变类比例、流量与形状证据及配对误差覆盖。CSV 的 `legacy_screened_rank` 直接沿用原候选排名，JSON 的 `legacy_screened_priority` 列出原筛查和排名的前四项。报告同时展示 raw K=4、row_l2 K=5、raw K=7，供独立比较。附加证据用于解读候选，所缺的数值显示为 NA。与流量分位高度一致时，应收窄对超出流量规模规律的解读。候选资格仍由原筛查决定。
 - `class_traffic_profiles.csv` 记录四状态的跨道路统计、静态网属性、早晚峰比和类内逐路归一化离散。 `class_diurnal_curves.csv` 保留 288-slot 流入原均值和归一化曲线。 `class_shape_pairs.csv` 比较不同类的归一化流入曲线，记录 Pearson、Spearman、形状 RMSE 和均流差。描述性标记使用两类均流差不超过较大值的 20%，且 07–09 时与 17–19 时的平均流量排序相反。零均流或缺日型单列。
 - `two_vs_four_summary.csv`、`two_vs_four_contingency.csv`、`two_vs_four_class_changes.csv` 记录历史两频与四频的 ARI/NMI、列联表、对齐后的保留/流入/流出，以及在同一批核验训练日期上重算的规模和形状差异。
 - `class_error_profiles.csv` 包含绝对误差贡献、分子/分母、偏差与低估/高估，网络误差使用 `class_error_network.csv` 的加总分母。 `class_error_pairs.csv` 对齐同频同 seed 验证窗口的真值。 `gpu_intervention_summary.csv` 仅在选择执行 GPU 阶段后写入。
