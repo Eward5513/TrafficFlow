@@ -1,0 +1,431 @@
+{
+  "frequencies": {
+    "30min": "ok",
+    "1h": "ok",
+    "2h": "ok",
+    "day": "ok"
+  },
+  "items": [
+    {
+      "frequency": "30min",
+      "items": [
+        {
+          "kind": "stratum_coverage",
+          "split": "validation",
+          "dates": 4,
+          "seeds": 5,
+          "present_strata": 60,
+          "bands": {
+            "am": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "off": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 80,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "stratum_coverage",
+          "split": "test",
+          "dates": 5,
+          "seeds": 5,
+          "present_strata": 75,
+          "bands": {
+            "am": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "off": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 100,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "direction_source",
+          "source": "staged_inventory",
+          "signature": "07fcc16da9038f80d97f42c0b1272758b59a0fa395abf8bbf791e9dbb3d55500",
+          "pairs": 95
+        }
+      ],
+      "checks": {
+        "B_alignment": {
+          "ok": true,
+          "max_abs": 0.000152587890625,
+          "splits": 10
+        },
+        "B_swap_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 40
+        },
+        "B_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "C_alignment": {
+          "ok": true,
+          "max_abs": 0.000152587890625,
+          "splits": 10
+        },
+        "C_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "corridor": {
+          "available": true,
+          "pairs": 95,
+          "rows": 3960
+        }
+      }
+    },
+    {
+      "frequency": "1h",
+      "items": [
+        {
+          "kind": "stratum_coverage",
+          "split": "validation",
+          "dates": 4,
+          "seeds": 5,
+          "present_strata": 60,
+          "bands": {
+            "am": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "off": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 80,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "stratum_coverage",
+          "split": "test",
+          "dates": 5,
+          "seeds": 5,
+          "present_strata": 75,
+          "bands": {
+            "am": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "off": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 100,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "direction_source",
+          "source": "staged_inventory",
+          "signature": "07fcc16da9038f80d97f42c0b1272758b59a0fa395abf8bbf791e9dbb3d55500",
+          "pairs": 95
+        }
+      ],
+      "checks": {
+        "B_alignment": {
+          "ok": true,
+          "max_abs": 0.00018310546875,
+          "splits": 10
+        },
+        "B_swap_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 40
+        },
+        "B_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "C_alignment": {
+          "ok": true,
+          "max_abs": 0.00018310546875,
+          "splits": 10
+        },
+        "C_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "corridor": {
+          "available": true,
+          "pairs": 95,
+          "rows": 3960
+        }
+      }
+    },
+    {
+      "frequency": "2h",
+      "items": [
+        {
+          "kind": "stratum_coverage",
+          "split": "validation",
+          "dates": 4,
+          "seeds": 5,
+          "present_strata": 60,
+          "bands": {
+            "am": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "off": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 80,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "stratum_coverage",
+          "split": "test",
+          "dates": 5,
+          "seeds": 5,
+          "present_strata": 75,
+          "bands": {
+            "am": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "off": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 100,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "direction_source",
+          "source": "staged_inventory",
+          "signature": "07fcc16da9038f80d97f42c0b1272758b59a0fa395abf8bbf791e9dbb3d55500",
+          "pairs": 95
+        }
+      ],
+      "checks": {
+        "B_alignment": {
+          "ok": true,
+          "max_abs": 0.000152587890625,
+          "splits": 10
+        },
+        "B_swap_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 40
+        },
+        "B_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "C_alignment": {
+          "ok": true,
+          "max_abs": 0.000152587890625,
+          "splits": 10
+        },
+        "C_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "corridor": {
+          "available": true,
+          "pairs": 95,
+          "rows": 3960
+        }
+      }
+    },
+    {
+      "frequency": "day",
+      "items": [
+        {
+          "kind": "stratum_coverage",
+          "split": "validation",
+          "dates": 4,
+          "seeds": 5,
+          "present_strata": 60,
+          "bands": {
+            "am": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 160,
+              "limit": 8
+            },
+            "off": {
+              "strata": 20,
+              "short": 0,
+              "missing": 0,
+              "windows": 80,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "stratum_coverage",
+          "split": "test",
+          "dates": 5,
+          "seeds": 5,
+          "present_strata": 75,
+          "bands": {
+            "am": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "pm": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 200,
+              "limit": 8
+            },
+            "off": {
+              "strata": 25,
+              "short": 0,
+              "missing": 0,
+              "windows": 100,
+              "limit": 4
+            }
+          },
+          "full_quota_reference": "A complete validation quota is 4 dates x 5 seeds x 20 windows = 400; a complete test quota is 5 dates x 5 seeds x 20 = 500. Short strata are not padded."
+        },
+        {
+          "kind": "direction_source",
+          "source": "staged_inventory",
+          "signature": "07fcc16da9038f80d97f42c0b1272758b59a0fa395abf8bbf791e9dbb3d55500",
+          "pairs": 95
+        }
+      ],
+      "checks": {
+        "B_alignment": {
+          "ok": true,
+          "max_abs": 0.00019073486328125,
+          "splits": 10
+        },
+        "B_swap_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 40
+        },
+        "B_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "C_alignment": {
+          "ok": true,
+          "max_abs": 0.0001678466796875,
+          "splits": 10
+        },
+        "C_off_equivalent": {
+          "ok": true,
+          "max_abs": 0.0,
+          "windows": 180
+        },
+        "corridor": {
+          "available": true,
+          "pairs": 95,
+          "rows": 3960
+        }
+      }
+    }
+  ],
+  "rule_version": "gpu4-time-expert-audit-v2"
+}
