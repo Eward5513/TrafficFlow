@@ -8,6 +8,7 @@ blocks every road-class file.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -15,6 +16,9 @@ import numpy as np
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     CHANNELS,
     EVAL_SEEDS,
+    E_EXPERIMENT,
+    NID_FFN64_EXPERIMENT,
+    NID_FFN96_EXPERIMENT,
     INFLOW_CHECKPOINT,
     LOSS_CHECKPOINT,
     N_NODES,
@@ -42,12 +46,14 @@ def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) 
     try:
         roads = prove_node_order(run_dir)
         inflow = _load_role(run_dir, INFLOW_CHECKPOINT, expected_rule="best_by_inflow", roads=roads, primary=primary)
-        loss = _load_role(run_dir, LOSS_CHECKPOINT, expected_rule="best_by_loss", roads=roads, primary=primary, required=False)
+        loss = _load_role(run_dir, LOSS_CHECKPOINT, expected_rule="best_by_loss", roads=roads, primary=primary)
         verified = _verify_binding(run_dir, roads, inflow, loss, primary=primary)
+        if not primary:
+            _assert_reference(run_dir, record["experiment_id"], inflow)
         snapshots = _epoch_snapshots(run_dir, inflow["nid"])
         metrics = _metric_rows(run_dir, record, verified)
     except Exception as exc:
-        payload = {"status": "blocked", "reason": str(exc), "primary": primary, "run_dir": run_dir.as_posix()}
+        payload = {**record, "status": "blocked" if primary else "not_comparable", "reason": str(exc), "primary": primary}
         atomic_json(destination / "manifest.json", payload)
         return payload
     atomic_npy(destination / "nid.npy", inflow["nid"])
@@ -70,7 +76,7 @@ def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) 
         "inflow": {key: value for key, value in inflow.items() if key != "nid"},
         "loss": {key: value for key, value in loss.items() if key != "nid"},
         "epoch_snapshots": snapshots,
-        "q6_temporal_coverage": "epoch_tables" if snapshots else "insufficient_only_selected_checkpoints",
+        "q6_temporal_coverage": "epoch_tables" if len({item["epoch"] for item in snapshots}) > 1 else "insufficient_epoch_tables",
         "verified_identity": verified,
         "metrics_comparable": bool(verified.get("comparable")),
         "comparison_reason": verified.get("reason"),
@@ -82,7 +88,7 @@ def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) 
 
 def prove_node_order(run_dir: Path) -> dict[str, Any]:
     """Re-run the training graph check. A mismatch raises instead of guessing an order."""
-    from data_root import resolve_role_path
+    from data_root import resolve_role_path, resolve_xuancheng_dataset, sampling_window_root
     from MSTT.data.graph import load_r_graph
 
     config = read_json(Path(run_dir) / "resolved_config.json", {})
@@ -94,6 +100,11 @@ def prove_node_order(run_dir: Path) -> dict[str, Any]:
     graph_path = resolve_role_path(config["graph_path"], role="input", parameter="graph_path")
     nodes_path = resolve_role_path(config["r_nodes"], role="input", parameter="r_nodes")
     window_root = resolve_role_path(config["data_root"], role="input", parameter="data_root")
+    source = resolve_xuancheng_dataset(dataset_id=config["dataset_id"])
+    if window_root != sampling_window_root(Path(source["sampling_root"]), 42).resolve():
+        raise RuntimeError("saved data_root does not map to the declared dataset's seed-42 windows")
+    if config.get("schedule_sha256") != source["schedule_sha256"] or not source["schedule_sha256"]:
+        raise RuntimeError("saved schedule hash differs from the declared dataset manifest")
     mapping = window_root / "node_mapping.csv"
     expected = int(config.get("num_nodes") or N_NODES)
     _graph, info = load_r_graph(
@@ -114,7 +125,10 @@ def prove_node_order(run_dir: Path) -> dict[str, Any]:
         "road_ids_sha256": text_sha256(joined),
         "graph_path": graph_path.as_posix(),
         "graph_sha256": info.get("graph_sha256"),
+        "schedule_sha256": source["schedule_sha256"],
+        "dataset_manifest_sha256": file_sha256(source["manifest_path"]),
         "r_nodes": nodes_path.as_posix(),
+        "r_nodes_sha256": file_sha256(nodes_path),
         "node_mapping": mapping.as_posix(),
         "node_mapping_sha256": file_sha256(mapping),
         "direction": str(config.get("spatial_direction") or "bidirectional"),
@@ -130,13 +144,10 @@ def _load_role(
     expected_rule: str,
     roads: dict[str, Any],
     primary: bool,
-    required: bool = True,
 ) -> dict[str, Any]:
     path = Path(run_dir) / filename
     if not path.is_file():
-        if required:
-            raise RuntimeError(f"missing {filename}")
-        return {"present": False, "nid": None, "reason": f"missing {filename}"}
+        raise RuntimeError(f"missing {filename}")
     import torch
 
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
@@ -160,6 +171,9 @@ def _load_role(
         rule = expected_rule
     epoch = int(checkpoint["epoch"])
     _assert_history_epoch(run_dir, epoch, expected_rule, checkpoint.get("selection_metric_value"))
+    config = read_json(run_dir / "resolved_config.json", {})
+    if checkpoint.get("run_id") not in (None, config.get("run_id")):
+        raise RuntimeError(f"{filename} run_id differs from the resolved run")
     graph_sha = checkpoint.get("graph_sha256")
     if graph_sha is not None:
         graph_sha = str(graph_sha)
@@ -179,7 +193,31 @@ def _load_role(
     }
 
 
+def _assert_reference(run_dir: Path, experiment: str, inflow: dict[str, Any]) -> None:
+    config = read_json(run_dir / "resolved_config.json", {})
+    if experiment == E_EXPERIMENT:
+        expected = {"d_model": 96, "adaptive_embedding_dim": 32, "use_adaptive_embedding": True, "time_layout": "tod_jointhour"}
+        if not any("adaptive_embedding" in key for key in inflow["forbidden_keys"]):
+            raise RuntimeError("E has no adaptive parameter")
+    else:
+        widths = {NID_FFN96_EXPERIMENT: 96, NID_FFN64_EXPERIMENT: 64}
+        expected = {"d_model": 48, "ffn_hidden_dim": widths[experiment], "use_adaptive_embedding": False}
+        if inflow["forbidden_keys"]:
+            raise RuntimeError("independent NID has adaptive or zero-tail parameters")
+    for field, value in expected.items():
+        if config.get(field) != value:
+            raise RuntimeError(f"reference {field}={config.get(field)!r}, expected {value!r}")
+
+
 def _assert_adaptive0(config: dict, state: dict) -> None:
+    expected = {
+        "ffn_hidden_dim": 176, "num_heads": 4, "num_layers": 1,
+        "use_rope": True, "use_qk_norm": True, "spatial_attention": "global",
+        "conservation_mode": "projected", "projection_supervision": "all",
+    }
+    for field, value in expected.items():
+        if config.get(field) != value:
+            raise RuntimeError(f"Adaptive0 {field}={config.get(field)!r}, expected {value!r}")
     if config.get("use_adaptive_embedding") is not False:
         raise RuntimeError("Adaptive0 checkpoint has use_adaptive_embedding enabled")
     if config.get("adaptive_embedding_dim") is not None:
@@ -236,11 +274,20 @@ def _epoch_snapshots(run_dir: Path, final_nid: np.ndarray) -> list[dict[str, Any
                 continue
             if not any(token in text for token in ("identity", "node_embedding", "nid")):
                 continue
-            array = np.load(path, mmap_mode="r")
-            if tuple(array.shape) != final_nid.shape:
+            match = re.search(r"(?:^|[/_-])epoch[_-]?(\d+)(?:[/_.-]|$)", path.relative_to(root).as_posix().lower())
+            if match is None or not 0 <= int(match[1]) < 100:
                 continue
-            found.append({"path": path.as_posix(), "sha256": file_sha256(path), "bytes": path.stat().st_size})
-    return found
+            try:
+                array = np.load(path, mmap_mode="r", allow_pickle=False)
+                if tuple(array.shape) != final_nid.shape or not np.isfinite(array).all():
+                    continue
+                found.append({
+                    "epoch": int(match[1]), "path": path.as_posix(),
+                    "sha256": file_sha256(path), "bytes": path.stat().st_size,
+                })
+            except (OSError, ValueError):
+                continue
+    return sorted(found, key=lambda item: (item["epoch"], item["path"]))
 
 
 def _verify_binding(run_dir: Path, roads: dict[str, Any], inflow: dict[str, Any], loss: dict[str, Any], *, primary: bool) -> dict[str, Any]:
@@ -253,11 +300,18 @@ def _verify_binding(run_dir: Path, roads: dict[str, Any], inflow: dict[str, Any]
         _binding_failure("best_checkpoint.pt has no graph_sha256, so the NID row order is not bound to the training graph", primary)
     if checkpoint_graph != local:
         _binding_failure(f"checkpoint graph_sha256 {checkpoint_graph} != current graph {local}", primary)
-    if loss.get("present") and loss.get("graph_sha256") and str(loss["graph_sha256"]) != local:
+    if str(loss.get("graph_sha256") or "") != local:
         _binding_failure(f"loss checkpoint graph_sha256 {loss['graph_sha256']} != current graph {local}", primary)
     meta = read_json(Path(run_dir) / "run_metadata.json", {})
     graph = meta.get("graph") if isinstance(meta, dict) and isinstance(meta.get("graph"), dict) else {}
     metadata_graph = graph.get("graph_sha256")
+    if primary and not metadata_graph:
+        raise RuntimeError("run_metadata.json has no graph.graph_sha256")
+    if primary:
+        config = read_json(run_dir / "resolved_config.json", {})
+        for field in ("dataset_id", "run_id", "model_seed", "train_sampling_seed", "task"):
+            if meta.get(field) != config.get(field):
+                raise RuntimeError(f"run_metadata {field} differs from resolved config")
     if metadata_graph is not None and str(metadata_graph) != local:
         _binding_failure(f"run_metadata graph.graph_sha256 {metadata_graph} != checkpoint/current graph {local}", primary)
     split = _verify_split_and_seeds(run_dir, inflow, meta if isinstance(meta, dict) else {}, primary=primary)
@@ -305,8 +359,12 @@ def _verify_split_and_seeds(run_dir: Path, inflow: dict[str, Any], meta: dict[st
         sources["checkpoint"] = checkpoint_seeds
     if metadata_seeds is not None:
         sources["metadata"] = metadata_seeds
-    if len(sources) < 2:
+    if "config" not in sources or "checkpoint" not in sources:
         return _split_failure("evaluation seeds are not present on at least the config and the checkpoint", primary, splits=splits, actual_hash=actual_hash)
+    if any(not dates or len(set(dates)) != len(dates) for dates in splits.values()) or (
+        sum(map(len, splits.values())) != len(set().union(*splits.values()))
+    ):
+        return _split_failure("split dates are empty, duplicated, or overlap", primary, splits=splits, actual_hash=actual_hash)
     if len({tuple(value) for value in sources.values()}) != 1:
         return _split_failure(f"evaluation seeds disagree across {sources}", primary, splits=splits, actual_hash=actual_hash)
     seeds = next(iter(sources.values()))
@@ -375,7 +433,7 @@ def _metric_rows(run_dir: Path, record: dict[str, Any], verified: dict[str, Any]
             "split": split,
             "status": "ready",
             "aggregation": sampling.get("aggregation"),
-            "used_for_selection": split == "validation",
+            "used_for_selection": False,
             "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
             "graph_sha256": verified.get("graph_sha256"),
             "split_manifest_sha256": verified.get("split_manifest_sha256"),
@@ -416,6 +474,16 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                     "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
                 })
                 continue
+            metrics = ("mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape")
+            for metric in metrics:
+                output.append({
+                    "frequency": frequency, "split": split, "reference": "",
+                    "metric": metric, "adaptive0": finite_float(left.get(metric)),
+                    "status": "primary_only", "used_for_selection": False,
+                    "evaluation_seeds": left.get("evaluation_seeds"),
+                    "graph_sha256": verified.get("graph_sha256"),
+                    "split_manifest_sha256": verified.get("split_manifest_sha256"),
+                })
             for reference in ("e", "nid_ffn96", "nid_ffn64"):
                 other = records.get((reference, frequency), {})
                 right = by_key.get((reference, frequency, split))
@@ -424,8 +492,9 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                 if other.get("status") != "ready" or right is None or right.get("status") != "ready" or pair_reason:
                     output.append({
                         "frequency": frequency, "split": split, "reference": reference,
-                        "status": "reference_unavailable", "used_for_selection": False,
-                        "reason": pair_reason or other.get("comparison_reason") or other.get("reason") or "reference metrics are not paired",
+                        "status": "reference_not_comparable" if other.get("status") in {"ready", "not_comparable"} else "reference_unavailable",
+                        "used_for_selection": False,
+                        "reason": other.get("comparison_reason") or other.get("reason") or pair_reason or "reference metrics are not paired",
                         "delta": None, "relative_delta": None,
                         "graph_sha256": verified.get("graph_sha256"),
                         "split_manifest_sha256": verified.get("split_manifest_sha256"),
@@ -435,7 +504,7 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                         "reference_evaluation_seeds": ",".join(str(seed) for seed in (other_verified.get("evaluation_sampling_seeds") or [])),
                     })
                     continue
-                for metric in ("mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape"):
+                for metric in metrics:
                     a = finite_float(left.get(metric))
                     b = finite_float(right.get(metric))
                     output.append({

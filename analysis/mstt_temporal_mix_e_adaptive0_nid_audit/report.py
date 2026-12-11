@@ -5,22 +5,24 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import atomic_json, read_csv, read_json
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import FOCUS_CANDIDATES, FOUR_FREQUENCY_SCOPE, atomic_json, read_csv, read_json
 
 
-def write_report(report_dir: Path) -> None:
+def write_report(report_dir: Path, *, qc_override: dict | None = None) -> None:
     report_dir = Path(report_dir)
     manifest = read_json(report_dir / "manifest.json", {})
     recommendation = read_json(report_dir / "provisional_recommendation.json", {})
     coverage = read_json(report_dir / "coverage.json", {})
-    qc = read_json(report_dir / "QC.json", {})
+    qc = qc_override if qc_override is not None else read_json(report_dir / "QC.json", {})
+    four = manifest.get("scope") == FOUR_FREQUENCY_SCOPE
     blockers = (report_dir / "BLOCKERS.md").read_text(encoding="utf-8") if (report_dir / "BLOCKERS.md").is_file() else ""
     lines = [
-        "# Adaptive0 NID 两频阶段性审计",
+        "# Adaptive0 NID 四频空间表征与道路硬分类审计" if four else "# Adaptive0 NID 阶段性审计",
         "",
-        f"范围：`{manifest.get('scope') or 'unknown'}`。这不是四频正式分类，文件里也不会出现 `final_four_frequency`。",
-        "两频共识只描述 30min 和 1h 这两份独立 checkpoint。四频重算时应当把四个频率重新等权平均，不能把这份两频结果再当作第三个模型。",
-        "分类对后续 ST24+PE8 是否有用，要等那次训练，本报告不回答。",
+        f"范围为 {manifest.get('scope') or 'unknown'}，频率为 " + "、".join(manifest.get("frequencies", [])) + "。",
+        "完整候选供审阅。第二阶段交付以用户明确选择后生成的 selected_for_stage2 包为准。" if four
+        else "阶段性共识仅覆盖列出的频率，可供四频审计回顾对照。",
+        "ST24+PE8 的下游效果需要第二阶段实验来检验。",
         "",
         "## Q1 输入身份与性能",
         "",
@@ -28,25 +30,42 @@ def write_report(report_dir: Path) -> None:
     lines.extend(_q1(report_dir, coverage, qc))
     lines.extend(["", "## Q2 空间表征的谱", ""])
     lines.extend(_table_preview(report_dir / "tables" / "representation_spectrum.csv", "有效秩定义在 spectrum 表的 effective_rank_definition 列：中心化后奇异值能量份额的指数熵。"))
+    if four:
+        for row in read_csv(report_dir / "tables" / "representation_spectrum.csv"):
+            if row.get("source") == "adaptive0":
+                lines.append(f"- {row['frequency']} 有效秩 {_fmt(row.get('effective_rank'))}，"
+                             f"stable rank {_fmt(row.get('stable_rank'))}，参与率 {_fmt(row.get('participation_ratio'))}。")
     lines.extend(["", "## Q3 表征相似性", ""])
     lines.extend(_table_preview(report_dir / "tables" / "representation_similarity.csv", "比较前核对了道路顺序哈希。顺序不同的来源不会逐元素比较。"))
+    if four:
+        for row in read_csv(report_dir / "tables" / "representation_similarity.csv"):
+            if {row.get("left_source"), row.get("right_source")} == {"adaptive0", "adaptive0_by_loss"}:
+                lines.append(f"- {row['left_frequency']} 的两种 checkpoint 选择口径 CKA "
+                             f"{_fmt(row.get('linear_cka'))}，距离 Spearman {_fmt(row.get('distance_spearman'))}。")
     lines.extend(["", "## Q4–Q5 聚类、K 和稳定性", ""])
-    lines.extend(_q45(report_dir, recommendation))
+    lines.extend(_q45(recommendation, manifest, qc))
+    if four:
+        lines.extend(_four_frequency_evidence(report_dir, coverage, recommendation))
     lines.extend(["", "## Q6 训练过程", ""])
     snapshots = coverage.get("epoch_snapshots") or {}
+    for source, epochs in (coverage.get("epoch_snapshot_indices") or {}).items():
+        lines.append(f"- {source} 有 {len(epochs)}/100 个 epoch 的 NID 表。")
     if snapshots and any(snapshots.values()):
-        lines.append("找到了真实保存的 NID 数组，轨迹见 `tables/snapshot_trajectory.csv`。没有补造缺失 epoch。")
+        lines.append("现存快照的 CKA 和划分 ARI 在 tables/snapshot_trajectory.csv。覆盖不足的频率无法判断完整训练轨迹。")
     else:
-        lines.append("Q6 的时序覆盖不足：运行目录里没有逐 epoch 的 NID 表，只有流入选择和损失选择这两份 checkpoint。两者的差异在相似性表里，不能当成训练曲线。")
+        lines.append("逐 epoch NID 没有可用覆盖。两个最优 checkpoint 的相似性仅衡量选择规则的敏感性。")
     lines.extend(["", "## Q7 交通语义和重建难度", ""])
     lines.extend(_q7(report_dir, coverage))
     lines.extend(["", "## Q8–Q10 逐道路标签、共识和交付", ""])
     lines.extend(_q810(report_dir, recommendation, manifest))
     lines.extend(["", "## GPU 干预", ""])
-    lines.extend(_gpu(coverage))
+    lines.extend(_gpu(coverage, report_dir))
     lines.extend(["", "## 阻塞与限制", "", blockers.strip() or "没有阻塞项。", ""])
     lines.append("测试集指标只在 Q1 里描述，没有用来选 K、做预处理、选 checkpoint、挑干预窗口或改任何超参数。")
-    (report_dir / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    destination = report_dir / "REPORT.md"
+    temporary = destination.with_name(".REPORT.md.tmp")
+    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temporary.replace(destination)
     write_figures(report_dir)
 
 
@@ -115,15 +134,15 @@ def _q1(report_dir: Path, coverage: dict[str, Any], qc: dict[str, Any]) -> list[
     lines.append("| 频率 | 划分 | 参照 | 指标 | Adaptive0 | 参照值 | 差值 | 相对差 |")
     lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for row in performance:
-        if row.get("status") not in {"described", "reference_unavailable", "primary_metrics_missing"}:
+        if row.get("status") not in {"described", "reference_unavailable", "reference_not_comparable", "primary_metrics_missing", "primary_only"}:
             continue
-        if row.get("status") != "described":
+        if row.get("status") not in {"described", "primary_only"}:
             lines.append(
                 f"| {row.get('frequency')} | {row.get('split')} | {row.get('reference')} |  |  |  |  | "
                 f"{row.get('status')} {row.get('reason') or ''} |"
             )
             continue
-        if row.get("metric") not in {"mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae"}:
+        if row.get("metric") not in {"mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape"}:
             continue
         lines.append(
             f"| {row.get('frequency')} | {row.get('split')} | {row.get('reference')} | {row.get('metric')} | "
@@ -142,12 +161,13 @@ def _q1(report_dir: Path, coverage: dict[str, Any], qc: dict[str, Any]) -> list[
     return lines
 
 
-def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
-    detail = next((item.get("detail") for item in (read_json(report_dir / "QC.json", {}).get("checks") or []) if item.get("name") == "consensus_maps"), "")
+def _q45(recommendation: dict[str, Any], manifest: dict, qc: dict) -> list[str]:
+    detail = next((item.get("detail") for item in qc.get("checks", []) if item.get("name") == "consensus_maps"), "")
+    n = len(manifest.get("frequencies", []))
     lines = [
         "每个可用 NID 都在原始 16 维上做了 K=2..16。raw 保留模长；row_l2 把非零行除以自身 L2，零范数行留在原点并单独计数，没有做逐维 z-score。",
         "每个候选是 20 次 KMeans（种子 42–61，`n_init=1`，`k-means++`）。代表划分是 inertia 最小的一次，相同 inertia 取较小种子。",
-        "两频主流程要发布 2 种预处理 × 15 个 K，共 30 份共识，对应 60 个 Adaptive0 聚类分片。历史参照和 GPU replay 不计入这个分母。缺任何一份，本轮 QC 和退出状态都是未完成，已经写出的候选仍然保留。",
+        f"主流程计划生成 30 份共识和 {30 * n} 个 Adaptive0 聚类分片，共 {600 * n} 次 KMeans。历史参照和 GPU replay 单独统计。",
         f"本轮发布情况：{detail or '见 QC.json'}。",
         "PCA 只出现在图里，不参与聚类。参照模型的划分只做同频 ARI/NMI，不进入共识矩阵。",
         "",
@@ -157,9 +177,9 @@ def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
         return lines
     selected = recommendation.get("selected")
     if selected:
-        lines.append(f"暂定推荐是 `{selected.get('preprocess')}` K={selected.get('k')}，路径 `{selected.get('path')}`。这是 provisional，不是四频定论。")
+        lines.append(f"暂定推荐是 `{selected.get('preprocess')}` K={selected.get('k')}，路径 `{selected.get('path')}`。正式选择需要单独确认。")
     else:
-        lines.append("没有唯一推荐：`selected=null`。全部候选地图仍然保留。")
+        lines.append("没有唯一推荐：`selected=null`。候选覆盖见 QC。")
     lines.append(f"规则：{recommendation.get('rule')}")
     pareto = recommendation.get("pareto") or []
     lines.append("Pareto 候选（交叉频率 ARI、draw ARI、silhouette、最小类比例越高越好，Davies–Bouldin 越低越好）：" + ("、".join(pareto) if pareto else "无"))
@@ -173,7 +193,7 @@ def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
 
 def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
     lines = [
-        "训练集画像只使用两份 Adaptive0 已核验且彼此相同的 train 日期，每个目标文件只计一次。日历只提供这些日期的 `arranged_rest`，不用日历自己的 train 清单，也不从验证或测试补日期。",
+        "训练集画像只使用各频 Adaptive0 已核验且彼此相同的 train 日期，每个目标文件只计一次。日历只提供这些日期的 `arranged_rest`，不用日历自己的 train 清单，也不从验证或测试补日期。",
         "类均值曲线先取该日型、该通道的 `[288, 1406]`，再取类内道路，得到 `[288]`。峰时、峰谷差和早晚峰都按这个 slot 轴。",
         "`tables/class_diurnal_curves.csv` 的 `raw_mean` 是原尺度类均值，`scale_free_mean` 是这条类均值曲线除以它自己的日内均值。这是流量规模被拿掉之后的类平均形状。",
         "`shape_dispersion_work_inflow` 是另一件事：每条路先除以自己的日内均值，再在每个 slot 上计算道路之间的标准差，最后对 slot 取平均。零均值的路不进入这个离散度。它回答类内形状是否整齐，不回答类之间谁的流量更大。",
@@ -229,7 +249,8 @@ def _q810(report_dir: Path, recommendation: dict[str, Any], manifest: dict[str, 
         "`representative_frequencies_agree` 表示各频率代表划分在 Hungarian 对齐后的标签彼此相同，即使这个共同标签不是共识类。`representatives_match_consensus` 才表示每个频率的代表标签都等于共识类。",
     ]
     published = list((report_dir / "candidates").glob("*/*/manifest.json")) if (report_dir / "candidates").is_dir() else []
-    lines.append(f"已发布候选地图 {len(published)} 份，索引覆盖 0..1405，类编号是连续的 0..K-1。")
+    count = manifest.get("published_candidates", len(published))
+    lines.append(f"本轮已通过候选核验 {count} 份。每份完整地图覆盖节点 0..1405，类编号为 0..K−1。")
     if recommendation.get("selected"):
         lines.append(f"机器可读推荐指向 `{recommendation['selected'].get('path')}`。")
     else:
@@ -237,18 +258,106 @@ def _q810(report_dir: Path, recommendation: dict[str, Any], manifest: dict[str, 
     unstable = manifest.get("unstable_note")
     if unstable:
         lines.append(str(unstable))
-    lines.append("GPU3 完成后可以用同一入口把频率改成 `30min,1h,2h,day` 并换一个新的 audit id 重算四频共识。")
+    if manifest.get("scope") == FOUR_FREQUENCY_SCOPE:
+        lines.append("四频候选的每频权重为 1/4。选择阶段核对完整 QC、输入身份、节点映射及 CSV/NPY 哈希。")
+    else:
+        lines.append("重算四频需要新的 audit id，并同时提供 30min、1h、2h 和 day。")
     return lines
 
 
-def _gpu(coverage: dict[str, Any]) -> list[str]:
+def _gpu(coverage: dict[str, Any], report_dir: Path) -> list[str]:
     gpu = coverage.get("gpu") or {}
-    if not gpu:
+    if not gpu or all(item.get("status") == "not_requested" for item in gpu.values()):
         return ["这次没有运行 GPU replay。共识标签不依赖它。窗口若运行，会按 seed、split 日期、day_type 和时段冻结，随机对照的均值只包含标记为可比的抽取。"]
     lines = []
     for frequency, item in gpu.items():
         lines.append(f"- {frequency}: {item.get('status')}。{item.get('reason') or ''}")
-    lines.append("干预不改 checkpoint，也不改 CPU 已经写下的候选标签。单个随机 draw 不会被写成均值。")
+    lines.append(f"完成 {coverage.get('gpu_complete_frequencies', 0)}/{len(gpu)} 个频率。随机对照均值只统计有效配对。")
+    for row in read_csv(report_dir / "tables" / "gpu_intervention_summary.csv"):
+        if (row["preprocess"], int(row["k"] or 0)) in FOCUS_CANDIDATES and row["kind"] in {
+            "class_permutation", "class_center", "random_permutation_mean", "random_center_mean",
+        }:
+            lines.append(f"- {row['frequency']} {row['preprocess']} K={row['k']} {row['kind']} "
+                         f"流入 MAE 变化 {_fmt(row.get('inflow_mae_delta'))}。")
+    lines.append("中心替换是冻结 NID 的干预证据。第二阶段保留可训练的 NID16。")
+    return lines
+
+
+def _four_frequency_evidence(report: Path, coverage: dict, recommendation: dict) -> list[str]:
+    lines = [
+        "",
+        "### 四频一致性与两频历史对照",
+        "",
+        "每个候选的六组代表划分 ARI/NMI 见 tables/partition_agreement.csv。"
+        "含 day 与其余三对的平均 ARI 用于检查 day 与其他频率的差异。",
+        "",
+        "| 候选 | 平均 ARI | 最差频率对 | 最差 ARI | 含 day | 其余 | draw ARI | 类规模 | 两频→四频变类比例 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    order = [(row["preprocess"], row["k"]) for row in recommendation.get("shared_embedding_priority", [])]
+    keys = list(dict.fromkeys([*FOCUS_CANDIDATES, *order]))
+    candidates = {
+        (row["preprocess"], int(row["k"])): row
+        for row in read_csv(report / "tables" / "shared_embedding_candidates.csv")
+    }
+    for key in keys:
+        row = candidates.get(key)
+        if row:
+            fields = ("cross_frequency_ari", "worst_pair", "worst_ari", "mean_ari_with_day", "mean_ari_without_day",
+                      "mean_draw_ari", "class_sizes", "historical_changed_fraction")
+            lines.append(f"| {key[0]} K={key[1]} | " + " | ".join(_fmt(row.get(name)) for name in fields) + " |")
+    lines.append("")
+    if order:
+        lines.append("共享嵌入优先与备选顺序为 " + "、".join(f"{p} K={k}" for p, k in order) + "。")
+    lines.append("流量分位 ARI 高时，对超出流量规模的语义主张应更谨慎。它本身不影响共享嵌入候选资格。")
+    lines.append("道路稳定性来自 80 个 draw 的经验一致率。逐类分位在各候选 manifest 中。")
+    historical = coverage.get("two_frequency_comparison", {})
+    lines.append(f"历史报告共核对 {historical.get('candidates_compared', 0)}/30 份节点顺序一致的地图。"
+                 "对齐后的成员保留、流入、流出及曲线变化在 tables/two_vs_four_class_changes.csv。")
+    shape = read_csv(report / "tables" / "class_shape_pairs.csv")
+    profiles = read_csv(report / "tables" / "class_traffic_profiles.csv")
+    history_pairs = read_csv(report / "tables" / "two_vs_four_summary.csv")
+    for preprocess, k in keys:
+        row = candidates.get((preprocess, k))
+        if not row:
+            continue
+        lines.append(
+            f"- {preprocess} K={k} 的道路数为 <0.5 有 {row['stability_lt_half_count']}、"
+            f"等于 0.5 有 {row['stability_eq_half_count']}、不超过 0.5 有 {row['stability_le_half_count']}、"
+            f"全部 draw 一致有 {row['stability_all_draws_count']}，"
+            f"全频代表均匹配共识有 {row['representatives_match_consensus_count']}。"
+        )
+        current = [pair for pair in shape if pair["preprocess"] == preprocess and int(pair["k"]) == k]
+        comparable = [pair for pair in current if pair.get("opposite_peak_periods_within_20pct_mean") == "True"]
+        if current:
+            lines.append(f"  - {len(comparable)} 对类/日型的均流相差至多 20%，同时早晚峰排序相反。")
+        for pair in comparable[:3]:
+            lines.append(
+                f"  - {pair['day_type']} 类 {pair['left_class']}/{pair['right_class']} 的日均流量"
+                f"为 {_fmt(pair['left_inflow_mean'])}/{_fmt(pair['right_inflow_mean'])}，"
+                f"早晚峰比 {_fmt(pair['left_morning_evening_ratio'])}/{_fmt(pair['right_morning_evening_ratio'])}，"
+                f"形状 Pearson {_fmt(pair['shape_pearson'])}。"
+            )
+        if not comparable:
+            valid = [pair for pair in current if pair.get("shape_pearson")]
+            if valid:
+                pair = min(valid, key=lambda item: float(item["shape_pearson"]))
+                lines.append(f"  - 最低形状 Pearson 为 {_fmt(pair['shape_pearson'])}，这对类别的相对均流差为 {_fmt(pair['relative_mean_gap'])}。")
+        same = [profile for profile in profiles if profile["preprocess"] == preprocess and int(profile["k"]) == k]
+        if same:
+            low = min(same, key=lambda profile: float(profile["inflow_mean"]))
+            lines.append(
+                f"  - 平均流入最低的类为 {low['class_id']}，{low['size']} 条道路，均流 {_fmt(low['inflow_mean'])}，"
+                f"其中 {low['zero_mean_inflow_roads']} 条为零均流。零均流曲线的形状相关记为空。"
+            )
+        match = next((pair for pair in history_pairs if pair["preprocess"] == preprocess and int(pair["k"]) == k), {})
+        if match.get("status") == "ready":
+            lines.append(f"  - 两频→四频 ARI {_fmt(match['ari'])}，NMI {_fmt(match['nmi'])}，变类 {match['changed_roads']} 条。")
+        paired = row.get("pooled_paired_validation_frequencies", "")
+        if paired and paired != "[]":
+            lines.append(f"  - 五种子配对验证误差覆盖 {paired}，每类误差及全网分母见 Q7 的表。")
+    if not shape:
+        lines.append("可比训练曲线不足，当前无法判断同规模类别是否有不同早晚峰形状。")
     return lines
 
 

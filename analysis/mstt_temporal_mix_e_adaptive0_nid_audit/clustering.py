@@ -20,6 +20,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     atomic_npz,
     canonical_sha,
     done_matches,
+    file_sha256,
     mark_done,
     mark_failed,
 )
@@ -55,14 +56,31 @@ def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
     """Cluster one source, frequency, preprocess, and K. Safe to run in a forked worker."""
     destination = Path(spec["destination"])
     destination.mkdir(parents=True, exist_ok=True)
-    fingerprint = canonical_sha({key: spec[key] for key in (
-        "source", "frequency", "preprocess", "k", "nid_sha256", "seeds", "role",
-    )})
+    import sklearn
+
+    fingerprint = canonical_sha({
+        **{key: spec[key] for key in (
+            "source", "frequency", "preprocess", "k", "nid_sha256", "checkpoint_sha256", "seeds", "role",
+        )},
+        "algorithm": _algorithm(),
+        "implementation": "kmeans-plus-plus-n-init-1-euclidean-v2",
+        "sklearn": sklearn.__version__,
+    })
     marker = destination / "done.json"
     if not spec.get("rerun") and done_matches(marker, fingerprint):
-        return {"status": "complete", "cached": True, "destination": destination.as_posix()}
+        try:
+            cached = load_draws(destination)
+            if (
+                _valid_draws(cached, spec["seeds"], int(spec["k"]))
+                and cached["summary"]["fingerprint"] == fingerprint
+                and cached["summary"]["draws_sha256"] == file_sha256(destination / "draws.npz")
+            ):
+                return cached["summary"]
+        except (OSError, ValueError, KeyError, RuntimeError):
+            pass
+    marker.unlink(missing_ok=True)
     try:
-        stored = np.load(spec["table_path"])
+        stored = np.load(spec["table_path"], allow_pickle=False)
         if array_sha256(stored) != spec["nid_sha256"]:
             raise RuntimeError("NID cache hash does not match the identity manifest")
         matrix, prep = prepare_matrix(stored, spec["preprocess"])
@@ -85,6 +103,7 @@ def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
         summary = {
             "status": "complete" if len(usable) == len(draws) else "partial",
             "fingerprint": fingerprint,
+            "draws_sha256": file_sha256(destination / "draws.npz"),
             "source": spec["source"],
             "frequency": spec["frequency"],
             "role": spec["role"],
@@ -101,7 +120,7 @@ def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
             "winner_seed": int(winner["seed"]),
             "winner_rule": "minimum inertia, then smaller seed",
             "winner_inertia": winner["inertia"],
-            "mean_pairwise_ari": _mean_pairwise_ari([draw["labels"] for draw in usable]),
+            **_draw_agreement([draw["labels"] for draw in usable]),
             "draws": [{key: value for key, value in draw.items() if key != "labels"} for draw in draws],
         }
         atomic_json(destination / "summary.json", summary)
@@ -112,7 +131,9 @@ def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
         return summary
     except Exception as exc:
         mark_failed(destination / "failed.json", str(exc), {"fingerprint": fingerprint})
-        return {"status": "failed", "reason": str(exc), "destination": destination.as_posix()}
+        return {"status": "failed", "reason": str(exc), **{
+            key: spec[key] for key in ("source", "frequency", "preprocess", "k", "role")
+        }}
 
 
 def _fit_draw(matrix: np.ndarray, k: int, seed: int) -> dict[str, Any]:
@@ -165,25 +186,36 @@ def _geometry(matrix: np.ndarray, labels: np.ndarray, k: int) -> dict[str, float
     }
 
 
-def _mean_pairwise_ari(groups: list[np.ndarray]) -> float | None:
-    from sklearn.metrics import adjusted_rand_score
+def _draw_agreement(groups: list[np.ndarray]) -> dict[str, float | None]:
+    from itertools import combinations
 
-    if len(groups) < 2:
-        return None
-    scores = []
-    for index, left in enumerate(groups):
-        for right in groups[index + 1:]:
-            scores.append(float(adjusted_rand_score(left, right)))
-    return float(np.mean(scores))
+    from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+
+    pairs = list(combinations(groups, 2))
+    return {
+        f"mean_pairwise_{name}": float(np.mean([metric(left, right) for left, right in pairs])) if pairs else None
+        for name, metric in (("ari", adjusted_rand_score), ("nmi", normalized_mutual_info_score))
+    }
 
 
 def load_draws(directory: Path) -> dict[str, Any]:
     summary = atomic_json_read(directory / "summary.json")
-    with np.load(directory / "draws.npz") as payload:
+    with np.load(directory / "draws.npz", allow_pickle=False) as payload:
         labels = np.asarray(payload["labels"])
         seeds = np.asarray(payload["seeds"])
         ok = np.asarray(payload["ok"]).astype(bool)
     return {"summary": summary, "labels": labels, "seeds": seeds, "ok": ok}
+
+
+def _valid_draws(draws: dict[str, Any], seeds, k: int) -> bool:
+    labels, ok = draws["labels"], draws["ok"]
+    return (
+        draws["summary"].get("status") == "complete" and draws["summary"].get("winner_seed") in seeds
+        and draws["summary"].get("usable_draws") == len(seeds)
+        and np.array_equal(draws["seeds"], seeds) and ok.shape == (len(seeds),) and bool(ok.all())
+        and labels.shape == (len(seeds), N_NODES) and labels.dtype.kind in "iu"
+        and all(np.array_equal(np.unique(row), np.arange(k)) for row in labels)
+    )
 
 
 def atomic_json_read(path: Path) -> dict:

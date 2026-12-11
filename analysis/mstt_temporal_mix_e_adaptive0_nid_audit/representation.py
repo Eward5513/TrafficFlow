@@ -106,12 +106,14 @@ def snapshot_rows(final_table: np.ndarray, final_labels: dict[int, np.ndarray], 
         return rows
     for item in snapshots:
         path = Path(item["path"])
-        table = np.load(path).astype(np.float64)
+        table = np.load(path, allow_pickle=False).astype(np.float64)
         if table.shape != final_table.shape or not np.isfinite(table).all():
-            rows.append({"path": path.as_posix(), "status": "skipped", "reason": "shape or finite check failed"})
+            rows.append({"epoch": item["epoch"], "path": path.as_posix(), "status": "skipped", "reason": "shape or finite check failed"})
             continue
         spectrum = spectrum_row("snapshot", path.parent.name, path.name, table)
         row = {
+            "epoch": item["epoch"],
+            "sha256": item["sha256"],
             "path": path.as_posix(),
             "status": "ready",
             "linear_cka_to_inflow_checkpoint": linear_cka(table, final_table),

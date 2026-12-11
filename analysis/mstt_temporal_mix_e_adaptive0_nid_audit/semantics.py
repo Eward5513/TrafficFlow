@@ -33,23 +33,27 @@ EVENING = (17 * 12, 19 * 12)
 
 def train_cache(destination: Path, roads: dict[str, Any], train_dates: list[str], *, rerun: bool = False) -> dict[str, Any]:
     """Read full-state targets for the verified Adaptive0 train dates. The calendar supplies ``arranged_rest`` only."""
-    requested = [str(day) for day in train_dates]
+    requested = list(dict.fromkeys(str(day) for day in train_dates))
+    from MSTT.time_calendar import load_calendar
+
+    calendar = load_calendar()
+    root = _target_root()
+    files = {date: root / f"{date}.npz" for date in requested if (root / f"{date}.npz").is_file()}
+    missing = [date for date in requested if date not in files or date not in calendar]
     fingerprint = canonical_sha({
         "roads": roads["road_ids_sha256"], "channels": CHANNELS, "day_type": "arranged_rest",
         "train_dates": requested,
+        "graph": roads["graph_sha256"], "node_mapping": roads["node_mapping_sha256"],
+        "r_nodes": roads["r_nodes_sha256"], "target_root": str(root),
+        "inputs": {date: [path.stat().st_size, path.stat().st_mtime_ns] for date, path in files.items()},
+        "day_types": {date: calendar[date]["arranged_rest"] for date in requested if date in calendar},
     })
     marker = destination / "done.json"
     if not rerun and done_matches(marker, fingerprint) and (destination / "roads.npz").is_file() and (destination / "adjacency.npy").is_file():
         cached = read_json(destination / "coverage.json", {})
         if isinstance(cached, dict) and cached.get("status") == "complete":
             return cached
-    from MSTT.time_calendar import load_calendar
-
-    calendar = load_calendar()
-    root = _target_root()
-    files = {path.stem: path for path in sorted(root.glob("*.npz"))} if root.is_dir() else {}
-    missing = [date for date in requested if date not in files or date not in calendar]
-    skipped = [name for name in files if name not in set(requested)]
+    skipped = [path.stem for path in sorted(root.glob("*.npz")) if path.stem not in files]
     if not requested or len(missing) == len(requested):
         payload = {
             "status": "missing",
@@ -102,7 +106,8 @@ def train_cache(destination: Path, roads: dict[str, Any], train_dates: list[str]
     )
     store_adjacency(destination, roads)
     coverage = {
-        "status": "complete",
+        "status": "partial" if missing else "complete",
+        "reason": f"verified train dates unavailable: {missing}" if missing else None,
         "fingerprint": fingerprint,
         "target_root": root.as_posix(),
         "verified_train_dates": requested,
@@ -120,21 +125,23 @@ def train_cache(destination: Path, roads: dict[str, Any], train_dates: list[str]
         "zero_norm_dates": missing,
     }
     atomic_json(destination / "coverage.json", coverage)
-    mark_done(marker, fingerprint, {"dates": len(used)})
+    if not missing:
+        mark_done(marker, fingerprint, {"dates": len(used)})
     return coverage
 
 
-def class_profiles(cache: Path, labels: np.ndarray, *, preprocess: str, k: int, frequency_scope: str) -> list[dict[str, Any]]:
-    with np.load(cache / "roads.npz") as payload:
-        mean = np.asarray(payload["mean"])
-        std = np.asarray(payload["std"])
-        curve = np.asarray(payload["curve"])
-        curve_days = np.asarray(payload["curve_days"])
-        length = np.asarray(payload["length"])
-        speed = np.asarray(payload["static_speed"])
-        in_degree = np.asarray(payload["in_degree"])
-        out_degree = np.asarray(payload["out_degree"])
-    graph = _adjacency(cache)
+def road_profiles(cache: Path) -> dict[str, np.ndarray]:
+    with np.load(cache / "roads.npz", allow_pickle=False) as payload:
+        traffic = {key: payload[key] for key in payload.files}
+    traffic["adjacency"] = _adjacency(cache)
+    return traffic
+
+
+def class_profiles(traffic: dict[str, np.ndarray], labels: np.ndarray, *, preprocess: str, k: int, frequency_scope: str) -> list[dict[str, Any]]:
+    mean, std, curve, curve_days, length, speed, in_degree, out_degree = (
+        traffic[key] for key in ("mean", "std", "curve", "curve_days", "length", "static_speed", "in_degree", "out_degree")
+    )
+    graph = traffic["adjacency"]
     rows = []
     inflow = mean[:, 0]
     for label in range(int(k)):
@@ -153,6 +160,7 @@ def class_profiles(cache: Path, labels: np.ndarray, *, preprocess: str, k: int, 
             values = mean[members, channel_index]
             row[f"{channel}_mean"] = float(values.mean()) if size else None
             row[f"{channel}_variance_across_roads"] = float(values.var()) if size else None
+            row[f"{channel}_std_across_roads"] = float(values.std()) if size else None
             row[f"{channel}_p10"] = float(np.quantile(values, 0.10)) if size else None
             row[f"{channel}_p50"] = float(np.quantile(values, 0.50)) if size else None
             row[f"{channel}_p90"] = float(np.quantile(values, 0.90)) if size else None
@@ -170,11 +178,14 @@ def class_profiles(cache: Path, labels: np.ndarray, *, preprocess: str, k: int, 
         row["outgoing_edges"] = outgoing
         row["same_class_outgoing_fraction"] = same
         row["cross_class_outgoing_fraction"] = cross
-        dispersion = _shape_dispersion(curve, curve_days, members)
-        row["shape_dispersion_work_inflow"] = dispersion["value"]
-        row["shape_dispersion_roads"] = dispersion["roads_used"]
+        for day_type, name in ((0, "work"), (1, "rest")):
+            dispersion = _shape_dispersion(curve, curve_days, members, day_type)
+            row[f"shape_dispersion_{name}_inflow"] = dispersion["value"]
+            row[f"shape_dispersion_{name}_roads_used"] = dispersion["roads_used"]
+            row[f"shape_dispersion_{name}_zero_mean_roads"] = dispersion["zero_mean_roads"]
+        row["shape_dispersion_roads"] = row["shape_dispersion_work_roads_used"]
         row["shape_dispersion_definition"] = (
-            "workday inflow, each road divided by its own 288-slot mean, "
+            "inflow by day type, each road divided by its own 288-slot mean, "
             "then the cross-road std at each slot averaged over slots; zero-mean roads are dropped"
         )
         row["work_days"] = int(curve_days[0])
@@ -184,49 +195,57 @@ def class_profiles(cache: Path, labels: np.ndarray, *, preprocess: str, k: int, 
     return rows
 
 
-def flow_quantile_labels(cache: Path, k: int) -> np.ndarray:
+def flow_quantile_labels(traffic: dict[str, np.ndarray], k: int) -> np.ndarray:
     """Equal-count bins of train mean inflow. Ties keep the smaller node index."""
     from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import renumber_by_min_index
 
-    with np.load(cache / "roads.npz") as payload:
-        inflow = np.asarray(payload["mean"][:, 0], dtype=np.float64)
+    inflow = traffic["mean"][:, 0]
     order = np.argsort(inflow, kind="mergesort")
     labels = np.empty(N_NODES, dtype=np.int64)
     labels[order] = np.minimum((np.arange(N_NODES) * int(k)) // N_NODES, int(k) - 1)
     return renumber_by_min_index(labels)
 
 
-def load_validation_seeds(run_dir: Path, checkpoint_sha: str, frequency: str, validation_dates: list[str]) -> dict[str, Any]:
-    """Per-seed road error sums. A missing seed stays missing and is not added into a pooled denominator."""
-    seeds: dict[str, Any] = {}
-    gaps = []
+def load_validation_pair(adaptive: dict, reference: dict | None) -> tuple[dict, dict | None, dict]:
+    """Read each validation archive once and retain road sums for every candidate."""
+    bundles = [{
+        "frequency": item["frequency"],
+        "run_dir": item["run_dir"],
+        "checkpoint_sha256": item["inflow"]["checkpoint_sha256"],
+        "validation_dates": item["verified_identity"]["splits"]["validation"],
+        "replay_root": item.get("validation_replay_root"),
+        "seeds": {}, "gaps": [],
+    } for item in (adaptive, reference) if item is not None]
+    paired = {}
     for seed in EVAL_SEEDS:
-        opened = _open_validation_seed(Path(run_dir), checkpoint_sha, int(seed), validation_dates)
-        if opened["status"] != "ready":
-            gaps.append({"seed": int(seed), "reason": opened["reason"]})
-            continue
-        error = opened["prediction"] - opened["truth"]
-        windows = int(error.shape[0])
-        seeds[str(seed)] = {
-            "seed": int(seed),
-            "windows": windows,
-            "absolute": np.abs(error).sum(axis=0),
-            "signed": error.sum(axis=0),
-            "under": (error < 0).sum(axis=0).astype(np.float64),
-            "over": (error > 0).sum(axis=0).astype(np.float64),
-            "count": np.full((N_NODES, 4), windows, dtype=np.float64),
-        }
-    return {
-        "status": "ready" if len(seeds) == len(EVAL_SEEDS) else "partial",
-        "frequency": frequency,
-        "run_dir": Path(run_dir).as_posix(),
-        "checkpoint_sha256": checkpoint_sha,
-        "validation_dates": [str(item) for item in validation_dates],
-        "seeds": seeds,
-        "gaps": gaps,
-        "used_test": False,
-        "denominator": "validation windows x roads in that seed; pooled sums those seeds only when every seed is present",
-    }
+        opened = []
+        for bundle in bundles:
+            try:
+                part = _open_validation_seed(
+                    Path(bundle["run_dir"]), bundle["checkpoint_sha256"], seed, bundle["validation_dates"],
+                    replay_root=bundle["replay_root"],
+                )
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                part = {"status": "missing", "reason": str(exc)}
+            opened.append(part)
+            if part["status"] != "ready":
+                bundle["gaps"].append({"seed": seed, "reason": part["reason"]})
+                continue
+            error = part["prediction"] - part["truth"]
+            windows = int(error.shape[0])
+            bundle["seeds"][str(seed)] = {
+                "seed": seed,
+                "windows": windows,
+                "absolute": np.abs(error).sum(axis=0),
+                "signed": error.sum(axis=0),
+                "under": (error < 0).sum(axis=0),
+                "over": (error > 0).sum(axis=0),
+                "count": np.full((N_NODES, 4), windows, dtype=np.float64),
+            }
+        if len(opened) == 2:
+            missing = next((part for part in opened if part["status"] != "ready"), None)
+            paired[seed] = {"status": "unavailable", "reason": missing["reason"]} if missing else _pair_seed(*opened)
+    return bundles[0], bundles[1] if reference is not None else None, paired
 
 
 def class_error_tables(bundle: dict[str, Any], labels: np.ndarray, *, preprocess: str, k: int, model: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -254,7 +273,7 @@ def class_error_tables(bundle: dict[str, Any], labels: np.ndarray, *, preprocess
 
 def pair_validation(
     left: dict[str, Any],
-    right: dict[str, Any],
+    paired_by_seed: dict[int, Any],
     labels: np.ndarray,
     *,
     preprocess: str,
@@ -265,26 +284,7 @@ def pair_validation(
     rows = []
     paired_parts = []
     for seed in EVAL_SEEDS:
-        key = str(seed)
-        if key not in left["seeds"] or key not in right["seeds"]:
-            missing = "adaptive0" if key not in left["seeds"] else "e"
-            reason = next((item["reason"] for item in left["gaps"] + right["gaps"] if int(item["seed"]) == int(seed)), "archive missing")
-            rows.append({
-                "frequency": left["frequency"], "seed": int(seed), "preprocess": preprocess, "k": int(k),
-                "status": "unavailable", "reason": f"{missing} {left['frequency']} seed {seed}: {reason}",
-                "model_pair": "adaptive0-e",
-            })
-            continue
-        opened_left = _open_validation_seed(Path(left["run_dir"]), left["checkpoint_sha256"], int(seed), left["validation_dates"])
-        opened_right = _open_validation_seed(Path(right["run_dir"]), right["checkpoint_sha256"], int(seed), right["validation_dates"])
-        if opened_left["status"] != "ready" or opened_right["status"] != "ready":
-            reason = opened_left.get("reason") if opened_left["status"] != "ready" else opened_right.get("reason")
-            rows.append({
-                "frequency": left["frequency"], "seed": int(seed), "preprocess": preprocess, "k": int(k),
-                "status": "unavailable", "reason": reason, "model_pair": "adaptive0-e",
-            })
-            continue
-        paired = _pair_seed(opened_left, opened_right)
+        paired = paired_by_seed[seed]
         if paired["status"] != "ready":
             rows.append({
                 "frequency": left["frequency"], "seed": int(seed), "preprocess": preprocess, "k": int(k),
@@ -305,14 +305,39 @@ def pair_validation(
     return rows
 
 
-def _open_validation_seed(run_dir: Path, checkpoint_sha: str, seed: int, validation_dates: list[str]) -> dict[str, Any]:
-    path = run_dir / "predictions" / f"seed_{seed}" / "validation.npz"
+def _open_validation_seed(
+    run_dir: Path, checkpoint_sha: str, seed: int, validation_dates: list[str], *, replay_root: Path | None = None,
+) -> dict[str, Any]:
+    from MSTT.prediction_archive import capture_path
+
+    paths = [
+        run_dir / "predictions" / f"seed_{seed}" / "validation.npz",
+        capture_path(run_dir / "_capture", "inflow", checkpoint_sha, "validation", seed),
+    ]
+    if replay_root is not None:
+        paths.append(capture_path(replay_root, "inflow", checkpoint_sha, "validation", seed))
+    gaps = []
+    for path in paths:
+        if not path.is_file() or not path.with_suffix(".identity.json").is_file():
+            continue
+        try:
+            part = _read_validation_archive(path, run_dir, checkpoint_sha, seed, validation_dates)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            gaps.append(f"{path}: {exc}")
+            continue
+        if part["status"] == "ready":
+            return part
+        gaps.append(f"{path}: {part['reason']}")
+    return {"status": "missing", "reason": " | ".join(gaps) or f"checkpoint-bound validation archive for seed {seed} is absent"}
+
+
+def _read_validation_archive(path, run_dir, checkpoint_sha, seed, validation_dates):
     identity = path.with_suffix(".identity.json")
-    if not path.is_file() or not identity.is_file():
-        return {"status": "missing", "reason": f"validation archive for seed {seed} is absent"}
     meta = read_json(identity, {})
     if str(meta.get("checkpoint_sha256") or "") != checkpoint_sha or str(meta.get("split") or "") != "validation":
         return {"status": "missing", "reason": f"seed {seed} archive is not the inflow checkpoint validation split"}
+    if meta.get("run_id") != run_dir.name or meta.get("checkpoint_role") != "inflow":
+        return {"status": "missing", "reason": f"seed {seed} archive run or checkpoint role does not match"}
     if int(meta.get("seed") or -1) != int(seed):
         return {"status": "missing", "reason": f"seed {seed} archive identity says seed {meta.get('seed')}"}
     with np.load(path) as payload:
@@ -327,6 +352,8 @@ def _open_validation_seed(run_dir: Path, checkpoint_sha: str, seed: int, validat
         day_index = np.asarray(payload["day_index"]).reshape(-1)
     if pred.shape != truth.shape or pred.shape[1:] != (N_NODES, 4):
         return {"status": "missing", "reason": f"seed {seed} prediction shape {pred.shape}"}
+    if int(meta.get("sample_count") or 0) != pred.shape[0] or not np.isfinite(pred).all() or not np.isfinite(truth).all():
+        return {"status": "missing", "reason": f"seed {seed} sample count or numeric values are invalid"}
     if not (len(sample_index) == len(window_start) == len(target_slot) == len(day_index) == pred.shape[0]):
         return {"status": "missing", "reason": f"seed {seed} window keys do not match the prediction rows"}
     if len(set(int(item) for item in sample_index.tolist())) != len(sample_index):
@@ -402,6 +429,7 @@ def _pair_seed(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
 
 def _class_channel_rows(part, labels, *, preprocess, k, frequency, model, seed) -> list[dict[str, Any]]:
     rows = []
+    network_abs = part["absolute"].sum(axis=0)
     for label in range(int(k)):
         members = np.flatnonzero(labels == label)
         for channel_index, channel in enumerate(CHANNELS):
@@ -424,6 +452,7 @@ def _class_channel_rows(part, labels, *, preprocess, k, frequency, model, seed) 
                 "windows": int(part["windows"]),
                 "count": total,
                 "abs_sum": abs_sum,
+                "abs_sum_fraction_of_network": abs_sum / network_abs[channel_index] if network_abs[channel_index] else None,
                 "signed_sum": signed_sum,
                 "under_count": under_sum,
                 "over_count": over_sum,
@@ -564,38 +593,36 @@ def _curve(curve: np.ndarray, days: np.ndarray, day_type: int, members: np.ndarr
 def _shape(name: str, curve: np.ndarray) -> dict[str, Any]:
     if not np.isfinite(curve).all():
         return {f"{name}_peak_slot": None, f"{name}_peak_trough": None, f"{name}_morning": None, f"{name}_evening": None, f"{name}_normalized_peak_slot": None}
-    peak = int(np.argmax(curve))
     scale = float(curve.mean())
+    peak = None if scale == 0 else int(np.argmax(curve))
+    morning = float(curve[slice(*MORNING)].mean())
+    evening = float(curve[slice(*EVENING)].mean())
     normalized_peak = None if scale == 0.0 else int(np.argmax(curve / scale))
     return {
         f"{name}_peak_slot": peak,
         f"{name}_peak_trough": float(curve.max() - curve.min()),
-        f"{name}_morning": float(curve[MORNING[0]:MORNING[1]].mean()),
-        f"{name}_evening": float(curve[EVENING[0]:EVENING[1]].mean()),
+        f"{name}_morning": morning,
+        f"{name}_evening": evening,
+        f"{name}_morning_evening_ratio": morning / evening if evening > 0 else None,
         f"{name}_normalized_peak_slot": normalized_peak,
     }
 
 
-def _shape_dispersion(curve: np.ndarray, days: np.ndarray, members: np.ndarray) -> dict[str, Any]:
-    empty = {"value": None, "roads_used": 0}
-    if int(days[0]) <= 0 or members.size < 2:
-        return empty
-    per_road = _member_slots(curve, 0, members, 0).T / float(days[0])
-    if per_road.shape != (members.size, SLOTS):
-        raise RuntimeError(f"per-road diurnal shape {per_road.shape} != {(members.size, SLOTS)}")
+def _shape_dispersion(curve: np.ndarray, days: np.ndarray, members: np.ndarray, day_type: int) -> dict[str, Any]:
+    if int(days[day_type]) <= 0:
+        return {"value": None, "roads_used": 0, "zero_mean_roads": None}
+    per_road = _member_slots(curve, day_type, members, 0).T / float(days[day_type])
     scale = per_road.mean(axis=1)
     keep = scale > 0
-    if int(keep.sum()) < 2:
-        return empty
-    normalized = per_road[keep] / scale[keep, None]
-    return {"value": float(normalized.std(axis=0).mean()), "roads_used": int(keep.sum())}
+    n = int(keep.sum())
+    value = float((per_road[keep] / scale[keep, None]).std(axis=0).mean()) if n >= 2 else None
+    return {"value": value, "roads_used": n, "zero_mean_roads": int((scale == 0).sum())}
 
 
-def diurnal_curve_rows(cache: Path, labels: np.ndarray, *, preprocess: str, k: int, label_source: str) -> list[dict[str, Any]]:
+def diurnal_curve_rows(traffic: dict[str, np.ndarray], labels: np.ndarray, *, preprocess: str, k: int, label_source: str) -> list[dict[str, Any]]:
     """One row per slot. ``raw_mean`` is the class mean; ``scale_free_mean`` divides that curve by its own mean."""
-    with np.load(cache / "roads.npz") as payload:
-        curve = np.asarray(payload["curve"])
-        curve_days = np.asarray(payload["curve_days"])
+    curve = traffic["curve"]
+    curve_days = traffic["curve_days"]
     rows = []
     for label in range(int(k)):
         members = np.flatnonzero(labels == label)
