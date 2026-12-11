@@ -420,16 +420,19 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                 other = records.get((reference, frequency), {})
                 right = by_key.get((reference, frequency, split))
                 other_verified = other.get("verified_identity") or {}
-                if other.get("status") != "ready" or other.get("metrics_comparable") is False or right is None or right.get("status") != "ready":
+                pair_reason = _performance_pair_reason(primary, other, split)
+                if other.get("status") != "ready" or right is None or right.get("status") != "ready" or pair_reason:
                     output.append({
                         "frequency": frequency, "split": split, "reference": reference,
                         "status": "reference_unavailable", "used_for_selection": False,
-                        "reason": other.get("comparison_reason") or other.get("reason") or "reference metrics are not paired",
+                        "reason": pair_reason or other.get("comparison_reason") or other.get("reason") or "reference metrics are not paired",
+                        "delta": None, "relative_delta": None,
                         "graph_sha256": verified.get("graph_sha256"),
                         "split_manifest_sha256": verified.get("split_manifest_sha256"),
                         "reference_graph_sha256": other_verified.get("graph_sha256"),
                         "reference_split_manifest_sha256": other_verified.get("split_manifest_sha256"),
                         "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
+                        "reference_evaluation_seeds": ",".join(str(seed) for seed in (other_verified.get("evaluation_sampling_seeds") or [])),
                     })
                     continue
                 for metric in ("mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape"):
@@ -454,6 +457,50 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                         "note": "width and the rest of the model also differ; the delta is not an Adaptive32 effect",
                     })
     return output
+
+
+def _performance_pair_reason(primary: dict[str, Any], other: dict[str, Any], split: str) -> str | None:
+    """A described delta needs the same non-empty dates for this split and the same 42–46 seeds."""
+    if primary.get("metrics_comparable") is not True or other.get("metrics_comparable") is not True:
+        return "metrics_comparable is not true for both models"
+    left_dates = _split_dates(primary, split)
+    right_dates = _split_dates(other, split)
+    if left_dates is None or right_dates is None:
+        return f"{split} date list is missing or empty: adaptive0={left_dates} reference={right_dates}"
+    if left_dates != right_dates:
+        return f"{split} dates differ: adaptive0={left_dates} reference={right_dates}"
+    left_seeds = _recorded_seeds(primary)
+    right_seeds = _recorded_seeds(other)
+    if left_seeds is None or right_seeds is None:
+        return f"evaluation_sampling_seeds are missing or are not 42-46: adaptive0={left_seeds} reference={right_seeds}"
+    if left_seeds != right_seeds:
+        return f"evaluation seeds differ: adaptive0={left_seeds} reference={right_seeds}"
+    return None
+
+
+def _split_dates(record: dict[str, Any], split: str) -> list[str] | None:
+    verified = record.get("verified_identity") or {}
+    dates = (verified.get("splits") or {}).get(split)
+    if not isinstance(dates, list) or not dates:
+        return None
+    values = [str(item) for item in dates]
+    if any(not item for item in values):
+        return None
+    return values
+
+
+def _recorded_seeds(record: dict[str, Any]) -> list[int] | None:
+    verified = record.get("verified_identity") or {}
+    seeds = verified.get("evaluation_sampling_seeds")
+    if not isinstance(seeds, list):
+        return None
+    try:
+        values = [int(item) for item in seeds]
+    except (TypeError, ValueError):
+        return None
+    if values != list(EVAL_SEEDS):
+        return None
+    return values
 
 
 def read_csv_ready(path: Path) -> list[dict[str, str]]:

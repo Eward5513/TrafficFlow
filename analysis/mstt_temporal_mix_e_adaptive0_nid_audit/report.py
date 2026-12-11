@@ -173,7 +173,7 @@ def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
 
 def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
     lines = [
-        "训练集画像来自共享的全量 12 步目标，每个训练日只计一次。日类型是日历里的 `arranged_rest`（0 工作，1 休息），不是周末。",
+        "训练集画像只使用两份 Adaptive0 已核验且彼此相同的 train 日期，每个目标文件只计一次。日历只提供这些日期的 `arranged_rest`，不用日历自己的 train 清单，也不从验证或测试补日期。",
         "类均值曲线先取该日型、该通道的 `[288, 1406]`，再取类内道路，得到 `[288]`。峰时、峰谷差和早晚峰都按这个 slot 轴。",
         "`tables/class_diurnal_curves.csv` 的 `raw_mean` 是原尺度类均值，`scale_free_mean` 是这条类均值曲线除以它自己的日内均值。这是流量规模被拿掉之后的类平均形状。",
         "`shape_dispersion_work_inflow` 是另一件事：每条路先除以自己的日内均值，再在每个 slot 上计算道路之间的标准差，最后对 slot 取平均。零均值的路不进入这个离散度。它回答类内形状是否整齐，不回答类之间谁的流量更大。",
@@ -182,11 +182,13 @@ def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
         "图是有向的：`adjacency[u, v] = 1` 表示从 u 到 v。同/跨类比例只统计出边。`r_nodes.speed` 是静态速度属性，不是观测速度；观测速度这次没有可用的全量通道。",
     ]
     train = coverage.get("train") or {}
-    if train:
+    if train.get("status") == "complete":
         lines.append(
-            f"训练日 {len(train.get('train_dates') or [])} 天，工作日 {train.get('work_days')}，休息日 {train.get('rest_days')}，"
-            f"缺失 {train.get('missing_dates') or []}。"
+            f"核验训练日 {train.get('verified_train_dates')}，实际使用 {train.get('train_dates')}，"
+            f"缺失 {train.get('missing_dates') or []}，工作日 {train.get('work_days')}，休息日 {train.get('rest_days')}。"
         )
+    elif train:
+        lines.append(f"训练画像没有生成：{train.get('reason')}。")
     else:
         lines.append("训练日覆盖还没有写入。")
     profiles = report_dir / "tables" / "class_traffic_profiles.csv"

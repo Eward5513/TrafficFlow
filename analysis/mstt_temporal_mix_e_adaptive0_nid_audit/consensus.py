@@ -98,12 +98,12 @@ def build_candidate(
             "nid_sha256": sources[f"adaptive0:{frequency}"]["inflow"]["nid_sha256"],
         }
     stability /= float(len(per_frequency))
-    own, other, margin, singleton = _margins(combined, consensus)
+    own, outside, margin, singleton = _margins(combined, consensus)
     aligned_rows = [payload["aligned_representative"] for payload in frequency_payload.values()]
     representatives_agree = np.ones(N_NODES, dtype=bool)
     if aligned_rows:
-        for other in aligned_rows[1:]:
-            representatives_agree &= other == aligned_rows[0]
+        for aligned in aligned_rows[1:]:
+            representatives_agree &= aligned == aligned_rows[0]
     match_consensus = np.ones(N_NODES, dtype=bool)
     for aligned in aligned_rows:
         match_consensus &= aligned == consensus
@@ -118,7 +118,7 @@ def build_candidate(
             "stability": float(stability[index]),
             "margin": None if singleton[index] else float(margin[index]),
             "own_coassociation": None if singleton[index] else float(own[index]),
-            "other_coassociation": float(other[index]) if np.isfinite(other[index]) else None,
+            "other_coassociation": None if not np.isfinite(outside[index]) else float(outside[index]),
             "singleton": int(singleton[index]),
             "representative_frequencies_agree": int(bool(representatives_agree[index])),
             "representatives_match_consensus": int(bool(match_consensus[index])),
