@@ -18,6 +18,8 @@ import numpy as np
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.clustering import load_draws
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     N_NODES,
+    CLUSTER_SEEDS,
+    FOUR_FREQUENCY_SCOPE,
     array_sha256,
     assert_partition,
     atomic_json,
@@ -39,14 +41,15 @@ def build_candidate(
     road_ids: list[str],
     expected_draws: int,
     scope: str,
-    sources: dict[str, dict[str, Any]],
+    sources: dict[str, Any],
+    completed: set[tuple[str, str, int]],
 ) -> dict[str, Any]:
     if len(road_ids) != N_NODES or len(set(road_ids)) != N_NODES:
         raise RuntimeError("refusing to publish labels without a proven unique road order")
     per_frequency = []
     for frequency in frequencies:
         shard = cache / "cluster" / "adaptive0" / frequency / preprocess / f"k_{k}"
-        if not (shard / "done.json").is_file():
+        if (frequency, preprocess, k) not in completed or not (shard / "done.json").is_file():
             return _withheld(preprocess, k, f"adaptive0 {frequency} cluster shard is incomplete")
         loaded = load_draws(shard)
         if int(loaded["summary"].get("usable_draws") or 0) != int(expected_draws) or not bool(np.all(loaded["ok"])):
@@ -61,18 +64,18 @@ def build_candidate(
     raw_labels = _average_linkage(distance, k)
     consensus = renumber_by_min_index(raw_labels)
     assert_partition(consensus, k)
-    heavy = cache / "consensus" / preprocess / f"k_{k}"
+    heavy = cache / "consensus" / "-".join(frequencies) / preprocess / f"k_{k}"
     heavy.mkdir(parents=True, exist_ok=True)
     atomic_npz(heavy / "coassociation.npz", coassociation=combined.astype(np.float32), distance=distance.astype(np.float32))
     frequency_payload = {}
-    stability = np.zeros(N_NODES, dtype=np.float64)
+    hits = np.zeros(N_NODES, dtype=np.int64)
     for frequency, loaded in per_frequency:
         winner = int(loaded["summary"]["winner_seed"])
         winner_index = int(np.flatnonzero(loaded["seeds"] == winner)[0])
         representative = loaded["labels"][winner_index].astype(np.int64)
         representative = renumber_by_min_index(representative)
         aligned_representative, representative_match = _hungarian(representative, consensus)
-        draw_hits = np.zeros(N_NODES, dtype=np.float64)
+        draw_hits = np.zeros(N_NODES, dtype=np.int64)
         draw_ari = []
         from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
@@ -80,10 +83,10 @@ def build_candidate(
             if not bool(usable):
                 continue
             aligned, _match = _hungarian(row.astype(np.int64), consensus)
-            draw_hits += (aligned == consensus).astype(np.float64)
+            draw_hits += aligned == consensus
             draw_ari.append(float(adjusted_rand_score(consensus, row)))
         rate = draw_hits / float(expected_draws)
-        stability += rate
+        hits += draw_hits
         frequency_payload[frequency] = {
             "representative": representative,
             "aligned_representative": aligned_representative,
@@ -97,7 +100,8 @@ def build_candidate(
             "epoch": sources[f"adaptive0:{frequency}"]["inflow"]["epoch"],
             "nid_sha256": sources[f"adaptive0:{frequency}"]["inflow"]["nid_sha256"],
         }
-    stability /= float(len(per_frequency))
+    total_draws = expected_draws * len(per_frequency)
+    stability = hits / total_draws
     own, outside, margin, singleton = _margins(combined, consensus)
     aligned_rows = [payload["aligned_representative"] for payload in frequency_payload.values()]
     representatives_agree = np.ones(N_NODES, dtype=bool)
@@ -145,7 +149,7 @@ def build_candidate(
         row for row in mapping_rows
         if row["singleton"] or row["stability"] < 0.5 or (row["margin"] is not None and row["margin"] < 0.05)
     ]
-    write_csv(report_candidate / "unstable_roads.csv", unstable)
+    write_csv(report_candidate / "unstable_roads.csv", unstable, list(mapping_rows[0]))
     manifest = {
         "status": "published",
         "scope": scope,
@@ -158,6 +162,7 @@ def build_candidate(
         "empty_classes": 0,
         "frequencies": list(frequencies),
         "frequency_weight": "equal",
+        "frequency_weights": dict.fromkeys(frequencies, 1 / len(frequencies)),
         "draw_weight_within_frequency": "equal",
         "expected_draws": expected_draws,
         "actual_draws": {frequency: int(expected_draws) for frequency in frequencies},
@@ -206,6 +211,29 @@ def build_candidate(
         "static_road_attribute": True,
         "time_varying": False,
     }
+    if scope == FOUR_FREQUENCY_SCOPE:
+        from .delivery import CANDIDATE_FILES, validate_labels
+
+        manifest.update({
+            "graph_sha256": sources["graph_sha256"],
+            "node_mapping_sha256": sources["node_mapping_sha256"],
+            "cluster_seeds": list(CLUSTER_SEEDS),
+            "files_sha256": {name: file_sha256(report_candidate / name) for name in CANDIDATE_FILES},
+            "stability_lt_half_count": int(np.count_nonzero(2 * hits < total_draws)),
+            "stability_eq_half_count": int(np.count_nonzero(2 * hits == total_draws)),
+            "stability_le_half_count": int(np.count_nonzero(2 * hits <= total_draws)),
+            "stability_all_draws_count": int(np.count_nonzero(hits == total_draws)),
+            "representatives_match_consensus_count": int(match_consensus.sum()),
+            "class_stability": [
+                {"class_id": label, "stability_p10_p50_p90": np.quantile(
+                    stability[consensus == label], [0.1, 0.5, 0.9],
+                ).tolist()}
+                for label in range(k)
+            ],
+        })
+        for frequency in frequencies:
+            manifest["frequencies_detail"][frequency]["run_id"] = sources[f"adaptive0:{frequency}"]["run_id"]
+        validate_labels(report_candidate, manifest, road_ids)
     atomic_json(report_candidate / "manifest.json", manifest)
     atomic_json(heavy / "manifest.json", manifest)
     return manifest
@@ -299,7 +327,7 @@ def _margins(matrix: np.ndarray, consensus: np.ndarray) -> tuple[np.ndarray, np.
 def _verify_published(directory: Path, consensus: np.ndarray, road_ids: list[str]) -> None:
     from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import read_csv
 
-    stored = np.load(directory / "road_class_ids.npy")
+    stored = np.load(directory / "road_class_ids.npy", allow_pickle=False)
     if stored.dtype != np.dtype("int64") or not np.array_equal(stored, consensus.astype(np.int64)):
         raise RuntimeError("published npy does not match the consensus labels")
     rows = read_csv(directory / "road_class_mapping.csv")
@@ -320,22 +348,20 @@ def _sklearn_version() -> str:
     return sklearn.__version__
 
 
-def agreement_rows(cache: Path, frequencies: list[str], sources: list[str]) -> list[dict[str, Any]]:
+def agreement_rows(cache: Path, summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """ARI/NMI need no label alignment. Reference rows stay out of the consensus matrix."""
     from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
     winners = {}
-    for source in sources:
-        for frequency in frequencies:
-            for preprocess in ("raw", "row_l2"):
-                for k in range(2, 17):
-                    shard = cache / "cluster" / source / frequency / preprocess / f"k_{k}"
-                    if not (shard / "done.json").is_file():
-                        continue
-                    loaded = load_draws(shard)
-                    winner = int(loaded["summary"]["winner_seed"])
-                    index = int(np.flatnonzero(loaded["seeds"] == winner)[0])
-                    winners[(source, frequency, preprocess, k)] = loaded["labels"][index].astype(np.int64)
+    for summary in summaries:
+        if summary.get("status") != "complete":
+            continue
+        source, frequency, preprocess, k = (summary[key] for key in ("source", "frequency", "preprocess", "k"))
+        shard = cache / "cluster" / source / frequency / preprocess / f"k_{k}"
+        loaded = load_draws(shard)
+        winner = int(summary["winner_seed"])
+        index = int(np.flatnonzero(loaded["seeds"] == winner)[0])
+        winners[(source, frequency, preprocess, k)] = loaded["labels"][index].astype(np.int64)
     rows = []
     keys = list(winners)
     for index, left in enumerate(keys):

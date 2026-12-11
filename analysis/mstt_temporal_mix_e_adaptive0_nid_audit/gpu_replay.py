@@ -9,17 +9,28 @@ on the temporary model and never writes a checkpoint.
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
 
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     N_NODES,
+    NID_DIM,
+    FOCUS_CANDIDATES,
+    FOUR_FREQUENCY_SCOPE,
+    K_GRID,
+    PREPROCESSES,
+    REPO,
+    array_sha256,
+    canonical_sha,
+    read_csv,
     atomic_json,
     file_sha256,
     read_json,
@@ -33,90 +44,252 @@ REPLAY_ATOL = 1e-5
 
 
 def schedule(namespace: Any) -> int:
-    """Start at most two frequency workers on free cards. CPU artifacts stay either way."""
-    from MSTT.run_temporal_mix_e_adaptive0 import query_gpus
+    """Lease each GPU before dispatch and hold it until the worker exits."""
+    from MSTT.run_temporal_mix_e_adaptive0 import GpuLease, query_gpus
 
     cache = Path(namespace.cache)
     report = Path(namespace.report)
     frequencies = list(namespace.frequencies)
-    wanted = [int(item) for item in str(namespace.gpus).split(",") if item.strip()] if namespace.gpus else None
-    pending = list(frequencies)
-    failures = []
+    manifest = read_json(report / "manifest.json", {})
+    if read_json(report / "QC.json", {}).get("status") != "pass" or manifest.get("frequencies") != frequencies:
+        raise ValueError("GPU replay requires passing CPU QC for the same complete frequency list")
+    wanted = {int(item) for item in namespace.gpus.split(",")} if namespace.gpus else None
     coverage = read_json(report / "coverage.json", {})
-    coverage["gpu"] = coverage.get("gpu") or {}
+    coverage["gpu"] = {frequency: {"status": "pending"} for frequency in frequencies}
+    pending = list(frequencies)
     while pending:
-        free = _free_cards(query_gpus(), wanted)
-        if not free:
+        if _stop_requested():
+            for frequency in pending:
+                coverage["gpu"][frequency] = {"status": "stopped", "reason": "audit STOP file present"}
+            break
+        processes = []
+        try:
+            cards = query_gpus()
+            if wanted is not None and not wanted <= cards.keys():
+                raise ValueError(f"requested GPU indices are absent: {sorted(wanted - cards.keys())}")
+            if not _visible_cards(cards, wanted):
+                raise ValueError("there are no visible requested GPUs")
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            for frequency in pending:
+                coverage["gpu"][frequency] = {"status": "gpu_probe_failed", "reason": str(exc)}
+            break
+        try:
+            for gpu in _free_cards(cards, wanted):
+                if not pending or len(processes) == namespace.gpu_parallel or _stop_requested():
+                    break
+                frequency = pending[0]
+                uuid = cards[gpu]["uuid"]
+                try:
+                    lease = GpuLease(uuid, {"owner": "adaptive0-nid-audit", "frequency": frequency, "pid": os.getpid()})
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    for unavailable in pending:
+                        coverage["gpu"][unavailable] = {"status": "gpu_lock_failed", "reason": str(exc)}
+                    pending.clear()
+                    break
+                try:
+                    current = query_gpus()
+                    if gpu not in _free_cards(current, wanted) or current[gpu]["uuid"] != uuid or _stop_requested():
+                        lease.release()
+                        continue
+                    process = _spawn(namespace, frequency, gpu, lease.handle.fileno())
+                except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                    lease.release()
+                    coverage["gpu"][frequency] = {"status": "dispatch_failed", "gpu": gpu, "reason": str(exc)}
+                else:
+                    processes.append((frequency, gpu, process, lease))
+                pending.pop(0)
+            for frequency, gpu, process, _lease in processes:
+                code = process.wait()
+                done = read_status(cache / "gpu" / frequency / "status.json")
+                coverage["gpu"][frequency] = {"gpu": gpu, **_worker_status(code, done)}
+        finally:
+            for _frequency, _gpu, process, lease in processes:
+                if process.poll() is None:
+                    # The child inherited the same open file description.
+                    # Closing only the parent's copy preserves its lock.
+                    lease.handle.close()
+                else:
+                    lease.release()
+        atomic_json(report / "coverage.json", coverage)
+        if not processes and pending:
+            if _stop_requested():
+                continue
             if not namespace.gpu_wait:
                 for frequency in pending:
-                    coverage["gpu"][frequency] = {"status": "skipped_no_gpu", "reason": "no free card and --gpu-wait was not set"}
-                pending.clear()
+                    coverage["gpu"][frequency] = {"status": "skipped_no_gpu", "reason": "no free and unlocked requested card"}
                 break
-            _stop_if_requested()
             time.sleep(max(5, int(namespace.poll_seconds)))
-            continue
-        wave = pending[: min(2, len(free))]
-        del pending[: len(wave)]
-        processes = []
-        for frequency, gpu in zip(wave, free):
-            processes.append((frequency, gpu, _spawn(namespace, frequency, gpu)))
-        for frequency, gpu, process in processes:
-            code = process.wait()
-            if code != 0:
-                failures.append(frequency)
-                coverage["gpu"][frequency] = {"status": "failed", "reason": f"worker exit {code}", "gpu": gpu}
-            else:
-                done = read_json(cache / "gpu" / frequency / "status.json", {})
-                coverage["gpu"][frequency] = done or {"status": "complete", "gpu": gpu}
+    summary = []
+    for frequency, status in coverage["gpu"].items():
+        if status.get("status") == "complete":
+            summary.extend({"frequency": frequency, **row} for row in read_csv(cache / "gpu" / frequency / "intervention_summary.csv"))
+    coverage["gpu_complete_frequencies"] = sum(item.get("status") == "complete" for item in coverage["gpu"].values())
+    if namespace.recover_validation:
+        from .pipeline import refresh_validation
+
+        coverage["validation_errors"] = refresh_validation(cache, report, frequencies)
+    write_csv(report / "tables" / "gpu_intervention_summary.csv", summary)
     atomic_json(report / "coverage.json", coverage)
-    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.report import write_report
+    from .report import write_report
 
     write_report(report)
-    return 2 if failures else 0
+    return 0 if coverage["gpu_complete_frequencies"] == len(frequencies) else 2
+
+
+def _worker_status(code: int, done: dict) -> dict:
+    if code == 0 and done.get("status") == "complete":
+        return done
+    if done and done.get("status") not in {"running", "complete"}:
+        return done
+    return {"status": "failed", "reason": f"worker exit {code}; no complete replay status"}
 
 
 def run_frequency(namespace: Any) -> int:
     from MSTT.run_temporal_mix_e_adaptive0 import GpuLease, query_gpus
+    from task_runtime import gpu_lock_dir
 
     frequency = str(namespace.frequency)
     gpu = int(namespace.gpu)
-    cards = query_gpus()
-    if gpu not in cards or cards[gpu]["pids"]:
-        raise SystemExit(f"gpu {gpu} is not free")
     cache = Path(namespace.cache) / "gpu" / frequency
     cache.mkdir(parents=True, exist_ok=True)
-    lease = GpuLease(cards[gpu]["uuid"], {"owner": "mstt_temporal_mix_e_adaptive0_nid_audit", "frequency": frequency, "pid": os.getpid()})
+    cards = query_gpus()
+    if gpu not in _free_cards(cards, {gpu}):
+        atomic_json(cache / "status.json", {"status": "blocked", "reason": f"GPU {gpu} is busy or absent"})
+        return 2
+    uuid = cards[gpu]["uuid"]
+    handoff = namespace.gpu_lease_fd
+    lease = None
     try:
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
+        if handoff is None:
+            lease = GpuLease(uuid, {"owner": "adaptive0-nid-audit", "frequency": frequency, "pid": os.getpid()})
+        else:
+            if not os.path.samestat(os.fstat(handoff), (gpu_lock_dir() / f"{uuid}.lock").stat()):
+                raise RuntimeError("inherited GPU lease does not match the selected UUID")
+            fcntl.flock(handoff, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cards = query_gpus()
+        if gpu not in _free_cards(cards, {gpu}) or cards[gpu]["uuid"] != uuid or _stop_requested():
+            raise RuntimeError(f"GPU {gpu} became unavailable or audit STOP file appeared")
+        os.environ["CUDA_VISIBLE_DEVICES"] = uuid
         return _replay(namespace, frequency, cache)
+    except Exception as exc:
+        atomic_json(cache / "status.json", {"status": "failed", "reason": str(exc)})
+        raise
     finally:
-        lease.release()
+        if lease:
+            lease.release()
+        if handoff is not None:
+            os.close(handoff)
+
+
+def _open_bound_run(run_dir: Path, device: str, scratch: Path):
+    from data_root import bind_runtime_config, parse_canonical_run
+    from MSTT.config import load_config, restore_saved_model_fields, with_legacy_defaults
+    from MSTT.trainer import TaskRun, assert_conservation_checkpoint, assert_model_checkpoint_matches, assert_statistics_checkpoint
+    from reimplementation.common.utils.checkpoint import load_checkpoint
+
+    raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    saved = with_legacy_defaults(raw)
+    config = load_config(None)
+    config.update({key: saved[key] for key in config if key in saved})
+    restore_saved_model_fields(config, raw)
+    config.update({key: value for key, value in parse_canonical_run(run_dir).items() if value})
+    config["device"] = device
+    config.pop("official_output_root", None)
+    # Remap saved input paths after restoring saved fields. Any capture must
+    # have a local scratch path even if the run is mounted read-only.
+    config["output_root"] = None
+    bind_runtime_config(config)
+    run = TaskRun(config, task=saved["task"], rate=saved["penetration"], output_root=scratch, splits=("validation",))
+    checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
+    assert_conservation_checkpoint(checkpoint, config, normalization_sha256=run.package["state_normalization_sha256"])
+    assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
+    assert_statistics_checkpoint(checkpoint, run)
+    model = run.build_model()
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    model.eval()
+    return run, model
+
+
+def _candidates(namespace, recommendation, audit):
+    pool = list(recommendation.get("gpu_candidates") or [])
+    rows = {(row["preprocess"], row["k"]): row for row in recommendation.get("candidates", [])}
+    keys = [(item["preprocess"], item["k"]) for item in pool]
+    if audit.get("scope") == FOUR_FREQUENCY_SCOPE:
+        keys = list(FOCUS_CANDIDATES[:2]) + (
+            [FOCUS_CANDIDATES[2]] if rows.get(FOCUS_CANDIDATES[2], {}).get("screen_pass") else []
+        ) + keys[:2]
+    for value in namespace.gpu_candidate:
+        preprocess, sep, k = value.partition(":")
+        if not sep or preprocess not in PREPROCESSES or not k.isdigit() or int(k) not in K_GRID:
+            raise ValueError(f"invalid --gpu-candidate {value!r}; expected raw:K or row_l2:K")
+        keys.append((preprocess, int(k)))
+    result = []
+    for key in dict.fromkeys(keys):
+        row = rows.get(key, {})
+        if not row.get("published"):
+            raise ValueError(f"GPU candidate {key} has no published map")
+        result.append({"preprocess": key[0], "k": key[1], "screen_pass": row.get("screen_pass")})
+    return result
 
 
 def _replay(namespace: Any, frequency: str, cache: Path) -> int:
-    from analysis.mstt_id_pretrain.intervene import _open
-
     identity = read_json(Path(namespace.cache) / "identity" / "adaptive0" / frequency / "manifest.json", {})
     if identity.get("status") != "ready":
         atomic_json(cache / "status.json", {"status": "blocked", "reason": "adaptive0 identity is not ready"})
         return 2
     recommendation = read_json(Path(namespace.report) / "provisional_recommendation.json", {})
-    candidates = list(recommendation.get("gpu_candidates") or [])[:3]
+    report = Path(namespace.report)
+    audit = read_json(report / "manifest.json", {})
+    candidates = _candidates(namespace, recommendation, audit)
     if not candidates:
         atomic_json(cache / "status.json", {"status": "skipped", "reason": "no CPU candidate was available"})
         return 0
     run_dir = Path(identity["run_dir"])
+    labels_by_key = {}
+    if audit.get("scope") == FOUR_FREQUENCY_SCOPE:
+        from .delivery import verified_candidate, verified_report
+
+        audit, roads = verified_report(report, namespace.audit_id)
+        if audit["primary_sources"][frequency]["checkpoint_sha256"] != identity["inflow"]["checkpoint_sha256"]:
+            raise ValueError("replay cache checkpoint does not match the CPU report")
+        for candidate in candidates:
+            preprocess, k = candidate["preprocess"], candidate["k"]
+            path, _proof = verified_candidate(report, audit, roads, preprocess, k)
+            labels_by_key[(preprocess, k)] = np.load(path / "road_class_ids.npy", allow_pickle=False)
+    else:
+        for item in candidates:
+            preprocess, k = item["preprocess"], item["k"]
+            labels_by_key[(preprocess, k)] = np.load(
+                report / "candidates" / preprocess / f"k_{k}" / "road_class_ids.npy", allow_pickle=False,
+            )
     checkpoint_hash = file_sha256(run_dir / "best_checkpoint.pt")
     if checkpoint_hash != identity["inflow"]["checkpoint_sha256"]:
         atomic_json(cache / "status.json", {"status": "blocked", "reason": "checkpoint hash changed after the CPU audit"})
         return 2
-    run, model = _open(run_dir, "cuda:0")
+    signature = canonical_sha({
+        "checkpoint_sha256": checkpoint_hash, "gpu_windows": namespace.gpu_windows,
+        "candidates": [(key, array_sha256(labels)) for key, labels in labels_by_key.items()],
+        "version": 2,
+    })
+    done = read_status(cache / "status.json")
+    if (
+        not namespace.recover_validation and done.get("status") == "complete" and done.get("fingerprint") == signature
+        and done.get("files_sha256") and all(
+            (cache / name).is_file() and file_sha256(cache / name) == digest
+            for name, digest in done["files_sha256"].items()
+        )
+    ):
+        return 0
+    atomic_json(cache / "status.json", {"status": "running", "fingerprint": signature})
+    run, model = _open_bound_run(run_dir, "cuda:0", cache / "scratch")
     model.eval()
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     weight = model.embedding.node_embedding.weight
     original = weight.detach().cpu().numpy().astype(np.float32).copy()
-    if original.shape != (N_NODES, original.shape[1]):
+    if original.shape != (N_NODES, NID_DIM) or array_sha256(original) != identity["inflow"]["nid_sha256"]:
         raise RuntimeError(f"NID shape {original.shape}")
     windows = _freeze_windows(run, int(namespace.gpu_windows))
     atomic_json(cache / "windows.json", windows)
@@ -125,7 +298,10 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
     baseline = _score_full(run, model)
     with _swapped(weight, original):
         replay = _score_full(run, model)
-    if abs(baseline - expected) > RECONCILE_ATOL or abs(baseline - replay) > REPLAY_ATOL:
+    if (
+        not np.isfinite([baseline, expected, replay]).all()
+        or abs(baseline - expected) > RECONCILE_ATOL or abs(baseline - replay) > REPLAY_ATOL
+    ):
         atomic_json(cache / "status.json", {
             "status": "invalid",
             "reason": "full validation inflow MAE does not match the saved run or the identity replay",
@@ -134,11 +310,17 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
             "saved_inflow_mae": expected,
         })
         return 2
+    recovered = {}
+    if namespace.recover_validation:
+        try:
+            recovered["adaptive0"] = _recover_validation(run, model, identity, cache / "validation" / "adaptive0")
+        except (OSError, ValueError, RuntimeError) as exc:
+            recovered["adaptive0"] = {"status": "unavailable", "reason": str(exc)}
     subset_base = _score_windows(run, model, windows)
     rows = [_aggregate_row("baseline", None, None, subset_base, subset_base)]
     details = []
     for candidate in candidates:
-        labels = np.load(Path(namespace.report) / "candidates" / candidate["preprocess"] / f"k_{candidate['k']}" / "road_class_ids.npy")
+        labels = labels_by_key[(candidate["preprocess"], candidate["k"])]
         conditions = _conditions(original, labels.astype(np.int64), candidate)
         for name, table, meta in conditions:
             with _swapped(weight, table):
@@ -149,6 +331,19 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
     after = weight.detach().cpu().numpy().astype(np.float32)
     if not np.array_equal(after, original) or file_sha256(run_dir / "best_checkpoint.pt") != checkpoint_hash:
         raise RuntimeError("intervention changed the in-memory table or the checkpoint file")
+    if namespace.recover_validation:
+        del run, model, weight
+        e = read_json(Path(namespace.cache) / "identity" / "e" / frequency / "manifest.json", {})
+        if e.get("status") == "ready" and e.get("metrics_comparable") and (
+            e.get("road_ids_sha256") == identity.get("road_ids_sha256")
+            and e["verified_identity"]["splits"]["validation"] == identity["verified_identity"]["splits"]["validation"]
+        ):
+            try:
+                recovered["e"] = _recover_validation(None, None, e, cache / "validation" / "e")
+            except (OSError, ValueError, RuntimeError) as exc:
+                recovered["e"] = {"status": "unavailable", "reason": str(exc)}
+        else:
+            recovered["e"] = {"status": "unavailable", "reason": "comparable E identity is unavailable"}
     write_csv(cache / "intervention_summary.csv", rows)
     write_csv(cache / "intervention_windows.csv", details)
     atomic_json(cache / "status.json", {
@@ -158,9 +353,74 @@ def _replay(namespace: Any, frequency: str, cache: Path) -> int:
         "candidates": candidates,
         "saved_inflow_mae": expected,
         "baseline_inflow_mae": baseline,
+        "fingerprint": signature,
+        "validation_recovery": recovered,
+        "files_sha256": {name: file_sha256(cache / name) for name in (
+            "windows.json", "intervention_summary.csv", "intervention_windows.csv",
+        )},
         "note": "results do not change the CPU labels",
     })
     return 0
+
+
+def _recover_validation(run, model, identity: dict, destination: Path) -> dict:
+    """Re-create missing validation archives locally, one seed at a time."""
+    from MSTT.prediction_archive import capture_path, install_capture
+    from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
+
+    from .common import EVAL_SEEDS
+    from .semantics import _open_validation_seed, _read_validation_archive
+
+    source = Path(identity["run_dir"])
+    sha = identity["inflow"]["checkpoint_sha256"]
+    dates = identity["verified_identity"]["splits"]["validation"]
+    checkpoint = source / "best_checkpoint.pt"
+    if file_sha256(checkpoint) != sha:
+        raise ValueError("recovery checkpoint hash changed after the CPU audit")
+    missing = {seed for seed in EVAL_SEEDS if _open_validation_seed(
+        source, sha, seed, dates, replay_root=destination,
+    )["status"] != "ready"}
+    if not missing:
+        return {"status": "already_available"}
+    if run is None:
+        run, model = _open_bound_run(source, "cuda:0", destination / "scratch")
+    if (
+        run.graph_info["graph_sha256"] != identity["verified_identity"]["graph_sha256"]
+        or file_sha256(run.data_root / "split_manifest.json") != identity["verified_identity"]["split_manifest_sha256"]
+    ):
+        raise ValueError("recovery inputs differ from the verified CPU audit")
+    metrics = read_json(source / "validation_sampling_metrics.json", {})
+    per_seed = metrics.get("per_seed") or {}
+    recovered = []
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".validation-", dir=destination) as scratch:
+        run.config["chunked_eval"] = True
+        run.capture_predictions = True
+        run.capture_root = scratch
+        run.capture_role = "inflow"
+        run.capture_sha = sha
+        for seed, loader in iter_sampling_loaders(run.loaders["validation"]):
+            if seed not in missing:
+                continue
+            with _no_grad():
+                result, _packed = run._evaluate_single(model, "validation", loader, None)
+            path = capture_path(Path(scratch), "inflow", sha, "validation", seed)
+            checked = _read_validation_archive(path, source, sha, seed, dates)
+            expected = per_seed.get(str(seed), {}).get("inflow_mae")
+            if (
+                checked["status"] != "ready" or expected is None
+                or not np.isfinite(result["inflow_mae"])
+                or abs(float(result["inflow_mae"]) - float(expected)) > RECONCILE_ATOL
+            ):
+                raise ValueError(f"validation recovery identity did not reconcile for seed {seed}: {checked.get('reason') or expected}")
+            if file_sha256(checkpoint) != sha:
+                raise ValueError("checkpoint hash changed during validation recovery")
+            install_capture(
+                path, capture_path(destination, "inflow", sha, "validation", seed),
+                seed=seed, checkpoint_sha=sha, split="validation",
+            )
+            recovered.append(seed)
+    return {"status": "complete" if set(recovered) == missing else "partial", "recovered_seeds": recovered}
 
 
 def _freeze_windows(run, limit: int) -> dict[str, Any]:
@@ -235,7 +495,7 @@ def _score_full(run, model) -> float:
     return float(np.mean(scores))
 
 
-def _score_windows(run, model, frozen: dict[str, Any]) -> dict[int, dict[str, np.ndarray]]:
+def _score_windows(run, model, frozen: dict[str, Any]) -> dict[tuple[int, int], dict[str, np.ndarray]]:
     from MSTT.trainer import move_batch, predict_with_aux
     from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
     from torch.utils.data import DataLoader, Subset
@@ -410,7 +670,7 @@ def _comparable_means(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return means
 
 
-def _mean_metrics(scored: dict[int, dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+def _mean_metrics(scored: dict[tuple[int, int], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     mae = np.mean([value["mae"] for value in scored.values()], axis=0)
     signed = np.mean([value["signed"] for value in scored.values()], axis=0)
     return {"mae": mae, "signed": signed}
@@ -455,47 +715,57 @@ def _swapped(weight, table: np.ndarray):
 
 def _no_grad():
     import torch
-    return torch.no_grad()
+    return torch.inference_mode()
 
 
-def _free_cards(cards: dict[int, dict], wanted: list[int] | None) -> list[int]:
-    free = []
-    for index in sorted(cards):
-        if wanted is not None and index not in wanted:
-            continue
-        if cards[index]["pids"]:
-            continue
-        free.append(index)
-    return free
+def _visible_cards(cards: dict[int, dict], wanted: set[int] | None) -> list[int]:
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    allowed = {part.strip() for part in visible.split(",")} if visible is not None else None
+    return [
+        index for index in sorted(cards)
+        if (wanted is None or index in wanted)
+        and (allowed is None or str(index) in allowed or cards[index]["uuid"] in allowed)
+    ]
 
 
-def _spawn(namespace: Any, frequency: str, gpu: int) -> subprocess.Popen:
+def _free_cards(cards: dict[int, dict], wanted: set[int] | None) -> list[int]:
+    return [index for index in _visible_cards(cards, wanted) if not cards[index]["pids"]]
+
+
+def _spawn(namespace: Any, frequency: str, gpu: int, lease_fd: int) -> subprocess.Popen:
     command = [
         sys.executable, "-m", "analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run",
         "--stage", "gpu-frequency",
         "--audit-id", namespace.audit_id,
         "--frequency", frequency,
+        "--frequencies", ",".join(namespace.frequencies),
         "--gpu", str(gpu),
+        "--gpu-lease-fd", str(lease_fd),
         "--gpu-windows", str(namespace.gpu_windows),
         "--threads", str(namespace.threads),
         "--resolved-cache", str(namespace.cache),
         "--resolved-report", str(namespace.report),
     ]
+    for candidate in namespace.gpu_candidate:
+        command.extend(["--gpu-candidate", candidate])
+    if namespace.recover_validation:
+        command.append("--recover-validation")
     env = os.environ.copy()
-    env.pop("CUDA_VISIBLE_DEVICES", None)
     env["PYTHONUNBUFFERED"] = "1"
     log_dir = Path(namespace.cache) / "gpu" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    handle = (log_dir / f"{frequency}.log").open("a", encoding="utf-8")
-    return subprocess.Popen(command, env=env, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    with (log_dir / f"{frequency}.log").open("a", encoding="utf-8") as handle:
+        return subprocess.Popen(
+            command, cwd=REPO, env=env, stdout=handle, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, pass_fds=(lease_fd,),
+        )
 
 
-def _stop_if_requested() -> None:
-    from task_runtime import scheduler_dir
+def _stop_requested() -> bool:
+    from data_root import tmp_root
     from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import OPS_NAME
 
-    if (scheduler_dir(OPS_NAME) / "STOP").is_file():
-        raise SystemExit("STOP file is present; GPU wait ended")
+    return (tmp_root() / "trafficflow" / "control" / OPS_NAME / "STOP").is_file()
 
 
 def read_status(path: Path) -> dict[str, Any]:
