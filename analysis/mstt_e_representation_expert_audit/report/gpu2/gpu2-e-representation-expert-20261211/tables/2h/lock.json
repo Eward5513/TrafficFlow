@@ -1,0 +1,3671 @@
+{
+  "rule": {
+    "min_class_dates": 3,
+    "min_matched_blocks": 4,
+    "min_matched_roads": 20,
+    "etas": [
+      0.0001,
+      0.001
+    ],
+    "require_positive_gap_on_both_etas": true,
+    "gap": "one source window and one source mask; mean of delta(A->B)-delta(A->A) over that class",
+    "support": "dates, blocks, and minimum roads are counted per source class and are not pooled across classes or sampling seeds",
+    "baseline_adjustment": "a larger gap beats the named baseline only when both use the same flow and observation adjustment",
+    "max_locked_per_group": 1,
+    "groups": [
+      "road",
+      "time",
+      "adaptive",
+      "joint"
+    ],
+    "test_does_not_select": true,
+    "full_training_benefit": "not evaluated"
+  },
+  "families": [
+    {
+      "family": "e_nid_k4",
+      "group": "road",
+      "baseline": "baseline_flow_quartile",
+      "adjustment": "flow_and_observation",
+      "kind": "road",
+      "gap": {
+        "0.0001": 0.003982252450327256,
+        "0.001": 0.013072387313300245
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.00852731988181375,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": 0.005078451142956813,
+            "0.001": 0.06665026022949153
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 4,
+          "gap": {
+            "0.0001": -0.007980618180174913,
+            "0.001": -0.1877851452035386
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 23,
+          "gap": {
+            "0.0001": 0.011613076087087393,
+            "0.001": 0.08502250413099925
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": 0.007218100751439731,
+            "0.001": 0.08840193009624879
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 9,
+            "0.001": 9
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 2,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.14735453379308897,
+          "between": -0.06082330641145166,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.11864391317575299,
+          "between": 0.0009210886847063726,
+          "within_negative_rate": 0.40625,
+          "between_negative_rate": 0.44375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.15229615397489918,
+          "between": -0.07599618997942459,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.06745666971036963,
+          "between": 0.029090798905672777,
+          "within_negative_rate": 0.4625,
+          "between_negative_rate": 0.4625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.08240365023527055,
+          "between": 0.029149483761352835,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.43125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.083941763336232,
+          "between": 0.015970588661899418,
+          "within_negative_rate": 0.34375,
+          "between_negative_rate": 0.5125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.0960614112276623,
+          "between": 0.06194324010553735,
+          "within_negative_rate": 0.40625,
+          "between_negative_rate": 0.425,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.09343324084407392,
+          "between": 0.08218491802744406,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.475,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.09554147221429891,
+          "between": -0.01730194424069873,
+          "within_negative_rate": 0.44375,
+          "between_negative_rate": 0.5,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20
+      },
+      "baseline_comparable": false,
+      "lock_note": "named baseline does not use the same flow and observation adjustment; its gap is reported and is not a win"
+    },
+    {
+      "family": "e_adaptive_road_k4",
+      "group": "adaptive",
+      "baseline": "e_nid_k4",
+      "adjustment": "flow_and_observation",
+      "kind": "road",
+      "gap": {
+        "0.0001": 0.0006037920428853894,
+        "0.001": -0.004604876592444872
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.002000542274779741,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.004675882922278511,
+            "0.001": -0.04707492960823907
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.013507854292790094,
+            "0.001": 0.11136881041857931
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 10
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": 0.0020426852173275425,
+            "0.001": 0.02639521082242331
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 12
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.008459488416297569,
+            "0.001": -0.10910859800254304
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 5
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 1,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.0896803953221039,
+          "between": 0.018000691986030264,
+          "within_negative_rate": 0.4375,
+          "between_negative_rate": 0.48125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.06542668617339154,
+          "between": -0.008898595729279039,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.48125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.09511023799651142,
+          "between": 0.02464376243013073,
+          "within_negative_rate": 0.45,
+          "between_negative_rate": 0.475,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.0838062802019783,
+          "between": 0.0453944633559598,
+          "within_negative_rate": 0.45625,
+          "between_negative_rate": 0.45,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": -0.026100086726693745,
+          "between": -0.009193126615390094,
+          "within_negative_rate": 0.575,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": -0.0350519734828839,
+          "between": -0.029447484247738347,
+          "within_negative_rate": 0.50625,
+          "between_negative_rate": 0.53125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.04129608352612139,
+          "between": -0.011171498553975923,
+          "within_negative_rate": 0.475,
+          "between_negative_rate": 0.53125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.025939373554345068,
+          "between": -0.004098787039942303,
+          "within_negative_rate": 0.475,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.12241551819687428,
+          "between": 0.02191384521183376,
+          "within_negative_rate": 0.4375,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20,
+        "empty_common_mask": 34
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_hs_road_k4",
+      "group": "joint",
+      "baseline": "baseline_flow_quartile",
+      "adjustment": "flow_and_observation",
+      "kind": "road",
+      "gap": {
+        "0.0001": -1.4274621095795338e-05,
+        "0.001": -0.06608648338521149
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.03305037900315364,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0011140922705332437,
+            "0.001": 0.026915838983323837
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 17,
+          "gap": {
+            "0.0001": 0.012584634684026241,
+            "0.001": 0.0905456979980781
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 12,
+            "0.001": 11
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 13,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.016153765230988847,
+            "0.001": -0.46389808308046604
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 13,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0023979397920461804,
+            "0.001": 0.08209061255821815
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 8
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 13,
+      "roads": 1,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.11112927784962674,
+          "between": -0.021831022695337786,
+          "within_negative_rate": 0.41875,
+          "between_negative_rate": 0.5,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.11275586545509073,
+          "between": 0.00017654504899777823,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.10853867334145191,
+          "between": -0.026015907891336183,
+          "within_negative_rate": 0.45,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.12248798902805716,
+          "between": 0.0075190286165344065,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.09715391388967001,
+          "between": 0.0008790605761363389,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.0933186873114557,
+          "between": 0.005158673182496553,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.1102140221849468,
+          "between": -0.011981961242132544,
+          "within_negative_rate": 0.4125,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.13826308059823322,
+          "between": 0.015124261145029072,
+          "within_negative_rate": 0.4125,
+          "between_negative_rate": 0.50625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.06969504382991026,
+          "between": -0.01178557357349207,
+          "within_negative_rate": 0.4625,
+          "between_negative_rate": 0.51875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20,
+        "empty_common_mask": 23
+      },
+      "baseline_comparable": false,
+      "lock_note": "named baseline does not use the same flow and observation adjustment; its gap is reported and is not a win"
+    },
+    {
+      "family": "baseline_flow_quartile",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "observation_only_cross_flow",
+      "kind": "road",
+      "gap": {
+        "0.0001": -0.0017253568831328593,
+        "0.001": -0.03486976928454603
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.018297563083839445,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 8,
+          "gap": {
+            "0.0001": -0.0219249325328403,
+            "0.001": -0.287784877717495
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 73,
+          "gap": {
+            "0.0001": 0.005167958477423304,
+            "0.001": 0.04144578395145281
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 12,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 24,
+          "gap": {
+            "0.0001": 0.0017886003479361534,
+            "0.001": 0.024104066813985508
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 9,
+            "0.001": 9
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 10,
+          "gap": {
+            "0.0001": 0.008066946174949408,
+            "0.001": 0.08275594981387258
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 9
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 8,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.17234655217582656,
+          "between": -0.006930227366528175,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.54375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.1474490879217012,
+          "between": 0.02935823620868274,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.18171563673080277,
+          "between": -0.011427235194254403,
+          "within_negative_rate": 0.40625,
+          "between_negative_rate": 0.5375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.19198824328345895,
+          "between": -0.015594165115060205,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.525,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.07640312989022265,
+          "between": 0.009833878944849805,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.05595992881986263,
+          "between": 0.0022355086667753127,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.53125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.22204906004478958,
+          "between": 0.08345990031461734,
+          "within_negative_rate": 0.35625,
+          "between_negative_rate": 0.3875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.18271519525826424,
+          "between": 0.029538749177421848,
+          "within_negative_rate": 0.38125,
+          "between_negative_rate": 0.51875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.08000007249008703,
+          "between": 0.10443857401881895,
+          "within_negative_rate": 0.48125,
+          "between_negative_rate": 0.4375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20
+      }
+    },
+    {
+      "family": "baseline_random_road",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "flow_and_observation",
+      "kind": "road",
+      "gap": {
+        "0.0001": 0.001616153445405265,
+        "0.001": 0.01733548233810339
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.009475817891754326,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 4,
+          "gap": {
+            "0.0001": -0.0052479512430727475,
+            "0.001": -0.05831556512870722
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 9,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 3,
+          "gap": {
+            "0.0001": 0.016115150895590583,
+            "0.001": 0.15899646985788074
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 12,
+            "0.001": 12
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 31,
+          "gap": {
+            "0.0001": 0.0006669071347763141,
+            "0.001": -0.002228516386821866
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 6,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 3,
+          "gap": {
+            "0.0001": -0.005069493005673091,
+            "0.001": -0.0291104589899381
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 4
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 3,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.13762164918190709,
+          "between": 0.05378793439407832,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.45,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.1020957709305664,
+          "between": 0.011746517259762574,
+          "within_negative_rate": 0.4125,
+          "between_negative_rate": 0.46875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.15223934113586038,
+          "between": 0.06238679913574955,
+          "within_negative_rate": 0.41875,
+          "between_negative_rate": 0.46875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.15641372830027295,
+          "between": 0.10302077212839544,
+          "within_negative_rate": 0.3625,
+          "between_negative_rate": 0.43125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.0995807139202728,
+          "between": 0.023307953675785142,
+          "within_negative_rate": 0.3875,
+          "between_negative_rate": 0.4625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.09254266914085388,
+          "between": 0.024791218349550007,
+          "within_negative_rate": 0.3875,
+          "between_negative_rate": 0.45,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.120167000813555,
+          "between": -0.0292825799291496,
+          "within_negative_rate": 0.41875,
+          "between_negative_rate": 0.54375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.10069277879489866,
+          "between": 0.006264234697053506,
+          "within_negative_rate": 0.45625,
+          "between_negative_rate": 0.51875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.12569168709539288,
+          "between": -0.007064665308849421,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20
+      }
+    },
+    {
+      "family": "e_tod8_k4",
+      "group": "time",
+      "baseline": "baseline_hand_peak",
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": 0.00037974778010889214,
+        "0.001": -0.021616871365242537
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.010618561792566823,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 8,
+          "roads_min": 287,
+          "gap": {
+            "0.0001": -0.016447021005054317,
+            "0.001": -0.13334077782928944
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 267,
+          "gap": {
+            "0.0001": 0.004558765225940281,
+            "0.001": 0.05927674348155657
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 10
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 6,
+          "roads_min": 348,
+          "gap": {
+            "0.0001": 0.013027499119440714,
+            "0.001": 0.009213420252005259
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 3
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 6,
+      "roads": 267,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.21488409205481435,
+          "between": 0.36868229543362385,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.16592603789217855,
+          "between": 0.189862500498013,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.21271653824321196,
+          "between": 0.4006967157884066,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.42534556826645026,
+          "between": 0.1847215662698512,
+          "within_negative_rate": 0.2,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.14556165058697426,
+          "between": 0.02144158107662042,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.45,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.20442613378920918,
+          "between": 0.045601123524224366,
+          "within_negative_rate": 0.2,
+          "between_negative_rate": 0.325,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.04889005919383664,
+          "between": 0.09064586166144965,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.054133471772009514,
+          "between": 0.09958413861430856,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.425,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.18627628622262943,
+          "between": 0.327836378353753,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 13,
+        "no_between_date": 24
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_jointhour8_k4",
+      "group": "time",
+      "baseline": "baseline_hand_peak",
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": 0.0025062752991086906,
+        "0.001": -0.00804725968175464
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.0027704921913229747,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 8,
+          "roads_min": 307,
+          "gap": {
+            "0.0001": -0.016748568043112755,
+            "0.001": -0.15813570842146873
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 1,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 10,
+          "roads_min": 302,
+          "gap": {
+            "0.0001": -0.0029661692678928375,
+            "0.001": 0.0380812756717205
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 6,
+            "0.001": 9
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 310,
+          "gap": {
+            "0.0001": 0.006522354152467515,
+            "0.001": 0.05402317312028673
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 6,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 4,
+          "roads_min": 383,
+          "gap": {
+            "0.0001": 0.02321748435497284,
+            "0.001": 0.03384222090244293
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 3
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 4,
+      "roads": 302,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.4935563756234041,
+          "between": 0.39006624262402356,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.4263417990021021,
+          "between": 0.32302146254141173,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.325,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.5214897160596006,
+          "between": 0.4052990966063998,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.4072430562126412,
+          "between": 0.1153856642300279,
+          "within_negative_rate": 0.125,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.1792441364286766,
+          "between": -0.0005085655844225157,
+          "within_negative_rate": 0.175,
+          "between_negative_rate": 0.475,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.2404552957388793,
+          "between": -0.006781727105493815,
+          "within_negative_rate": 0.2,
+          "between_negative_rate": 0.425,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.18013176500218284,
+          "between": 0.033537302828518724,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.4,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.2291058669304001,
+          "between": 0.03463385130653236,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.425,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.4873780053815214,
+          "between": 0.386161798410961,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 9,
+        "no_between_date": 9
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_time16_k4",
+      "group": "time",
+      "baseline": "baseline_hour_daytype",
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": 0.005428858153108093,
+        "0.001": 0.014807541492498584
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.010118199822803339,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 307,
+          "gap": {
+            "0.0001": -0.01596702469719781,
+            "0.001": -0.1425108164548874
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 2,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 8,
+          "roads_min": 348,
+          "gap": {
+            "0.0001": 0.015416400507092476,
+            "0.001": 0.023256903514266014
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 289,
+          "gap": {
+            "0.0001": 0.010375334156884087,
+            "0.001": 0.11900062362353007
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 292,
+          "gap": {
+            "0.0001": 0.011890722645653619,
+            "0.001": 0.05948345528708564
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 6
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 8,
+      "roads": 289,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.46694113228419987,
+          "between": 0.25965810642720905,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.42225154042796165,
+          "between": 0.22920786318425054,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.4813956872653752,
+          "between": 0.2663995760431773,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.4789069649087839,
+          "between": 0.16751491054773823,
+          "within_negative_rate": 0.125,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.15329394253228834,
+          "between": 0.003384941332097906,
+          "within_negative_rate": 0.3,
+          "between_negative_rate": 0.45,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.16111642875859294,
+          "between": 0.013067144035084124,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.2682395558193928,
+          "between": -0.012488511544978145,
+          "within_negative_rate": 0.325,
+          "between_negative_rate": 0.475,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.2540210668677168,
+          "between": -0.019721239812233272,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.4481244863988012,
+          "between": 0.23977858190348647,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 9,
+        "no_between_date": 23
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_hs_time_k4",
+      "group": "joint",
+      "baseline": "baseline_hand_peak",
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": 0.0034070743868748346,
+        "0.001": 0.00106698386371136
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.0022370291252930973,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 287,
+          "gap": {
+            "0.0001": -0.015264569885200925,
+            "0.001": -0.13716947121752632
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 10,
+          "roads_min": 304,
+          "gap": {
+            "0.0001": 0.01397404670715332,
+            "0.001": 0.061057713627815244
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 8,
+          "roads_min": 348,
+          "gap": {
+            "0.0001": 0.014130771160125732,
+            "0.001": 0.02678598463535309
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 291,
+          "gap": {
+            "0.0001": 0.0007880495654212104,
+            "0.001": 0.053593708409203425
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 7
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 8,
+      "roads": 287,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.2990992580280837,
+          "between": 0.41941127730615246,
+          "within_negative_rate": 0.325,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.328384310085621,
+          "between": 0.2683378876263875,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.24873823955157434,
+          "between": 0.45069721806930846,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.25,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.5958899062596043,
+          "between": 0.13454038789393497,
+          "within_negative_rate": 0.05,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.23089520751318324,
+          "between": 0.03644059167923016,
+          "within_negative_rate": 0.1,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.3106227212190765,
+          "between": 0.026529825704713416,
+          "within_negative_rate": 0.1,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.28801877209346183,
+          "between": 0.1085139028523252,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.4,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.29379348281465373,
+          "between": 0.16847924600460057,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.325,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.2512788875704204,
+          "between": 0.37225254777702366,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 11,
+        "no_between_date": 10
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "baseline_hand_peak",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": 0.006115365886326992,
+        "0.001": 0.030969271731095677
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.018542318808711336,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 11,
+          "roads_min": 387,
+          "gap": {
+            "0.0001": 0.004340757023204456,
+            "0.001": 0.022870727560736916
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 9
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 254,
+          "gap": {
+            "0.0001": 0.004774313006136153,
+            "0.001": 0.09038196421331829
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 320,
+          "gap": {
+            "0.0001": 0.009231027629640367,
+            "0.001": -0.02034487658076816
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 2
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 9,
+      "roads": 254,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.6256859652018093,
+          "between": 0.4816966975924048,
+          "within_negative_rate": 0.15,
+          "between_negative_rate": 0.2,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.5614772849723331,
+          "between": 0.36728831265029427,
+          "within_negative_rate": 0.175,
+          "between_negative_rate": 0.25,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.6444614886947153,
+          "between": 0.5084021216454568,
+          "within_negative_rate": 0.15,
+          "between_negative_rate": 0.225,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.42244746431015806,
+          "between": 0.0957870333122262,
+          "within_negative_rate": 0.075,
+          "between_negative_rate": 0.45,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.12180311481766473,
+          "between": 0.03146755623116475,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.4,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.14428353526965704,
+          "between": 0.03410003718140579,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.25,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.35861199926390414,
+          "between": 0.08910621766442381,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.38010810531566563,
+          "between": 0.14247701116559697,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.5158438471526697,
+          "between": 0.4242070092527738,
+          "within_negative_rate": 0.25,
+          "between_negative_rate": 0.3,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 7
+      }
+    },
+    {
+      "family": "baseline_hour_daytype",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": -0.00030359102501755636,
+        "0.001": -0.07795106003149634
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.03912732552825694,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 4,
+          "blocks": 12,
+          "roads_min": 287,
+          "gap": {
+            "0.0001": -0.011865134040514628,
+            "0.001": -0.1130859764913718
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 3,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 4,
+          "blocks": 14,
+          "roads_min": 304,
+          "gap": {
+            "0.0001": -0.005027516611984798,
+            "0.001": -0.07772340838398252
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 4,
+          "blocks": 7,
+          "roads_min": 341,
+          "gap": {
+            "0.0001": -0.006047959838594709,
+            "0.001": -0.19141022435256413
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 1,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 7,
+          "dates": 3,
+          "blocks": 7,
+          "roads_min": 303,
+          "gap": {
+            "0.0001": 0.02172624639102391,
+            "0.001": 0.07041536910193306
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 5
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 7,
+      "roads": 287,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.4831162930788748,
+          "between": -0.0037122705533623123,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.525,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.566539445685926,
+          "between": -0.05012610160933728,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.575,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.46544891489248386,
+          "between": -0.009262976079415125,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.651124912705669,
+          "between": 0.14978240291514772,
+          "within_negative_rate": 0.075,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.38850603327717426,
+          "between": 0.02858540611056824,
+          "within_negative_rate": 0.1,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.2890234377841632,
+          "between": 0.00944895154280558,
+          "within_negative_rate": 0.275,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.5458531851540662,
+          "between": 0.021798267141500283,
+          "within_negative_rate": 0.125,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.45270741066131953,
+          "between": 0.02605705271270848,
+          "within_negative_rate": 0.15,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.5460840245591164,
+          "between": 0.008847393510977405,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.5,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_between_date": 52,
+        "no_within_date": 21
+      }
+    },
+    {
+      "family": "baseline_random_time",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "flow_and_observation",
+      "kind": "time",
+      "gap": {
+        "0.0001": -0.001944380931595646,
+        "0.001": -0.01230073788809398
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.007122559409844813,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 3,
+          "roads_min": 307,
+          "gap": {
+            "0.0001": -0.012299753725528717,
+            "0.001": -0.10040731479724248
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 293,
+          "gap": {
+            "0.0001": 0.008410991862337425,
+            "0.001": 0.07580583902105452
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 8
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 3,
+      "roads": 293,
+      "rows": 40,
+      "ok_rows": 40,
+      "cosine": {
+        "ffn": {
+          "within": 0.2952907623735925,
+          "between": 0.33514567872251966,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.325,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.27547474453406695,
+          "between": 0.26880594758789167,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.28768709653444824,
+          "between": 0.3481919713054751,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.325,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.2569649229947904,
+          "between": 0.1639080227519428,
+          "within_negative_rate": 0.225,
+          "between_negative_rate": 0.275,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.023488544515502925,
+          "between": 0.01101786750917277,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.625,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.017969263511816252,
+          "between": 0.00679563533062989,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.55,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.11497706974947505,
+          "between": 0.08029022688795202,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.07235786558407833,
+          "between": 0.04211391184412676,
+          "within_negative_rate": 0.4,
+          "between_negative_rate": 0.375,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.2583033933415326,
+          "between": 0.28739433904303974,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.35,
+          "finite_within": 40,
+          "finite_between": 40,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "no_within_date": 10,
+        "no_between_date": 13
+      }
+    },
+    {
+      "family": "e_adaptive_interaction_k4",
+      "group": "adaptive",
+      "baseline": "e_nid_k4",
+      "adjustment": "flow_and_observation",
+      "kind": "road",
+      "gap": {
+        "0.0001": 0.0033498392420421757,
+        "0.001": 0.011454977416359487
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.007402408329200831,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.006858889063199361,
+            "0.001": 0.06471311973200904
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 11,
+            "0.001": 11
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 64,
+          "gap": {
+            "0.0001": 0.00926951499478448,
+            "0.001": 0.08858786957515848
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 8,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 8,
+          "gap": {
+            "0.0001": 0.01433148824920257,
+            "0.001": 0.11120038727919261
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 12,
+            "0.001": 12
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": -0.017060535339017708,
+            "0.001": -0.2186814669209222
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 1,
+            "0.001": 0
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 1,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.1252925042810667,
+          "between": -0.14062546703031448,
+          "within_negative_rate": 0.40625,
+          "between_negative_rate": 0.575,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.11050142039469937,
+          "between": -0.11053985209504927,
+          "within_negative_rate": 0.44375,
+          "between_negative_rate": 0.55,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.12974969437860873,
+          "between": -0.14947325718040233,
+          "within_negative_rate": 0.425,
+          "between_negative_rate": 0.56875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.07331171394691216,
+          "between": -0.07195195278336537,
+          "within_negative_rate": 0.44375,
+          "between_negative_rate": 0.5375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.02259048277011706,
+          "between": -0.011988610686556366,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.54375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": -0.003348782506777914,
+          "between": -0.03430408013296535,
+          "within_negative_rate": 0.475,
+          "between_negative_rate": 0.525,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.040252523135661314,
+          "between": 0.010369927738750385,
+          "within_negative_rate": 0.4625,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.07021533916371854,
+          "between": 0.031177159185196056,
+          "within_negative_rate": 0.50625,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.11917927075608777,
+          "between": -0.10620960035883731,
+          "within_negative_rate": 0.45,
+          "between_negative_rate": 0.55625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_hs_cell_k4",
+      "group": "joint",
+      "baseline": "e_hs_road_k4",
+      "adjustment": "flow_and_observation",
+      "kind": "cell",
+      "gap": {
+        "0.0001": 0.0013149734769785214,
+        "0.001": 0.012879217047658232
+      },
+      "finite": true,
+      "passes": false,
+      "priority": 0.0070970952623183765,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0018741880522833928,
+            "0.001": 0.006717939443058438
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.0010863514173598515,
+            "0.001": -0.015382428963979086
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 9,
+            "0.001": 8
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": -0.0005064420402050018,
+            "0.001": 0.0021297534306844077
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": 0.004978499313195547,
+            "0.001": 0.05805160428086917
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 9,
+            "0.001": 9
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 1,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.19851679081483403,
+          "between": 0.15471768744627976,
+          "within_negative_rate": 0.35625,
+          "between_negative_rate": 0.36875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.20378702658372613,
+          "between": 0.144912477700239,
+          "within_negative_rate": 0.325,
+          "between_negative_rate": 0.39375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.19325502581206136,
+          "between": 0.16667427988719305,
+          "within_negative_rate": 0.35,
+          "between_negative_rate": 0.36875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.20624089177653843,
+          "between": 0.10519040402124855,
+          "within_negative_rate": 0.30625,
+          "between_negative_rate": 0.38125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.09646300313137057,
+          "between": 0.05478224171450696,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.29375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.07075188673116659,
+          "between": 0.050711562050523705,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.4,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.20879263155760203,
+          "between": 0.15074993131311162,
+          "within_negative_rate": 0.3125,
+          "between_negative_rate": 0.4125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.22727927518077476,
+          "between": 0.1720187962549971,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.40625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.2511796307441805,
+          "between": 0.16559214342235337,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.43125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20,
+        "empty_common_mask": 3
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "e_hs_axis_cross",
+      "group": "joint",
+      "baseline": "e_hs_cell_k4",
+      "adjustment": "flow_and_observation",
+      "kind": "cell",
+      "gap": {
+        "0.0001": -0.003116304259935412,
+        "0.001": -0.08806437576810516
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.045590340014020285,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0269927183787028,
+            "0.001": 0.16552238994174534
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 27,
+          "gap": {
+            "0.0001": 0.018621169444587495,
+            "0.001": 0.05934556449453036
+          },
+          "finite": true,
+          "passes": true,
+          "positive_blocks": {
+            "0.0001": 6,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.0221915307144324,
+            "0.001": -0.2758438665833738
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 2
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.011966473526424833,
+            "0.001": 0.1658486525217692
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 4,
+          "dates": 3,
+          "blocks": 6,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0023592710494995117,
+            "0.001": 0.029641350110371906
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 4
+          }
+        },
+        {
+          "class_a": 5,
+          "dates": 3,
+          "blocks": 6,
+          "roads_min": 19,
+          "gap": {
+            "0.0001": 0.013501102725664774,
+            "0.001": 0.13138398031393686
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 5
+          }
+        },
+        {
+          "class_a": 6,
+          "dates": 3,
+          "blocks": 6,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.007739345232645671,
+            "0.001": -0.18735126157601675
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 2,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 7,
+          "dates": 3,
+          "blocks": 6,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.005356311798095703,
+            "0.001": -0.057721614837646484
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 2,
+            "0.001": 2
+          }
+        },
+        {
+          "class_a": 8,
+          "dates": 2,
+          "blocks": 3,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.04066967964172363,
+            "0.001": -0.4117555618286133
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 9,
+          "dates": 2,
+          "blocks": 3,
+          "roads_min": 22,
+          "gap": {
+            "0.0001": 0.015116751194000244,
+            "0.001": 0.13144067923227945
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 3,
+            "0.001": 3
+          }
+        },
+        {
+          "class_a": 10,
+          "dates": 2,
+          "blocks": 3,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.06727974613507588,
+            "0.001": -0.7449489732583364
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 0,
+            "0.001": 0
+          }
+        },
+        {
+          "class_a": 11,
+          "dates": 2,
+          "blocks": 3,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": -0.01791540781656901,
+            "0.001": -0.1766082445780436
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 2,
+            "0.001": 2
+          }
+        },
+        {
+          "class_a": 12,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.0038295348485310873,
+            "0.001": 0.06079301834106445
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 5,
+            "0.001": 6
+          }
+        },
+        {
+          "class_a": 13,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 13,
+          "gap": {
+            "0.0001": 0.0033784766991933187,
+            "0.001": 0.03889610568682353
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 10
+          }
+        },
+        {
+          "class_a": 14,
+          "dates": 3,
+          "blocks": 11,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.006037390593326452,
+            "0.001": -0.4306924839814503
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 4,
+            "0.001": 1
+          }
+        },
+        {
+          "class_a": 15,
+          "dates": 3,
+          "blocks": 9,
+          "roads_min": 1,
+          "gap": {
+            "0.0001": 0.009488264719645182,
+            "0.001": 0.09302025371127659
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 7
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 2,
+      "blocks": 3,
+      "roads": 1,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.09982590199237272,
+          "between": -0.00028165506844613495,
+          "within_negative_rate": 0.4375,
+          "between_negative_rate": 0.5,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.10816309636166359,
+          "between": 0.021386744545195097,
+          "within_negative_rate": 0.4375,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.08854355237223252,
+          "between": -0.006496885226710375,
+          "within_negative_rate": 0.46875,
+          "between_negative_rate": 0.48125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.12163070382510469,
+          "between": 0.0199696922433377,
+          "within_negative_rate": 0.3875,
+          "between_negative_rate": 0.4875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.0852263116616371,
+          "between": 0.007773577932871888,
+          "within_negative_rate": 0.45625,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.0870835743579075,
+          "between": 0.0061726264891139105,
+          "within_negative_rate": 0.4125,
+          "between_negative_rate": 0.49375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.0719624872496007,
+          "between": -0.020465176284683643,
+          "within_negative_rate": 0.4625,
+          "between_negative_rate": 0.5125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.09868065433154735,
+          "between": -0.007274904236112887,
+          "within_negative_rate": 0.43125,
+          "between_negative_rate": 0.51875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.06452538719172121,
+          "between": 0.009089894177684587,
+          "within_negative_rate": 0.475,
+          "between_negative_rate": 0.5,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20,
+        "empty_common_mask": 17
+      },
+      "baseline_comparable": true,
+      "lock_note": "per-class support or the baseline gap is not finite on both scales"
+    },
+    {
+      "family": "baseline_random_cell",
+      "group": "baseline",
+      "baseline": null,
+      "adjustment": "flow_and_observation",
+      "kind": "cell",
+      "gap": {
+        "0.0001": -0.000282950465168272,
+        "0.001": -0.001046290738242011
+      },
+      "finite": true,
+      "passes": false,
+      "priority": -0.0006646206017051415,
+      "classes": [
+        {
+          "class_a": 0,
+          "dates": 3,
+          "blocks": 15,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": -0.002905496160189311,
+            "0.001": -0.026980707446734108
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 6,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 1,
+          "dates": 3,
+          "blocks": 14,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": 0.006831931216376168,
+            "0.001": 0.0705757254645938
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 7,
+            "0.001": 7
+          }
+        },
+        {
+          "class_a": 2,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": -0.0012751335899035135,
+            "0.001": -0.010329664250214893
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 10,
+            "0.001": 10
+          }
+        },
+        {
+          "class_a": 3,
+          "dates": 3,
+          "blocks": 12,
+          "roads_min": 2,
+          "gap": {
+            "0.0001": -0.0037831033269564314,
+            "0.001": -0.03745051672061284
+          },
+          "finite": true,
+          "passes": false,
+          "positive_blocks": {
+            "0.0001": 2,
+            "0.001": 1
+          }
+        }
+      ],
+      "unsupported_note": "a source class with no completed block does not borrow dates or roads from another class",
+      "dates": 3,
+      "blocks": 12,
+      "roads": 2,
+      "rows": 160,
+      "ok_rows": 160,
+      "cosine": {
+        "ffn": {
+          "within": 0.17923425520400166,
+          "between": 0.17745297326834333,
+          "within_negative_rate": 0.31875,
+          "between_negative_rate": 0.34375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_gate": {
+          "within": 0.14936134774017262,
+          "between": 0.14206803189343364,
+          "within_negative_rate": 0.3625,
+          "between_negative_rate": 0.35,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_value": {
+          "within": 0.19035404881252682,
+          "between": 0.18603800460218356,
+          "within_negative_rate": 0.325,
+          "between_negative_rate": 0.34375,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "ffn_out": {
+          "within": 0.14053432896822543,
+          "between": 0.1326093148745695,
+          "within_negative_rate": 0.34375,
+          "between_negative_rate": 0.35,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_q": {
+          "within": 0.08619139564265026,
+          "between": 0.03828697785607263,
+          "within_negative_rate": 0.3375,
+          "between_negative_rate": 0.40625,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "temporal_k": {
+          "within": 0.07639706826785239,
+          "between": 0.04662698001489904,
+          "within_negative_rate": 0.31875,
+          "between_negative_rate": 0.41875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_q": {
+          "within": 0.16749939580246204,
+          "between": 0.14961315234061892,
+          "within_negative_rate": 0.35625,
+          "between_negative_rate": 0.38125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "spatial_k": {
+          "within": 0.1642637386445986,
+          "between": 0.15898942543745745,
+          "within_negative_rate": 0.40625,
+          "between_negative_rate": 0.38125,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        },
+        "head": {
+          "within": 0.21129807625923913,
+          "between": 0.21028345596720177,
+          "within_negative_rate": 0.375,
+          "between_negative_rate": 0.3875,
+          "finite_within": 160,
+          "finite_between": 160,
+          "source_near_zero": 0,
+          "source_missing": 0,
+          "within_near_zero": 0,
+          "within_missing": 0,
+          "between_near_zero": 0,
+          "between_missing": 0
+        }
+      },
+      "skips": {
+        "time_condition": 20,
+        "empty_common_mask": 4
+      }
+    }
+  ],
+  "locked": [],
+  "incomparable": [
+    {
+      "family": "e_nid_k4",
+      "note": "named baseline does not use the same flow and observation adjustment; its gap is reported and is not a win"
+    },
+    {
+      "family": "e_hs_road_k4",
+      "note": "named baseline does not use the same flow and observation adjustment; its gap is reported and is not a win"
+    }
+  ],
+  "test_uses_only_locked": true,
+  "fit_on": "train",
+  "selected_on": "validation"
+}
