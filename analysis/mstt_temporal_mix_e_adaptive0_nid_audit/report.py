@@ -271,7 +271,8 @@ def _gpu(coverage: dict[str, Any], report_dir: Path) -> list[str]:
         return ["这次没有运行 GPU replay。共识标签不依赖它。窗口若运行，会按 seed、split 日期、day_type 和时段冻结，随机对照的均值只包含标记为可比的抽取。"]
     lines = []
     for frequency, item in gpu.items():
-        lines.append(f"- {frequency}: {item.get('status')}。{item.get('reason') or ''}")
+        card = f"（物理 GPU {item['gpu']}）" if "gpu" in item else ""
+        lines.append(f"- {frequency}{card} 为 {item.get('status')}。{item.get('reason') or ''}")
     lines.append(f"完成 {coverage.get('gpu_complete_frequencies', 0)}/{len(gpu)} 个频率。随机对照均值只统计有效配对。")
     for row in read_csv(report_dir / "tables" / "gpu_intervention_summary.csv"):
         if (row["preprocess"], int(row["k"] or 0)) in FOCUS_CANDIDATES and row["kind"] in {
@@ -286,78 +287,103 @@ def _gpu(coverage: dict[str, Any], report_dir: Path) -> list[str]:
 def _four_frequency_evidence(report: Path, coverage: dict, recommendation: dict) -> list[str]:
     lines = [
         "",
-        "### 四频一致性与两频历史对照",
+        "### 可进一步比较的候选",
         "",
-        "每个候选的六组代表划分 ARI/NMI 见 tables/partition_agreement.csv。"
-        "含 day 与其余三对的平均 ARI 用于检查 day 与其他频率的差异。",
+        "重点候选为 raw K=4、row_l2 K=5 和 raw K=7。原筛查通过后的稳定性排名也用于展示候选。"
+        "规模、形状、道路归属和验证误差是供审阅的证据。Stage2 分类由用户明确选择。",
         "",
-        "| 候选 | 平均 ARI | 最差频率对 | 最差 ARI | 含 day | 其余 | draw ARI | 类规模 | 两频→四频变类比例 |",
+        "### 跨频稳定性",
+        "",
+        "六组代表划分 ARI/NMI 见 tables/partition_agreement.csv。"
+        "含 day 与其余三对的平均 ARI 用于检查 day 与其他频率的差异。NA 表示缺少可用值。",
+        "",
+        "| 候选 | 原筛查后排名 | 平均 ARI | 最差频率对 | 最差 ARI | 含 day | 其余 | draw ARI | 两频→四频变类比例 |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    order = [(row["preprocess"], row["k"]) for row in recommendation.get("shared_embedding_priority", [])]
+    priority = recommendation.get("legacy_screened_priority")
+    if priority is None:
+        priority = sorted(
+            (row for row in recommendation.get("candidates", []) if row.get("rank") is not None),
+            key=lambda row: row["rank"],
+        )[:4]
+    order = [(row["preprocess"], row["k"]) for row in priority]
     keys = list(dict.fromkeys([*FOCUS_CANDIDATES, *order]))
     candidates = {
         (row["preprocess"], int(row["k"])): row
         for row in read_csv(report / "tables" / "shared_embedding_candidates.csv")
     }
     for key in keys:
-        row = candidates.get(key)
-        if row:
-            fields = ("cross_frequency_ari", "worst_pair", "worst_ari", "mean_ari_with_day", "mean_ari_without_day",
-                      "mean_draw_ari", "class_sizes", "historical_changed_fraction")
-            lines.append(f"| {key[0]} K={key[1]} | " + " | ".join(_fmt(row.get(name)) for name in fields) + " |")
+        row = candidates.get(key, {})
+        rank = row.get("legacy_screened_rank", row.get("legacy_rank"))
+        fields = ("cross_frequency_ari", "worst_pair", "worst_ari", "mean_ari_with_day", "mean_ari_without_day",
+                  "mean_draw_ari", "historical_changed_fraction")
+        values = " | ".join(_fmt(row.get(name)) or "NA" for name in fields)
+        lines.append(f"| {key[0]} K={key[1]} | {rank or 'NA'} | {values} |")
     lines.append("")
-    if order:
-        lines.append("共享嵌入优先与备选顺序为 " + "、".join(f"{p} K={k}" for p, k in order) + "。")
-    lines.append("流量分位 ARI 高时，对超出流量规模的语义主张应更谨慎。它本身不影响共享嵌入候选资格。")
-    lines.append("道路稳定性来自 80 个 draw 的经验一致率。逐类分位在各候选 manifest 中。")
     historical = coverage.get("two_frequency_comparison", {})
-    lines.append(f"历史报告共核对 {historical.get('candidates_compared', 0)}/30 份节点顺序一致的地图。"
-                 "对齐后的成员保留、流入、流出及曲线变化在 tables/two_vs_four_class_changes.csv。")
+    history_count = historical.get("candidates_compared")
+    if history_count:
+        lines.append(f"历史报告共核对 {history_count}/30 份节点顺序一致的地图。"
+                     "对齐后的成员保留、流入、流出及曲线变化在 tables/two_vs_four_class_changes.csv。")
+    else:
+        lines.append("两频历史地图覆盖为 NA。")
     shape = read_csv(report / "tables" / "class_shape_pairs.csv")
     profiles = read_csv(report / "tables" / "class_traffic_profiles.csv")
     history_pairs = read_csv(report / "tables" / "two_vs_four_summary.csv")
     for preprocess, k in keys:
-        row = candidates.get((preprocess, k))
-        if not row:
-            continue
+        row = candidates.get((preprocess, k), {})
+        lines.extend(["", f"#### {preprocess} K={k}", ""])
         lines.append(
-            f"- {preprocess} K={k} 的道路数为 <0.5 有 {row['stability_lt_half_count']}、"
-            f"等于 0.5 有 {row['stability_eq_half_count']}、不超过 0.5 有 {row['stability_le_half_count']}、"
-            f"全部 draw 一致有 {row['stability_all_draws_count']}，"
-            f"全频代表均匹配共识有 {row['representatives_match_consensus_count']}。"
+            f"- **规模分类证据**给出类规模 {row.get('class_sizes') or 'NA'}，"
+            f"训练流入分位 ARI 为 {_fmt(row.get('flow_quantile_ari')) or 'NA'}。"
+        )
+        lines.append(
+            f"- **道路归属稳定性**来自 80 个 draw 的经验一致率，均值为 {_fmt(row.get('mean_road_stability')) or 'NA'}。"
+            f"一致率 <0.5 有 {row.get('stability_lt_half_count') or 'NA'} 条，"
+            f"等于 0.5 有 {row.get('stability_eq_half_count') or 'NA'} 条，"
+            f"不超过 0.5 有 {row.get('stability_le_half_count') or 'NA'} 条，"
+            f"全部 draw 一致有 {row.get('stability_all_draws_count') or 'NA'} 条，"
+            f"全频代表均匹配共识有 {row.get('representatives_match_consensus_count') or 'NA'} 条。"
         )
         current = [pair for pair in shape if pair["preprocess"] == preprocess and int(pair["k"]) == k]
-        comparable = [pair for pair in current if pair.get("opposite_peak_periods_within_20pct_mean") == "True"]
-        if current:
-            lines.append(f"  - {len(comparable)} 对类/日型的均流相差至多 20%，同时早晚峰排序相反。")
-        for pair in comparable[:3]:
+        measured = [pair for pair in current if pair.get("shape_status") == "ready"
+                    and pair.get("opposite_peak_periods_within_20pct_mean") in {"True", "False"}]
+        hits = [pair for pair in measured if pair["opposite_peak_periods_within_20pct_mean"] == "True"]
+        if measured:
+            lines.append(f"- **形状分类证据**在 {len(measured)} 对可比类/日型中，有 {len(hits)} 对均流相差至多 20%，且早晚峰排序相反。")
+        else:
+            lines.append("- **形状分类证据**中，同规模异峰比较为 NA。")
+        for pair in hits[:3]:
             lines.append(
                 f"  - {pair['day_type']} 类 {pair['left_class']}/{pair['right_class']} 的日均流量"
                 f"为 {_fmt(pair['left_inflow_mean'])}/{_fmt(pair['right_inflow_mean'])}，"
-                f"早晚峰比 {_fmt(pair['left_morning_evening_ratio'])}/{_fmt(pair['right_morning_evening_ratio'])}，"
+                f"早晚峰比 {_fmt(pair['left_morning_evening_ratio']) or 'NA'}/{_fmt(pair['right_morning_evening_ratio']) or 'NA'}，"
                 f"形状 Pearson {_fmt(pair['shape_pearson'])}。"
             )
-        if not comparable:
+        if not hits:
             valid = [pair for pair in current if pair.get("shape_pearson")]
             if valid:
                 pair = min(valid, key=lambda item: float(item["shape_pearson"]))
                 lines.append(f"  - 最低形状 Pearson 为 {_fmt(pair['shape_pearson'])}，这对类别的相对均流差为 {_fmt(pair['relative_mean_gap'])}。")
-        same = [profile for profile in profiles if profile["preprocess"] == preprocess and int(profile["k"]) == k]
+        same = [profile for profile in profiles if profile["preprocess"] == preprocess
+                and int(profile["k"]) == k and profile.get("inflow_mean")]
         if same:
             low = min(same, key=lambda profile: float(profile["inflow_mean"]))
             lines.append(
-                f"  - 平均流入最低的类为 {low['class_id']}，{low['size']} 条道路，均流 {_fmt(low['inflow_mean'])}，"
+                f"- **低流量类别**中，平均流入最低的类为 {low['class_id']}，{low['size']} 条道路，均流 {_fmt(low['inflow_mean'])}，"
                 f"其中 {low['zero_mean_inflow_roads']} 条为零均流。零均流曲线的形状相关记为空。"
             )
         match = next((pair for pair in history_pairs if pair["preprocess"] == preprocess and int(pair["k"]) == k), {})
         if match.get("status") == "ready":
-            lines.append(f"  - 两频→四频 ARI {_fmt(match['ari'])}，NMI {_fmt(match['nmi'])}，变类 {match['changed_roads']} 条。")
+            lines.append(f"- **两频历史对照**的 ARI 为 {_fmt(match['ari'])}，NMI 为 {_fmt(match['nmi'])}，变类 {match['changed_roads']} 条。")
+        else:
+            lines.append("- **两频历史对照**为 NA。")
         paired = row.get("pooled_paired_validation_frequencies", "")
         if paired and paired != "[]":
-            lines.append(f"  - 五种子配对验证误差覆盖 {paired}，每类误差及全网分母见 Q7 的表。")
-    if not shape:
-        lines.append("可比训练曲线不足，当前无法判断同规模类别是否有不同早晚峰形状。")
+            lines.append(f"- **五种子配对验证误差**覆盖 {paired}，每类误差及全网分母见 Q7。")
+        else:
+            lines.append("- **五种子配对验证误差**为 NA。")
+    lines.extend(["", "与流量分位高度一致会限制对超出流量规模规律的解读。共享时空嵌入的候选资格沿用原筛查。"])
     return lines
 
 

@@ -256,6 +256,8 @@ def _audit(namespace, cache, report, frequencies, scope, four) -> int:
         "input_root": _input_root(),
         "workers": namespace.workers,
         "threads_per_worker": namespace.threads,
+        "operator_thread_budget": namespace.operator_thread_budget,
+        "available_logical_cpus": namespace.available_logical_cpus,
         "scope": scope,
         "frequencies": frequencies,
         "seeds": {"cluster": list(default_seeds()), "evaluation": [42, 43, 44, 45, 46], "model": 42, "train_sampling": 42},
@@ -495,7 +497,7 @@ def _errors(identities, partitions):
     return class_rows, network_rows, pair_rows, {"status": status, "reason": None if class_rows else "validation archives were not usable", "notes": notes}
 
 
-def refresh_validation(cache: Path, report: Path, frequencies: list[str]) -> dict:
+def refresh_validation(cache: Path, report: Path, frequencies: list[str], *, replay_frequencies: set[str]) -> dict:
     """Refresh only validation evidence after optional recovery, using the CPU maps."""
     from .common import read_csv
 
@@ -504,7 +506,9 @@ def refresh_validation(cache: Path, report: Path, frequencies: list[str]) -> dic
         for source in ("adaptive0", "e"):
             item = read_json(cache / "identity" / source / frequency / "manifest.json", {})
             if item:
-                item.update(source=source, frequency=frequency, validation_replay_root=cache / "gpu" / frequency / "validation" / source)
+                item.update(source=source, frequency=frequency)
+                if frequency in replay_frequencies:
+                    item["validation_replay_root"] = cache / "gpu" / frequency / "validation" / source
                 identities.append(item)
     roads, reason = _shared_roads([
         {**item, "metrics_dir": str(cache / "identity" / item["source"] / item["frequency"])}
