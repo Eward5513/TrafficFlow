@@ -30,6 +30,10 @@ INFLOW_CHECKPOINT = "best_checkpoint.pt"
 LOSS_CHECKPOINT = "best_by_loss_checkpoint.pt"
 FREQUENCIES = ("30min", "1h", "2h", "day")
 DEFAULT_FREQUENCIES = ("30min", "1h")
+HISTORICAL_AUDIT_ID = "gpu2-adaptive0-nid-30min-1h"
+FOUR_FREQUENCY_AUDIT_ID = "gpu1-adaptive0-nid-four-frequency"
+FOUR_FREQUENCY_SCOPE = "four_frequency_provisional"
+FOCUS_CANDIDATES = (("raw", 4), ("row_l2", 5), ("raw", 7))
 DATASETS = {
     "30min": "variable_30min_p5_p15",
     "1h": "variable_1h_p5_p15",
@@ -56,21 +60,23 @@ def apply_thread_limit(threads: int) -> None:
         os.environ[name] = value
 
 
-def cache_root(audit_id: str, override: Path | None = None) -> Path:
-    from data_root import data_root
+def cache_root(audit_id: str, override: Path | None = None, *, four: bool = True) -> Path:
+    from data_root import data_root, tmp_root
 
     if override is not None:
         path = Path(override).expanduser().resolve() / safe_id(audit_id)
+    elif four:
+        path = tmp_root() / "trafficflow" / "audits" / OPS_NAME / safe_id(audit_id)
     else:
         path = data_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME / safe_id(audit_id)
+    if path.resolve().is_relative_to(REPO):
+        raise ValueError("heavy audit cache must be outside the checkout")
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def report_root(audit_id: str) -> Path:
-    path = REPO / "analysis" / "mstt_temporal_mix_e_adaptive0_nid_audit" / "report" / safe_id(audit_id)
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return REPO / "analysis" / OPS_NAME / "report" / safe_id(audit_id)
 
 
 def safe_id(audit_id: str) -> str:
@@ -85,7 +91,7 @@ def scope_name(frequencies: Iterable[str]) -> str:
     if ordered == ("30min", "1h"):
         return "two_frequency_provisional"
     if ordered == FREQUENCIES:
-        return "four_frequency_provisional"
+        return FOUR_FREQUENCY_SCOPE
     return "partial_frequency_provisional"
 
 
