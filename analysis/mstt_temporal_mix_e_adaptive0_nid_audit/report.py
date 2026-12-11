@@ -98,7 +98,11 @@ def write_figures(report_dir: Path) -> None:
 
 
 def _q1(report_dir: Path, coverage: dict[str, Any], qc: dict[str, Any]) -> list[str]:
-    lines = ["主表征是 `best_checkpoint.pt`，选择规则是验证集流入 MAE。`best_by_loss_checkpoint.pt` 只做敏感性对照。"]
+    lines = [
+        "主表征是 `best_checkpoint.pt`，选择规则是验证集流入 MAE。`best_by_loss_checkpoint.pt` 只做敏感性对照。",
+        "NID 行顺序同时要求当前图文件彼此一致，以及 checkpoint 的 `graph_sha256` 等于这份图。`run_metadata.json` 里若有 `graph.graph_sha256`，也必须相同。",
+        "split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metadata。评估种子来自配置、checkpoint 和 metadata 里实际写出的字段，彼此一致且为 42–46。对不上的历史参照只让该对照不可用。",
+    ]
     for check in qc.get("checks") or []:
         lines.append(f"- {check.get('name')}: {check.get('status')}。{check.get('detail') or ''}")
     performance = read_csv(report_dir / "tables" / "performance.csv")
@@ -114,7 +118,10 @@ def _q1(report_dir: Path, coverage: dict[str, Any], qc: dict[str, Any]) -> list[
         if row.get("status") not in {"described", "reference_unavailable", "primary_metrics_missing"}:
             continue
         if row.get("status") != "described":
-            lines.append(f"| {row.get('frequency')} | {row.get('split')} | {row.get('reference')} |  |  |  |  | {row.get('status')} |")
+            lines.append(
+                f"| {row.get('frequency')} | {row.get('split')} | {row.get('reference')} |  |  |  |  | "
+                f"{row.get('status')} {row.get('reason') or ''} |"
+            )
             continue
         if row.get("metric") not in {"mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae"}:
             continue
@@ -136,9 +143,12 @@ def _q1(report_dir: Path, coverage: dict[str, Any], qc: dict[str, Any]) -> list[
 
 
 def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
+    detail = next((item.get("detail") for item in (read_json(report_dir / "QC.json", {}).get("checks") or []) if item.get("name") == "consensus_maps"), "")
     lines = [
         "每个可用 NID 都在原始 16 维上做了 K=2..16。raw 保留模长；row_l2 把非零行除以自身 L2，零范数行留在原点并单独计数，没有做逐维 z-score。",
         "每个候选是 20 次 KMeans（种子 42–61，`n_init=1`，`k-means++`）。代表划分是 inertia 最小的一次，相同 inertia 取较小种子。",
+        "两频主流程要发布 2 种预处理 × 15 个 K，共 30 份共识，对应 60 个 Adaptive0 聚类分片。历史参照和 GPU replay 不计入这个分母。缺任何一份，本轮 QC 和退出状态都是未完成，已经写出的候选仍然保留。",
+        f"本轮发布情况：{detail or '见 QC.json'}。",
         "PCA 只出现在图里，不参与聚类。参照模型的划分只做同频 ARI/NMI，不进入共识矩阵。",
         "",
     ]
@@ -164,7 +174,11 @@ def _q45(report_dir: Path, recommendation: dict[str, Any]) -> list[str]:
 def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
     lines = [
         "训练集画像来自共享的全量 12 步目标，每个训练日只计一次。日类型是日历里的 `arranged_rest`（0 工作，1 休息），不是周末。",
-        "CV 用总体标准差除以均值；均值为 0 时 CV 记为空。日内曲线同时给了原尺度和按该路均值归一后的峰时。",
+        "类均值曲线先取该日型、该通道的 `[288, 1406]`，再取类内道路，得到 `[288]`。峰时、峰谷差和早晚峰都按这个 slot 轴。",
+        "`tables/class_diurnal_curves.csv` 的 `raw_mean` 是原尺度类均值，`scale_free_mean` 是这条类均值曲线除以它自己的日内均值。这是流量规模被拿掉之后的类平均形状。",
+        "`shape_dispersion_work_inflow` 是另一件事：每条路先除以自己的日内均值，再在每个 slot 上计算道路之间的标准差，最后对 slot 取平均。零均值的路不进入这个离散度。它回答类内形状是否整齐，不回答类之间谁的流量更大。",
+        "训练流入等频分位在 `tables/flow_quantile_reference.csv` 和同一张日内曲线表里。ARI 高只说明学到的类和按流量分组很像，不是因果。",
+        "CV 用总体标准差除以均值；均值为 0 时 CV 记为空。",
         "图是有向的：`adjacency[u, v] = 1` 表示从 u 到 v。同/跨类比例只统计出边。`r_nodes.speed` 是静态速度属性，不是观测速度；观测速度这次没有可用的全量通道。",
     ]
     train = coverage.get("train") or {}
@@ -177,7 +191,7 @@ def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
         lines.append("训练日覆盖还没有写入。")
     profiles = report_dir / "tables" / "class_traffic_profiles.csv"
     if profiles.is_file():
-        lines.append(f"类别画像在 `{profiles.name}`，行里有类大小、分位数和类内形状离散，不只是均值。")
+        lines.append(f"类别画像在 `{profiles.name}`，行里有类大小、分位数、实际工作日/休息日天数和类内形状离散，不只是均值。")
     else:
         lines.append("类别交通画像还没有生成。")
     quantile = report_dir / "tables" / "flow_quantile_reference.csv"
@@ -185,11 +199,19 @@ def _q7(report_dir: Path, coverage: dict[str, Any]) -> list[str]:
         lines.append("同 K 的训练流入等频分位是固定规则参照。它和学到的分类的 ARI 高，只说明两者很像按流量分组，不是因果，也不保证下游有效。")
     errors = coverage.get("validation_errors") or {}
     if errors.get("status") == "ready":
-        lines.append("验证误差按评估种子和 pooled 绝对误差和都汇总了，分母写在误差表里。没有用测试误差选类。")
+        lines.append(
+            "验证误差在 `tables/class_error_profiles.csv`：每个 seed 先按道路和状态累加绝对误差、有符号误差、低估/高估和分母，再按类汇总。"
+            "pooled 行只在 42–46 全部可用时把这些和加起来再相除。全网口径在 `tables/class_error_network.csv`，不写进类别行。"
+        )
+        lines.append(
+            "同频 E 的配对在 `tables/class_error_pairs.csv`。两边都要有验证归档，道路顺序一致，并用 `sample_index`、split 日期、`window_start_slot`、`target_slot` 对齐；日期来自验证 split 的日期顺序，不用 weekday 当唯一日期。对齐后的真值不一致就舍弃该 seed。没有用测试集补齐。"
+        )
+        if errors.get("notes"):
+            lines.append("缺口：" + "；".join(str(item) for item in errors["notes"][:12]))
     else:
         lines.append(
             f"验证预测不足以做逐道路误差（{errors.get('reason') or errors.get('status') or 'missing'}）。"
-            "没有用测试集代替。可选的 GPU replay 可以补全量验证前向；在那之前误差画像保持缺失。"
+            "没有用测试集代替。可选的 GPU replay 不改这张表，也不改 CPU 标签。"
         )
     return lines
 
@@ -202,6 +224,7 @@ def _q810(report_dir: Path, recommendation: dict[str, Any], manifest: dict[str, 
         "在后续训练里，这个 `class_id` 是道路的静态属性：同一个 node 在所有 batch、时间和渗透率上用同一个类。",
         "以后的时间 ID 仍是 E 的 `24*day_type+hour`。这一轮没有实现类别和时刻的交互参数。",
         "稳定性是经验一致率，不是校准概率。单例的类内共归属和 margin 是空值。",
+        "`representative_frequencies_agree` 表示各频率代表划分在 Hungarian 对齐后的标签彼此相同，即使这个共同标签不是共识类。`representatives_match_consensus` 才表示每个频率的代表标签都等于共识类。",
     ]
     published = list((report_dir / "candidates").glob("*/*/manifest.json")) if (report_dir / "candidates").is_dir() else []
     lines.append(f"已发布候选地图 {len(published)} 份，索引覆盖 0..1405，类编号是连续的 0..K-1。")
@@ -219,7 +242,7 @@ def _q810(report_dir: Path, recommendation: dict[str, Any], manifest: dict[str, 
 def _gpu(coverage: dict[str, Any]) -> list[str]:
     gpu = coverage.get("gpu") or {}
     if not gpu:
-        return ["这次没有运行 GPU replay。共识标签不依赖它。"]
+        return ["这次没有运行 GPU replay。共识标签不依赖它。窗口若运行，会按 seed、split 日期、day_type 和时段冻结，随机对照的均值只包含标记为可比的抽取。"]
     lines = []
     for frequency, item in gpu.items():
         lines.append(f"- {frequency}: {item.get('status')}。{item.get('reason') or ''}")
