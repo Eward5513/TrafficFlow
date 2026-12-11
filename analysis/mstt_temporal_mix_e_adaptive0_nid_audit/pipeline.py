@@ -11,6 +11,7 @@ import numpy as np
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.clustering import cluster_shard, default_seeds
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     K_GRID,
+    N_NODES,
     PREPROCESSES,
     atomic_json,
     file_sha256,
@@ -25,12 +26,14 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.recommend import build_rec
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.report import write_report
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.representation import similarity_row, snapshot_rows, spectrum_row, write_representation
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.semantics import (
+    class_error_tables,
     class_profiles,
+    diurnal_curve_rows,
     flow_quantile_labels,
-    pooled_validation,
+    load_validation_seeds,
+    pair_validation,
     train_cache,
 )
-from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.semantics import _error_rows
 
 
 CODE_VERSION = "adaptive0-nid-audit-1"
@@ -72,6 +75,7 @@ def run_cpu(namespace: Any) -> int:
         notes.append(f"train profiles: {train.get('reason')}")
     consensus_manifests = []
     profile_rows = []
+    diurnal_rows = []
     quantile_ari: dict[tuple[str, int], float | None] = {}
     consensus_sources = {"node_order_sha256": roads["road_ids_sha256"], **{
         f"adaptive0:{item['frequency']}": item for item in identities if item.get("source") == "adaptive0"
@@ -103,15 +107,19 @@ def run_cpu(namespace: Any) -> int:
                 from sklearn.metrics import adjusted_rand_score
 
                 profile_rows.extend(class_profiles(cache / "semantics" / "train", labels, preprocess=preprocess, k=int(k), frequency_scope="consensus"))
+                diurnal_rows.extend(diurnal_curve_rows(cache / "semantics" / "train", labels, preprocess=preprocess, k=int(k), label_source="consensus"))
                 quantile = flow_quantile_labels(cache / "semantics" / "train", int(k))
                 quantile_ari[(preprocess, int(k))] = float(adjusted_rand_score(labels, quantile))
                 if preprocess == "raw":
                     profile_rows.extend(class_profiles(
                         cache / "semantics" / "train", quantile, preprocess="flow_quantile", k=int(k), frequency_scope="train_inflow_equal_count",
                     ))
+                    diurnal_rows.extend(diurnal_curve_rows(
+                        cache / "semantics" / "train", quantile, preprocess="flow_quantile", k=int(k), label_source="train_inflow_equal_count",
+                    ))
             except Exception as exc:
                 notes.append(f"profiles {preprocess} K={k}: {exc}")
-    error_rows, error_coverage = _errors(identities, consensus_manifests, report)
+    error_rows, network_rows, pair_rows, error_coverage = _errors(identities, consensus_manifests, report)
     recommendation = build_recommendation(
         summaries=[item for item in summaries if item.get("source") == "adaptive0"],
         agreement=agreement,
@@ -122,7 +130,11 @@ def run_cpu(namespace: Any) -> int:
         min_class_fraction=float(namespace.min_class_fraction),
         missing_sources=notes,
     )
-    _write_tables(report, identities, spectrum, similarity, summaries, agreement, profile_rows, quantile_ari, recommendation, error_rows)
+    publication = _publication(summaries, consensus_manifests, frequencies)
+    _write_tables(
+        report, identities, spectrum, similarity, summaries, agreement, profile_rows, diurnal_rows,
+        quantile_ari, recommendation, error_rows, network_rows, pair_rows,
+    )
     snapshots = _snapshots(cache, identities, tables)
     write_representation(cache / "representation", spectrum, similarity, snapshots)
     if snapshots:
@@ -130,17 +142,21 @@ def run_cpu(namespace: Any) -> int:
     coverage = _coverage(frequencies, identities, train, error_coverage, snapshots, notes)
     atomic_json(report / "coverage.json", coverage)
     atomic_json(cache / "coverage.json", coverage)
-    qc = _qc(identities, roads, consensus_manifests, summaries, frequencies)
+    qc = _qc(identities, roads, publication, frequencies)
     atomic_json(report / "QC.json", qc)
-    failed = [item for item in summaries if item.get("source") == "adaptive0" and item.get("status") != "complete"]
-    withheld = [item for item in consensus_manifests if item.get("status") != "published"]
     blocker_lines = ["# 阻塞", ""]
-    if failed or withheld:
-        blocker_lines.append("主实验身份核对通过。下面的候选没有发布标签，缺失没有当成 0。")
-        for item in failed:
-            blocker_lines.append(f"- cluster {item.get('source')} {item.get('frequency')} {item.get('preprocess')} K={item.get('k')}: {item.get('reason') or item.get('status')}")
-        for item in withheld:
-            blocker_lines.append(f"- consensus {item.get('preprocess')} K={item.get('k')}: {item.get('reason') or item.get('status')}")
+    if not publication["complete"]:
+        blocker_lines.append(
+            f"主实验身份核对通过。预期 {publication['expected_candidates']} 份共识、"
+            f"{publication['expected_shards']} 个主聚类分片；实际发布 {publication['published_candidates']} 份、"
+            f"完成 {publication['complete_shards']} 个分片。已成功的候选仍然保留，缺失没有当成 0。"
+        )
+        for item in publication["missing_shards"]:
+            blocker_lines.append(
+                f"- cluster adaptive0 {item['frequency']} {item['preprocess']} K={item['k']}: {item['reason']}"
+            )
+        for item in publication["unpublished_candidates"]:
+            blocker_lines.append(f"- consensus {item['preprocess']} K={item['k']}: {item['reason']}")
     else:
         blocker_lines.append("没有阻塞项。")
     if notes:
@@ -160,14 +176,18 @@ def run_cpu(namespace: Any) -> int:
         "node_order_sha256": roads["road_ids_sha256"],
         "node_mapping_sha256": roads.get("node_mapping_sha256"),
         "graph_sha256": roads.get("graph_sha256"),
-        "published_candidates": len(published),
+        "published_candidates": publication["published_candidates"],
+        "expected_candidates": publication["expected_candidates"],
+        "expected_primary_shards": publication["expected_shards"],
+        "complete_primary_shards": publication["complete_shards"],
+        "publication_complete": publication["complete"],
         "unstable_note": None if not published else f"已发布地图的不稳定或边界道路数（按各自清单）最小 {min(unstable_counts)}，最大 {max(unstable_counts)}。",
         "test_used_for_selection": False,
     })
     atomic_json(report / "provisional_recommendation.json", recommendation)
     atomic_json(cache / "provisional_recommendation.json", recommendation)
     write_report(report)
-    return 1 if failed or not published else 0
+    return 0 if publication["complete"] else 1
 
 
 def _identity(cache: Path, source: str, frequency: str, record: dict[str, Any], *, primary: bool, rerun: bool) -> dict[str, Any]:
@@ -179,6 +199,9 @@ def _identity(cache: Path, source: str, frequency: str, record: dict[str, Any], 
         and manifest.get("status") == record.get("status")
         and manifest.get("status") in {"ready", "unavailable", "blocked"}
         and (checkpoint is None or (manifest.get("inflow") or {}).get("checkpoint_sha256") == file_sha256(checkpoint))
+        and isinstance(manifest.get("verified_identity"), dict)
+        and manifest["verified_identity"].get("graph_bound") is True
+        and (not primary or manifest["verified_identity"].get("comparable") is True)
     )
     if not reusable:
         manifest = extract_source(record, destination, primary=primary)
@@ -303,37 +326,60 @@ def _specs_for(cache, item, table_path: Path, nid_sha: str, source: str, role: s
 
 
 def _errors(identities, consensus_manifests, report: Path):
-    rows = []
-    coverage = {"status": "missing", "reason": "no published consensus map"}
+    class_rows = []
+    network_rows = []
+    pair_rows = []
+    notes = []
     published = [item for item in consensus_manifests if item.get("status") == "published"]
+    bundles = {}
     if not published:
-        return rows, coverage
-    any_ready = False
-    reasons = []
+        return class_rows, network_rows, pair_rows, {"status": "missing", "reason": "no published consensus map", "notes": notes}
     for item in identities:
-        if item.get("status") != "ready" or item.get("source") not in {"adaptive0", "e"}:
+        if item.get("source") not in {"adaptive0", "e"}:
             continue
-        pooled = pooled_validation(Path(item["run_dir"]), item["inflow"]["checkpoint_sha256"], item["frequency"])
-        if pooled["status"] != "ready":
-            reasons.append(f"{item['source']} {item['frequency']}: {pooled['reason']}")
+        if item.get("status") != "ready" or item.get("metrics_comparable") is False:
+            notes.append(f"{item.get('source')} {item.get('frequency')}: {item.get('comparison_reason') or item.get('reason') or item.get('status')}")
             continue
-        any_ready = True
+        dates = ((item.get("verified_identity") or {}).get("splits") or {}).get("validation") or []
+        if not dates:
+            notes.append(f"{item['source']} {item['frequency']}: verified validation dates are missing")
+            continue
+        bundle = load_validation_seeds(Path(item["run_dir"]), item["inflow"]["checkpoint_sha256"], item["frequency"], dates)
+        bundles[(item["source"], item["frequency"])] = bundle
+        for gap in bundle["gaps"]:
+            notes.append(f"{item['source']} {item['frequency']} seed {gap['seed']}: {gap['reason']}")
+        network_labels = np.zeros(N_NODES, dtype=np.int64)
+        _classes, network = class_error_tables(bundle, network_labels, preprocess="all_roads", k=1, model=item["source"])
+        network_rows.extend(row for row in network)
         for manifest in published:
             labels = np.load(report / "candidates" / manifest["preprocess"] / f"k_{manifest['k']}" / "road_class_ids.npy")
-            for row in _error_rows(
-                labels, pooled["absolute"], pooled["signed"], pooled["under"], pooled["over"], pooled["count"],
-                manifest["preprocess"], manifest["k"], item["frequency"],
-            ):
-                row["model"] = item["source"]
-                row["per_seed_mae"] = ";".join(f"{entry['seed']}={entry['mae']:.6f}" for entry in pooled["per_seed"])
-                rows.append(row)
-    if rows:
-        coverage = {"status": "ready", "reason": None, "notes": reasons}
-    elif reasons:
-        coverage = {"status": "missing", "reason": "; ".join(reasons)}
-    elif not any_ready:
-        coverage = {"status": "missing", "reason": "validation archives for the inflow checkpoint were not found"}
-    return rows, coverage
+            classes, _network = class_error_tables(
+                bundle, labels, preprocess=manifest["preprocess"], k=int(manifest["k"]), model=item["source"],
+            )
+            class_rows.extend(classes)
+    for frequency in sorted({item.get("frequency") for item in identities if item.get("source") == "adaptive0"}):
+        left = bundles.get(("adaptive0", frequency))
+        right = bundles.get(("e", frequency))
+        adaptive = next((item for item in identities if item.get("source") == "adaptive0" and item.get("frequency") == frequency), {})
+        reference = next((item for item in identities if item.get("source") == "e" and item.get("frequency") == frequency), {})
+        if left is None or right is None:
+            reason = reference.get("comparison_reason") or reference.get("reason") or "same-frequency E validation is not available"
+            pair_rows.append({"frequency": frequency, "seed": "", "status": "unavailable", "reason": f"e {frequency}: {reason}", "model_pair": "adaptive0-e"})
+            notes.append(f"pair {frequency}: {reason}")
+            continue
+        if adaptive.get("road_ids_sha256") != reference.get("road_ids_sha256"):
+            reason = "Adaptive0 and E road orders differ"
+            pair_rows.append({"frequency": frequency, "seed": "", "status": "unavailable", "reason": reason, "model_pair": "adaptive0-e"})
+            notes.append(f"pair {frequency}: {reason}")
+            continue
+        for manifest in published:
+            labels = np.load(report / "candidates" / manifest["preprocess"] / f"k_{manifest['k']}" / "road_class_ids.npy")
+            pair_rows.extend(pair_validation(
+                left, right, labels, preprocess=manifest["preprocess"], k=int(manifest["k"]),
+                road_order_sha256=adaptive["road_ids_sha256"],
+            ))
+    status = "ready" if any(row.get("status") == "ready" for row in class_rows) else "missing"
+    return class_rows, network_rows, pair_rows, {"status": status, "reason": None if status == "ready" else "validation archives were not usable", "notes": notes}
 
 
 def _snapshots(cache: Path, identities, tables) -> list[dict[str, Any]]:
@@ -363,7 +409,10 @@ def _snapshots(cache: Path, identities, tables) -> list[dict[str, Any]]:
     return rows
 
 
-def _write_tables(report, identities, spectrum, similarity, summaries, agreement, profiles, quantile_ari, recommendation, error_rows) -> None:
+def _write_tables(
+    report, identities, spectrum, similarity, summaries, agreement, profiles, diurnal_rows,
+    quantile_ari, recommendation, error_rows, network_rows, pair_rows,
+) -> None:
     table_dir = report / "tables"
     table_dir.mkdir(parents=True, exist_ok=True)
     write_csv(table_dir / "performance.csv", performance_table(identities))
@@ -397,7 +446,10 @@ def _write_tables(report, identities, spectrum, similarity, summaries, agreement
     write_csv(table_dir / "partition_agreement.csv", agreement)
     write_csv(table_dir / "candidate_summary.csv", candidate_table(recommendation))
     write_csv(table_dir / "class_traffic_profiles.csv", profiles)
+    write_csv(table_dir / "class_diurnal_curves.csv", diurnal_rows)
     write_csv(table_dir / "class_error_profiles.csv", error_rows)
+    write_csv(table_dir / "class_error_network.csv", network_rows)
+    write_csv(table_dir / "class_error_pairs.csv", pair_rows)
     write_csv(table_dir / "flow_quantile_reference.csv", [
         {"preprocess": key[0], "k": key[1], "ari_vs_train_inflow_quantile": value}
         for key, value in sorted(quantile_ari.items())
@@ -418,6 +470,10 @@ def _coverage(frequencies, identities, train, error_coverage, snapshots, notes) 
                 "checkpoint_sha256": (item.get("inflow") or {}).get("checkpoint_sha256"),
                 "nid_sha256": (item.get("inflow") or {}).get("nid_sha256"),
                 "selection_rule": (item.get("inflow") or {}).get("selection_rule"),
+                "graph_sha256": (item.get("verified_identity") or {}).get("graph_sha256"),
+                "split_manifest_sha256": (item.get("verified_identity") or {}).get("split_manifest_sha256"),
+                "evaluation_sampling_seeds": (item.get("verified_identity") or {}).get("evaluation_sampling_seeds"),
+                "metrics_comparable": item.get("metrics_comparable"),
             }
             for item in identities
         ],
@@ -433,13 +489,76 @@ def _coverage(frequencies, identities, train, error_coverage, snapshots, notes) 
     }
 
 
-def _qc(identities, roads, consensus_manifests, summaries, frequencies) -> dict[str, Any]:
+def _publication(summaries: list[dict[str, Any]], consensus_manifests: list[dict[str, Any]], frequencies: list[str]) -> dict[str, Any]:
+    """Primary shards are frequency x preprocess x K. References and GPU replay are outside this denominator."""
+    expected_draws = len(default_seeds())
+    expected_keys = [(frequency, preprocess, int(k)) for frequency in frequencies for preprocess in PREPROCESSES for k in K_GRID]
+    by_key = {}
+    for summary in summaries:
+        if summary.get("source") != "adaptive0":
+            continue
+        try:
+            key = (summary.get("frequency"), summary.get("preprocess"), int(summary.get("k")))
+        except (TypeError, ValueError):
+            continue
+        by_key[key] = summary
+    missing = []
+    complete = 0
+    for frequency, preprocess, k in expected_keys:
+        summary = by_key.get((frequency, preprocess, k))
+        if summary is None:
+            missing.append({"frequency": frequency, "preprocess": preprocess, "k": k, "reason": "shard was not produced"})
+            continue
+        draws = int(summary.get("usable_draws") or 0)
+        if summary.get("status") != "complete" or draws != expected_draws:
+            missing.append({
+                "frequency": frequency, "preprocess": preprocess, "k": k,
+                "reason": summary.get("reason") or f"status={summary.get('status')} usable_draws={draws}, expected {expected_draws}",
+            })
+            continue
+        complete += 1
+    published = {}
+    for item in consensus_manifests:
+        try:
+            published[(item.get("preprocess"), int(item.get("k")))] = item
+        except (TypeError, ValueError):
+            continue
+    unpublished = []
+    for preprocess in PREPROCESSES:
+        for k in K_GRID:
+            item = published.get((preprocess, int(k)))
+            if item is None or item.get("status") != "published":
+                unpublished.append({
+                    "preprocess": preprocess, "k": int(k),
+                    "reason": None if item is None else item.get("reason") or item.get("status"),
+                })
+    return {
+        "expected_shards": len(expected_keys),
+        "complete_shards": complete,
+        "missing_shards": missing,
+        "expected_candidates": len(PREPROCESSES) * len(K_GRID),
+        "published_candidates": len(PREPROCESSES) * len(K_GRID) - len(unpublished),
+        "unpublished_candidates": unpublished,
+        "complete": not missing and not unpublished,
+    }
+
+
+def _qc(identities, roads, publication: dict[str, Any], frequencies: list[str]) -> dict[str, Any]:
     primary = [item for item in identities if item.get("source") == "adaptive0"]
+    bound = []
+    for item in primary:
+        verified = item.get("verified_identity") or {}
+        bound.append(bool(item.get("status") == "ready" and verified.get("graph_bound") and verified.get("comparable")))
     checks = [
         {
             "name": "adaptive0_runs",
-            "status": "pass" if all(item.get("status") == "ready" for item in primary) and len(primary) == len(frequencies) else "fail",
+            "status": "pass" if primary and len(primary) == len(frequencies) and all(item.get("status") == "ready" for item in primary) else "fail",
             "detail": ", ".join(f"{item.get('frequency')}={item.get('status')}" for item in primary),
+        },
+        {
+            "name": "training_graph_identity",
+            "status": "pass" if primary and all(bound) else "fail",
+            "detail": None if not roads else roads.get("graph_sha256"),
         },
         {
             "name": "node_order",
@@ -453,13 +572,13 @@ def _qc(identities, roads, consensus_manifests, summaries, frequencies) -> dict[
         },
         {
             "name": "consensus_maps",
-            "status": "pass" if any(item.get("status") == "published" for item in consensus_manifests) else "fail",
-            "detail": f"{sum(item.get('status') == 'published' for item in consensus_manifests)} published",
+            "status": "pass" if publication["complete"] else "fail",
+            "detail": f"{publication['published_candidates']}/{publication['expected_candidates']} published",
         },
         {
             "name": "adaptive0_cluster_shards",
-            "status": "pass" if all(item.get("status") == "complete" for item in summaries if item.get("source") == "adaptive0") else "fail",
-            "detail": f"{sum(item.get('source') == 'adaptive0' and item.get('status') != 'complete' for item in summaries)} incomplete",
+            "status": "pass" if publication["complete_shards"] == publication["expected_shards"] else "fail",
+            "detail": f"{publication['complete_shards']}/{publication['expected_shards']} complete",
         },
     ]
     return {"status": "pass" if all(item["status"] == "pass" for item in checks) else "fail", "checks": checks}

@@ -43,8 +43,9 @@ def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) 
         roads = prove_node_order(run_dir)
         inflow = _load_role(run_dir, INFLOW_CHECKPOINT, expected_rule="best_by_inflow", roads=roads, primary=primary)
         loss = _load_role(run_dir, LOSS_CHECKPOINT, expected_rule="best_by_loss", roads=roads, primary=primary, required=False)
+        verified = _verify_binding(run_dir, roads, inflow, loss, primary=primary)
         snapshots = _epoch_snapshots(run_dir, inflow["nid"])
-        metrics = _metric_rows(run_dir, record)
+        metrics = _metric_rows(run_dir, record, verified)
     except Exception as exc:
         payload = {"status": "blocked", "reason": str(exc), "primary": primary, "run_dir": run_dir.as_posix()}
         atomic_json(destination / "manifest.json", payload)
@@ -70,6 +71,9 @@ def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) 
         "loss": {key: value for key, value in loss.items() if key != "nid"},
         "epoch_snapshots": snapshots,
         "q6_temporal_coverage": "epoch_tables" if snapshots else "insufficient_only_selected_checkpoints",
+        "verified_identity": verified,
+        "metrics_comparable": bool(verified.get("comparable")),
+        "comparison_reason": verified.get("reason"),
     }
     atomic_json(destination / "manifest.json", payload)
     write_csv(destination / "metrics.csv", metrics)
@@ -156,6 +160,9 @@ def _load_role(
         rule = expected_rule
     epoch = int(checkpoint["epoch"])
     _assert_history_epoch(run_dir, epoch, expected_rule, checkpoint.get("selection_metric_value"))
+    graph_sha = checkpoint.get("graph_sha256")
+    if graph_sha is not None:
+        graph_sha = str(graph_sha)
     return {
         "present": True,
         "nid": weight,
@@ -167,6 +174,8 @@ def _load_role(
         "selection_metric_value": finite_float(checkpoint.get("selection_metric_value")),
         "node_order_sha256": roads["road_ids_sha256"],
         "forbidden_keys": forbidden,
+        "graph_sha256": graph_sha,
+        "evaluation_sampling_seeds": _seed_list(checkpoint.get("evaluation_sampling_seeds")),
     }
 
 
@@ -234,7 +243,117 @@ def _epoch_snapshots(run_dir: Path, final_nid: np.ndarray) -> list[dict[str, Any
     return found
 
 
-def _metric_rows(run_dir: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
+def _verify_binding(run_dir: Path, roads: dict[str, Any], inflow: dict[str, Any], loss: dict[str, Any], *, primary: bool) -> dict[str, Any]:
+    """Bind the NID rows to the graph hash stored at training, then check the split and evaluation seeds."""
+    local = str(roads.get("graph_sha256") or "")
+    if not local:
+        _binding_failure("load_r_graph did not return graph_sha256", primary)
+    checkpoint_graph = str(inflow.get("graph_sha256") or "")
+    if not checkpoint_graph:
+        _binding_failure("best_checkpoint.pt has no graph_sha256, so the NID row order is not bound to the training graph", primary)
+    if checkpoint_graph != local:
+        _binding_failure(f"checkpoint graph_sha256 {checkpoint_graph} != current graph {local}", primary)
+    if loss.get("present") and loss.get("graph_sha256") and str(loss["graph_sha256"]) != local:
+        _binding_failure(f"loss checkpoint graph_sha256 {loss['graph_sha256']} != current graph {local}", primary)
+    meta = read_json(Path(run_dir) / "run_metadata.json", {})
+    graph = meta.get("graph") if isinstance(meta, dict) and isinstance(meta.get("graph"), dict) else {}
+    metadata_graph = graph.get("graph_sha256")
+    if metadata_graph is not None and str(metadata_graph) != local:
+        _binding_failure(f"run_metadata graph.graph_sha256 {metadata_graph} != checkpoint/current graph {local}", primary)
+    split = _verify_split_and_seeds(run_dir, inflow, meta if isinstance(meta, dict) else {}, primary=primary)
+    split.update({
+        "graph_bound": True,
+        "graph_sha256": local,
+        "checkpoint_graph_sha256": checkpoint_graph,
+        "metadata_graph_sha256": None if metadata_graph is None else str(metadata_graph),
+    })
+    return split
+
+
+def _verify_split_and_seeds(run_dir: Path, inflow: dict[str, Any], meta: dict[str, Any], *, primary: bool) -> dict[str, Any]:
+    from data_root import resolve_role_path
+    from reimplementation.common.utils.hashing import sha256_file
+
+    config = read_json(Path(run_dir) / "resolved_config.json", {})
+    window_root = resolve_role_path(config["data_root"], role="input", parameter="data_root")
+    manifest_path = window_root / "split_manifest.json"
+    if not manifest_path.is_file():
+        return _split_failure("split_manifest.json is missing from the training window root", primary)
+    actual_hash = sha256_file(manifest_path)
+    recorded_hash = str(meta.get("split_manifest_sha256") or "")
+    manifest = read_json(manifest_path, {})
+    if not isinstance(manifest, dict):
+        return _split_failure("split_manifest.json is not an object", primary)
+    try:
+        splits = {name: [str(day) for day in manifest[name]] for name in ("train", "validation", "test")}
+    except (KeyError, TypeError):
+        return _split_failure("split_manifest.json has no train/validation/test date lists", primary)
+    if not recorded_hash:
+        return _split_failure("run_metadata.json has no split_manifest_sha256", primary, splits=splits, actual_hash=actual_hash)
+    if recorded_hash != actual_hash:
+        return _split_failure(
+            f"split_manifest_sha256 {recorded_hash} != {manifest_path.name} {actual_hash}",
+            primary, splits=splits, actual_hash=actual_hash,
+        )
+    sources = {}
+    config_seeds = _seed_list(config.get("evaluation_sampling_seeds"))
+    checkpoint_seeds = inflow.get("evaluation_sampling_seeds")
+    metadata_seeds = _seed_list(meta.get("evaluation_sampling_seeds"))
+    if config_seeds is not None:
+        sources["config"] = config_seeds
+    if checkpoint_seeds is not None:
+        sources["checkpoint"] = checkpoint_seeds
+    if metadata_seeds is not None:
+        sources["metadata"] = metadata_seeds
+    if len(sources) < 2:
+        return _split_failure("evaluation seeds are not present on at least the config and the checkpoint", primary, splits=splits, actual_hash=actual_hash)
+    if len({tuple(value) for value in sources.values()}) != 1:
+        return _split_failure(f"evaluation seeds disagree across {sources}", primary, splits=splits, actual_hash=actual_hash)
+    seeds = next(iter(sources.values()))
+    if seeds != list(EVAL_SEEDS):
+        return _split_failure(f"evaluation seeds {seeds} != {list(EVAL_SEEDS)}", primary, splits=splits, actual_hash=actual_hash)
+    return {
+        "comparable": True,
+        "reason": None,
+        "split_manifest_sha256": actual_hash,
+        "metadata_split_manifest_sha256": recorded_hash,
+        "splits": splits,
+        "evaluation_sampling_seeds": seeds,
+        "seed_sources": list(sources),
+    }
+
+
+def _binding_failure(reason: str, primary: bool) -> None:
+    if primary:
+        raise RuntimeError(reason)
+    raise RuntimeError(reason)
+
+
+def _split_failure(reason: str, primary: bool, *, splits: dict | None = None, actual_hash: str | None = None) -> dict[str, Any]:
+    if primary:
+        raise RuntimeError(reason)
+    return {
+        "comparable": False,
+        "reason": reason,
+        "graph_bound": True,
+        "split_manifest_sha256": actual_hash,
+        "splits": splits or {},
+        "evaluation_sampling_seeds": None,
+    }
+
+
+def _seed_list(value: Any) -> list[int] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = [item for item in value.split(",") if item.strip()]
+    try:
+        return [int(item) for item in value]
+    except (TypeError, ValueError):
+        return None
+
+
+def _metric_rows(run_dir: Path, record: dict[str, Any], verified: dict[str, Any]) -> list[dict[str, Any]]:
     rows = []
     for split in ("validation", "test"):
         sampling = read_json(Path(run_dir) / f"{split}_sampling_metrics.json", {})
@@ -257,7 +376,10 @@ def _metric_rows(run_dir: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
             "status": "ready",
             "aggregation": sampling.get("aggregation"),
             "used_for_selection": split == "validation",
-            "evaluation_seeds": ",".join(str(seed) for seed in EVAL_SEEDS),
+            "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
+            "graph_sha256": verified.get("graph_sha256"),
+            "split_manifest_sha256": verified.get("split_manifest_sha256"),
+            "metrics_comparable": int(bool(verified.get("comparable"))),
         }
         for channel in ("mae", *CHANNELS):
             key = "mae" if channel == "mae" else f"{channel}_mae"
@@ -271,7 +393,9 @@ def _metric_rows(run_dir: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
 def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Pair Adaptive0 with E and with the available independent NID. Test rows are descriptive."""
     by_key = {}
+    records = {}
     for record in identity_records:
+        records[(record.get("source"), record.get("frequency"))] = record
         if record.get("status") != "ready":
             continue
         metrics = read_csv_ready(Path(record["metrics_dir"]) / "metrics.csv") if record.get("metrics_dir") else []
@@ -281,16 +405,31 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
     frequencies = sorted({record["frequency"] for record in identity_records if record.get("frequency")})
     for frequency in frequencies:
         for split in ("validation", "test"):
+            primary = records.get(("adaptive0", frequency), {})
+            verified = primary.get("verified_identity") or {}
             left = by_key.get(("adaptive0", frequency, split))
             if left is None or left.get("status") != "ready":
-                output.append({"frequency": frequency, "split": split, "reference": "", "status": "primary_metrics_missing"})
+                output.append({
+                    "frequency": frequency, "split": split, "reference": "", "status": "primary_metrics_missing",
+                    "graph_sha256": verified.get("graph_sha256"),
+                    "split_manifest_sha256": verified.get("split_manifest_sha256"),
+                    "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
+                })
                 continue
             for reference in ("e", "nid_ffn96", "nid_ffn64"):
+                other = records.get((reference, frequency), {})
                 right = by_key.get((reference, frequency, split))
-                if right is None or right.get("status") != "ready":
+                other_verified = other.get("verified_identity") or {}
+                if other.get("status") != "ready" or other.get("metrics_comparable") is False or right is None or right.get("status") != "ready":
                     output.append({
                         "frequency": frequency, "split": split, "reference": reference,
                         "status": "reference_unavailable", "used_for_selection": False,
+                        "reason": other.get("comparison_reason") or other.get("reason") or "reference metrics are not paired",
+                        "graph_sha256": verified.get("graph_sha256"),
+                        "split_manifest_sha256": verified.get("split_manifest_sha256"),
+                        "reference_graph_sha256": other_verified.get("graph_sha256"),
+                        "reference_split_manifest_sha256": other_verified.get("split_manifest_sha256"),
+                        "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
                     })
                     continue
                 for metric in ("mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape"):
@@ -307,6 +446,11 @@ def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, 
                         "relative_delta": relative_delta(a, b),
                         "used_for_selection": False,
                         "status": "described",
+                        "graph_sha256": verified.get("graph_sha256"),
+                        "split_manifest_sha256": verified.get("split_manifest_sha256"),
+                        "reference_graph_sha256": other_verified.get("graph_sha256"),
+                        "reference_split_manifest_sha256": other_verified.get("split_manifest_sha256"),
+                        "evaluation_seeds": ",".join(str(seed) for seed in (verified.get("evaluation_sampling_seeds") or [])),
                         "note": "width and the rest of the model also differ; the delta is not an Adaptive32 effect",
                     })
     return output
