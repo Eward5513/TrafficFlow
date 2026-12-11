@@ -397,7 +397,7 @@ def _comparable_means(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "seed": "mean",
             "n_draws": len(used),
             "n_random_draws": len(group),
-            "comparable_to_class_condition": True,
+            "comparable_to_class_condition": bool(used),
         }
         for channel in channels:
             if not used:

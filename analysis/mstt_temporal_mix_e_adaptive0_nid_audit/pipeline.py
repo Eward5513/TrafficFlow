@@ -67,10 +67,14 @@ def run_cpu(namespace: Any) -> int:
     summaries = _cluster(cache, identities, roads, namespace)
     clustered_sources = sorted({item["source"] for item in summaries if item.get("status") == "complete"})
     agreement = agreement_rows(cache, frequencies, clustered_sources)
-    try:
-        train = train_cache(cache / "semantics" / "train", roads, rerun=namespace.rerun)
-    except Exception as exc:
-        train = {"status": "missing", "reason": str(exc)}
+    train_dates, train_reason = _shared_train_dates(identities, frequencies)
+    if train_dates is None:
+        train = {"status": "missing", "reason": train_reason, "verified_train_dates": None, "train_dates": [], "missing_dates": []}
+    else:
+        try:
+            train = train_cache(cache / "semantics" / "train", roads, train_dates, rerun=namespace.rerun)
+        except Exception as exc:
+            train = {"status": "missing", "reason": str(exc), "verified_train_dates": train_dates}
     if train.get("status") != "complete":
         notes.append(f"train profiles: {train.get('reason')}")
     consensus_manifests = []
@@ -188,6 +192,26 @@ def run_cpu(namespace: Any) -> int:
     atomic_json(cache / "provisional_recommendation.json", recommendation)
     write_report(report)
     return 0 if publication["complete"] else 1
+
+
+def _shared_train_dates(identities: list[dict[str, Any]], frequencies: list[str]) -> tuple[list[str] | None, str | None]:
+    """The joint profile uses the Adaptive0 train dates only when every requested frequency lists the same non-empty range."""
+    found = {}
+    missing = []
+    for frequency in frequencies:
+        item = next((row for row in identities if row.get("source") == "adaptive0" and row.get("frequency") == frequency), None)
+        dates = ((item or {}).get("verified_identity") or {}).get("splits", {}).get("train") if isinstance((item or {}).get("verified_identity"), dict) else None
+        if not isinstance(dates, list) or not dates or any(day is None or not str(day).strip() for day in dates):
+            missing.append(frequency)
+            continue
+        found[frequency] = [str(day) for day in dates]
+    if missing or len(found) != len(frequencies):
+        return None, "verified train dates are missing for " + ", ".join(missing or list(frequencies))
+    ranges = {tuple(dates) for dates in found.values()}
+    if len(ranges) != 1:
+        detail = "; ".join(f"{frequency}={dates}" for frequency, dates in found.items())
+        return None, f"Adaptive0 train dates differ: {detail}"
+    return next(iter(found.values())), None
 
 
 def _identity(cache: Path, source: str, frequency: str, record: dict[str, Any], *, primary: bool, rerun: bool) -> dict[str, Any]:
