@@ -1,0 +1,143 @@
+{
+  "status": "published",
+  "scope": "two_frequency_provisional",
+  "not_a_scope": "final_four_frequency",
+  "preprocess": "raw",
+  "k": 9,
+  "n_nodes": 1406,
+  "class_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "class_sizes": [
+    95,
+    121,
+    101,
+    63,
+    128,
+    163,
+    122,
+    174,
+    439
+  ],
+  "empty_classes": 0,
+  "frequencies": [
+    "30min",
+    "1h"
+  ],
+  "frequency_weight": "equal",
+  "draw_weight_within_frequency": "equal",
+  "expected_draws": 20,
+  "actual_draws": {
+    "30min": 20,
+    "1h": 20
+  },
+  "algorithm": "average-linkage agglomerative clustering on distance 1-S",
+  "sklearn": "1.9.1",
+  "label_order": "class 0 contains the smallest node_index among its members; remaining classes follow first occurrence",
+  "node_order_sha256": "227e59b1a27d391b61888bcfc4031bfd9d98f3f8d0852707d99dd7ae362eacd5",
+  "road_ids_sha256": "227e59b1a27d391b61888bcfc4031bfd9d98f3f8d0852707d99dd7ae362eacd5",
+  "mapping_sha256": "f782be720f1c295fd6d43de85923890ebb966f961bbfa915a747cf5aa23d5d05",
+  "ids_sha256": "024b8ae68ef559837a280bda525b506fb033a4377868844ee40b70691a92997a",
+  "ids_array_sha256": "9d25de6b632fc48d26c48edfe0aeedaabadff62f06aaee4224e4dff3df9b08e7",
+  "coassociation_path": "/data/tzhang174/trafficflow-local/input/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_temporal_mix_e_adaptive0_nid_audit/gpu2-adaptive0-nid-30min-1h/consensus/raw/k_9/coassociation.npz",
+  "coassociation_sha256": "bfa942acbc41b48a61c189bd18c92342d4c21d5773c6ffb8883edeccc3b03b71",
+  "stability_definition": "mean over frequencies of the fraction of draws whose Hungarian-aligned label equals the consensus class; not a calibrated probability",
+  "representative_frequencies_agree_definition": "1 when every frequency's Hungarian-aligned representative label is the same, even if that shared label is not the consensus class",
+  "representatives_match_consensus_definition": "1 when every frequency's Hungarian-aligned representative label equals the consensus class",
+  "verified_identity": {
+    "30min": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    },
+    "1h": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    }
+  },
+  "margin_definition": "mean co-association to other members of the assigned class, excluding self, minus mean co-association to roads outside the class; NA for a singleton",
+  "unstable_rule": "singleton or stability < 0.5 or margin < 0.05; the road still keeps its hard class_id",
+  "unstable_count": 101,
+  "singleton_count": 0,
+  "mean_stability": 0.8229729729729729,
+  "frequencies_detail": {
+    "30min": {
+      "winner_seed": 47,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8473115889587136,
+      "nmi_representative": 0.8855027249904748,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 3,
+        "4": 4,
+        "5": 5,
+        "6": 7,
+        "7": 6,
+        "8": 8
+      },
+      "checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+      "epoch": 82,
+      "nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+      "selection_rule": "best_by_inflow"
+    },
+    "1h": {
+      "winner_seed": 57,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8443057340751757,
+      "nmi_representative": 0.8849258161976242,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 3,
+        "4": 4,
+        "5": 5,
+        "6": 6,
+        "7": 7,
+        "8": 8
+      },
+      "checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+      "epoch": 78,
+      "nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "selection_rule": "best_by_inflow"
+    }
+  },
+  "hard_class": true,
+  "static_road_attribute": true,
+  "time_varying": false
+}
