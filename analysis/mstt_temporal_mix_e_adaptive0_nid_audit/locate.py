@@ -14,6 +14,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
     DATASETS,
     E_EXPERIMENT,
     E_QUEUE,
+    FREQUENCIES,
     NID_FFN64_EXPERIMENT,
     NID_FFN64_QUEUE,
     NID_FFN96_EXPERIMENT,
@@ -30,14 +31,24 @@ def locate_sources(
     *,
     primary_overrides: dict[str, Path] | None = None,
     reference_overrides: dict[tuple[str, str], Path] | None = None,
+    archive_root: Path | None = None,
 ) -> dict[str, Any]:
+    frequencies = tuple(frequencies)
+    if archive_root is None and frequencies == FREQUENCIES:
+        from data_root import output_root
+        archive_root = output_root()
+    if archive_root is not None:
+        archive_root = archive_root.expanduser().resolve()
+        if not (archive_root / "xuancheng26" / "training_results_3s" / "datasets").is_dir():
+            raise ValueError(f"published dataset results are missing under archive root {archive_root}")
     primary_overrides = primary_overrides or {}
     reference_overrides = reference_overrides or {}
     sources: dict[str, Any] = {}
     blockers = []
     notes = []
     for frequency in frequencies:
-        primary = _primary(frequency, primary_overrides.get(frequency))
+        override = primary_overrides.get(frequency)
+        primary = _archived(frequency, PRIMARY_EXPERIMENT, archive_root, override) if archive_root else _primary(frequency, override)
         sources[f"adaptive0:{frequency}"] = primary
         if primary["status"] != "ready":
             blockers.append(f"adaptive0 {frequency}: {primary['reason']}")
@@ -47,11 +58,22 @@ def locate_sources(
             ("nid_ffn64", NID_FFN64_EXPERIMENT, NID_FFN64_QUEUE, "road"),
         ):
             override = reference_overrides.get((name, frequency))
-            found = _reference(frequency, name, experiment, queue, axis, override)
+            found = _archived(frequency, experiment, archive_root, override) if archive_root else _reference(frequency, name, experiment, queue, axis, override)
+            found["source"] = name
             sources[f"{name}:{frequency}"] = found
             if found["status"] != "ready":
                 notes.append(f"{name} {frequency}: {found['reason']}")
-    return {"sources": sources, "blockers": blockers, "notes": notes}
+    return {"sources": sources, "blockers": blockers, "notes": notes, "archive_root": archive_root}
+
+
+def _archived(frequency: str, experiment: str, root: Path, override: Path | None) -> dict[str, Any]:
+    if override is not None:
+        if root not in override.resolve().parents:
+            return _missing(frequency, experiment, f"--run/--reference is outside archive root {root}", discovery="cli", run_dir=override)
+        return _accept(override, frequency, experiment, discovery="cli")
+    paths = _search_roots(frequency, experiment, roots=(root,))
+    return _choose_complete(frequency, experiment, paths, location=str(root))
+
 
 
 def _primary(frequency: str, override: Path | None) -> dict[str, Any]:
@@ -111,7 +133,13 @@ def _reference(
 
 
 def _accept(path: Path, frequency: str, experiment: str, *, discovery: str) -> dict[str, Any]:
-    directory = Path(path)
+    try:
+        return _inspect_run(Path(path), frequency, experiment, discovery=discovery)
+    except (OSError, RuntimeError, KeyError, TypeError, ValueError) as exc:
+        return _missing(frequency, experiment, str(exc), discovery=discovery, run_dir=path)
+
+
+def _inspect_run(directory: Path, frequency: str, experiment: str, *, discovery: str) -> dict[str, Any]:
     verdict = assess_run(directory)
     config = read_json(directory / "resolved_config.json", {})
     if verdict.get("phase") != "complete":
@@ -129,11 +157,17 @@ def _accept(path: Path, frequency: str, experiment: str, *, discovery: str) -> d
             f"experiment_id={saved_experiment}",
             discovery=discovery, run_dir=directory,
         )
+    if config.get("task") != "AllSpC2All" or config.get("penetration") != "p5_p15":
+        return _missing(frequency, experiment, "expected task AllSpC2All and p5_p15", discovery=discovery, run_dir=directory)
+    if config.get("physical_definition_version") != "independent_fcd_v1":
+        return _missing(frequency, experiment, "expected physical_definition_version independent_fcd_v1", discovery=discovery, run_dir=directory)
     dataset = str(config.get("dataset_id") or "")
-    if dataset and dataset != DATASETS[frequency]:
+    if dataset != DATASETS[frequency]:
         return _missing(frequency, experiment, f"dataset_id={dataset}", discovery=discovery, run_dir=directory)
     if int(config.get("train_sampling_seed") or 0) != 42 or int(config.get("model_seed") or config.get("seed") or 0) != 42:
         return _missing(frequency, experiment, "train or model seed is not 42", discovery=discovery, run_dir=directory)
+    if str(verdict.get("run_id") or "") != directory.name:
+        return _missing(frequency, experiment, f"run_id={verdict.get('run_id')} does not match directory name", discovery=discovery, run_dir=directory)
     return {
         "status": "ready",
         "reason": None,
@@ -229,21 +263,22 @@ def _queue_files(queue: str, names: tuple[str, ...]) -> list[Path]:
     return found
 
 
-def _search_roots(frequency: str, experiment: str) -> list[Path]:
+def _search_roots(frequency: str, experiment: str, *, roots: tuple[Path, ...] | None = None) -> list[Path]:
     from data_root import data_root, output_root
 
     found = []
     seen = set()
     dataset = DATASETS[frequency]
-    for root in (output_root(), data_root()):
+    search = roots if roots is not None else (output_root(), data_root())
+    for root in search:
         base = root / "xuancheng26" / "training_results_3s" / "datasets" / dataset
         if not base.is_dir():
             continue
-        for path in base.glob(f"physical_*/MSTT/*/*/{experiment}/seed_42/*"):
+        for path in base.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*"):
             if not path.is_dir() or "_smoke" in path.parts:
                 continue
             resolved = path.resolve()
-            if resolved in seen:
+            if resolved in seen or root not in resolved.parents:
                 continue
             seen.add(resolved)
             found.append(resolved)
@@ -251,17 +286,19 @@ def _search_roots(frequency: str, experiment: str) -> list[Path]:
 
 
 def _unique_complete(frequency: str, experiment: str) -> dict[str, Any]:
-    complete = []
-    for path in _search_roots(frequency, experiment):
-        verdict = assess_run(path)
-        if verdict.get("phase") == "complete" and int(verdict.get("epochs") or 0) == 100:
-            complete.append(path)
+    return _choose_complete(frequency, experiment, _search_roots(frequency, experiment), location="the configured result roots")
+
+
+def _choose_complete(frequency: str, experiment: str, paths: list[Path], *, location: str) -> dict[str, Any]:
+    inspected = [_accept(path, frequency, experiment, discovery="unique_closed_run") for path in sorted(paths)]
+    complete = [item for item in inspected if item["status"] == "ready"]
     if len(complete) == 1:
-        return _accept(complete[0], frequency, experiment, discovery="unique_closed_run")
+        return complete[0]
     if not complete:
-        return _missing(frequency, experiment, "no complete 100-epoch run in the scheduler record or on the result roots", discovery="absent")
-    listed = ", ".join(path.name for path in complete)
-    return _missing(frequency, experiment, f"multiple complete runs and no scheduler record: {listed}", discovery="ambiguous")
+        details = ", ".join(f"{Path(item['run_dir']).name}: {item['reason']}" for item in inspected)
+        return _missing(frequency, experiment, f"no complete 100-epoch run under {location}: {details or 'no matching directories'}", discovery="absent")
+    listed = ", ".join(item["run_id"] for item in complete)
+    return _missing(frequency, experiment, f"multiple complete runs under {location}: {listed}; supply --run/--reference", discovery="ambiguous")
 
 
 def _run_id_match(frequency: str, experiment: str, run_id: str) -> dict[str, Any]:

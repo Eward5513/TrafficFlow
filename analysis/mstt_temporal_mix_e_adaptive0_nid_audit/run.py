@@ -1,27 +1,9 @@
-"""Run the Adaptive0 NID audit. Importing this module does not start it.
-
-CPU, from the repository root, after the 30min and 1h runs are published::
-
-    python -m analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run \\
-        --audit-id gpu2-adaptive0-nid-30min-1h \\
-        --frequencies 30min,1h \\
-        --workers 4 --threads 4
-
-Optional GPU replay, only after that CPU run, on free cards::
-
-    python -m analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run \\
-        --stage gpu \\
-        --audit-id gpu2-adaptive0-nid-30min-1h \\
-        --frequencies 30min,1h \\
-        --gpus 0,1 --gpu-wait
-
-``--gpu-replay`` on the CPU command starts the GPU stage in a new process
-after the CPU report exists. It does not change the published labels.
-"""
+"""Run the CPU audit, optional replay, or an independent delivery stage."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -31,15 +13,76 @@ from pathlib import Path
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     _apply_threads(args.threads)
-    args.frequencies = _frequencies(args.frequencies)
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
+        FOUR_FREQUENCY_AUDIT_ID, FREQUENCIES, HISTORICAL_AUDIT_ID, REPO, cache_root, report_root, safe_id,
+    )
+
+    explicit_audit_id = bool(args.audit_id)
+    args.frequencies = _frequencies(args.frequencies or ",".join(FREQUENCIES))
+    four = tuple(args.frequencies) == FREQUENCIES
+    default_id = FOUR_FREQUENCY_AUDIT_ID if four else "adaptive0-nid-" + "-".join(args.frequencies)
+    args.audit_id = safe_id(args.audit_id or default_id)
+    if not four and args.audit_id == FOUR_FREQUENCY_AUDIT_ID:
+        raise SystemExit("the default GPU1 audit ID requires all four frequencies")
+    args.report = Path(args.resolved_report).resolve() if args.resolved_report else report_root(args.audit_id)
+    if args.stage in {"select", "archive"}:
+        if not explicit_audit_id:
+            raise SystemExit(f"--stage {args.stage} requires an explicit --audit-id")
+        from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.delivery import archive, select
+
+        try:
+            path = select(args) if args.stage == "select" else archive(args)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            return _delivery_status(args, {"status": "failed", "reason": str(exc)})
+        return _delivery_status(args, {"status": "complete", "path": str(path)})
+
+    if args.audit_id == HISTORICAL_AUDIT_ID or HISTORICAL_AUDIT_ID in args.report.parts:
+        raise SystemExit("the committed GPU2 historical report is read-only")
+    if args.stage != "cpu" and (args.run or args.reference or args.archive_root):
+        raise SystemExit("GPU and report stages reuse CPU identities; run paths are supplied to the CPU stage")
     args.primary_overrides = _overrides(args.run, primary=True)
     args.reference_overrides = _overrides(args.reference, primary=False)
-    if not args.audit_id:
-        args.audit_id = "gpu2-adaptive0-nid-" + "-".join(args.frequencies)
-    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import cache_root, report_root
+    supplied = set(args.primary_overrides) | {frequency for _, frequency in args.reference_overrides}
+    if supplied - set(args.frequencies):
+        raise SystemExit(f"run overrides outside requested frequencies: {sorted(supplied - set(args.frequencies))}")
+    args.cache = Path(args.resolved_cache).resolve() if args.resolved_cache else (
+        cache_root(args.audit_id, args.cache_dir, four=four) if args.stage != "report" else None
+    )
+    if args.cache is not None and args.cache.is_relative_to(REPO):
+        raise SystemExit("heavy audit cache must be outside the checkout")
+    # The launcher holds this lock through the CPU or GPU stage. GPU workers
+    # write their own cache shards and are supervised by that launcher.
+    if args.stage == "gpu-frequency":
+        if args.frequency not in args.frequencies or args.gpu is None:
+            raise SystemExit("gpu-frequency requires a valid --frequency and --gpu")
+        from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.gpu_replay import run_frequency
 
-    args.cache = Path(args.resolved_cache) if args.resolved_cache else cache_root(args.audit_id, args.cache_dir)
-    args.report = Path(args.resolved_report) if args.resolved_report else report_root(args.audit_id)
+        return run_frequency(args)
+
+    import fcntl
+
+    if args.stage == "cpu":
+        args.report.mkdir(parents=True, exist_ok=True)
+    with (args.report / ".audit.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code = _run_stage(args)
+    if args.stage == "cpu" and code == 0 and args.gpu_replay:
+        return _start_gpu(args)
+    return code
+
+
+def _delivery_status(args: argparse.Namespace, result: dict) -> int:
+    payload = {"stage": args.stage, "audit_id": args.audit_id, **result}
+    if args.stage == "archive" and args.archive_status:
+        from .common import atomic_json
+
+        atomic_json(args.archive_status, payload)
+    failed = result["status"] != "complete"
+    print(json.dumps(payload, ensure_ascii=False), file=sys.stderr if failed else sys.stdout, flush=True)
+    return int(failed)
+
+
+def _run_stage(args: argparse.Namespace) -> int:
     if args.stage == "report":
         from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.report import write_report
 
@@ -50,49 +93,58 @@ def main(argv: list[str] | None = None) -> int:
         from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.gpu_replay import schedule
 
         return schedule(args)
-    if args.stage == "gpu-frequency":
-        if args.frequency is None or args.gpu is None:
-            raise SystemExit("gpu-frequency requires --frequency and --gpu")
-        from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.gpu_replay import run_frequency
-
-        return run_frequency(args)
+    args.original_visibility = os.environ.get("CUDA_VISIBLE_DEVICES")
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.pipeline import run_cpu
 
     code = run_cpu(args)
     print(f"[adaptive0-nid] cpu exit {code} report {args.report}", flush=True)
-    if code == 0 and args.gpu_replay:
-        env = os.environ.copy()
-        env.pop("CUDA_VISIBLE_DEVICES", None)
-        command = [
-            sys.executable, "-m", "analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run",
-            "--stage", "gpu",
-            "--audit-id", args.audit_id,
-            "--frequencies", ",".join(args.frequencies),
-            "--resolved-cache", str(args.cache),
-            "--resolved-report", str(args.report),
-            "--gpu-windows", str(args.gpu_windows),
-            "--poll-seconds", str(args.poll_seconds),
-            "--threads", str(args.threads),
-        ]
-        if args.gpus:
-            command.extend(["--gpus", args.gpus])
-        if args.gpu_wait:
-            command.append("--gpu-wait")
-        return subprocess.call(command, env=env)
     return code
+
+
+def _start_gpu(args: argparse.Namespace) -> int:
+    command = [
+        sys.executable, "-m", "analysis.mstt_temporal_mix_e_adaptive0_nid_audit.run",
+        "--stage", "gpu", "--audit-id", args.audit_id, "--frequencies", ",".join(args.frequencies),
+        "--resolved-cache", str(args.cache), "--report-dir", str(args.report),
+        "--gpu-windows", str(args.gpu_windows), "--poll-seconds", str(args.poll_seconds),
+        "--gpu-parallel", str(args.gpu_parallel), "--threads", str(args.threads),
+    ]
+    if args.gpus:
+        command.extend(["--gpus", args.gpus])
+    if args.gpu_wait:
+        command.append("--gpu-wait")
+    if args.recover_validation:
+        command.append("--recover-validation")
+    for candidate in args.gpu_candidate:
+        command.extend(["--gpu-candidate", candidate])
+    env = os.environ.copy()
+    if args.original_visibility is None:
+        env.pop("CUDA_VISIBLE_DEVICES", None)
+    else:
+        env["CUDA_VISIBLE_DEVICES"] = args.original_visibility
+    return subprocess.call(command, env=env)
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Audit Adaptive0 NID16 road classes. CPU by default.")
     parser.add_argument("--audit-id", default="")
-    parser.add_argument("--frequencies", default="30min,1h")
-    parser.add_argument("--stage", choices=("cpu", "gpu", "gpu-frequency", "report"), default="cpu")
+    parser.add_argument("--frequencies")
+    parser.add_argument("--stage", choices=("cpu", "gpu", "gpu-frequency", "report", "select", "archive"), default="cpu")
     parser.add_argument("--run", action="append", default=[], help="frequency=/published/run/dir")
     parser.add_argument("--reference", action="append", default=[], help="e|nid_ffn96|nid_ffn64:frequency=/published/run/dir")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--resolved-cache", default="")
-    parser.add_argument("--resolved-report", default="")
+    parser.add_argument("--report-dir", "--resolved-report", dest="resolved_report", type=Path)
+    parser.add_argument("--archive-root", type=Path, help="TrafficFlow root on CPU2, for discovery or archive output")
+    parser.add_argument("--archive-id", help="version of a report snapshot on the archive root")
+    parser.add_argument("--archive-status", type=Path, help="local JSON path for archive success or failure")
+    parser.add_argument("--preprocess", choices=("raw", "row_l2"))
+    parser.add_argument("--k", type=int)
+    parser.add_argument("--selection-id", help="optional version for a selected classification")
+    parser.add_argument("--two-frequency-report", type=Path)
+    parser.add_argument("--gpu-parallel", type=int, default=2)
+    parser.add_argument("--gpu-candidate", action="append", default=[], help="extra candidate, e.g. raw:7")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--cluster-seed-start", type=int, default=42)
@@ -103,6 +155,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--gpu-wait", action="store_true")
     parser.add_argument("--gpus", default="")
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--gpu-lease-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--recover-validation", action="store_true")
     parser.add_argument("--frequency")
     parser.add_argument("--gpu-windows", type=int, default=128)
     parser.add_argument("--poll-seconds", type=int, default=20)
@@ -113,8 +167,10 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
         raise SystemExit("this audit keeps KMeans seeds 42..61; change the constants together with the report rule")
     if not 0 < args.min_class_fraction < 0.5:
         raise SystemExit("--min-class-fraction must sit between 0 and 0.5")
-    if args.gpu_windows < 1:
-        raise SystemExit("--gpu-windows must be positive")
+    if not 1 <= args.gpu_windows <= 128:
+        raise SystemExit("--gpu-windows must be between 1 and 128")
+    if not 1 <= args.gpu_parallel <= 4:
+        raise SystemExit("--gpu-parallel must be between 1 and 4")
     return args
 
 
@@ -127,7 +183,7 @@ def _frequencies(text: str) -> list[str]:
     allowed = ("30min", "1h", "2h", "day")
     items = [part.strip() for part in str(text).split(",") if part.strip()]
     unknown = [item for item in items if item not in allowed]
-    if unknown or len(items) != len(set(items)):
+    if not items or unknown or len(items) != len(set(items)):
         raise SystemExit(f"--frequencies must be a unique subset of {','.join(allowed)}")
     return [item for item in allowed if item in set(items)]
 
@@ -139,12 +195,12 @@ def _overrides(values: list[str], *, primary: bool) -> dict:
         if "=" not in value:
             raise SystemExit(f"expected name=path, got {value}")
         key, raw_path = value.split("=", 1)
-        path = Path(raw_path).expanduser()
-        if not path.is_dir():
-            raise SystemExit(f"run directory does not exist: {path}")
+        path = Path(raw_path).expanduser().resolve()
         if primary:
             if key not in {"30min", "1h", "2h", "day"}:
                 raise SystemExit(f"--run frequency must be 30min, 1h, 2h, or day, got {key}")
+            if key in parsed:
+                raise SystemExit(f"duplicate override: {key}")
             parsed[key] = path
             continue
         if ":" not in key:
@@ -152,6 +208,8 @@ def _overrides(values: list[str], *, primary: bool) -> dict:
         name, frequency = key.split(":", 1)
         if name not in names or frequency not in {"30min", "1h", "2h", "day"}:
             raise SystemExit(f"unknown reference {key}")
+        if (name, frequency) in parsed:
+            raise SystemExit(f"duplicate override: {key}")
         parsed[(name, frequency)] = path
     return parsed
 
