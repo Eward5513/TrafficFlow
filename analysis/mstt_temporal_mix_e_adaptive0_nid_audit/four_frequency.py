@@ -138,17 +138,15 @@ def write_evidence(report, history, roads, train, partitions, consensus, recomme
             b = profile.get((preprocess, k, right), {})
             left_m, left_e = a.get(f"{day_type}_morning"), a.get(f"{day_type}_evening")
             right_m, right_e = b.get(f"{day_type}_morning"), b.get(f"{day_type}_evening")
-            same_scale = row.get("relative_mean_gap") is not None and row["relative_mean_gap"] <= 0.2
-            opposed = (
-                None not in (left_m, left_e, right_m, right_e)
-                and (left_m - left_e) * (right_m - right_e) < 0
-            )
+            same_scale_opposed = None
+            if row["shape_status"] == "ready" and None not in (left_m, left_e, right_m, right_e):
+                same_scale_opposed = row["relative_mean_gap"] <= 0.2 and (left_m - left_e) * (right_m - right_e) < 0
             comparisons.append({
                 "preprocess": preprocess, "k": k, "day_type": day_type,
                 "left_class": left, "right_class": right,
                 "left_morning_evening_ratio": a.get(f"{day_type}_morning_evening_ratio"),
                 "right_morning_evening_ratio": b.get(f"{day_type}_morning_evening_ratio"),
-                "opposite_peak_periods_within_20pct_mean": row.get("shape_status") == "ready" and same_scale and opposed,
+                "opposite_peak_periods_within_20pct_mean": same_scale_opposed,
                 **row,
             })
     history_rows, history_members, contingency = _history_comparison(history, roads, train, partitions, curves)
@@ -183,8 +181,12 @@ def write_evidence(report, history, roads, train, partitions, consensus, recomme
         day = [value["ari"] for pair, value in pairs.items() if "day" in pair]
         others = [value["ari"] for pair, value in pairs.items() if "day" not in pair]
         shape = shape_keys[key]
-        hits = sum(row["opposite_peak_periods_within_20pct_mean"] for row in shape)
+        comparable_peaks = [row["opposite_peak_periods_within_20pct_mean"] for row in shape
+                            if row["opposite_peak_periods_within_20pct_mean"] is not None]
+        hits = sum(comparable_peaks) if comparable_peaks else None
         scores = [row["shape_pearson"] for row in shape if row.get("shape_pearson") is not None]
+        known_curves = [curve for (p, count, _, _), curve in curves.items()
+                        if (p, count) == key and all(row["raw_mean"] is not None for row in curve)]
         m = manifests.get(key, {})
         support = []
         if item["support"]:
@@ -212,28 +214,24 @@ def write_evidence(report, history, roads, train, partitions, consensus, recomme
             )},
             "historical_changed_fraction": historic.get(key, {}).get("changed_fraction"),
             "min_shape_pearson": min(scores, default=None), "opposite_peak_similar_scale_pairs": hits,
-            "zero_mean_class_day_types": sum(
-                1 for (p, count, _, _), curve in curves.items()
-                if (p, count) == key and all(row["raw_mean"] == 0 for row in curve)
-            ),
+            "zero_mean_class_day_types": sum(all(row["raw_mean"] == 0 for row in curve)
+                                            for curve in known_curves) if known_curves else None,
             "flow_quantile_ari": item["flow_quantile_ari"],
             "pooled_paired_validation_frequencies": sorted(error_keys[key]),
-            "legacy_screen_pass": item["screen_pass"], "legacy_rank": item["rank"],
+            "legacy_screen_pass": item["screen_pass"], "legacy_screened_rank": item["rank"],
             "support": support, "cautions": cautions,
         })
     ranked = sorted(
-        (row for row in evidence if row["legacy_screen_pass"] and row["pairs"] == len(expected_pairs)),
-        key=lambda row: (row["legacy_rank"], row["preprocess"], row["k"]),
+        (row for row in evidence if row["legacy_screened_rank"] is not None),
+        key=lambda row: row["legacy_screened_rank"],
     )
-    for position, row in enumerate(ranked, 1):
-        row["shared_embedding_rank"] = position
-    recommendation["shared_embedding_priority"] = [
+    recommendation["legacy_screened_priority"] = [
         {"preprocess": row["preprocess"], "k": row["k"]} for row in ranked[:4]
     ]
-    recommendation["shared_embedding_rule"] = (
-        "Original basic screen and ranking, with worst-frequency, shape, road and validation evidence in "
-        "shared_embedding_candidates.csv. Quantile overlap is a limitation on beyond-volume interpretation. "
-        "Explicit publication is a separate stage."
+    recommendation["legacy_screened_rule"] = (
+        "First four candidates in the original screened ranking. Worst-frequency, shape, road and "
+        "validation evidence in shared_embedding_candidates.csv is descriptive. "
+        "Quantile overlap limits interpretation beyond flow volume. Stage2 selection is explicit."
     )
     tables = report / "tables"
     for name, rows in (
