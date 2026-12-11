@@ -782,22 +782,51 @@ def _validate_zero_tail(config: Mapping[str, Any]) -> None:
 
 
 def _validate_time_layout(config: Mapping[str, Any]) -> None:
-    """A–E replace the 16-d TOD+DOW block. ``tod_dow`` is the historical layout and is not checked here."""
+    """A–E replace the 16-d TOD+DOW block. ``tod_dow`` is the historical layout and is not checked here.
+
+    ``tod_jointhour`` may also run with the adaptive table removed. That profile keeps
+    Value32 | NID16 | TOD8 | JointHour8, sets ``d_model`` to 64, leaves
+    ``use_adaptive_embedding`` false, and leaves ``adaptive_embedding_dim`` null so no
+    adaptive parameter is allocated and no zero tail is concatenated. The other four
+    layouts stay on Adaptive32. The global default is unchanged.
+    """
     layout = str(config.get("time_layout") or "tod_dow")
     if layout == "tod_dow":
         return
+    adaptive = bool(config.get("use_adaptive_embedding"))
+    adaptive0 = layout == "tod_jointhour" and not adaptive
     expected = {
-        "d_model": 96, "base_embedding_dim": 64, "value_embedding_dim": 32, "node_embedding_dim": 16,
-        "tod_embedding_dim": 0, "dow_embedding_dim": 0, "adaptive_embedding_dim": 32,
-        "steps_per_day": 288, "input_window": 12, "fixed_zero_tail_dim": 0,
+        "d_model": 64 if adaptive0 else 96,
+        "base_embedding_dim": 64,
+        "value_embedding_dim": 32,
+        "node_embedding_dim": 16,
+        "tod_embedding_dim": 0,
+        "dow_embedding_dim": 0,
+        "steps_per_day": 288,
+        "input_window": 12,
+        "fixed_zero_tail_dim": 0,
     }
+    if not adaptive0:
+        expected["adaptive_embedding_dim"] = 32
     wrong = {key: (int(config.get(key, 0) or 0), value) for key, value in expected.items()
              if int(config.get(key, 0) or 0) != value}
     if wrong:
         raise ValueError(f"time layout {layout} width mismatch (got, expected): {wrong}")
     if bool(config.get("use_tod")) or bool(config.get("use_dow")):
         raise ValueError("a replacement time layout disables the separate TOD and DOW tables")
-    if not bool(config.get("use_node_embedding")) or not bool(config.get("use_adaptive_embedding")):
+    if not bool(config.get("use_node_embedding")):
+        raise ValueError("a replacement time layout keeps NID16")
+    if adaptive0:
+        if config.get("adaptive_embedding_dim") is not None:
+            raise ValueError(
+                "tod_jointhour Adaptive0 leaves adaptive_embedding_dim null; "
+                "a numeric width is not allocated and must not be recorded as a placeholder"
+            )
+        if str(config.get("pretrain_id_axis") or "none") != "none":
+            raise ValueError("tod_jointhour Adaptive0 keeps pretrain_id_axis=none")
+        if int(config.get("fixed_zero_tail_dim") or 0) != 0:
+            raise ValueError("tod_jointhour Adaptive0 does not append a zero tail")
+    elif not adaptive:
         raise ValueError("a replacement time layout keeps NID16 and the relative-position Adaptive32")
     if str(config.get("adaptive_embedding_index_mode") or "relative_position") != "relative_position":
         raise ValueError("a replacement time layout keeps adaptive_embedding_index_mode=relative_position")
