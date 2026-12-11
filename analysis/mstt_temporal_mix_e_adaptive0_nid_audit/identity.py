@@ -1,0 +1,318 @@
+"""Q1. Load the inflow-selected NID table and prove its row order.
+
+``best_checkpoint.pt`` is the validation-inflow checkpoint. The loss checkpoint
+is extracted beside it and is not a source of labels. A failed node-order proof
+blocks every road-class file.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
+    CHANNELS,
+    EVAL_SEEDS,
+    INFLOW_CHECKPOINT,
+    LOSS_CHECKPOINT,
+    N_NODES,
+    NID_DIM,
+    NID_KEY,
+    array_sha256,
+    atomic_json,
+    atomic_npy,
+    file_sha256,
+    finite_float,
+    read_json,
+    relative_delta,
+    text_sha256,
+    write_csv,
+)
+
+
+def extract_source(record: dict[str, Any], destination: Path, *, primary: bool) -> dict[str, Any]:
+    destination.mkdir(parents=True, exist_ok=True)
+    if record.get("status") != "ready" or not record.get("run_dir"):
+        payload = {"status": "unavailable", "reason": record.get("reason"), "primary": primary, **record}
+        atomic_json(destination / "manifest.json", payload)
+        return payload
+    run_dir = Path(record["run_dir"])
+    try:
+        roads = prove_node_order(run_dir)
+        inflow = _load_role(run_dir, INFLOW_CHECKPOINT, expected_rule="best_by_inflow", roads=roads, primary=primary)
+        loss = _load_role(run_dir, LOSS_CHECKPOINT, expected_rule="best_by_loss", roads=roads, primary=primary, required=False)
+        snapshots = _epoch_snapshots(run_dir, inflow["nid"])
+        metrics = _metric_rows(run_dir, record)
+    except Exception as exc:
+        payload = {"status": "blocked", "reason": str(exc), "primary": primary, "run_dir": run_dir.as_posix()}
+        atomic_json(destination / "manifest.json", payload)
+        return payload
+    atomic_npy(destination / "nid.npy", inflow["nid"])
+    if loss.get("nid") is not None:
+        atomic_npy(destination / "nid_by_loss.npy", loss["nid"])
+    atomic_json(destination / "roads.json", roads)
+    payload = {
+        "status": "ready",
+        "primary": primary,
+        "reason": None,
+        "run_dir": run_dir.as_posix(),
+        "run_id": record.get("run_id"),
+        "experiment_id": record.get("experiment_id"),
+        "frequency": record.get("frequency"),
+        "dataset_id": record.get("dataset_id"),
+        "discovery": record.get("discovery"),
+        "roads": {key: value for key, value in roads.items() if key != "road_ids"},
+        "road_ids_sha256": roads["road_ids_sha256"],
+        "n_nodes": len(roads["road_ids"]),
+        "inflow": {key: value for key, value in inflow.items() if key != "nid"},
+        "loss": {key: value for key, value in loss.items() if key != "nid"},
+        "epoch_snapshots": snapshots,
+        "q6_temporal_coverage": "epoch_tables" if snapshots else "insufficient_only_selected_checkpoints",
+    }
+    atomic_json(destination / "manifest.json", payload)
+    write_csv(destination / "metrics.csv", metrics)
+    return payload
+
+
+def prove_node_order(run_dir: Path) -> dict[str, Any]:
+    """Re-run the training graph check. A mismatch raises instead of guessing an order."""
+    from data_root import resolve_role_path
+    from MSTT.data.graph import load_r_graph
+
+    config = read_json(Path(run_dir) / "resolved_config.json", {})
+    if not isinstance(config, dict) or not config:
+        raise RuntimeError(f"{run_dir} has no resolved_config.json")
+    for key in ("graph_path", "r_nodes", "data_root"):
+        if not str(config.get(key) or "").strip():
+            raise RuntimeError(f"resolved config has no {key}")
+    graph_path = resolve_role_path(config["graph_path"], role="input", parameter="graph_path")
+    nodes_path = resolve_role_path(config["r_nodes"], role="input", parameter="r_nodes")
+    window_root = resolve_role_path(config["data_root"], role="input", parameter="data_root")
+    mapping = window_root / "node_mapping.csv"
+    expected = int(config.get("num_nodes") or N_NODES)
+    _graph, info = load_r_graph(
+        graph_path,
+        r_nodes_path=nodes_path,
+        window_node_mapping=mapping,
+        expected_nodes=expected,
+        direction=str(config.get("spatial_direction") or "bidirectional"),
+    )
+    road_ids = [str(item) for item in info["node_ids"]]
+    if len(road_ids) != N_NODES or len(set(road_ids)) != N_NODES:
+        raise RuntimeError(f"node mapping has {len(road_ids)} rows and {len(set(road_ids))} unique ids")
+    if any(not road_id or road_id == "None" for road_id in road_ids):
+        raise RuntimeError("node mapping contains an empty road id")
+    joined = "\n".join(road_ids) + "\n"
+    return {
+        "road_ids": road_ids,
+        "road_ids_sha256": text_sha256(joined),
+        "graph_path": graph_path.as_posix(),
+        "graph_sha256": info.get("graph_sha256"),
+        "r_nodes": nodes_path.as_posix(),
+        "node_mapping": mapping.as_posix(),
+        "node_mapping_sha256": file_sha256(mapping),
+        "direction": str(config.get("spatial_direction") or "bidirectional"),
+        "adjacency_definition": "adjacency[u, v] = 1 means traffic from u to v",
+        "num_nodes": N_NODES,
+    }
+
+
+def _load_role(
+    run_dir: Path,
+    filename: str,
+    *,
+    expected_rule: str,
+    roads: dict[str, Any],
+    primary: bool,
+    required: bool = True,
+) -> dict[str, Any]:
+    path = Path(run_dir) / filename
+    if not path.is_file():
+        if required:
+            raise RuntimeError(f"missing {filename}")
+        return {"present": False, "nid": None, "reason": f"missing {filename}"}
+    import torch
+
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    state = checkpoint.get("model_state_dict")
+    if not isinstance(state, dict) or NID_KEY not in state:
+        raise RuntimeError(f"{filename} has no {NID_KEY}")
+    forbidden = [key for key in state if "adaptive_embedding" in key or "zero_tail" in key]
+    if primary and forbidden:
+        raise RuntimeError(f"{filename} still contains {forbidden}")
+    weight = state[NID_KEY].detach().cpu().numpy().astype(np.float32)
+    if weight.shape != (N_NODES, NID_DIM):
+        raise RuntimeError(f"{filename} {NID_KEY} shape {tuple(weight.shape)} != {(N_NODES, NID_DIM)}")
+    if not np.isfinite(weight).all():
+        raise RuntimeError(f"{filename} NID contains a non-finite value")
+    if primary:
+        _assert_adaptive0(read_json(run_dir / "resolved_config.json", {}), state)
+    rule = str(checkpoint.get("selection_rule") or "")
+    if rule != expected_rule:
+        if primary or rule:
+            raise RuntimeError(f"{filename} selection_rule={rule!r}, expected {expected_rule}")
+        rule = expected_rule
+    epoch = int(checkpoint["epoch"])
+    _assert_history_epoch(run_dir, epoch, expected_rule, checkpoint.get("selection_metric_value"))
+    return {
+        "present": True,
+        "nid": weight,
+        "file": path.as_posix(),
+        "checkpoint_sha256": file_sha256(path),
+        "nid_sha256": array_sha256(weight),
+        "epoch": epoch,
+        "selection_rule": rule,
+        "selection_metric_value": finite_float(checkpoint.get("selection_metric_value")),
+        "node_order_sha256": roads["road_ids_sha256"],
+        "forbidden_keys": forbidden,
+    }
+
+
+def _assert_adaptive0(config: dict, state: dict) -> None:
+    if config.get("use_adaptive_embedding") is not False:
+        raise RuntimeError("Adaptive0 checkpoint has use_adaptive_embedding enabled")
+    if config.get("adaptive_embedding_dim") is not None:
+        raise RuntimeError("Adaptive0 checkpoint records a numeric adaptive_embedding_dim")
+    if int(config.get("fixed_zero_tail_dim") or 0) != 0:
+        raise RuntimeError("Adaptive0 checkpoint records a zero tail")
+    if int(config.get("d_model") or 0) != 64:
+        raise RuntimeError(f"Adaptive0 d_model is {config.get('d_model')}")
+    if str(config.get("time_layout") or "") != "tod_jointhour":
+        raise RuntimeError(f"time_layout is {config.get('time_layout')}")
+    adaptive = ((config.get("architecture") or {}).get("embedding") or {}).get("adaptive") or {}
+    if adaptive.get("enabled") is not False or int(adaptive.get("parameters") or 0) != 0:
+        raise RuntimeError("architecture still enables an adaptive table")
+    widths = ((config.get("architecture") or {}).get("embedding") or {}).get("concat_widths") or {}
+    if int(widths.get("value") or 0) != 32 or int(widths.get("node") or 0) != 16 or int(widths.get("time") or 0) != 16:
+        raise RuntimeError(f"concat widths are {widths}")
+    shapes = {
+        "embedding.time_tables.tod": (288, 8),
+        "embedding.time_tables.jointhour": (48, 8),
+    }
+    for key, shape in shapes.items():
+        if key not in state:
+            raise RuntimeError(f"missing time table {key}")
+        got = tuple(int(item) for item in state[key].shape)
+        if got != shape:
+            raise RuntimeError(f"{key} shape {got} != {shape}")
+
+
+def _assert_history_epoch(run_dir: Path, epoch: int, rule: str, metric_value: Any) -> None:
+    rows = read_json(run_dir / "training_history.json", [])
+    if not isinstance(rows, list) or [int(row.get("epoch", -1)) for row in rows] != list(range(100)):
+        raise RuntimeError("training history is not epochs 0..99")
+    field = "best_by_inflow_epoch" if rule == "best_by_inflow" else "best_by_loss_epoch"
+    value_field = "best_by_inflow_value" if rule == "best_by_inflow" else "best_by_loss_value"
+    recorded = rows[-1].get(field)
+    if recorded is None or int(recorded) != int(epoch):
+        raise RuntimeError(f"history {field}={recorded} != checkpoint epoch {epoch}")
+    recorded_value = finite_float(rows[-1].get(value_field))
+    metric = finite_float(metric_value)
+    if recorded_value is None or metric is None or abs(recorded_value - metric) > 1e-4:
+        raise RuntimeError(f"history {value_field}={recorded_value} != checkpoint value {metric}")
+
+
+def _epoch_snapshots(run_dir: Path, final_nid: np.ndarray) -> list[dict[str, Any]]:
+    """Real saved NID arrays only. Selected checkpoints are not relabelled as a trajectory."""
+    found = []
+    roots = [Path(run_dir) / "monitoring"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*.npy")):
+            text = path.as_posix().lower()
+            if any(token in text for token in ("grad", "update", "moment", "support", "activation")):
+                continue
+            if not any(token in text for token in ("identity", "node_embedding", "nid")):
+                continue
+            array = np.load(path, mmap_mode="r")
+            if tuple(array.shape) != final_nid.shape:
+                continue
+            found.append({"path": path.as_posix(), "sha256": file_sha256(path), "bytes": path.stat().st_size})
+    return found
+
+
+def _metric_rows(run_dir: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = []
+    for split in ("validation", "test"):
+        sampling = read_json(Path(run_dir) / f"{split}_sampling_metrics.json", {})
+        mean = sampling.get("mean") if isinstance(sampling, dict) else None
+        if not isinstance(mean, dict):
+            rows.append({
+                "frequency": record.get("frequency"),
+                "experiment_id": record.get("experiment_id"),
+                "run_id": record.get("run_id"),
+                "split": split,
+                "status": "missing",
+                "used_for_selection": False,
+            })
+            continue
+        item = {
+            "frequency": record.get("frequency"),
+            "experiment_id": record.get("experiment_id"),
+            "run_id": record.get("run_id"),
+            "split": split,
+            "status": "ready",
+            "aggregation": sampling.get("aggregation"),
+            "used_for_selection": split == "validation",
+            "evaluation_seeds": ",".join(str(seed) for seed in EVAL_SEEDS),
+        }
+        for channel in ("mae", *CHANNELS):
+            key = "mae" if channel == "mae" else f"{channel}_mae"
+            item[key] = finite_float(mean.get(key))
+        item["inflow_wape"] = finite_float(mean.get("inflow_wape"))
+        item["wape"] = finite_float(mean.get("wape"))
+        rows.append(item)
+    return rows
+
+
+def performance_table(identity_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pair Adaptive0 with E and with the available independent NID. Test rows are descriptive."""
+    by_key = {}
+    for record in identity_records:
+        if record.get("status") != "ready":
+            continue
+        metrics = read_csv_ready(Path(record["metrics_dir"]) / "metrics.csv") if record.get("metrics_dir") else []
+        for row in metrics:
+            by_key[(record["source"], row.get("frequency"), row.get("split"))] = row
+    output = []
+    frequencies = sorted({record["frequency"] for record in identity_records if record.get("frequency")})
+    for frequency in frequencies:
+        for split in ("validation", "test"):
+            left = by_key.get(("adaptive0", frequency, split))
+            if left is None or left.get("status") != "ready":
+                output.append({"frequency": frequency, "split": split, "reference": "", "status": "primary_metrics_missing"})
+                continue
+            for reference in ("e", "nid_ffn96", "nid_ffn64"):
+                right = by_key.get((reference, frequency, split))
+                if right is None or right.get("status") != "ready":
+                    output.append({
+                        "frequency": frequency, "split": split, "reference": reference,
+                        "status": "reference_unavailable", "used_for_selection": False,
+                    })
+                    continue
+                for metric in ("mae", "inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "inflow_wape"):
+                    a = finite_float(left.get(metric))
+                    b = finite_float(right.get(metric))
+                    output.append({
+                        "frequency": frequency,
+                        "split": split,
+                        "reference": reference,
+                        "metric": metric,
+                        "adaptive0": a,
+                        "reference_value": b,
+                        "delta": None if a is None or b is None else a - b,
+                        "relative_delta": relative_delta(a, b),
+                        "used_for_selection": False,
+                        "status": "described",
+                        "note": "width and the rest of the model also differ; the delta is not an Adaptive32 effect",
+                    })
+    return output
+
+
+def read_csv_ready(path: Path) -> list[dict[str, str]]:
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import read_csv
+
+    return read_csv(path)
