@@ -1,0 +1,44 @@
+{
+  "flow": {
+    "status": "ready",
+    "source": "/mnt/gpu2Data/tzhang174/worktrees/cpu2/analysis/mstt_shared_spatial_qk_audit/report/cpu2/cpu2-e-shared-spatial-qk-20261211/manifests/flow_layers.json",
+    "definition": "30min seed 42 train y_raw inflow, equal-road tertiles",
+    "rule": "a road on a cut belongs to the lower bin; labels do not select samples",
+    "names": [
+      "low",
+      "mid",
+      "high"
+    ],
+    "note": "Labels are the prior E audit's train-inflow tertiles in native road order. They are not recomputed from attention.",
+    "edge_ids_checked_at_runtime": true,
+    "n_edges": 1406,
+    "counts": {
+      "0": 469,
+      "1": 468,
+      "2": 469
+    }
+  },
+  "e_nid": {
+    "status": "ready",
+    "source": "E checkpoint embedding.node_embedding.weight",
+    "shape": [
+      1406,
+      16
+    ],
+    "sha256": "afdfb2af4e980664db77ab1df994059fc29a50dff8c9a2c00d2b9575cc5db36a",
+    "algorithm": "sklearn.cluster.KMeans",
+    "k": 4,
+    "seed": 42,
+    "n_init": 10,
+    "standardize": false,
+    "inertia": 104.98170748823763,
+    "note": "Recomputed from this E checkpoint. Not the historical Adaptive32 NID classification.",
+    "counts": {
+      "0": 357,
+      "1": 438,
+      "2": 191,
+      "3": 420
+    }
+  },
+  "edge_count": 1406
+}
