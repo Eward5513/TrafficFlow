@@ -1,0 +1,14 @@
+{
+  "row_concentration_quantiles.csv": "Seed mean within a date, equal-date mean, then road quantiles. self_handling says whether the diagonal was removed. topk_mass_k and keys_for_50/80/90/95/99 are the primary concentration fields; top32 remains the inclusive alias of top-32 mass.",
+  "road_summary.csv": "One row per frequency, split, period, head and edge. Values are seed means averaged with equal date weight.",
+  "hub_top30.csv": "Top 30 keys by equal-date column mass. Column mass sums to 1.",
+  "period_pair_differences.csv": "Paired TV and JS. sampling_seed=cross_seed or cross_date marks the non-period references. Signed attention delta is not treated as a small change.",
+  "block_mass_and_enrichment.csv": "Test rows use validation-frozen labels. Enrichment divides class mass by key proportion or by column-mass baseline.",
+  "permutation_baselines.csv": "Primary columns are self_excluded_actual_within_mass, self_excluded_null_p95, and self_excluded_flow_null_p95 from one diagonal-zeroed renormalized matrix. inclusive_* is descriptive. 100 class-size-preserving shuffles, seed 42. KMeans blocks on the fitting split are not evidence.",
+  "topology_mass.csv": "Exclusive directed relation mass. uniform_ is the candidate-count baseline. Geographic distance is NA.",
+  "observation_mass.csv": "Target-step speed_observation_count. Zero is none. Positive tertiles are frozen on validation.",
+  "intervention_by_date_and_stratum.csv": "One row per frequency, strategy, split, date and period. n_seeds is the number of intervention seeds actually aggregated, default seed 42 only. relative_delta is (mae-native)/native. BLOCKED rows keep their reason and are not negative results.",
+  "hub_inclusion_top30.csv": "Equal-date top keys by inclusion frequency. inclusion_ex ranks after removing self.",
+  "observation_paired.csv": "side=query_mass_on_positive_keys is the query-side pairing. side=key_received_mass_ex_self is the key-side pairing after dropping self and renormalizing. count_source distinguishes the target step from the 12-step sum.",
+  "units": "MAE and RMSE are raw vehicle counts after the training target scaler. Attention is a probability. relative_delta is dimensionless."
+}
