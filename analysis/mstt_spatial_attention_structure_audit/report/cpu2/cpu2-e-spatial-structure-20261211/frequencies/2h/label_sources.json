@@ -1,0 +1,133 @@
+{
+  "flow": {
+    "status": "ready",
+    "source": "/mnt/gpu2Data/tzhang174/worktrees/cpu2/analysis/mstt_shared_spatial_qk_audit/report/cpu2/cpu2-e-shared-spatial-qk-20261211/manifests/flow_layers.json",
+    "definition": "30min seed 42 train y_raw inflow, equal-road tertiles",
+    "rule": "a road on a cut belongs to the lower bin; labels do not select samples",
+    "names": [
+      "low",
+      "mid",
+      "high"
+    ],
+    "note": "Labels are the prior E audit's train-inflow tertiles in native road order. They are not recomputed from attention.",
+    "edge_ids_checked_at_runtime": true,
+    "n_edges": 1406
+  },
+  "historical_nid": {
+    "status": "ready",
+    "source": "/mnt/gpu2Data/tzhang174/worktrees/cpu2/analysis/mstt_nid_deep_audit/cluster_assignments.csv",
+    "experiment_id": "state_aux_gate_adaptive32_projected_all_monitor",
+    "algorithm": "kmeans",
+    "k": 4,
+    "seed": 42,
+    "note": "These labels are the Adaptive32 monitor NID clustering, aligned by published road_index. They are not E's node embedding and are not called E's original classes."
+  },
+  "decile": {
+    "status": "ready",
+    "source": "/data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/shared/road_classes/road_inflow_decile4_v1.npz",
+    "definition": "road_inflow_decile4_v1",
+    "note": "Published train-inflow decile classes D1-D3/D4-D5/D6-D7/D8-D10. This is a flow grouping, not an NID clustering."
+  },
+  "e_nid": {
+    "status": "ready",
+    "source": "E checkpoint embedding.node_embedding.weight",
+    "shape": [
+      1406,
+      16
+    ],
+    "sha256": "2f0d5c98be400dda553dca7f2c81d85324228dd3f1ce243ea13b47c86c93e3f0",
+    "algorithm": "sklearn.cluster.KMeans",
+    "k": 4,
+    "seed": 42,
+    "n_init": 10,
+    "standardize": false,
+    "inertia": 106.1176947302593,
+    "sensitivity": {
+      "3": {
+        "inertia": 113.55880530784403
+      },
+      "5": {
+        "inertia": 99.20512915256968
+      },
+      "8": {
+        "inertia": 88.1095452414803
+      }
+    },
+    "note": "Recomputed from this E checkpoint. Not the historical Adaptive32 NID classification."
+  },
+  "adaptive": {
+    "status": "ready",
+    "source": "E checkpoint adaptive.adaptive_embedding",
+    "index_mode": "relative_position",
+    "averaged_axis": 0,
+    "shape": [
+      12,
+      1406,
+      32
+    ],
+    "road_effect_shape": [
+      1406,
+      32
+    ],
+    "sha256": "c730d31212ee159b6ff27717e82c6a27826e0853ad58d906aa9b4d391194c141",
+    "algorithm": "sklearn.cluster.KMeans",
+    "k": 4,
+    "seed": 42,
+    "n_init": 10,
+    "inertia": 57.054247173529845,
+    "is_adaptive32_monitor": true,
+    "note": "Road main effect is the mean over the non-road axis minus the global mean. A width of 32 does not make this the historical Adaptive32 monitor checkpoint."
+  },
+  "attention": {
+    "k": 4,
+    "seed": 42,
+    "n_init": 10,
+    "note": "Fit on the equal-date validation template. Test windows are not used to choose clusters.",
+    "heads": [
+      {
+        "head": 0,
+        "inertia": 2.208911894252442,
+        "feature_shape": [
+          1406,
+          4218
+        ],
+        "reduction": "none",
+        "column_order": "native",
+        "fit_split": "validation"
+      },
+      {
+        "head": 1,
+        "inertia": 0.15264220846806414,
+        "feature_shape": [
+          1406,
+          4218
+        ],
+        "reduction": "none",
+        "column_order": "native",
+        "fit_split": "validation"
+      },
+      {
+        "head": 2,
+        "inertia": 1.7329216916911536,
+        "feature_shape": [
+          1406,
+          4218
+        ],
+        "reduction": "none",
+        "column_order": "native",
+        "fit_split": "validation"
+      },
+      {
+        "head": 3,
+        "inertia": 4.649281651705757,
+        "feature_shape": [
+          1406,
+          4218
+        ],
+        "reduction": "none",
+        "column_order": "native",
+        "fit_split": "validation"
+      }
+    ]
+  }
+}
