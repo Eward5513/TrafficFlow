@@ -99,9 +99,14 @@ def build_candidate(
         }
     stability /= float(len(per_frequency))
     own, other, margin, singleton = _margins(combined, consensus)
+    aligned_rows = [payload["aligned_representative"] for payload in frequency_payload.values()]
     representatives_agree = np.ones(N_NODES, dtype=bool)
-    for payload in frequency_payload.values():
-        representatives_agree &= payload["aligned_representative"] == consensus
+    if aligned_rows:
+        for other in aligned_rows[1:]:
+            representatives_agree &= other == aligned_rows[0]
+    match_consensus = np.ones(N_NODES, dtype=bool)
+    for aligned in aligned_rows:
+        match_consensus &= aligned == consensus
     report_candidate.mkdir(parents=True, exist_ok=True)
     mapping_rows = []
     frequency_rows = []
@@ -116,6 +121,7 @@ def build_candidate(
             "other_coassociation": float(other[index]) if np.isfinite(other[index]) else None,
             "singleton": int(singleton[index]),
             "representative_frequencies_agree": int(bool(representatives_agree[index])),
+            "representatives_match_consensus": int(bool(match_consensus[index])),
         }
         frequency_row = {
             "node_index": index,
@@ -166,6 +172,17 @@ def build_candidate(
         "coassociation_path": (heavy / "coassociation.npz").as_posix(),
         "coassociation_sha256": file_sha256(heavy / "coassociation.npz"),
         "stability_definition": "mean over frequencies of the fraction of draws whose Hungarian-aligned label equals the consensus class; not a calibrated probability",
+        "representative_frequencies_agree_definition": "1 when every frequency's Hungarian-aligned representative label is the same, even if that shared label is not the consensus class",
+        "representatives_match_consensus_definition": "1 when every frequency's Hungarian-aligned representative label equals the consensus class",
+        "verified_identity": {
+            frequency: {
+                "graph_sha256": (sources[f"adaptive0:{frequency}"].get("verified_identity") or {}).get("graph_sha256"),
+                "split_manifest_sha256": (sources[f"adaptive0:{frequency}"].get("verified_identity") or {}).get("split_manifest_sha256"),
+                "evaluation_sampling_seeds": (sources[f"adaptive0:{frequency}"].get("verified_identity") or {}).get("evaluation_sampling_seeds"),
+                "validation_dates": ((sources[f"adaptive0:{frequency}"].get("verified_identity") or {}).get("splits") or {}).get("validation"),
+            }
+            for frequency in frequencies
+        },
         "margin_definition": "mean co-association to other members of the assigned class, excluding self, minus mean co-association to roads outside the class; NA for a singleton",
         "unstable_rule": "singleton or stability < 0.5 or margin < 0.05; the road still keeps its hard class_id",
         "unstable_count": len(unstable),
