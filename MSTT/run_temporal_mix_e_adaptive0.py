@@ -1,8 +1,8 @@
 """Queue the temporal-mix E model with Adaptive32 removed.
 
 The model config is shared. This machine's task list is
-``MSTT/configs/temporal_mix_e_adaptive0/jobs.json``. The committed list is
-the two p5_p15 frequencies 30min and 1h. Another machine edits that file;
+``MSTT/configs/temporal_mix_e_adaptive0/jobs.json``. The local list is
+the two p5_p15 frequencies 2h and day. Another machine edits that file;
 this module does not name a GPU index or a data-disk path.
 
 A job starts only on a card with no compute process and a free shared GPU
