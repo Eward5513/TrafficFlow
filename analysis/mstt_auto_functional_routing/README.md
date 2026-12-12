@@ -31,27 +31,36 @@
 
 恢复时先接管存活进程并等其退出，核对 PID 与启动 ticks。每项每阶段最多三次失败尝试，资源等待不计入。未完成训练按 last 恢复，已达 100 轮的 last 只补结束流程，无 last 时按 finish_run 补缺。损坏且无法恢复的未完成自有目录保留在 OPS/failed，原条件和 run_id 不变。阶段 marker 校验配置、数据、窗口、权重和分片身份。退出 0 表示指定流程完成，finish 单独完成后状态为 audit_pending。退出 2 表示存在缺口，退出 3 表示按 STOP 停止。启动参数、环境或锁错误以非零退出。
 
+`common.py` 列出各阶段依赖，按相对路径和文件 SHA256 计算实现指纹。GPU 回放、CPU 汇总和报告开始时记录指纹，写入 `audit.json`、`cpu.json` 和 `artifact_manifest.json` 前再次比对。缺少指纹或指纹不符时，该阶段及下游需要重建。每次成功写入都有独立的 generation，即使结果数值相同也会更新下游依赖。单改报告只重建报告，单改汇总复用 GPU 分片。训练清单和权重身份不含审计指纹。仅报告模式将过期上游列为缺口。
+
 在 GPU4 宿主机的 Bash 中使用以下环境。这里给出的批次名为 `timee_afr_v1_gpu4`，后续命令沿用同一批次。先进入固定工作树。
 
 ```bash
+eval "$(/mnt/gpu2Data/tzhang174/env/miniforge3/bin/python -m conda shell.bash activate /mnt/gpu2Data/tzhang174/env/trafficflow)"
 export TRAFFICFLOW_CODE_ROOT=/mnt/gpu2Data/tzhang174/worktrees/gpu4
 export TRAFFICFLOW_DATA_ROOT=/data/tzhang174/trafficflow-local/input/TrafficFlow
 export TRAFFICFLOW_OUTPUT_ROOT=/mnt/cpu2Data/tzhang174/TrafficFlow
 export TRAFFICFLOW_TMP_ROOT=/data/tzhang174/trafficflow-local/tmp
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 cd "$TRAFFICFLOW_CODE_ROOT"
 PY=/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python
 B=timee_afr_v1_gpu4
 R="$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s"
 OPS="$R/operations/mstt_auto_functional_routing/$B"
 AUDIT="$R/audits/mstt_auto_functional_routing/$B"
-AFR=("$PY" -B -m MSTT.run_auto_functional_routing --batch-id "$B" --max-gpu-jobs 4 --poll-seconds 20)
+AFR=("$PY" -B -u -m MSTT.run_auto_functional_routing --batch-id "$B" --max-gpu-jobs 4 --poll-seconds 20)
+launch_afr_gpu4() {
+  local log="$OPS/launch_$(date -u +%Y%m%dT%H%M%SZ).log"
+  nohup setsid "${AFR[@]}" --stage all "$@" </dev/null >>"$log" 2>&1 &
+  disown "$!" 2>/dev/null || true
+  printf 'launch_log=%s\n' "$log"
+}
 ```
 
-首次启动用下面一条命令。控制器在前台运行，可放在已有的持久终端中。启动检查挂载通过后，日志自动进入 CPU2。
+确认 CPU2 挂载正常且没有同批次进程和清单后首次独立启动。用 `scheduler.pid` 和 `status.json` 核对最终 PID、启动 ticks、命令行及心跳推进。
 
 ```bash
-"${AFR[@]}" --stage all
+mkdir -p "$OPS" && launch_afr_gpu4
 ```
 
 在另一个终端设置上面的变量后查看状态、等待原因、ETA 和日志。
@@ -73,7 +82,7 @@ touch "$OPS/STOP"
 
 ```bash
 if [ -f "$OPS/STOP" ]; then mv "$OPS/STOP" "$OPS/STOP.$(date -u +%s)"; fi
-"${AFR[@]}" --resume --stage all
+launch_afr_gpu4 --resume
 ```
 
 需要分阶段补全时单独选用以下命令。finish 仅收尾，audit 接着完成全量与面板审计、汇总和报告，report 仅从现有合格分片和表重新生成报告。

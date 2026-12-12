@@ -5,10 +5,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .common import BASE, SEEDS, SPLITS, STATES, artifact, csv_text, fingerprint, identity, read, valid_marker, write
-
-from .run_task import require
 from reimplementation.common.utils.atomic_io import atomic_write_npz
+from .common import (BASE, SEEDS, SPLITS, STATES, artifact, csv_text, fingerprint, identity, implementation,
+                     read, require, valid_marker, write, write_marker)
 
 
 def gather(x, route):
@@ -159,8 +158,9 @@ def stability(tables, folder, base, routes, types, artifacts):
 
 
 def aggregate(job, folder):
-    require(valid_marker(folder, "audit", job), "invalid candidate shards")
+    source = implementation("cpu")
     audit = read(folder / "audit.json")
+    require(valid_marker(folder, "audit", job), "invalid candidate shards")
     tables, artifacts = defaultdict(list), []
     for split in SPLITS:
         routes = []
@@ -218,4 +218,7 @@ def aggregate(job, folder):
         path = folder / f"{name}.csv"
         write(path, csv_text(rows))
         artifacts.append(artifact(path, folder, rows=len(rows)))
-    write(folder/"cpu.json", dict(identity=identity(job), artifacts=artifacts, audit_sha=fingerprint(audit)))
+    require(audit == read(folder / "audit.json") and audit["implementation"] == implementation("audit")
+            and audit["identity"] == identity(job), "audit changed during aggregation")
+    write_marker(folder / "cpu.json", "cpu", source, identity=audit["identity"], artifacts=artifacts,
+                 audit_sha=fingerprint(audit))

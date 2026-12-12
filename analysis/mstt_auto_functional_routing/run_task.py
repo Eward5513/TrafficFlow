@@ -20,13 +20,8 @@ from MSTT.utils.losses import conservation_objective
 from data_root import xuancheng26_training_results_3s_root
 from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
 from reimplementation.common.utils.checkpoint import load_checkpoint
-from .common import BASE, SPLITS, SEEDS, STATES, artifact, identity, read, write
+from .common import BASE, SPLITS, SEEDS, STATES, artifact, identity, implementation, read, require, write_marker
 from .plan import inputs
-
-
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
 
 
 def restore(job, signature):
@@ -252,6 +247,7 @@ def store(folder, split, seed, parts, stats):
 
 
 def audit_run(job, folder):
+    source = implementation("audit")
     check_mount(folder)
     folder.mkdir(parents=True, exist_ok=True)
     sig = identity(job)
@@ -287,7 +283,8 @@ def audit_run(job, folder):
         require(inputs(job["dataset"])["data_sha"] == job["data_sha"], "data changed during audit")
         require(identity(job) == sig, "run changed during audit")
         stats.update(seconds=time.monotonic()-start, cache=run.validation_cache.stats)
-        write(folder / "audit.json", dict(identity=sig, artifacts=artifacts, panels=rows, bins=bins, costs=stats,
-             selected_epoch=epoch+1, warmup=epoch < 5 and model.routed, frozen_sha=before,
-             nodes=run.graph_info["node_ids"], parameters=model.parameter_count(),
-             inventory=[dict(name=n, count=p.numel(), shape=list(p.shape)) for n, p in model.named_parameters()]))
+        inventory = [dict(name=n, count=p.numel(), shape=list(p.shape)) for n, p in model.named_parameters()]
+        write_marker(folder / "audit.json", "audit", source, identity=sig, artifacts=artifacts,
+                     panels=rows, bins=bins, costs=stats, selected_epoch=epoch+1, warmup=epoch < 5 and model.routed,
+                     frozen_sha=before, nodes=run.graph_info["node_ids"], parameters=model.parameter_count(),
+                     inventory=inventory)

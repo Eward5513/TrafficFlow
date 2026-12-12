@@ -11,7 +11,8 @@ import numpy as np
 from MSTT.functional_routing import FREQUENCIES, MODES
 from MSTT.run_contract import history_rows
 from data_root import output_root
-from .common import BASE, SEEDS, SPLITS, artifact, csv_text, fingerprint, read, sha, write
+from .common import (BASE, SEEDS, SPLITS, artifact, csv_text, fingerprint, implementation,
+                     read, require, sha, write, write_marker)
 
 PAIRS = (("C", "B"), ("C", "A"), ("C", BASE), ("E", "D"), ("E", BASE), ("A", BASE))
 NAMES = dict(zip("ABCDE", MODES)) | {BASE: BASE}
@@ -160,16 +161,24 @@ def conclusions(tables, runs):
 
 def report_key(ops, audit):
     coverage = read(ops / "coverage.json")
-    return fingerprint(dict(tasks=sha(ops / "task_manifest.json"), coverage=coverage,
-                            stages={key: [sha(audit/key/f"{stage}.json") for stage in ("audit", "cpu")]
-                                    for key in coverage["ready"]}))
+    gpu_source, cpu_source = implementation("audit"), implementation("cpu")
+    stages = {}
+    for key in coverage["ready"]:
+        gpu_path, cpu_path = audit/key/"audit.json", audit/key/"cpu.json"
+        gpu, cpu = read(gpu_path), read(cpu_path)
+        require(gpu.get("generation") and cpu.get("generation") and gpu.get("implementation") == gpu_source
+                and cpu.get("implementation") == cpu_source and cpu.get("audit_sha") == fingerprint(gpu)
+                and cpu["identity"] == gpu["identity"], f"{key} stale report inputs")
+        stages[key] = [sha(gpu_path), sha(cpu_path)]
+    return fingerprint(dict(tasks=sha(ops / "task_manifest.json"), coverage=coverage, stages=stages))
 
 
 def report_current(ops, audit):
     path = audit / "artifact_manifest.json"
     try:
         marker = read(path)
-        return (marker.get("report_key") == report_key(ops, audit)
+        return (bool(marker.get("generation")) and marker.get("implementation") == implementation("report")
+                and marker.get("report_key") == report_key(ops, audit)
                 and all(sha(audit/item["path"]) == item["sha256"] for item in marker["files"]
                         if "/" not in item["path"]))
     except (FileNotFoundError, ValueError, KeyError):
@@ -177,6 +186,8 @@ def report_current(ops, audit):
 
 
 def report(manifest, ops, audit):
+    source = implementation("report")
+    inputs_key = report_key(ops, audit)
     start = time.monotonic()
     coverage = read(ops/"coverage.json")
     state = read(ops/"state.json")
@@ -271,6 +282,7 @@ def report(manifest, ops, audit):
     for file in sorted(audit.iterdir()):
         if file.is_file() and file.name != "artifact_manifest.json":
             artifacts.append(artifact(file, audit, rows=len(tables[file.stem]) if file.suffix == ".csv" else None))
-    write(audit/"artifact_manifest.json", dict(root="audit unless location=output", files=artifacts,
-          task_manifest_sha=sha(audit/"task_manifest.json"), report_key=report_key(ops, audit),
-          report_seconds=time.monotonic()-start))
+    require(inputs_key == report_key(ops, audit), "inputs changed during reporting")
+    write_marker(audit/"artifact_manifest.json", "report", source, root="audit unless location=output",
+                 files=artifacts, task_manifest_sha=sha(audit/"task_manifest.json"), report_key=inputs_key,
+                 report_seconds=time.monotonic()-start)
