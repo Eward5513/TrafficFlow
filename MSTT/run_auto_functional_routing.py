@@ -410,6 +410,8 @@ class Queue:
                 todo = []
                 for key in ready:
                     label = phase + "_" + key
+                    # A receipt from an adopted worker may predate the current implementation.
+                    self.done.discard(label)
                     try:
                         valid = valid_marker(self.audit / key, phase, self.jobs[key])
                     except (FileNotFoundError, ValueError):
@@ -419,7 +421,6 @@ class Queue:
                     elif args.stage == "report":
                         self.blocked[label] = "missing or stale stage"
                     else:
-                        self.done.discard(label)
                         todo.append(key)
                 self.drain(phase, todo)
                 ready = [k for k in ready if phase + "_" + k in self.done]
@@ -430,7 +431,7 @@ class Queue:
             from analysis.mstt_auto_functional_routing.report import report_current
             if args.stage == "report" or not report_current(self.ops, self.audit):
                 self.drain("report", ["summary"])
-            if not read(self.audit / "QC.json", {}).get("passed"):
+            if not report_current(self.ops, self.audit) or not read(self.audit / "QC.json", {}).get("passed"):
                 self.blocked["QC"] = "see QC.json"
         state = "blocked" if self.blocked else "audit_pending" if args.stage == "finish" else "complete"
         self.status(args.stage, state)
