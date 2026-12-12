@@ -336,7 +336,60 @@ CV 用总体标准差除以均值；均值为 0 时 CV 记为空。
 
 ## GPU 干预
 
-这次没有运行 GPU replay。共识标签不依赖它。窗口若运行，会按 seed、split 日期、day_type 和时段冻结，随机对照的均值只包含标记为可比的抽取。
+- 30min（物理 GPU 1） 为 complete。
+- 1h（物理 GPU 2） 为 complete。
+- 2h（物理 GPU 3） 为 complete。
+- day（物理 GPU 4） 为 complete。
+完成 4/4 个频率。随机对照均值只统计有效配对。
+- 30min raw K=4 class_permutation 流入 MAE 变化 1.5654。
+- 30min raw K=4 class_center 流入 MAE 变化 0.8877。
+- 30min row_l2 K=5 class_permutation 流入 MAE 变化 1.6237。
+- 30min row_l2 K=5 class_center 流入 MAE 变化 0.8264。
+- 30min raw K=7 class_permutation 流入 MAE 变化 0.9461。
+- 30min raw K=7 class_center 流入 MAE 变化 0.5254。
+- 30min raw K=4 random_permutation_mean 流入 MAE 变化 6.1863。
+- 30min raw K=4 random_center_mean 流入 MAE 变化 5.2902。
+- 30min row_l2 K=5 random_permutation_mean 流入 MAE 变化 6.3553。
+- 30min row_l2 K=5 random_center_mean 流入 MAE 变化 5.2901。
+- 30min raw K=7 random_permutation_mean 流入 MAE 变化 6.1040。
+- 30min raw K=7 random_center_mean 流入 MAE 变化 5.2939。
+- 1h raw K=4 class_permutation 流入 MAE 变化 1.6187。
+- 1h raw K=4 class_center 流入 MAE 变化 1.0002。
+- 1h row_l2 K=5 class_permutation 流入 MAE 变化 1.5348。
+- 1h row_l2 K=5 class_center 流入 MAE 变化 0.9291。
+- 1h raw K=7 class_permutation 流入 MAE 变化 0.9746。
+- 1h raw K=7 class_center 流入 MAE 变化 0.6217。
+- 1h raw K=4 random_permutation_mean 流入 MAE 变化 6.1675。
+- 1h raw K=4 random_center_mean 流入 MAE 变化 5.3110。
+- 1h row_l2 K=5 random_permutation_mean 流入 MAE 变化 6.1980。
+- 1h row_l2 K=5 random_center_mean 流入 MAE 变化 5.3074。
+- 1h raw K=7 random_permutation_mean 流入 MAE 变化 6.1242。
+- 1h raw K=7 random_center_mean 流入 MAE 变化 5.3125。
+- 2h raw K=4 class_permutation 流入 MAE 变化 1.6518。
+- 2h raw K=4 class_center 流入 MAE 变化 1.0614。
+- 2h row_l2 K=5 class_permutation 流入 MAE 变化 1.5779。
+- 2h row_l2 K=5 class_center 流入 MAE 变化 0.9014。
+- 2h raw K=7 class_permutation 流入 MAE 变化 0.9767。
+- 2h raw K=7 class_center 流入 MAE 变化 0.5791。
+- 2h raw K=4 random_permutation_mean 流入 MAE 变化 5.9904。
+- 2h raw K=4 random_center_mean 流入 MAE 变化 4.8417。
+- 2h row_l2 K=5 random_permutation_mean 流入 MAE 变化 5.8799。
+- 2h row_l2 K=5 random_center_mean 流入 MAE 变化 4.8461。
+- 2h raw K=7 random_permutation_mean 流入 MAE 变化 5.8043。
+- 2h raw K=7 random_center_mean 流入 MAE 变化 4.8458。
+- day raw K=4 class_permutation 流入 MAE 变化 1.6057。
+- day raw K=4 class_center 流入 MAE 变化 1.0266。
+- day row_l2 K=5 class_permutation 流入 MAE 变化 1.5413。
+- day row_l2 K=5 class_center 流入 MAE 变化 0.9416。
+- day raw K=7 class_permutation 流入 MAE 变化 0.9823。
+- day raw K=7 class_center 流入 MAE 变化 0.6154。
+- day raw K=4 random_permutation_mean 流入 MAE 变化 6.3084。
+- day raw K=4 random_center_mean 流入 MAE 变化 4.9925。
+- day row_l2 K=5 random_permutation_mean 流入 MAE 变化 6.4332。
+- day row_l2 K=5 random_center_mean 流入 MAE 变化 4.9897。
+- day raw K=7 random_permutation_mean 流入 MAE 变化 6.1808。
+- day raw K=7 random_center_mean 流入 MAE 变化 4.9942。
+中心替换是冻结 NID 的干预证据。第二阶段保留可训练的 NID16。
 
 ## 阻塞与限制
 
