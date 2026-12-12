@@ -1151,6 +1151,16 @@ def train_step(
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
+    if hasattr(model, 'spatial_init') and epoch == 0 and step_index in (0, 1):
+        evidence = {}
+        for name, param in model.blocks[0].spatial.factors.named_parameters():
+            if param.grad is None or not torch.isfinite(param.grad).all():
+                raise ReimplementationError(f'non-finite or disconnected spatial gradient: {name}')
+            norm = float(param.grad.norm())
+            evidence[name] = {'norm': norm, 'expected_initial_zero': step_index == 0 and '.router.0.' in name}
+            if '.router.2.weight' in name and norm == 0:
+                raise ReimplementationError(f'disconnected spatial router output: {name}')
+        atomic_write_json(run.run_dir / 'monitoring' / 'spatial_lr' / f'gradient_step_{step_index}.json', evidence)
     if class_time_evidence is not None and epoch == 0 and step_index == 0:
         class_time_evidence.check_first_gradients()
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
@@ -1784,6 +1794,11 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
+    if hasattr(model, 'spatial_init') and resume_path is None:
+        from analysis.mstt_spatial_low_rank_foundation_audit.replay import snapshot
+
+        atomic_write_json(run_dir / 'spatial_initialization.json', model.spatial_init)
+        snapshot(run, model, run_dir, 0)
     scheduler = build_scheduler(optimizer, cfg)
     amp = str(cfg["amp"])
     grad_scaler = torch.amp.GradScaler("cuda", enabled=amp == "fp16" and run.device.type == "cuda")
@@ -1996,6 +2011,10 @@ def train_task(
                     online_inflow_count += int(run.last_online_inflow_count)
             if run.class_time_evidence is not None:
                 run.class_time_evidence.end_epoch(epoch, train_samples)
+            if hasattr(model, 'spatial_init') and epoch + 1 in (1, 5, 10, 20, 40, 60, 80, 100):
+                from analysis.mstt_spatial_low_rank_foundation_audit.replay import snapshot
+
+                snapshot(run, model, run_dir, epoch + 1)
             if identity_active(model):
                 from MSTT.identity_runtime import flush_identity_epoch
 

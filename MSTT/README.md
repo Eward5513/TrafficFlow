@@ -116,3 +116,7 @@ directories were removed from the data disk after the five-seed metrics were cop
 ## Temporal-mix E 第二阶段
 
 ST24 + PE8 用静态单频道路类别与官方工作日/休息日小时相交，再拼接窗口位置表。调度矩阵为五个候选乘四个 5%–15% 波动渗透率数据集。每个任务从头训练，按同频 Adaptive0 最佳流入 checkpoint 的 20 次 KMeans 共识绑定道路映射。正式入口、CPU2 归档、结果口径与恢复命令见 [第二阶段操作说明](../analysis/mstt_temporal_mix_e_stage2_single_frequency/README.md)。
+
+## GPU1 空间低秩 72 任务
+
+这是独立的 `tod_jointhour` E 实验，不是时间专家第二阶段。唯一训练清单是 [jobs.csv](configs/spatial_lowrank72/jobs.csv)；[运行与审计说明](../analysis/mstt_spatial_low_rank_foundation_audit/README.md) 列出阶段、身份、恢复和产物。r16 是主要对照，r24 区分参数化与降秩，r8 是压力组。

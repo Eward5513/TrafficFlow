@@ -54,6 +54,7 @@ class MSTTConfig:
     use_edge_type_bias: bool = False
     spatial_chunk_size: int | None = 64
     spatial_checkpoint: bool = True
+    spatial_lowrank: dict | None = None
     use_tod: bool = True
     use_dow: bool = True
     use_node_embedding: bool = True
@@ -266,6 +267,11 @@ class MSTT(nn.Module):
             from MSTT.model.road_experts import apply_road_class_experts
 
             apply_road_class_experts(self, road_class_ids)
+
+        if config.spatial_lowrank is not None:
+            from MSTT.model.spatial_lowrank import convert
+
+            self.spatial_init = convert(self, config.spatial_lowrank)
 
     @property
     def parallel_tsf(self) -> bool:
