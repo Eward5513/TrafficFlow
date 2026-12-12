@@ -138,6 +138,12 @@ def iter_sampling_loaders(loader):
         if path.absolute() == Path(base.data_root).absolute():
             yield seed, loader
         else:
+            cache = getattr(loader, "validation_cache", None)
+            cached = cache.get(seed, base) if cache is not None else None
+            if cached is not None:
+                yield seed, cached
+                del cached
+                continue
             if hasattr(base, "reopen"):
                 dataset = base.reopen(path)
             else:
@@ -154,6 +160,8 @@ def iter_sampling_loaders(loader):
                     raise ValueError(f"sampling metadata mismatch: {seed}/{name}")
             other = build_dataloader(dataset, batch_size=loader.batch_size, shuffle=False,
                                      num_workers=loader.num_workers, seed=42)
+            if cache is not None:
+                cache.put(seed, other)
             yield seed, other
             del other, dataset
 
@@ -222,7 +230,10 @@ def validate_sampling_package(
         "splits": [str(item) for item in splits],
         "files": signature,
     }
+    override = os.environ.get("TRAFFICFLOW_VALIDATION_CACHE")
     cache_path = root / ".validation_cache.json"
+    if override:
+        cache_path = Path(override) / (hashlib.sha256(str(root.resolve()).encode()).hexdigest() + ".json")
     cached = None
     if cache_path.is_file():
         try:

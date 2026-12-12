@@ -130,8 +130,12 @@ def _git_revision() -> str:
 
 
 def _append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(_py(record), ensure_ascii=False, sort_keys=True) + "\n"
+    from MSTT import afr_runtime
+    if afr_runtime.direct():
+        afr_runtime.append(path, line)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line)
         handle.flush()
@@ -452,6 +456,7 @@ def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tens
 
 def _logical_module(name: str) -> str:
     prefixes = (
+        "router", "blocks.0.ffn.shared", "head.linears.0", "head.linears.1",
         "embedding.value_experts.experts.0",
         "embedding.value_experts.experts.1",
         "embedding.value_experts.experts.2",
@@ -1095,6 +1100,8 @@ class RunMonitor:
         return removed
 
     def _read_jsonl(self, name: str) -> list[dict[str, Any]]:
+        from MSTT.afr_runtime import flush
+        flush()
         path = self.directory / name
         rows = []
         if not path.is_file():
@@ -1601,6 +1608,9 @@ class RunMonitor:
             "blocks.0.temporal": any(name.startswith("blocks.0.temporal") for name in present),
             "blocks.0.spatial": any(name.startswith("blocks.0.spatial") for name in present),
             "blocks.0.ffn": any(name.startswith("blocks.0.ffn") for name in present),
+            **({key: any(name.startswith(key) for name in present)
+                for key in ("router", "blocks.0.ffn.shared", "head.linears.0", "head.linears.1")}
+               if self.model.routed else {}),
             "blocks.0.ffn.experts.0": any(name.startswith("blocks.0.ffn.experts.0") for name in present),
             "blocks.0.ffn.experts.1": any(name.startswith("blocks.0.ffn.experts.1") for name in present),
             "blocks.0.ffn.experts.2": any(name.startswith("blocks.0.ffn.experts.2") for name in present),
@@ -1693,6 +1703,7 @@ class RunMonitor:
                     "note": "separate branch output projections, not one shared backbone",
                 }
                 if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel"
+                else "blocks.0.ffn.shared.w_out.weight" if hasattr(self.model.blocks[0].ffn, "shared")
                 else "blocks.0.ffn.w_out.weight"
             ),
             "levels": {
@@ -1960,12 +1971,24 @@ class RunMonitor:
         return _day_spans(window_root, self.run.rate, split, self.run.task.target_type)
 
     def _probe_batch(self, probe: Mapping[str, Any]) -> dict[str, torch.Tensor]:
+        if probe["split"] == "train" and hasattr(self, "retained_train"):
+            return self.retained_train[probe["sample_index"]]
+        batch = self._read_probe(probe)
+        if getattr(self.model, "routed", False):
+            from MSTT.functional_routing import bits
+            fixed = bits(self.run.graph_info["node_ids"], probe["date"], probe["target_slot"])
+            batch["fixed_route_ids"] = torch.from_numpy(fixed)[None]
+        return batch
+
+    def _read_probe(self, probe):
         inline = probe.get("batch")
         if inline is not None:
             return {key: value.clone() if torch.is_tensor(value) else value for key, value in inline.items()}
         split = str(probe["split"])
         forecast = int(self.run.config.get("forecast_horizon") or 0) == 1
-        if split == "train" or (forecast and split in getattr(self.run, "datasets", {})):
+        ram_probe = (getattr(self.run, "validation_cache", None) is not None
+                     and split in self.run.datasets and probe.get("sampling_seed") == 42)
+        if split == "train" or ram_probe or (forecast and split in getattr(self.run, "datasets", {})):
             item = self.run.datasets[split][int(probe["sample_index"])]
             batch = {}
             for key, value in item.items():
@@ -2301,13 +2324,22 @@ class RunMonitor:
             hidden = hidden + block.dropout(spatial_out)
             ffn_in = block.ffn_norm(hidden)
             ffn_before = hidden
-            ffn_out = block.ffn(ffn_in)
-            block_output = hidden + block.dropout(ffn_out)
-            hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
-            raw = self.model.head(hidden)
-            outputs = {"raw_pred": raw, "final_pred": raw}
-            if self.model.projection is not None:
-                outputs = self.model.projection(hidden, raw, observed_raw=moved.get("x_raw"))
+            if self.model.routed:
+                from MSTT.model.functional_routing import branches
+                pair = branches(self.model, hidden, moved["fixed_route_ids"])
+                ffn_out = pair.history(pair.residuals)
+                hidden = block_output = pair.history(pair.hidden)
+                tsf_gate = None
+                outputs = pair.selected()
+                raw = outputs["raw_pred"]
+            else:
+                ffn_out = block.ffn(ffn_in)
+                block_output = hidden + block.dropout(ffn_out)
+                hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
+                raw = self.model.head(hidden)
+                outputs = {"raw_pred": raw, "final_pred": raw}
+                if self.model.projection is not None:
+                    outputs = self.model.projection(hidden, raw, observed_raw=moved.get("x_raw"))
         finally:
             self._accept_hooks = False
         detail = {
@@ -2611,7 +2643,10 @@ class RunMonitor:
                 "fraction_silu_derivative_lt_0.01": float((derivative < 0.01).float().mean()),
             }
 
-        if hasattr(ffn, "w_gate"):
+        if hasattr(ffn, "shared"):
+            report = {"shared": _silu(ffn.shared.w_gate(ffn_in)),
+                      "dense_candidates": [_silu(m.w_gate(ffn_in)) for m in ffn.experts]}
+        elif hasattr(ffn, "w_gate"):
             report = {**_silu(ffn.w_gate(ffn_in)), "note": SILU_DERIVATIVE_NOTE, "expert_count": 1}
         else:
             per_expert = []
@@ -2700,6 +2735,7 @@ class RunMonitor:
 
                 outputs = self.model.forward_with_aux(
                     moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
+                    fixed_route_ids=moved.get("fixed_route_ids"),
                 )
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
@@ -2846,7 +2882,9 @@ class RunMonitor:
                 "output_channels": list(channels),
             }
         params = dict(self.model.named_parameters())
-        if "blocks.0.ffn.w_out.weight" in params:
+        if "blocks.0.ffn.shared.w_out.weight" in params:
+            names = ["blocks.0.ffn.shared.w_out.weight"]
+        elif "blocks.0.ffn.w_out.weight" in params:
             names = ["blocks.0.ffn.w_out.weight"]
         else:
             names = sorted(
@@ -2879,6 +2917,7 @@ class RunMonitor:
 
                 outputs = self.model.forward_with_aux(
                     moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
+                    fixed_route_ids=moved.get("fixed_route_ids"),
                 )
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])

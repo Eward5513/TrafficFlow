@@ -447,6 +447,13 @@ def assess_run(
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
+        if (config.get("result_write_mode") == "direct_final" and next_epoch == required
+                and meta.get("split_manifest_sha256") and not (set(status["missing"]) & UNRECOVERABLE)
+                and not any((directory / name).exists() for name in PENDING)
+                and len(history_rows(directory)) == required and (directory / FINISHED).is_file()):
+            steps = plan_steps(directory, status)
+            return {**base, "phase": "finish", "missing": status["missing"], "steps": steps,
+                    "needs_model": steps["needs_model"], "reason": "committed AFR training, repair final artifacts"}
         return {
             **base, "phase": "resume", "next_epoch": required, "missing": status["missing"],
             "reason": "last checkpoint is at the final epoch; the formal final phase must run",

@@ -94,6 +94,7 @@ class MSTTConfig:
     fixed_zero_tail_dim: int = 0
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
+    functional_routing: str = "none"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -242,6 +243,19 @@ class MSTT(nn.Module):
             from MSTT.model.road_experts import apply_road_class_experts
 
             apply_road_class_experts(self, road_class_ids)
+        self.routed = config.functional_routing not in ("none", "shared152")
+        if config.functional_routing != "none":
+            from .functional_routing import install
+
+            install(self)
+
+    def candidates(self, x, time_of_day=None, day_of_week=None, *, day_type=None, fixed_route_ids=None):
+        from .functional_routing import branches
+
+        if not self.routed or x.ndim != 4 or x.shape[1] != 12:
+            raise ValueError("dual candidates require an AFR expert model and 12 history steps")
+        embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
+        return branches(self, self.blocks[0].spatial_residual(embedded), fixed_route_ids)
 
     @property
     def parallel_tsf(self) -> bool:
@@ -309,9 +323,10 @@ class MSTT(nn.Module):
         day_of_week: torch.Tensor | None = None,
         observed_raw: torch.Tensor | None = None,
         day_type: torch.Tensor | None = None,
+        fixed_route_ids: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.projection is not None:
-            return self.forward_with_aux(x, time_of_day, day_of_week, observed_raw=observed_raw, day_type=day_type)["final_pred"]
+            return self.forward_with_aux(x, time_of_day, day_of_week, observed_raw=observed_raw, day_type=day_type, fixed_route_ids=fixed_route_ids)["final_pred"]
         return self.head(self._encode(x, time_of_day, day_of_week, day_type=day_type))
 
     def forward_with_aux(
@@ -321,12 +336,16 @@ class MSTT(nn.Module):
         day_of_week=None,
         observed_raw: torch.Tensor | None = None,
         day_type: torch.Tensor | None = None,
+        fixed_route_ids: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         """Last-step head, then the conservation projection when it is enabled.
 
         ``final_pred`` is the tensor ``forward`` returns. ``raw_pred`` is that
         head output before projection. Both are ``[B, N, C_out]``.
         """
+        if self.routed:
+            return self.candidates(x, time_of_day, day_of_week, day_type=day_type,
+                                   fixed_route_ids=fixed_route_ids).selected()
         if self.parallel_tsf:
             return self.parallel_branch_forward(
                 x, time_of_day, day_of_week, observed_raw=observed_raw, day_type=day_type,
@@ -484,7 +503,12 @@ class MSTT(nn.Module):
             "initialization": self.road_expert_init,
         }
         ffn = self.blocks[0].ffn
-        head_proj = self.head.proj
+        if hasattr(self, "routing_init"):
+            summary["functional_routing"] = self.routing_init
+            summary["router"] = str(getattr(self, "router", None))
+            summary["ffn_modules"] = [name for name, m in self.named_modules() if isinstance(m, SwiGLU)]
+            ffn = getattr(ffn, "shared", ffn)
+        head_proj = self.head.linears[0] if hasattr(self.head, "linears") else self.head.proj
         summary.update(
             branch_count=1,
             joint_attention_count=0,

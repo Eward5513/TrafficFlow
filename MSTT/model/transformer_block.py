@@ -33,9 +33,13 @@ class MSTTBlock(nn.Module):
         self.ffn = ffn
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+    def spatial_residual(self, hidden: torch.Tensor) -> torch.Tensor:
         hidden = hidden + self.dropout(self.temporal(self.temporal_norm(hidden)))
         hidden = hidden + self.dropout(self.spatial(self.spatial_norm(hidden)))
+        return hidden
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        hidden = self.spatial_residual(hidden)
         hidden = hidden + self.dropout(self.ffn(self.ffn_norm(hidden)))
         return hidden
 

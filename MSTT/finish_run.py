@@ -76,6 +76,13 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     from MSTT.trainer import finalize_run
 
     finished = finalize_run(run_dir, device=device)
+    if not in_temp:
+        from MSTT.run_contract import read_object
+        if read_object(run_dir / "resolved_config.json").get("result_write_mode") == "direct_final":
+            from MSTT.trainer import release_resume_files
+            if assess_run(run_dir)["phase"] != "complete":
+                raise RuntimeError("AFR final acceptance missing")
+            release_resume_files(run_dir)
     if in_temp:
         task_id = validate_task_id(run_dir.resolve().relative_to(temp_tasks.resolve()).parts[0])
         rel = run_dir.resolve().relative_to((temp_tasks / task_id).resolve())

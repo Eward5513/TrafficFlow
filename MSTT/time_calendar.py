@@ -64,6 +64,8 @@ class DayTypeWindows(Dataset):
 
     def __getitem__(self, index: int) -> dict:
         item = self.base[index]
+        if "routes" in vars(self):
+            item["fixed_route_ids"] = self.routes[index]
         item["day_type"] = torch.tensor(int(self.day_type[index]), dtype=torch.int64)
         return item
 
@@ -73,7 +75,11 @@ class DayTypeWindows(Dataset):
             n_his=self.base.x.shape[1], num_nodes=self.base.x.shape[2], output_steps=self.base.y.shape[1],
             expected_count=len(self.base),
         )
-        return DayTypeWindows(other, self.day_type, self.calendar_sha256)
+        view = DayTypeWindows(other, self.day_type, self.calendar_sha256)
+        for field in ("routes", "dates"):
+            if field in vars(self):
+                setattr(view, field, vars(self)[field])
+        return view
 
 
 def attach(dataset, split: str):

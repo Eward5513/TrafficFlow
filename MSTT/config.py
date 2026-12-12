@@ -129,6 +129,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "identity_init_seed": 42,
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
+    "functional_routing": "none",
     "time_layout": "tod_dow",
     "embedding_fusion": "concat",
     "value_embedding_mode": "joint_linear",
@@ -201,6 +202,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "identity_init_seed": 42,
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
+    "functional_routing": "none",
     "time_layout": "tod_dow",
     "tsf_mode": "shared",
 }
@@ -232,6 +234,8 @@ TRAIN_DEFAULTS: dict[str, Any] = {
     "num_workers": 0,
     # ram keeps the concatenated loader. mapped is the read-only npy cache used by the time-layout queue.
     "window_storage": "ram",
+    "result_write_mode": "staging",
+    "validation_cache_gib": 0,
     "chunked_eval": False,
     "save_test_predictions": True,
     "save_validation_predictions": False,
@@ -811,6 +815,12 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_road_tod(config)
     _validate_zero_tail(config)
     _validate_time_layout(config)
+    if config.get("functional_routing", "none") != "none":
+        from MSTT.functional_routing import validate_protocol
+
+        validate_protocol(config)
+    elif config.get("result_write_mode", "staging") != "staging":
+        raise ValueError("direct_final is reserved for AFR")
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
     layout = str(config.get("attention_layout", "factorized_ts"))
@@ -990,6 +1000,8 @@ def attention_head_count(config: Mapping[str, Any], key: str) -> int:
 def with_legacy_defaults(saved: Mapping[str, Any]) -> dict[str, Any]:
     """A stored run config with the old meaning of keys it predates."""
     payload = dict(saved)
+    payload.setdefault("result_write_mode", "staging")
+    payload.setdefault("validation_cache_gib", 0)
     for key, value in LEGACY_DEFAULTS.items():
         payload.setdefault(key, value)
     if isinstance(payload.get("model_config"), Mapping):
