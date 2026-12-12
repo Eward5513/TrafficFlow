@@ -3,7 +3,6 @@
 Dense operators are transient. A structure is (low-rank chain, sparse correction).
 """
 from functools import cached_property
-from pathlib import Path
 import time
 import math
 import warnings
@@ -14,6 +13,8 @@ from sklearn.exceptions import ConvergenceWarning
 
 from .common import (N, SV,CL,CE,NM,TK,TT,HY,KG,BG,UV,PC,PCP,seed,require,shard)
 from .capture import attention
+from .protocol import SWAPS
+from .artifacts import artifact
 from .operators import top,grouping
 from .spectra import factor
 from .bases import angles
@@ -64,7 +65,32 @@ def sparse(x,k,idx=None):
     return torch.zeros_like(x).scatter_(1,idx,vals),(idx,vals,None)
 
 
-def pcp(a,cfg):
+def pcp_certificate(x, l, weights, dual, lam, rules):
+    """Feasible upper bound uses S'=A-L only here, never in interventions."""
+    scale=max(1., float(torch.linalg.matrix_norm(dual,ord=2)), float(dual.abs().max()/lam))
+    y=dual/scale
+    feasibility=max(0., float(torch.linalg.matrix_norm(y,ord=2))-1., float(y.abs().max()/lam)-1.)
+    lower=float((x*y).sum())
+    upper=float(weights.sum()+lam*(x-l).abs().sum())
+    tol=rules['tolerance']
+    denom=max(abs(upper),abs(lower),rules['denominator_floor'])
+    gap=(upper-lower)/denom
+    reasons=[]
+    if not all(math.isfinite(v) for v in (lower,upper,feasibility,gap,scale)):
+        reasons.append('NONFINITE_CERTIFICATE')
+    if feasibility>tol:
+        reasons.append('DUAL_INFEASIBLE')
+    if gap < -tol:
+        reasons.append('REVERSED_BOUNDS')
+    valid=not reasons
+    if gap>rules['relative_gap']:
+        reasons.append('GAP_EXCEEDS_THRESHOLD')
+    return dict(dual_scale=scale,dual_violation=feasibility,lower_bound=lower,upper_bound=upper,
+                gap_denominator=denom,relative_gap=gap,certificate_valid=valid,
+                optimality_verified=not reasons,certificate_reasons=reasons,thresholds=rules)
+
+
+def pcp(a,cfg,certificate_rules):
     """Lin, Chen & Ma inexact ALM. Exact full singular-value thresholding."""
     x=a.double()
     lam=N**-.5
@@ -93,10 +119,13 @@ def pcp(a,cfg):
         mu=min(mu*1.5,cap)
     w=weights/weights.sum()
     trunc=(u[:,:16]*weights[:16])@v[:16] if rank>=16 else l
-    meta=dict(converged=primal<=cfg['tol'],primal=primal,dual=dual_res,n_iter=step+1,
+    cert=pcp_certificate(x,l,weights,dual,lam,certificate_rules)
+    meta=dict(primal_feasible_at_tol=primal<=cfg['tol'],primal=primal,dual_iteration_residual=dual_res,
+              certificate=cert,optimality_status='GAP_VERIFIED' if cert['optimality_verified']
+              else 'OPTIMALITY_NOT_VERIFIED',n_iter=step+1,
               rank=rank,effective_rank=float((-torch.special.xlogy(w,w).sum()).exp()),
               density=float((s!=0).double().mean()),lambda_value=lam,history=history,
-              combined_bytes=4*(2*N*rank+2*int((s!=0).sum())))
+              combined_bytes=8*N*rank+12*int((s!=0).sum()))
     return dict(zip(PCP,[y.float() for y in [l,l+s,trunc,trunc+sparse(s,8)[0],trunc+sparse(s,32)[0]]])),meta
 
 
@@ -140,7 +169,7 @@ class Matrix:
         if view in self.stored:
             values=self.stored[view]
         elif self.t==11 and key in paths:
-            file=Path(paths[key])/(self.w['uid']+view+'.pt')
+            file=artifact(paths[key], self.w['uid']+view+'.pt')
             values=torch.load(file,map_location='cpu',weights_only=True,mmap=True)
         else:
             x=self.a if view=='A' else self.a-1/N
@@ -152,7 +181,7 @@ class Matrix:
 
     @cached_property
     def robust(self):
-        return pcp(self.a,self.cfg['pcp'])
+        return pcp(self.a,self.cfg['pcp'],self.cfg['pcp_certificate'])
 
     def random_idx(self,k,draw):
         if draw not in self.support:
@@ -164,9 +193,13 @@ class Matrix:
         return self.support[draw][:,:k]
 
     def source(self,variant):
-        if variant not in self.donors:
+        if variant in ('','random1','random2'):
             return self.a
-        q,k=self.donors[variant]['qkv'][:2,self.t,self.h]
+        require(variant in SWAPS and variant in self.donors, 'MISSING_DONOR', self.w['uid'], variant)
+        donor=self.donors[variant]
+        require(donor['recipient_uid']==self.w['uid'] and donor['donor_uid']!=self.w['uid']
+                and donor['direction']==variant, 'donor mismatch',variant)
+        q,k=donor['cache']['qkv'][:2,self.t,self.h]
         return attention(q,k)
 
     def build(self,cid):
@@ -191,6 +224,16 @@ class Matrix:
         spec=self.cat[name]
         f=spec['family']
         _,r,k=spec['order']
+        allowed={UV:('', 'constant', 'random1','random2', *SWAPS),
+                 PC:('', 'constant', *SWAPS), NM:('', 'restart1','restart2'),
+                 HY:('', 'clip','random1','random2')}
+        if f==NM and variant and variant=='cd'+str(self.cfg.get('nmf_diagnostic_max_iter')):
+            limit=self.cfg['nmf_diagnostic_max_iter']
+            require(self.w['split']=='train' and self.t==11 and limit>300,'diagnostic scope')
+            cfg=dict(self.cfg,nmf_solver=dict(self.cfg['nmf_solver'],max_iter=limit))
+            return nmf(a,r,cfg,self.random('nmf',r,''),False)
+        require(variant in allowed.get(f, ('','random1','random2') if f in (TK,TT,KG,BG) else ('',)),
+                'unknown variant',cid)
         if f in [SV,CL,HY,CE]:
             u,s,v=self.factors('minus_J' if f==CE else 'A')
             d=r-int(f==CE)
@@ -238,7 +281,7 @@ class Matrix:
                 meta['angles']=[angles(u,l[:,:d]),angles(v,rt[:d].T)]
         elif f==PC:
             patterns=b['patterns'][:r]
-            alpha=patterns@(self.source(variant)-self.mu).flatten()
+            alpha=torch.zeros(r) if variant=='constant' else patterns@(self.source(variant)-self.mu).flatten()
             self.coefficients[cid]=alpha
             x=self.mu+(alpha@patterns).reshape(N,N)
             meta['alpha']=alpha.tolist()

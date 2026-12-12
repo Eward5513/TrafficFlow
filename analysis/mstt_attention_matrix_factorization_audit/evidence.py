@@ -4,9 +4,14 @@ import json
 import time
 from pathlib import Path
 from collections import Counter,defaultdict
-from .common import (BASE,PCP,CE,UV,PC,NM,ALL,LAST,FREQS,controls,require,sha,read,digest,write,HERE,N)
+from .common import (production_hash,PCP,CE,UV,PC,NM,ALL,LAST,FREQS,controls,require,sha,read,digest,write,HERE,N)
 
-FORWARD=('train_shared','robust','discovery','depth','extension','validation_all_seeds',
+from .protocol import (SCHEMA,VERSIONS,SWAPS,LOCALIZATION,check_cell,matched,shared_ids,
+                       references,donor_plan,diagnostic_ids)
+from .artifacts import view, read_rows, contained, inputs_for, capture_ref, legacy_root
+from .lineage import metadata
+
+FORWARD=('train_shared','robust','nmf_diagnostic','discovery','depth','extension','validation_all_seeds',
          'test_all_history','mechanism')
 CAPTURE=('identity_qc','train_validation_capture','test_capture')
 
@@ -17,7 +22,10 @@ def inventory(root,report):
              for w in read(report/'manifests'/(s+'.json'))}
     anchors={w['uid'] for w in read(report/'manifests/anchors.json')}
     identity=read(report/'IDENTITY.json')
+    require(identity['production_hash']==production_hash(HERE.parents[1]),'changed production sources')
     cat=read(report/'CATALOG.json')['primary']
+    require(identity['audit_id']==root.name==report.name and identity['schema']==SCHEMA
+            and identity['versions']==VERSIONS,'audit ID mismatch')
     require(len(windows)==780 and len(anchors)==24 and len(cat)==66,'manifest counts')
     require(freeze['identity']==identity and digest(cat)==identity['catalog_hash'] and
             digest(read(report/'RULES.json'))==identity['rules_hash'],'frozen identity')
@@ -25,7 +33,16 @@ def inventory(root,report):
                for k in ['train','validation','test','anchors','donor_pairs']}
     require(digest(manifests)==identity['manifest_hash'] and
             digest(manifests['donor_pairs'])==freeze['donor_hash'],'manifest changed')
+    require(freeze['config']==read(report/'RULES.json') and freeze['parameters']==cat
+            and freeze['semantic_versions']==VERSIONS and freeze['prespecified_mechanism_reference']==references(cat),
+            'changed freeze')
+    for f in FREQS:
+        require(set(freeze['representatives'][f])<=set(freeze['primary'][f]) and
+                all(freeze['five_seed'][f][k]['eligible'] and freeze['last_five_seed'][f][k]['eligible']
+                    for k in freeze['primary'][f]), 'ineligible freeze',f)
+    donor_plan(manifests['validation']+manifests['test'],manifests['donor_pairs'])
     for r in identity['runs'].values():
+        require(sha(Path(r['run_dir'])/'resolved_config.json')==r['config_sha256'],'config changed')
         require(sha(Path(r['run_dir'])/'best_checkpoint.pt')==r['checkpoint_sha256'],'checkpoint changed')
     for file,h in identity['common']['files'].items():
         require(sha(file)==h,file)
@@ -46,30 +63,68 @@ def expected(freeze,windows,anchors):
         if w['split']=='train':
             add(train,[LAST])
             if uid in anchors:
+                add(diagnostic_ids(cat,freeze['config']),[LAST])
                 add([k+v for k in cat if cat[k]['family']==NM for v in ('','~restart1','~restart2')],[LAST])
             continue
         keys=freeze['matched'][f]
-        require(keys==controls(cat,freeze['primary'][f]),f,'matched set')
-        add(keys,[ALL,LAST])
+        require(keys==matched(cat,freeze['primary'][f]) and
+                freeze['validation_registered'][f]==matched(cat,freeze['primary_shortlist'][f]),f,'matched set')
+        add(freeze['validation_registered'][f] if w['split']=='validation' else keys,[ALL,LAST])
         if w['sampling_seed']==42:
             if w['split']=='validation':
                 add(grid,[LAST])
-                add(freeze['seed42_initial'][f]+freeze['extension'][f],[ALL])
-            add(freeze['representatives'][f],[f'all_history_single_head/{i}' for i in range(4)]
-                 +[f'single_history_all_heads/{t}' for t in [0,5]])
-            add([k+'~'+v for k in freeze['primary'][f] if cat[k]['family'] in [UV,PC]
-                 for v in ['same_day_cross_period','same_period_cross_day']],[ALL,LAST])
+                add(freeze['seed42_initial'][f]+references(cat)+freeze['extension'][f],[ALL])
+            add(freeze['representatives'][f],LOCALIZATION)
+            add([k+'~'+v for k in shared_ids(cat,keys) for v in SWAPS],[ALL,LAST])
     return result
 
 
-def verify(root,report,windows,freeze):
+def intact(root,report):
+    """A complete resume verifies bindings and digests without rebuilding selections."""
+    if not (report/'ARTIFACT_MANIFEST.json').is_file():
+        return False
+    for item in read(report/'ARTIFACT_MANIFEST.json')['files']:
+        path=Path(item['path'])
+        contained(path,report if path.is_relative_to(report) else root)
+        if not path.is_file() or sha(path)!=item['sha256']:
+            return False
+    for item in read(root/'inventory.json'):
+        base=legacy_root() if item['origin']=='reused_from_r1' else root
+        path=contained(item['path'],base/'tasks')
+        if not path.is_file() or sha(path)!=item['sha256']:
+            return False
+    freeze,windows,_=inventory(root,report)
+    verify(root,report,windows,freeze,readonly=True)
+    return True
+
+
+def verify(root,report,windows,freeze,readonly=False):
     receipts=read(root/'receipts.json')
     plan=read(root/'plan.json')
     runtime=read(root/'runtime.json')
     require(runtime['plan']==plan and set((*CAPTURE,*FORWARD,'bases','spectral_anchors',
             'test_geometry','validation_geometry','cost'))<=set(plan),'missing stages')
+    paths=defaultdict(dict)
+    for key,r in receipts.items():
+        require('/' not in r['key'] and r['key'] not in ('.','..') and
+                key==r['stage']+'/'+r['key'] and r['stage'] in plan and key in plan[r['stage']]['task_inputs']
+                and key==r['task_id'], 'unknown receipt',key)
+        paths[r['stage']][r['key']]=view(r,root)
+    require(digest({k:v['basis.pt'][1] for k,v in paths['bases'].items()})==freeze['basis_hash'],
+            'basis inventory')
     count=Counter(r['stage'] for r in receipts.values())
     require(all(count[s]==v['tasks'] for s,v in plan.items()),count)
+    lineage=read(report/'lineage.json')
+    require(lineage==read(root/'lineage.json') and lineage['audit_id']==freeze['identity']['audit_id'],
+            'lineage mismatch')
+    ws={s:read(report/'manifests'/(s+'.json')) for s in ('train_fit','validation','test','anchors','donor_pairs')}
+    donor_map=donor_plan(ws['validation']+ws['test'],ws['donor_pairs'])
+    origins=metadata(report,ws) if lineage['reuse_from'] else {}
+    approved=read(report/'REUSE_PLAN.json')['tasks']
+    reuse=read(report/'REUSE_RECEIPTS.json')
+    require(set(approved)==set(origins) and set(reuse)==set(receipts),'incomplete lineage')
+    frozen_hash=digest(freeze)
+    require(runtime['freeze_hash']==frozen_hash,'freeze was changed')
     index=[]
     rows=defaultdict(list)
     details=[]
@@ -77,28 +132,67 @@ def verify(root,report,windows,freeze):
     qc=[]
     model=defaultdict(set)
     counters=Counter()
+    imported=Counter()
+    measured=Counter()
     first=min(r['start_time'] for r in receipts.values())
     last=0
     captured=set()
     for n,(key,r) in enumerate(receipts.items()):
         stage=r['stage']
         uid=r['task_id']
-        require(key==uid and r['status']=='completed' and r['schema']==1 and
+        require(key==uid and r['status']=='completed' and r['schema']==SCHEMA and
                 r['qc_status']=='passed' and r['actual_rows']==r['expected_rows'],key)
         require(r['code_hash']==digest(plan[stage]['source']) and
                 r['manifest_hash']==freeze['identity']['manifest_hash'] and
                 r['rules_hash']==freeze['identity']['rules_hash'] and
                 r['checkpoint_hash']==freeze['identity']['runs'][r['frequency']]['checkpoint_sha256'],uid)
+        require(r['versions']==plan[stage]['versions'] and r['consumer_audit_id']==lineage['audit_id']
+                and all(r.get(k)==v for k,v in reuse[key].items()),key,'consumer identity')
+        deps=inputs_for(r,paths,windows,freeze['levels'])
+        require(r['inputs']==deps and r['upstream']==plan[stage]['task_inputs'][key]==digest(
+            [freeze['identity'],deps,r.get('origin'),r['freeze_hash']]),key,'input binding')
+        if stage in ('test_capture','test_geometry','test_all_history','mechanism','cost'):
+            require(r['freeze_hash']==frozen_hash,key,'not frozen')
+        if stage in FORWARD or stage in ('cost','test_geometry'):
+            require(r['basis_hash']==freeze['basis_hash'],key,'basis changed')
+        path=contained(r['path'],root/'tasks'/key)
+        require(read(contained(path/f"receipt-{r['attempt']}.json",path))==r,key,'receipt changed')
+        for file,h in plan[stage]['source'].items():
+            require(sha(HERE/file)==h,'source changed',file)
         codes.update(plan[stage]['source'])
         model[r['frequency']].update([r['model_before'],r['model_after']])
         last=max(last,r['last_heartbeat'])
-        if n%25==0:
+        if not readonly and n%25==0:
             write(root/'status.json',dict(status='running',stage='verify',completed=n,total=len(receipts),
                                          last_heartbeat=time.time()))
         require(set(r['output_paths'])==set(r['output_hashes']),uid)
-        for name,h in r['output_hashes'].items():
+        files=view(r,root)
+        origin=r.get('origin')
+        outputs=dict(r['output_hashes'])
+        original={}
+        if origin:
+            spec=origins[key]
+            old=spec['receipt']
+            require(spec['ledger_match'] and approved[key]==origin and digest(old)==origin['origin_receipt_hash']
+                    and old['code_hash']==origin['origin_code_hash'] and old['model_before']==r['model_before']
+                    and r['reuse_kind']==origin['reuse_kind'],key,'legacy mismatch')
+            original={v['path']:v['sha256'] for v in origin['files'].values()}
+            require(original==old['output_hashes'] and origin['origin_stage']==stage and
+                    origin['origin_rules_hash']==old['rules_hash'] and
+                    origin['origin_implementation_sha']==lineage['origin_implementation_sha'] and
+                    read(contained(Path(old['path'])/f"receipt-{old['attempt']}.json",old['path']))==old and
+                    all(Path(info['path']).stat().st_size==info['size'] and info['schema']==1
+                        for info in origin['files'].values()),key,'unregistered legacy files')
+            outputs.update(original)
+            imported['tasks']+=1
+        else:
+            require(r['reuse_kind']=='measured' and (key not in approved or
+                    approved[key]['reuse_kind']=='regenerate'),key)
+            measured['tasks']+=1
+        exchange={}
+        for name,h in outputs.items():
             path=Path(name)
-            require(path.is_relative_to(root) and sha(path)==h,'file digest',name)
+            require(sha(path)==h,'file digest',name)
             size=path.stat().st_size
             suffix=path.suffix
             shape=dtype=None
@@ -110,7 +204,7 @@ def verify(root,report,windows,freeze):
                 dtype='float32'
             if suffix=='.jsonl':
                 entries=path.with_suffix('.f32').stat().st_size//(N*16)
-                details.append((stage,path,entries))
+                details.append((stage,path,entries,'reused_from_r1' if name in original else 'measured_in_r2'))
             if suffix=='.pt':
                 import torch
                 obj=torch.load(path,mmap=True,map_location='cpu',weights_only=True)
@@ -118,6 +212,24 @@ def verify(root,report,windows,freeze):
                     shape={k:list(v.shape) for k,v in obj.items() if torch.is_tensor(v)}
                     dtype={k:str(v.dtype) for k,v in obj.items() if torch.is_tensor(v)}
                 elif stage in FORWARD:
+                    if stage=='mechanism':
+                        recipient=windows[path.stem]
+                        for cid,values in obj['contexts'].items():
+                            direction=cid.partition('~')[2]
+                            if direction not in SWAPS:
+                                continue
+                            donor=donor_map[path.stem][direction]
+                            require(r['donors'][path.stem][direction]==donor and
+                                    set(values)=={(t,h) for t in range(12) for h in range(4)},key,cid)
+                            for (t,h),(_,small) in values.items():
+                                coeff=obj['coeff'][t,h][cid]
+                                entry=dict(recipient_uid=path.stem,donor_uid=donor['uid'],swapped=True,
+                                    direction=direction,t=t,h=h,checkpoint_hash=r['checkpoint_hash'],
+                                    basis_id=r['basis_hash']+'/'+recipient['frequency'],
+                                    recipient_sha256=capture_ref(paths,recipient)[1],donor_sha256=capture_ref(paths,donor)[1],
+                                    coefficient_hash=hashlib.sha256(coeff.contiguous().numpy().tobytes()).hexdigest())
+                                require(entry==small['exchange'],key,cid,t,h,'coefficient mismatch')
+                                exchange[path.stem,cid,t,h]=entry
                     shape={k:[len(v),N,24] for k,v in obj['contexts'].items() if v}
                     shape['coefficients']={k:list(v.shape) for co in obj['coeff'].values() for k,v in co.items()}
                     shape['svd']={k:[list(x.shape) for x in tup] for sv in obj['factors'].values() for k,tup in sv.items()}
@@ -132,30 +244,62 @@ def verify(root,report,windows,freeze):
                     shape={k:list(z[k].shape) for k in z.files}
                     dtype={k:str(z[k].dtype) for k in z.files}
             if suffix=='.json':
-                entries=r['actual_rows']
-            index.append(dict(path=name,sha256=h,size=size,rows=entries,source=key,shape=shape,dtype=dtype))
-        data=read(Path(r['directory'])/'rows.json')
+                entries=r['actual_rows'] if path.name=='rows.json' else 1
+            index.append(dict(path=name,sha256=h,size=size,rows=entries,source=key,shape=shape,dtype=dtype,
+                              origin='reused_from_r1' if name in original else 'measured_in_r2'))
+        data=read_rows(files)
         require(len(data)==r['actual_rows'],key)
+        if stage=='mechanism':
+            for row in data:
+                if row['candidate_id'].partition('~')[2] in SWAPS:
+                    require(row['exchange']==[exchange[row['uid'],row['candidate_id'],t,h]
+                        for t in row['time_indices'] for h in row['head_indices']],key,'donor row mismatch')
+        if stage=='cost':
+            require([x['candidate_id'] for x in data]==['native',*r['candidate_ids']] and
+                    set(freeze['representatives'][r['frequency']])<=set(r['candidate_ids']),key,'cost coverage')
         if stage in CAPTURE:
             for rec in data:
-                require(rec['uid'] not in captured,rec['uid'])
+                require(rec['uid'] not in captured and rec['uid'] in r['window_ids'] and
+                        all(rec['files'][name]==deps[name] for name in ('x','y')),rec['uid'])
                 captured.add(rec['uid'])
                 require(bool(rec['qc'])==(stage=='identity_qc'),key)
                 qc.extend(dict(uid=rec['uid'],**v) for v in rec['qc'])
-                counters['full_forward']+=rec['full_forward']
-                counters['suffix']+=rec['suffix']
+                if stage=='identity_qc':
+                    require({'scope/restore_update','scope/'+LAST,'scope/'+ALL,
+                             *(f'scope/all_history_single_head/{i}' for i in range(4))}
+                            <= {q['name'] for q in rec['qc']}, 'missing scope QC',key)
+                target=imported if origin else measured
+                target['capture_windows']+=1
+                target['native_head_matrices']+=48
+                target['full_forward']+=rec.get('reused_full_forward',rec['full_forward'])
+                if origin:
+                    imported['suffix']+=rec.get('reused_suffix',rec['suffix'])
+                if r['reuse_kind']!='reference':
+                    measured['suffix']+=rec['suffix']
         elif stage in FORWARD:
-            counters['applications']+=sum(x.get('applications',0) for x in data)
-            counters['suffix']+=sum(x['suffix'] for x in data)
-            counters['svd_solves']+=sum(len(log) for x in data for log in x.get('svd_logs',[]))
-            counters['nmf_solves']+=r['nmf']
+            measured['applications']+=sum(x.get('applications',0) for x in data)
+            measured['suffix']+=sum(x['suffix'] for x in data)
+            measured['svd_solves']+=sum(len(log) for x in data for log in x.get('svd_logs',[]))
+            measured['nmf_solves']+=r['nmf']
+            imported['applications']+=r.get('imported_applications',0)
+            imported['nmf_solves']+=r.get('imported_nmf',0)
+            if stage=='robust':
+                (imported if origin else measured)['pcp_solves']+=12
+            if origin:
+                require(all(x['replay_check']==('legacy_mislabeled_all12_excluded'
+                        if x['candidate_id']=='zero_spatial_update' else 'matched') for x in data),key)
+                measured['rescored_rows']+=len(data)
         rows[stage].extend(data)
     require(all(len(v)==1 for v in model.values()) and captured==set(windows),'model/capture')
     for name,h in codes.items():
         require(sha(HERE/name)==h,'changed source',name)
-    require(len(rows['cost'])>0 and len(rows['spectral_anchors'])==384,'anchor count')
-    counters.update(tasks=len(receipts),windows=len(captured),evaluation_windows=540,
-                    native_head_matrices=48*len(captured),evaluation_t11=2160,pcp_solves=96)
+    require({x['frequency'] for x in rows['cost'] if x['candidate_id']=='native'}==set(FREQS)
+            and len(rows['spectral_anchors'])==384 and len(rows['bases'])==16,'anchor count')
+    counters.update(measured+imported)
+    require(counters['pcp_solves']==96 and counters['tasks']==len(receipts),'counter mismatch')
+    counters.update(windows=len(captured),evaluation_windows=540,evaluation_t11=2160)
+    require(counters['capture_windows']==780 and counters['native_head_matrices']==780*48,'capture counts')
+    runtime.update(measured_in_r2=dict(measured),reused_from_r1=dict(imported),total_evidence=dict(counters))
     counters['cost_extra_forward']=6*sum(x['candidate_id']=='native' for x in rows['cost'])
     counters['cost_extra_suffix']=6*len(rows['cost'])
     runtime.update(counts=dict(counters),source_files=codes,code_hash=digest(codes),
@@ -163,9 +307,11 @@ def verify(root,report,windows,freeze):
                    first_start=first,last_finish=last,wall_sec=last-first,
                    stage_wall={s:max(r['last_heartbeat'] for r in receipts.values() if r['stage']==s)-
                        min(r['start_time'] for r in receipts.values() if r['stage']==s) for s in count},
-                   peak_active_worker_peak_sum_kib=max(sum(a.get('rss_peak_kib') or 0 for a in json.loads(line)['active'])
-                       for line in (root/'progress.jsonl').read_text().splitlines()))
-    write(root/'inventory.json',index)
+                   peak_active_worker_peak_sum_kib=max((sum(a.get('rss_peak_kib') or 0 for a in json.loads(line)['active'])
+                       for line in (root/'progress.jsonl').read_text().splitlines()),default=None)
+                       if (root/'progress.jsonl').exists() else None)
+    if not readonly:
+        write(root/'inventory.json',index)
     return rows,details,qc,runtime
 
 
@@ -176,12 +322,15 @@ def coverage(rows,windows,freeze,anchors):
         for r in rows[s]:
             uid=r['uid']
             w=windows[uid]
-            require(all(w[k]==r[k] for k in ('frequency','date','sampling_seed','split','period','day_type')),uid)
+            check_cell(r,w)
             key=(uid,r['candidate_id'],r['scope'])
             require(key in cells,'unexpected or duplicate',key)
             cells.remove(key)
             records.append(r)
     require(not cells,'missing intervention cells',sorted(cells)[:10])
+    spectra={(x['uid'],x['head'],x['view']) for x in rows['spectral_anchors']}
+    require(spectra=={(uid,h,v) for uid in anchors for h in range(4)
+                      for v in ('A','minus_J','minus_column','minus_train')},'exact anchor coverage')
     for split in ('validation','test'):
         actual=Counter((r['uid'],r['head'],r['view']) for r in rows[split+'_geometry'])
         expected_geo={(uid,h,name) for uid,w in windows.items() if w['split']==split

@@ -1,9 +1,9 @@
 """Isolated batch-one CPU timing. No geometry cache or prior factors on the solve path."""
 import time
 import statistics
-from pathlib import Path
+import resource
 import torch
-from .common import FREQS,PCP,N,require
+from .common import FREQS,N,require,digest,NM,read,write
 from .scheduler import job_for
 from .capture import frozen,attention,replay,predict
 from .worker import load_window
@@ -13,17 +13,16 @@ from .interventions import links
 
 
 def costs(p):
-    freeze=__import__('json').loads((p.report/'FROZEN_SELECTION.json').read_text())
+    freeze=read(p.report/'FROZEN_SELECTION.json')
     jobs=[]
     for f in FREQS:
         w=next(w for w in p.ws['anchors'] if w['frequency']==f and w['split']=='validation' and w['period']=='morning')
-        ids=list(p.ctx['cat']) if f=='30min' else freeze['representatives'][f]
+        ids=sorted(set(freeze['representatives'][f]) |
+                   ({k for k,v in p.ctx['cat'].items() if v['family']!=NM} if f=='30min' else set()))
         jobs.append(job_for([w],candidate_ids=ids,expected_rows=len(ids)+1,scope='t11/head0'))
-    w=next(w for w in p.ws['anchors'] if w['frequency']=='30min' and w['split']=='train' and w['period']=='morning')
-    jobs.append(job_for([w],candidate_ids=[PCP[1]],expected_rows=2,scope='t11/head0'))
     p.stage('cost','cost',jobs,['cost.py'])
-    from .common import write
-    write(p.root/'runtime.json',dict(start=p.start,res=p.res,plan=p.plan,upstream=p.upstream))
+    write(p.root/'runtime.json',dict(start=p.start,res=p.res,plan=p.plan,upstream=p.upstream,
+                                      freeze_hash=digest(freeze)))
 
 
 def measure(job,ctx,out,progress):
@@ -51,6 +50,7 @@ def measure(job,ctx,out,progress):
                 if value is not None:
                     data[key].append(value)
         return dict(uid=w['uid'],frequency=f,candidate_id=cid,
+            process_peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
             samples=dict(data),median={k:statistics.median(x) for k,x in data.items()},
             ranges={k:[min(x),max(x)] for k,x in data.items()},**extra)
     base=[]
@@ -64,7 +64,7 @@ def measure(job,ctx,out,progress):
         _,dense=one(lambda:a@v)
         base.append(dict(full=full,spatial=spatial,sdpa=sdpa,logits=logit_sec,
                          softmax=softmax,suffix=suffix,dense=dense))
-    rows=[record('native',base,load_sec=load,storage_bytes=N*N*4)]
+    rows=[record('native',base,load_sec=load,dynamic_bytes=0,fixed_bytes=0,dense_A_bytes=N*N*4)]
     for i,cid in enumerate(job['candidate_ids']):
         timings=[]
         errors=[]
@@ -87,6 +87,9 @@ def measure(job,ctx,out,progress):
                         cid,'factor AV',error,float((got-value).abs().max()))
             timings.append(dict(construct=solve,dense=dense,factor=fast,suffix=suffix,total=total))
             progress(i,6*i+rep+1)
-        storage=ctx['cat'][cid]['storage_bytes'] if cid in ctx['cat'] else meta['combined_bytes']
-        rows.append(record(cid,timings,storage_bytes=storage,max_relative_error=max(errors,default=None)))
+        spec=ctx['cat'][cid]
+        rows.append(record(cid,timings,max_relative_error=max(errors,default=None),
+                    amortized_135_windows=spec['dynamic_bytes']+spec['fixed_bytes']/(135*12),
+                    **{k:spec[k] for k in ('dynamic_bytes','fixed_bytes','dense_A_bytes','one_use_bytes',
+                                          'legacy_pairing_bytes','sparse_index_dtype')}))
     return rows

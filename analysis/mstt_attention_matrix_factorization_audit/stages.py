@@ -1,5 +1,5 @@
-from pathlib import Path
-from .common import FREQS, digest, read
+from .artifacts import read_rows
+from .common import FREQS, digest
 from .scheduler import job_for, groups
 
 
@@ -25,14 +25,14 @@ def remaining(p):
     for j in jobs:
         j['expected_rows']=1
     p.stage('bases','heavy',jobs,['worker.py','bases.py'])
-    p.ctx['basis_hash']=digest({k:r['output_hashes'] for k,r in p.records.items() if k.startswith('bases/')})
+    p.ctx['basis_hash']=digest({k:v['basis.pt'][1] for k,v in p.ctx['paths']['bases'].items()})
     jobs=list(by_head(p.ws['anchors']))
     for j in jobs:
         j['expected_rows']=4*len(j['windows'])
     p.stage('spectral_anchors','heavy',jobs,['spectra.py'])
     levels={}
     for d in p.ctx['paths']['spectral_anchors'].values():
-        for r in read(Path(d)/'rows.json'):
+        for r in read_rows(d):
             name=r['view']
             levels[name]=max(levels.get(name,0),r['level'])
     p.ctx['levels']=levels

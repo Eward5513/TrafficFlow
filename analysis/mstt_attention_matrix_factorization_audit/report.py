@@ -4,20 +4,14 @@ import json
 import shutil
 import subprocess
 import time
-from pathlib import Path
 
 import pandas as pd
 import numpy as np
 
-from .common import (HERE,FREQS,ALL,LAST,FAMILIES,BASE,SV,CE,NM,CL,TK,TT,HY,UV,PC,
-                     require,read,write,sha,digest)
+from .common import HERE,FREQS,ALL,LAST,FAMILIES,SV,CE,UV,require,read,write,sha
 from .evidence import inventory,verify,coverage
 from .tables import matrices,spectra,paired,mechanisms,export
 from .figures import plots
-
-
-def pct(v):
-    return 'NA' if pd.isna(v) else f'{100*v:.3f}%'
 
 
 def md(frame,columns):
@@ -30,43 +24,70 @@ def md(frame,columns):
 
 
 def describe(report,results,freeze,dec,df,spec,cost,swaps,sens,runtime,status):
-    primary=freeze['primary']
     test=dec[(dec.split=='test')&(dec.scope==ALL)]
     main=test[test.primary]
-    supported=main[main.status=='SUPPORTED']
-    common=sorted(set.intersection(*[set(supported[supported.frequency==f].candidate_id) for f in FREQS]))
-    lines=['# 冻结时间表征 E 的空间注意力结构审计','',
-       f'**{status}**　全部 MAE 都来自分层审计窗口。每个频率训练 60 窗、验证 60 窗、测试 75 窗。'
-       '覆盖实际日期的早峰、日间平峰和晚峰，不代表官方全窗口分数。每个频率只有一个 model_seed 42。'
-       '五个 sampling_seed 在同日内配对汇总。','',
-       '## 覆盖与确认结果','',
-       '以下是 test 全 12 步四头联合替换。表中 MAE 为投影后 inflow。变化量使用日期等权比例，正数表示变差。'
-       'SUPPORTED 要求五种采样的验证与测试都守住精度门槛。物理、概率、求解收敛另列。','',
-       '|频率|测试日期数|窗口|原生 MAE|主候选|支持|精度通过但物理未通过|',
-       '|---|---|---|---|---|---|---|']
+    def shared(field):
+        return sorted(set.intersection(*(set(main[(main.frequency==f)&main[field]].candidate_id)
+                                         for f in FREQS)))
+    common={k:shared(k) for k in ['accuracy_supported','strict_supported','strict_low_rank_supported']}
     summary={}
+    lines=['# 冻结时间表征 E 的空间注意力审计 r2','',f'**{status}**',
+           '分层窗口结果。各频率固定一个 model seed 42，五个 sampling seed 在日期内配对。'
+           '审计覆盖训练 240 窗、验证 240 窗、测试 300 窗，不能外推为官方全窗口 MAE。',
+           '原生捕获、矩阵应用和求解次数按唯一证据计。r1 导入依据见 lineage.json 和 REUSE_RECEIPTS.json。'
+           'rescore 只导入矩阵与中间量，重新执行后半段和评分。旧末步清零值排除。','']
+    for name in ('reused_from_r1','measured_in_r2','total_evidence'):
+        lines.append(f"- {name}　{json.dumps(runtime[name],sort_keys=True)}")
+    lines+=['','## 全历史四头联合替换','',
+        '仅验证冻结的同频率、同预算主候选进入确认。日期内窗口等权，再按日期等权平均相对变化，正值表示变差。'
+        '阈值为总体 1%，最差日、训练高流量层、末步快照零记录层各 2%。空窗或零基准使必需比例不可判定。',
+        'accuracy_supported 要求验证与测试两侧覆盖完整、数值与求解合格、精度达标。'
+        'ACCURACY_ONLY_PASS 可包含 signed 近似。STRICT_SUPPORTED 还要求两侧均为合法概率、无回退、逐窗物理不恶化。'
+        '严格低秩另需有效秩界和结构实现。COMPLETE 仅指证据齐备。','']
+    for key,ids in common.items():
+        lines.append(f"- 四频共同 {key} 共 {len(ids)} 项　"+('、'.join(ids) or '空集'))
+    phys=pd.read_csv(report/'tables/physical_by_date.csv')
     for f in FREQS:
         g=main[main.frequency==f]
-        base=float(g.native.iloc[0])
-        n=int((g.accuracy_pass&~g.physical_nonworsening).sum())
-        ok=g[g.status=='SUPPORTED'].candidate_id.tolist()
-        lines.append(f'|{f}|5|75|{base:.6f}|{len(g)}|{len(ok)}|{n}|')
-        summary[f]=dict(native=base,confirmed=ok,accuracy_physical_conflicts=n,
+        baseline=test[(test.frequency==f)&(test.candidate_id=='native')]
+        require(len(baseline)==1 and baseline.iloc[0].windows==75,'native coverage',f)
+        base=float(baseline.iloc[0].mae)
+        absent=[v['family'] for v in freeze['decision_log'] if v['frequency']==f and
+                v['phase']=='mechanism' and not v['chosen']]
+        ok={k:g[g[k]].candidate_id.tolist() for k in common}
+        summary[f]=dict(native=base,**ok,no_eligible_candidate=absent,
             primary=json.loads(g.to_json(orient='records',double_precision=14)))
-    lines+=['','四频率同预算共同支持的主候选为 '+('、'.join(common) if common else '空集')+'。',
-        '以下每行均为同频率 75 窗。分日期结果见 intervention_by_date.csv，预算、随机对照和作用域见 selection_decisions.csv。','']
-    for f in FREQS:
-        g=main[main.frequency==f].copy()
-        lines+=['### '+f,'']
-        bydate=pd.read_csv(report/'tables/intervention_by_date.csv')
-        dates=bydate[(bydate.split=='test')&(bydate.scope==ALL)&(bydate.frequency==f)]
-        worst=dates.loc[dates.groupby('candidate_id').fraction.idxmax()].set_index('candidate_id').date
-        g['worst_day']=g.candidate_id.map(worst)
-        for k in ['date_equal_relative_delta','worst_date_fraction','e_A','e_AV','out_proj']:
-            g[k]=g[k].map(pct)
-        lines+=md(g,['candidate_id','mae','date_equal_relative_delta','worst_day','worst_date_fraction',
-                       'e_A','e_AV','out_proj','physical_nonworsening','attention_probability_valid','status'])+['']
-    lines+=['## RQ1 单矩阵谱和背景','',
+        lines+=['','### '+f,'',f'测试原生 inflow MAE 为 {base:.6f}。主候选 {len(g)} 项，'
+                f'精度支持 {len(ok["accuracy_supported"])} 项，严格支持 {len(ok["strict_supported"])} 项。']
+        if absent:
+            lines+=['','NO_ELIGIBLE_CANDIDATE　'+'、'.join(absent)]
+        if not g.empty:
+            lines+=['']+md(g,['candidate_id','mae','date_equal_relative_delta','worst_date_fraction',
+                'high_fraction','snapshot_zero_fraction_delta','legacy_inflow_zero_delta','solver_eligible',
+                'attention_probability_valid','physical_nonworsening','strict_low_rank_supported','status'])
+        conflicts=g[g.accuracy_supported&~g.strict_supported]
+        if not conflicts.empty:
+            lines+=['','精度通过但严格条件缺失。以下原因包括验证侧和测试侧。','']+md(
+                conflicts.assign(reasons=conflicts.reasons.str.replace('|','，',regex=False)),['candidate_id','reasons'])
+    lines+=['','物理变化按频率、候选、日期、状态和投影前后列在 physical_by_date.csv。'
+            '下表列出精度通过项中各侧最大的逐窗恶化，计数单位为道路，幅度为全路均值。'
+            '投影仅约束守恒，原生也可能违反非负或观测下界。','']
+    changes=phys.merge(main[main.accuracy_supported][['frequency','candidate_id']],on=['frequency','candidate_id'])
+    changes=changes[(changes.scope==ALL)&changes.split.isin(['validation','test'])]
+    peaks=[]
+    for key,group in changes.groupby(['frequency','split','side']):
+        for kind in ('negative_count','negative_amount','below_count','below_amount','conservation'):
+            cols=[k for k in group if k.startswith('max_change_'+kind)]
+            values=group[cols].stack()
+            if len(values) and values.max()>0:
+                i,field=values.idxmax()
+                peaks.append(dict(frequency=key[0],split=key[1],side=key[2],date=group.loc[i,'date'],
+                                  candidate_id=group.loc[i,'candidate_id'],field=field,change=values.max()))
+    if peaks:
+        lines+=md(pd.DataFrame(peaks),list(peaks[0]))
+    else:
+        lines.append('无可列出的正变化。')
+    lines+=['','## RQ1 单矩阵谱和背景','',
         'spectrum_summary.csv 中训练和验证首个完整日各取 seed 42 三时段、四头。每个频率每个视图 24 个完整谱。'
         '下表给出达到 95% 平方能量的维数及前 16 维能量。其余窗口的截断结果以原始 Frobenius 能量作分母。'
         '随机谱未达到阈值时不推断真实秩下界。','']
@@ -77,107 +98,71 @@ def describe(report,results,freeze,dec,df,spec,cost,swaps,sens,runtime,status):
         '原始谱和去当前列均值谱之差衡量公共 key 偏好的贡献。减训练均值后剩下的是围绕冻结均值的样本变化。'
         '这些分解都不能给出交通因果关系。','',
         '## RQ2 从 A、AV 到任务','',
-        '四频率确认表分别列出矩阵误差、当前 V 上的误差和 out_proj 误差。AV 只有 24 列，不能用其秩反推 A 的秩。'
-        '下面逐频率比较验证选出的 signed SVD 代表，普通最后一步替换和全历史替换各覆盖 75 个 test 窗。','']
-    def representatives(f,fam):
-        return next(k for k in freeze['representatives'][f] if freeze['parameters'][k]['family']==fam)
-    def get(f,k,scope=ALL):
-        g=dec[(dec.split=='test')&(dec.frequency==f)&(dec.scope==scope)&(dec.candidate_id==k)]
-        require(len(g)==1,'test row',f,k,scope)
-        return g.iloc[0]
-    for f in FREQS:
-        k=representatives(f,SV)
-        a,b=get(f,k),get(f,k,LAST)
-        lines.append(f"- {f} {k} 的 A / AV 误差为 {pct(a.e_A)} / {pct(a.e_AV)}，"
-                     f"最后一步与全历史的任务变化分别为 {pct(b.date_equal_relative_delta)} 和 {pct(a.date_equal_relative_delta)}。")
-    lines+=['','## RQ3 概率约束','',
-        '同预算比较固定在 validation seed 42 的 t11，12 窗/频率。下表固定 R=16，未过收敛检查的 NMF 只代表该次迭代。'
-        '逐元素截断再归一化会失去原秩保证。有负值或行和不合法时不报告 TV。','']
-    pre=df[(df.split=='validation')&(df.scope==LAST)&(df.sampling_seed==42)]
-    keys=[x+'_16' for x in (SV,CL,NM)]
-    same=pre[pre.candidate_id.isin(keys)].groupby(['frequency','candidate_id'])[
-                ['e_A','e_AV','inflow','native','negative_mass','nonconverged']].mean().reset_index()
-    lines+=md(same,list(same.columns))+['',
-        'nonconverged 是每窗未收敛头数的均值。训练随机初值对照见 nmf_diagnostics.csv。'
-        'NMF 的行缩放只在无零行回退时保留秩上界。','',
-        '## RQ4 稀疏尾部、分块与低秩残差','',
-        '以下均为 test 全历史 75 窗/频率。比较对象按验证选出的代表锁定，变化为配对的 inflow MAE 差，负值较好。','']
-    for f in FREQS:
-        k=representatives(f,TK)
-        tail=TT+'_'+k.split('_')[-1]
-        hy=representatives(f,HY)
-        low=SV+'_'+hy.split('_')[-2]
-        rnd=np.mean([get(f,hy+'~random'+i).mae for i in '12'])
-        groups=[representatives(f,x) for x in FAMILIES[7:9]]
-        lines.append(f"- {f} {tail} 相对 {k} 为 {get(f,tail).mae-get(f,k).mae:+.6f}。"
-            f" {hy} 相对 {low} 为 {get(f,hy).mae-get(f,low).mae:+.6f}，相对两个随机支持均值为 {get(f,hy).mae-rnd:+.6f}。"
-            +' '.join(f'{g} 的日期等权变化 {pct(get(f,g).date_equal_relative_delta)}。' for g in groups))
+        'AV 仅有 24 列，不能反推 A 的秩。以下显示预指定 16 阶比较，分末步和全历史。'
+        '固定参照只有独立进入主筛选时才可能获正式支持。','']
+    keys=[SV+'_16',CE+'_16',UV+'_16',UV+'_16~constant']
+    lines+=md(dec[(dec.split=='test')&dec.scope.isin([ALL,LAST])&dec.candidate_id.isin(keys)],
+              ['frequency','scope','candidate_id','e_A','e_AV','out_proj','date_equal_relative_delta'])
+    nmf=pd.read_csv(report/'tables/nmf_diagnostics.csv')
+    solves=nmf.groupby(['origin','split']).agg(cells=('uid','size'),converged=('converged','sum'),
+              fallback_rows=('fallback_count','sum')).reset_index()
+    solves['nonconverged']=solves.cells-solves.converged
+    lines+=['','## RQ3 概率与求解','',
+        'NMF 按唯一窗口、时间、头、预算及初值计。达到 CD 停止标准不保证全局最优。'
+        '任何所需位置未收敛或发生零行回退，该比较仅供诊断。clip 失去原始秩保证。','']
+    lines+=md(solves,list(solves.columns))
     pcp=pd.read_csv(report/'tables/pcp.csv')
     l=pcp[pcp.candidate_id=='pcp_L']
-    lines+=['',f"PCP 的 96 个锚点中 {int(l.converged.sum())} 个达到原始残差阈值，L 的秩中位数 {l['rank'].median():.1f}，"
-        f"S 的支持密度中位数 {pct(l.density.median())}。L+S 的近恒等结果不能证明节省。"
-        '对照见 pcp.csv 和 intervention_windows.csv。残差支持的方向计数见 residual_support.csv，未做度数匹配，不作富集断言。','',
-        '## RQ5 共享方向','',
-        'shared_subspace_gaps.csv 使用同一窗口集合。下表是 test 全历史 75 窗的相对 AV 误差，随机列为两次正交基对照的平均。'
-        '日期前后半稳定性及主角度见基底收据和 principal_distances.csv。','']
-    for f in FREQS:
-        k=representatives(f,UV)
-        independent=CE+'_'+k.split('_')[-1]
-        random=np.mean([get(f,k+'~random'+i).e_AV for i in '12'])
-        lines.append(f"- {f} {independent} {pct(get(f,independent).e_AV)}，{k} {pct(get(f,k).e_AV)}，随机 {pct(random)}。")
-    lines+=['','## RQ6 模式与系数错配','',
-        'test seed 42 每频率 15 窗，all-history。own_native 是自身系数相对原生的 MAE 差，'
-        '其余列是替换系数相对自身的额外 MAE 差。接收者的 V、时间位置、训练均值及标签均不变。','']
+    lines+=['','## RQ4 稀疏残差与分组','',
+        f"PCP 共 {len(l)} 次，其中 {int(l.primal_feasible_at_tol.sum())} 次达到原始约束残差阈值。"
+        f"L 秩中位数 {l['rank'].median():.1f}，S 密度中位数 {l.density.median():.3%}，"
+        f"组合存储相对稠密 FP32 中位数 {l.actual_index_combined_bytes.median()/(1406**2*4):.3f}。"
+        '迭代对偶残差只作诊断。旧证据缺少最优性证书，不能据此排除其他设置。','']
+    cert=l.groupby('optimality_status').size().reset_index(name='solves')
+    lines+=md(cert,list(cert.columns))+['',
+        'matched_pairs.csv 列出分组与等组大小随机对照、稀疏和混合对照。未开展 NID 或历史流量分类对比。',
+        '','## RQ5 共享方向','',
+        'shared_subspace_gaps.csv 在同窗比较独立方向、共享方向、训练常数及随机基底。'
+        'CE 与 UV 的总秩预算包含均匀背景。方向距离见 principal_distances.csv。','',
+        '## RQ6 系数错配','',
+        '下表为测试 seed 42 的日期均值。own_native 为自身相对原生的 MAE 差，swap_own 为替换相对自身的额外差。'
+        '仅交换同头同位置的系数，保留接收方 V、标签、残差和训练基底。PCA 零系数与训练均值共用。','']
     s=swaps[(swaps.split=='test')&(swaps.scope==ALL)]
-    piv=s.pivot_table(index=['frequency','candidate_id'],columns='variant',values='swap_own')
-    piv['own_native']=s.groupby(['frequency','candidate_id']).own_native.mean()
-    piv=piv.reset_index()
-    lines+=md(piv,list(piv.columns))+['',
-        '若自身与原生已有明显差距，交换差异仅在该受限表示中成立。训练中心化使 PCA 固定系数和训练均值等价。'
-        '模式数 m 不限制单个矩阵的秩，系数相关性见 pattern_coefficients.csv。','',
-        '## RQ7 头、历史位置与道路分层','',
-        '以下按验证选出的 SVD 代表描述 test seed 42 的 15 窗单头、单位置扰动。道路层和观测层采用五个 seed 的全历史结果。'
-        '各频率同编号头无语义对齐。','']
-    for f in FREQS:
-        cid=representatives(f,SV)
-        g=sens[(sens.frequency==f)&(sens.split=='test')&(sens.candidate_id==cid)&(sens.scope!=ALL)]
-        head=g[g.scope.str.startswith('all_history_single')]
-        pos=g[~g.scope.str.startswith('all_history_single')]
-        top=lambda x:x.loc[x.fraction.abs().idxmax()]
-        a,b=top(head),top(pos)
-        full=get(f,cid)
-        lines.append(f"- {f} {cid} 绝对变化最大的是 {a.scope} {pct(a.fraction)} 和 {b.scope} {pct(b.fraction)}。"
-                     f"高流量 {pct(full.high_fraction)}，无观测 {pct(full.unobserved_fraction)}，最差时段 {pct(full.worst_period_fraction)}。")
-    lines+=['','intervention_by_stratum.csv 保留三时段、官方工作日/休息日、训练流量三分位和当前观测 inflow 分层。'
-        '0 为无观测，1–2 为低观测，3 及以上为高观测。各层数量是道路窗口数。','',
-        '## RQ8 成本与适用范围','',
-        'cost_and_storage.csv 使用独立单进程 15 线程、batch 1，预热一次后测五次。native 全前向与空间段覆盖整窗。'
-        '候选计时包含 t11 单头的 A 构造、近似、稠密 AV 和整窗后半段。因子 AV 另测，时间单位为秒。','']
-    for f in FREQS:
-        g=cost[(cost.frequency==f)&cost.uid.str.contains('validation')].set_index('candidate_id')
-        cid=representatives(f,SV)
-        lines.append(f"- {f} 原生空间段 {g.loc['native','spatial']*1000:.3f} ms，完整前向 {g.loc['native','full']*1000:.3f} ms。"
-                     f"{cid} 单头构造 {g.loc[cid,'construct']*1000:.3f} ms，因子 AV {g.loc[cid,'factor']*1000:.3f} ms。")
-    lines+=['','在因子已知时，低秩聚合成本为 O(NRd)，稀疏修正另需 O(NKd)，共享 UV 还含 O(r²d)。'
-      'PCA 稠密模式聚合可达 O(mN²d)。clip 没有当前快速因子路径。训练基底成本见 basis_cost.csv。'
-      '这里的动态系数、组质量和分解需要完整 A，不代表 CPU 端到端线性加速，也不外推 GPU 或重训收益。','',
-      '## 判定与复核','',
-      '门槛为日期等权退化 ≤1%，最差日期、高流量层和无观测层 ≤2%。近零分母不判通过。'
-      '先在同日同 seed 平均三个时段，再等权平均 seed 和日期。四五个日期不足以作强统计推断。'
-      '原始及投影后四通道的 MAE、RMSE、WAPE 与守恒、负预测、低于观测的计数和幅度见 physical_checks.csv，'
-      '大表保留在本机任务目录。物理列要求每窗 raw 和 final 都不恶化。投影仅约束守恒，不保证非负或下界。','',
-      '恒等门使用 FP32 atol=1e-5、rtol=1e-4，原始单位残差按训练标准差之和传播。'
-      '显式原始守恒残差相对范数最大值略超 1e-5，逐元素检查通过。详细差值见 numerical_qc.csv。'
-      '完成指证据交付，不等价于通过研究假设。各次迭代、参数与上游哈希见 ARTIFACT_MANIFEST.json 索引。']
+    swap=s.groupby(['frequency','candidate_id','variant'])[['own_native','swap_own','swap_av']].mean().reset_index()
+    lines+=md(swap,list(swap.columns))+['','## RQ7 头、历史与观测层','',
+        'head_history_sensitivity.csv 包含各代表单头和单时刻干预。不得相加推断联合效果。'
+        'intervention_by_stratum.csv 区分 raw、final、日期内窗口等权和道路分母汇总 pooled 值。'
+        'snapshot_zero 使用最后一步 speed_observation_count，计数为记录数。obs_inflow_zero 只表示没有入流事件。',
+        '','## RQ8 后验成本','',
+        'cost_and_storage.csv 的时间单位为秒，预热一次后取五次中位数。full、spatial、suffix 为整窗。'
+        'logits、softmax、construct、dense、factor 为末步单头，分别覆盖生成 A 的两个步骤、分解、稠密 AV 和因子 AV。'
+        'total 含 A、分解、稠密 AV 与整窗后半段。进程峰值 RSS 包含模型、缓存与工作区。'
+        'dynamic_bytes 与固定部署资产分列。PCA 模式数不限制矩阵秩，UV 还要部署左右基底。'
+        'Top-K、低秩加稀疏与分组均依赖已有 A，不能据此推断整窗加速。','']
+    native_cost=cost[cost.candidate_id=='native']
+    lines+=md(native_cost,['frequency','full','spatial','suffix','dense','logits','softmax','process_peak_rss_kib'])
     (report/'REPORT.md').write_text('\n'.join(lines)+'\n',encoding='utf8')
     return dict(status=status,scope='stratified windows only',common=common,frequencies=summary,
+                nmf=json.loads(solves.to_json(orient='records')),
                 counts=runtime['counts'])
 
 
-def cost_table(report,rows):
+def cost_table(report,rows,freeze):
     records=[]
+    coverage=[]
+    for f in FREQS:
+        representatives={freeze['parameters'][k]['family']:k for k in freeze['representatives'][f]}
+        for fam in FAMILIES:
+            coverage.append(dict(frequency=f,family=fam,representative=representatives.get(fam),
+                            status='MEASURED' if fam in representatives else 'NO_ELIGIBLE_CANDIDATE'))
+    export(report,'cost_coverage',pd.DataFrame(coverage))
     for item in rows['cost']:
-        v={k:item[k] for k in ['uid','frequency','candidate_id','storage_bytes']}
+        v={k:item.get(k) for k in ['uid','frequency','candidate_id','dynamic_bytes','fixed_bytes',
+              'dense_A_bytes','one_use_bytes','legacy_pairing_bytes','sparse_index_dtype',
+              'amortized_135_windows','process_peak_rss_kib']}
+        v['role']='native' if item['candidate_id']=='native' else (
+            'representative' if item['candidate_id'] in freeze['representatives'][item['frequency']]
+            else 'diagnostic_grid')
         for k,x in item['median'].items():
             v.update({k:x,k+'_min':item['ranges'][k][0],k+'_max':item['ranges'][k][1]})
         v.update(load_sec=item.get('load_sec'),max_relative_error=item.get('max_relative_error'))
@@ -190,6 +175,7 @@ def cost_table(report,rows):
 def package(root,report):
     def files():
         return sorted(p for p in report.rglob('*') if p.is_file() and p.name!='ARTIFACT_MANIFEST.json')
+    external=[]
     for p in sorted((report/'tables').glob('*.csv'),key=lambda x:-x.stat().st_size):
         if sum(x.stat().st_size for x in files())<48*(1<<20):
             break
@@ -204,9 +190,14 @@ def package(root,report):
         with gzip.open(str(p)+'.gz','rb') as f:
             import hashlib
             require(hashlib.file_digest(f,'sha256').hexdigest()==sha(p),p)
+        zipped=p.with_suffix('.csv.gz')
+        if zipped.stat().st_size>40*(1<<20):
+            external.append(dest)
+            zipped.unlink()
         p.unlink()
     index=[]
-    for p in files()+[root/x for x in ['inventory.json','receipts.json','runtime.json','plan.json']]:
+    for p in files()+external+[root/x for x in ['inventory.json','receipts.json','runtime.json','plan.json']]:
+        require(p.is_relative_to(root) or p.stat().st_size<=48*(1<<20),'report file too large',p)
         count=None
         if '.csv' in p.suffixes:
             with (gzip.open(p,'rt') if p.suffix=='.gz' else p.open()) as f:
@@ -222,16 +213,16 @@ def publish(root,report,incomplete=False):
     freeze,windows,anchors=inventory(root,report)
     rows,details,qc,runtime=verify(root,report,windows,freeze)
     records=coverage(rows,windows,freeze,anchors)
-    n,coefs=matrices(details,windows,report,root)
+    n,coefs=matrices(details,windows,report,root,records)
     require(n==runtime['counts']['applications'],'matrix applications',n)
     qc_table=export(report,'numerical_qc',pd.DataFrame(qc))
     write(report/'QC.json',dict(maxima=qc_table.groupby('name')[['relative_frobenius','max_abs']].max().to_dict('index'),
             hashes_verified=True,nonconvergence='See matrix_approximation_summary and task JSONL'))
     spec=spectra(rows,windows,report)
-    df,dec=paired(records,freeze,report)
+    df,dec=paired(records,freeze,report,windows)
     swaps,sens=mechanisms(df,dec,freeze,coefs,report)
-    cost=cost_table(report,rows)
-    plots(rows,read(root/'receipts.json'),df,dec,freeze,swaps,sens,cost,report)
+    cost=cost_table(report,rows,freeze)
+    plots(rows,read(root/'receipts.json'),df,dec,freeze,swaps,sens,cost,report,root)
     status='INCOMPLETE' if incomplete else 'COMPLETE'
     runtime.update(report_sources={k:sha(HERE/k) for k in ['report.py','tables.py','evidence.py','figures.py']},
         head_at_publication=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),

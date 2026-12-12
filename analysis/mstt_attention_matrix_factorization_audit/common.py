@@ -49,8 +49,31 @@ def sha(path):
         return hashlib.file_digest(f,'sha256').hexdigest()
 
 
+def production_hash(root):
+    sources={str(p.relative_to(root)):sha(p) for folder in
+             ['MSTT','reimplementation/common','analysis/mstt_time_decomposition']
+             for p in (root/folder).rglob('*.py')}
+    sources.update({p:sha(root/p) for p in ('data_root.py','task_runtime.py')})
+    return digest(sources)
+
+
 def seed(root, *parts):
     return int(digest([root,*parts])[:8],16)
+
+
+def storage(f,r,k=0):
+    """One operator, one head. Report the actual sparse int64 indices."""
+    dense=4*N*N
+    dynamic,fixed={
+        UV:(4*(r-1)**2,8*N*(r-1)),
+        PC:(4*r,dense*(12+r)),
+        TK:(12*N*r,0), TT:(12*N*r+4*N,0),
+        KG:(4*N*r,8*N), BG:(4*r*r,16*N),
+        HY:(8*N*r+12*N*k,0), CL:(dense,0),
+        CE:(8*N*(r-1),0)
+    }.get(f,(8*N*r,0))
+    return dict(dynamic_bytes=dynamic,fixed_bytes=fixed,one_use_bytes=dynamic+fixed,
+                dense_A_bytes=dense,sparse_index_dtype='int64' if f in (TK,TT,HY) else None)
 
 
 def catalog(c):
@@ -74,7 +97,7 @@ def catalog(c):
                             bound_valid=bound is not None,nonnegative_guarantee=prob,
                             row_stochastic_guarantee=prob,postprocess={CL:'clip_row',CE:'right_center',
                             NM:'row_scale',TK:'row_scale',TT:'uniform_tail'}.get(f,'none'),
-                            supports_fast_matvec=f not in (CL,PC),storage_bytes=size)
+                            supports_fast_matvec=f not in (CL,PC),legacy_pairing_bytes=size,**storage(f,r,k))
     require(len(out)==66 and set(grid)=={x['family'] for x in out.values()},'catalog')
     return out
 
@@ -94,7 +117,7 @@ def controls(cat, ids):
             result.update([f'{SV}_{r}',key+'~clip'])
             for fam in [SV,TK]:
                 result.add(min((i for i in cat if cat[i]['family']==fam),
-                               key=lambda i:(abs(cat[i]['storage_bytes']-cat[key]['storage_bytes']),i)))
+                               key=lambda i:(abs(cat[i]['legacy_pairing_bytes']-cat[key]['legacy_pairing_bytes']),i)))
     return sorted(result)
 
 
@@ -106,4 +129,3 @@ def env(t):
     return dict(CUDA_VISIBLE_DEVICES='',OMP_DYNAMIC='FALSE',MKL_DYNAMIC='FALSE',
                 OMP_MAX_ACTIVE_LEVELS='1',OMP_WAIT_POLICY='PASSIVE',KMP_BLOCKTIME='0',
                 **{k+'_NUM_THREADS':str(t) for k in ('OMP','MKL','OPENBLAS','NUMEXPR','BLIS')})
-

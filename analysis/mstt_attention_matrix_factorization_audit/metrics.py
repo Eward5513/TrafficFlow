@@ -51,12 +51,25 @@ def matrix(ctx,a,b,ref,c,weight):
 
 def physical(run,z,out,basis,cfg):
     y=z['batch']['y_raw'][0,0].numpy().astype('d')
-    obs=z['batch']['x_raw'][0,-1,:,:4].numpy()
+    from reimplementation.common.data.state_windows import ALL_SP_C_CHANNELS
+    raw=z['batch']['x_raw']
+    require(tuple(ALL_SP_C_CHANNELS[:4]) == ('inflow','outflow','accumulation_start','accumulation_end')
+            and raw.shape == (1,12,N,len(ALL_SP_C_CHANNELS))
+            and ALL_SP_C_CHANNELS.count('speed_observation_count') == 1, 'raw channel contract')
+    obs=raw[0,-1,:,:4].numpy()
+    counts=raw[0,:,:,ALL_SP_C_CHANNELS.index('speed_observation_count')].numpy()
+    require(np.isfinite(counts).all() and (counts>=0).all() and np.isfinite(obs).all(), 'invalid snapshots')
+    count=counts[-1]
     tau=cfg['physical_scale']*np.maximum(1,run.std_y)
     flow=basis['flow'].numpy()
     cut=basis['cut'].numpy()
     masks=dict(low=flow<=cut[0],medium=(flow>cut[0])&(flow<=cut[1]),high=flow>cut[1],
-               unobserved=obs[:,0]==0,obs_low=(obs[:,0]>0)&(obs[:,0]<=2),obs_high=obs[:,0]>2)
+               obs_inflow_zero=obs[:,0]==0,obs_inflow_1_2=(obs[:,0]>0)&(obs[:,0]<=2),
+               obs_inflow_ge3=obs[:,0]>2,snapshot_zero=count==0,snapshot_positive=count>0,
+               snapshot_low=(count>0)&(count<=2),snapshot_high=count>2)
+    cross={a+'__'+b:int((masks[a]&masks[b]).sum())
+           for a in ('obs_inflow_zero','obs_inflow_1_2','obs_inflow_ge3')
+           for b in ('snapshot_zero','snapshot_low','snapshot_high')}
     def diagnose(outputs):
         result={}
         predictions=[]
@@ -75,10 +88,11 @@ def physical(run,z,out,basis,cfg):
                 values[field+'_rate']=(v>tau).mean(0)
                 values[field+'_amount']=np.maximum(0,v).mean(0)
             result[key]=values
+            result[key+'_strata']={k:dict(n=int(mask.sum()),mae=e[mask].mean(0) if mask.any() else None)
+                                   for k,mask in masks.items()}
         result.update(correction=np.abs(predictions[1]-predictions[0]).mean(0),
                       projection_delta=result['final']['mae']-result['raw']['mae'],
-                      strata={k:dict(n=int(m.sum()),mae=e[m].mean(0) if m.any() else None)
-                              for k,m in masks.items()})
+                      strata=result['final_strata'],inflow_snapshot_counts=cross)
         return result
     result=diagnose(out)
     baseline=diagnose(z['native']) if out is not z['native'] else result
@@ -90,6 +104,7 @@ def physical(run,z,out,basis,cfg):
             good &= (v[field+'_count']<=n[field+'_count']).all()
             good &= (v[field+'_amount']<=n[field+'_amount']+tau).all()
     result.update(physical_nonworsening=bool(good),numerical_valid=True,
-                  observed_mean=float(obs[:,0].mean()),empty_fraction=float(masks['unobserved'].mean()),
+                  observed_inflow_mean=float(obs[:,0].mean()),inflow_zero_fraction=float(masks['obs_inflow_zero'].mean()),
+                  snapshot_mean=float(count.mean()),snapshot_zero_fraction=float(masks['snapshot_zero'].mean()),
                   inflow_mean=float(y[:,0].mean()))
     return result

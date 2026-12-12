@@ -29,6 +29,8 @@ def frozen(path):
     sp=m.blocks[0].spatial
     require(run.device.type=='cpu' and len(m.blocks)==1 and isinstance(sp,GlobalSpatialAttention)
             and sp.q_norm is not None and sp.k_norm is not None and sp.gate is None and
+            isinstance(sp.out_proj,torch.nn.Linear) and sp.out_proj.bias is None and
+            not m.projection.joint_obs_lower_bound and
             (sp.num_heads,sp.head_dim)==(4,24),path)
     for saved,actual in [(m.projection.target_mean,run.mean_y),(m.projection.target_std,run.std_y)]:
         np.testing.assert_array_equal(saved.numpy().ravel(),np.float32(actual).ravel())
@@ -99,13 +101,59 @@ def native(run,m,b):
     return cache
 
 
-def replay(m,z,c,zero=False):
+def merge_context(native_context, values, cid, scope):
+    from .protocol import ZERO, scope_indices
+    times, heads = scope_indices(scope)
+    merged = native_context.clone()
+    if cid != 'native':
+        for t in times:
+            for h in heads:
+                if cid == ZERO:
+                    merged[t,h].zero_()
+                else:
+                    merged[t,h].copy_(values[t,h][0])
+    return merged
+
+
+def scope_qc(m, z):
+    """Incremental checks on captured anchors only. No new backbone forward."""
+    from .common import ALL, LAST
+    from .protocol import ZERO, scope_indices
+    sp = m.blocks[0].spatial
+    require(sp.out_proj.bias is None and sp.gate is None, 'zero control assumptions')
+    c = z['context']
+    rows = []
+    for scope in (LAST, ALL, 'single_history_all_heads/5',
+                  *(f'all_history_single_head/{i}' for i in range(4))):
+        x = merge_context(c, {}, ZERO, scope)
+        times, heads = scope_indices(scope)
+        mask = torch.zeros(12, 4, dtype=torch.bool)
+        mask[times] = torch.tensor([i in heads for i in range(4)])
+        require(torch.equal(c[~mask], x[~mask]) and not x[mask].count_nonzero(), scope)
+        update = sp.out_proj(flatten(x))
+        expected = z['update'].clone()
+        if len(heads) == 4:
+            expected[:, times] = 0
+        else:
+            h = heads[0]
+            weight = sp.out_proj.weight[:, h*24:(h+1)*24]
+            expected -= (c[:, h] @ weight.T).unsqueeze(0)
+        rows.append(compare('scope/'+scope, expected, update))
+    restored, update = replay(m, z, c)
+    rows.append(compare('scope/restore_update', z['update'], update))
+    for key, value in z['native'].items():
+        rows.append(compare('scope/restore_'+key, value, restored[key],
+                            float(m.projection.target_std.sum()) if 'residual' in key else 1.))
+    return rows
+
+
+def replay(m,z,c):
     block=m.blocks[0]
     sp=block.spatial
     merged=flatten(c)
     if sp.gate is not None:
         merged=sp.gate(block.spatial_norm(z['h1']),merged)
-    update=torch.zeros_like(z['h1']) if zero else sp.out_proj(merged)
+    update=sp.out_proj(merged)
     h2=z['h1']+block.dropout(update)
     h3=h2+block.dropout(block.ffn(block.ffn_norm(h2)))
     hidden,_=m.apply_io_gate(z['embedded'],h3)
@@ -169,11 +217,11 @@ def capture(job,ctx,out,progress):
     anchor=job['stage']=='identity_qc'
     for i,b in enumerate(batches(ws,info,meta)):
         z=native(run,m,b)
-        checks=identity_qc(run,m,z) if anchor else []
+        checks=identity_qc(run,m,z)+scope_qc(m,z) if anchor else []
         require(all(torch.isfinite(x).all() for x in z['native'].values()),ws[i]['uid'])
         torch.save(z,out/(ws[i]['uid']+'.pt'))
         rows.append(dict(uid=ws[i]['uid'],files=meta,qc=checks,
             y_sha=hashlib.sha256(b['y_raw'].numpy().tobytes()).hexdigest(),
-            full_forward=3 if anchor else 1,suffix=2 if anchor else 0))
+            full_forward=3 if anchor else 1,suffix=3 if anchor else 0))
         progress(i+1,(i+1)*48)
     return rows

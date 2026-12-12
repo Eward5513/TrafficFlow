@@ -1,12 +1,15 @@
 """Blind validation sequence. No test scores are opened here."""
 from collections import defaultdict
-from pathlib import Path
 import subprocess
 
-from .common import (HERE,BASE,PCP,ALL,LAST,FREQS,FAMILIES,SV,CE,PC,UV,NM,HY,KG,BG,TK,TT,
+from .common import (HERE,ALL,LAST,FREQS,NM,
                      controls,digest,sha,require,read,write)
 from .scheduler import groups,job_for
 from .stages import geo_jobs
+from .artifacts import read_rows
+from .decisions import choose,score
+from .protocol import (SWAPS, LOCALIZATION, donor_plan, references, matched, shared_ids,
+                       diagnostic_ids, legacy_candidates, scope_indices, VERSIONS)
 
 FILES=['selection.py','metrics.py','rows.cpp','decompositions.py','interventions.py','stages.py']
 
@@ -33,6 +36,10 @@ def evaluate(p,name,windows,make,positions=range(12),pool='heavy',donors=None):
         scopes={k:v for k,v in scopes.items() if v}
         if not scopes:
             continue
+        for cid,requested in scopes.items():
+            for scope in requested:
+                times,_ = scope_indices(scope)
+                require(set(times)<=set(positions),'scope outside plan',cid,scope)
         missing={cid:set(positions)-p.done[key][cid] for cid in scopes if cid!='zero_spatial_update'}
         apps=sum(map(len,missing.values()))*12
         nmf=sum(len(ts) for cid,ts in missing.items() if cid.startswith(NM))*12
@@ -51,97 +58,28 @@ def evaluate(p,name,windows,make,positions=range(12),pool='heavy',donors=None):
 def rows_for(p,names):
     for name in names:
         for path in p.ctx['paths'][name].values():
-            yield from read(Path(path)/'rows.json')
-
-
-def mean(xs):
-    return sum(xs)/len(xs)
-
-
-def score(rows,native,cfg):
-    bydate=defaultdict(list)
-    for r in rows:
-        bydate[r['date']].append((r,native[r['uid']]))
-    result={}
-    for label in ['all','high','unobserved']:
-        dates={}
-        for date,pairs in sorted(bydate.items()):
-            def value(r):
-                return r['final']['mae'][0] if label=='all' else (
-                    r['strata'][label]['mae'][0] if r['strata'][label]['n'] else None)
-            pairs=[(value(r),value(n)) for r,n in pairs if value(n) is not None]
-            if not pairs:
-                continue
-            a,b=map(mean,zip(*pairs))
-            dates[date]=dict(mae=a,native=b,absolute_delta=a-b,
-                             fraction=(a-b)/b if b>cfg['zero'] else None)
-        if not dates:
-            result[label]=dict(n_dates=0,delta=None)
-            continue
-        avg=mean([v['mae'] for v in dates.values()])
-        base=mean([v['native'] for v in dates.values()])
-        rel=[v['fraction'] for v in dates.values()]
-        defined=None not in rel
-        result[label]=dict(n_dates=len(dates),mae=avg,native=base,
-            ratio=(avg-base)/base if base>cfg['zero'] else None,delta=mean(rel) if defined else None,
-            worst=max(rel) if defined else None,dates=dates)
-    main=result['all']
-    a,b,c=cfg['accuracy']
-    defined=all(v['delta'] is not None for v in result.values() if v['n_dates'])
-    passed=defined and main['delta']<=a and main['worst']<=b and all(
-        result[k]['delta']<=c for k in ['high','unobserved'] if result[k]['n_dates'])
-    result.update(accuracy_pass=passed,defined=defined,windows=len(rows),
-        e_AV=mean([r['e_AV'] for r in rows]) if rows[0]['e_AV'] is not None else None,
-        physical_nonworsening=all(r['physical_nonworsening'] for r in rows),
-        attention_probability_valid=all(r['attention_probability_valid'] for r in rows)
-            if rows[0]['attention_probability_valid'] is not None else None,
-        numerical_valid=all(r['numerical_valid'] for r in rows),
-        nonconverged=sum(r['nonconverged'] for r in rows))
-    return result
+            yield from read_rows(path)
 
 
 def validation(p,scope,ids,all_seeds=False):
-    wanted={f:set(v) for f,v in ids.items()}
-    expected={f:{w['uid'] for w in p.ws['validation'] if w['frequency']==f and
+    expected={f:{w['uid']:w for w in p.ws['validation'] if w['frequency']==f and
                  (all_seeds or w['sampling_seed']==42)} for f in FREQS}
     native={}
     lookup=defaultdict(list)
-    for r in rows_for(p,[s for s in p.reuse if s not in ['train_shared','robust']]):
+    for r in rows_for(p,[s for s in p.reuse if s not in ['train_shared','robust','nmf_diagnostic']]):
         f,cid=r['frequency'],r['candidate_id']
-        if r['uid'] not in expected[f]:
+        if not all_seeds and r['sampling_seed']!=42:
+            continue
+        require(r['uid'] in expected[f], 'unexpected validation row', r['uid'])
+        if r['scope']!=scope:
             continue
         if cid=='native':
+            require(r['uid'] not in native,'duplicate native',r['uid'])
             native[r['uid']]=r
-        if r['scope']==scope and cid in wanted[f]:
+        if cid in ids[f]:
             lookup[f,cid].append(r)
-    result={f:{} for f in FREQS}
-    for f,keys in wanted.items():
-        for cid in sorted(keys):
-            data=lookup[f,cid]
-            require(len(data)==len(expected[f]) and {r['uid'] for r in data}==expected[f],scope,f,cid,len(data))
-            result[f][cid]=score(data,native,p.ctx['config'])
-    return result
-
-
-def choose(cat,scores,phase):
-    out={f:[] for f in FREQS}
-    for f,table in scores.items():
-        for family in FAMILIES:
-            ids=sorted((cid for cid in table if cat[cid]['family']==family),key=lambda i:(cat[i]['order'],i))
-            best=min(ids,key=lambda i:table[i]['all']['mae'])
-            good=[i for i in ids if table[i]['accuracy_pass']]
-            if phase=='discovery':
-                cheap=[i for i in ids if table[i]['all']['delta'] is not None and
-                       table[i]['all']['delta']<=.01 and table[i]['e_AV']<=.05]
-                take=[best,cheap[0] if cheap else min(ids,key=lambda i:table[i]['e_AV']),ids[-1]]
-            elif phase=='expand':
-                take=[] if good else [i for i in cat if cat[i]['family']==family and i not in ids]
-            elif phase=='depth':
-                take=[best]+good[:1]
-            else:
-                take=[best]
-            out[f].extend(dict.fromkeys(take))
-    return out
+    return {f:{cid:score(lookup[f,cid],native,p.ctx['config'],expected[f]) for cid in sorted(ids[f])}
+            for f in FREQS}
 
 
 def confirm(p):
@@ -149,58 +87,75 @@ def confirm(p):
     cat=p.ctx['cat']
     ws=p.ws['validation']
     val42=[w for w in ws if w['sampling_seed']==42]
-    extra=[i for i in cat if cat[i]['family'] in [UV,PC,CE]]
-    train_ids=controls(cat,extra)
+    train_ids=legacy_candidates(cat,'train_shared','train')
     evaluate(p,'train_shared',p.ws['train_fit'],lambda f,w:{k:[LAST] for k in train_ids},[11])
     def robust(f,ws):
-        keys=list(PCP)
-        if ws[0]['split']=='train':
-            for cid in cat:
-                if cat[cid]['family']==NM:
-                    keys.extend([cid,cid+'~restart1',cid+'~restart2'])
-        return {k:[LAST] for k in keys}
+        return {k:[LAST] for k in legacy_candidates(cat,'robust',ws[0]['split'])}
     evaluate(p,'robust',p.ws['anchors'],robust,[11])
-    grid=controls(cat,cat)
+    extra=diagnostic_ids(cat,p.ctx['config'])
+    train_anchors=[w for w in p.ws['anchors'] if w['split']=='train']
+    evaluate(p,'nmf_diagnostic',train_anchors if extra else [],lambda f,w:{k:[LAST] for k in extra},[11])
+    grid=legacy_candidates(cat,'discovery','validation')
     evaluate(p,'discovery',val42,lambda f,w:{k:[LAST] for k in grid},[11])
     a=validation(p,LAST,{f:list(cat) for f in FREQS})
-    depth=choose(cat,a,'discovery')
-    evaluate(p,'depth',val42,lambda f,w:{k:[ALL] for k in depth[f]})
-    initial=validation(p,ALL,depth)
-    extension=choose(cat,initial,'expand')
+    depth,log=choose(cat,a,'discovery')
+    refs=references(cat)
+    # Native is paired within the same scope at each stage.
+    depth_ids={f:sorted(set(depth[f]+refs)) for f in FREQS}
+    evaluate(p,'depth',val42,lambda f,w:{k:[ALL] for k in depth_ids[f]})
+    initial=validation(p,ALL,depth_ids)
+    automatic={f:{k:initial[f][k] for k in depth[f]} for f in FREQS}
+    extension,records=choose(cat,automatic,'expand')
+    log+=records
+    for f in FREQS:
+        extension[f]=[k for k in extension[f] if a[f][k]['eligible']]
+    for record in records:
+        record['chosen']=[k for k in record['chosen'] if k in extension[record['frequency']]]
     evaluate(p,'extension',val42,lambda f,w:{k:[ALL] for k in extension[f]})
     b=validation(p,ALL,{f:depth[f]+extension[f] for f in FREQS})
-    picks=choose(cat,b,'depth')
-    ids={f:controls(cat,picks[f]) for f in FREQS}
-    both=lambda f,w:{k:[ALL,LAST] for k in ids[f]}
-    evaluate(p,'validation_all_seeds',ws,both)
+    picks,records=choose(cat,b,'depth')
+    log+=records
+    ids={f:matched(cat,picks[f]) for f in FREQS}
+    evaluate(p,'validation_all_seeds',ws,lambda f,w:{k:[ALL,LAST] for k in ids[f]})
     confirmed=validation(p,ALL,ids,True)
-    mechanism=choose(cat,{f:{k:confirmed[f][k] for k in picks[f]} for f in FREQS},'mechanism')
-    freeze=dict(primary=picks,matched=ids,representatives=mechanism,discovery=a,depth=b,
-                seed42_initial=depth,extension=extension,five_seed=confirmed,
-                last_five_seed=validation(p,LAST,ids,True),scopes=[ALL,LAST],
+    last=validation(p,LAST,ids,True)
+    primary={f:[k for k in picks[f] if confirmed[f][k]['eligible'] and last[f][k]['eligible']]
+             for f in FREQS}
+    mechanism,records=choose(cat,{f:{k:confirmed[f][k] for k in primary[f]} for f in FREQS},'mechanism')
+    for f in FREQS:
+        for k in picks[f]:
+            log.append(dict(phase='five_seed_freeze',frequency=f,family=cat[k]['family'],candidate_id=k,
+                chosen=[k] if k in primary[f] else [],status='ELIGIBLE' if k in primary[f] else 'INELIGIBLE',
+                rejected={scope:table[f][k]['eligibility_reasons'] for scope,table in [(LAST,last),(ALL,confirmed)]}))
+    log+=records
+    selected={f:matched(cat,primary[f]) for f in FREQS}
+    require(all(set(selected[f])<=set(ids[f]) for f in FREQS),'unregistered test comparison')
+    donors=donor_plan(ws+p.ws['test'],p.ws['donor_pairs'])
+    freeze=dict(legacy_pairings={f:{k:controls(cat,[k]) for k in primary[f]} for f in FREQS},
+                primary=primary,matched=selected,representatives=mechanism,discovery=a,depth=b,
+                prespecified_mechanism_reference=refs,depth_registered=depth_ids,
+                primary_shortlist=picks,validation_registered=ids,decision_log=log,
+                seed42_initial=depth,seed42_scores=initial,extension=extension,five_seed=confirmed,
+                last_five_seed=last,scopes=[ALL,LAST],semantic_versions=VERSIONS,
                 basis_hash=p.ctx['basis_hash'],levels=p.ctx['levels'],config=p.ctx['config'],
                 identity=p.identity,upstream=p.upstream,code=p.plan['discovery']['source'],
                 donor_hash=digest(p.ws['donor_pairs']),parameters=cat,
-                reasons='lowest validation seed42 all-history inflow and cheapest passing. Mechanism by five-seed validation.')
+                reasons='Eligible seed42 all-history best and cheapest pass. Representative by eligible five-seed MAE.')
     file=p.report/'FROZEN_SELECTION.json'
     if file.exists():
         require(digest(read(file))==digest(freeze),'conflicting freeze')
     else:
         write(file,freeze)
-    p.upstream=digest(freeze)
+    require(read(file)==freeze,'freeze readback')
+    p.ctx['freeze_hash']=p.upstream=digest(freeze)
     p.capture(test=True)
     p.stage('test_geometry','heavy',list(geo_jobs(p.ws['test'])))
-    evaluate(p,'test_all_history',p.ws['test'],both)
-    donors=defaultdict(dict)
-    for d in p.ws['donor_pairs']:
-        donors[d['recipient']['uid']][d['direction']]=d['donor']
+    evaluate(p,'test_all_history',p.ws['test'],lambda f,w:{k:[ALL,LAST] for k in selected[f]})
     def interventions(f,ws):
-        scopes={k:[f'all_history_single_head/{h}' for h in range(4)]+
-                  [f'single_history_all_heads/{t}' for t in [0,5]] for k in mechanism[f]}
-        for k in picks[f]:
-            if cat[k]['family'] in [UV,PC]:
-                for variant in ['same_day_cross_period','same_period_cross_day']:
-                    scopes[k+'~'+variant]=[ALL,LAST]
+        scopes={k:LOCALIZATION for k in mechanism[f]}
+        for k in shared_ids(cat,selected[f]):
+            for variant in SWAPS:
+                scopes[k+'~'+variant]=[ALL,LAST]
         return scopes
     evaluate(p,'mechanism',val42+[w for w in p.ws['test'] if w['sampling_seed']==42],
              interventions,donors=donors)

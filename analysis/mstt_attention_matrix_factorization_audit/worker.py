@@ -1,15 +1,10 @@
-from pathlib import Path
+from .artifacts import capture_ref
 import torch
-from .common import shard
 
 
 def load_window(paths,w):
-    k=shard(w)
-    for stage in ['identity_qc','train_validation_capture','test_capture']:
-        if k in paths.get(stage,{}):
-            return torch.load(Path(paths[stage][k])/(w['uid']+'.pt'),map_location='cpu',
-                              weights_only=True,mmap=True)
-    raise KeyError(k)
+    path,_=capture_ref(paths,w)
+    return torch.load(path, map_location='cpu', weights_only=True, mmap=True)
 
 
 def process(job,ctx,out,progress):

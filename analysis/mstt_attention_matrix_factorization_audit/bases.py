@@ -1,6 +1,6 @@
 """Per-head equal-weight train covariance, snapshot PCA, and frozen groups."""
 import time
-from pathlib import Path
+from .artifacts import artifact
 import numpy as np
 import torch
 from sklearn.cluster import KMeans
@@ -10,7 +10,7 @@ from .worker import load_window
 
 
 def basis(paths,f,h):
-    return torch.load(Path(paths['bases'][f'{f}_{h}'])/'basis.pt',weights_only=True,
+    return torch.load(artifact(paths['bases'][f'{f}_{h}'],'basis.pt'),weights_only=True,
                       map_location='cpu',mmap=True)
 
 
