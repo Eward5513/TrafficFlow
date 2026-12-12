@@ -1,0 +1,230 @@
+"""Two product-measure ANOVAs, position geometry and same-index representation comparisons."""
+from collections import defaultdict
+from itertools import combinations
+
+import numpy as np
+from scipy.spatial.distance import cdist, pdist
+import sklearn
+from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+
+from MSTT.class_time_data import AUDITED_SKLEARN, CLUSTER_SEEDS, require
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.clustering import _fit_draw, prepare_matrix
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import renumber_by_min_index
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.consensus import (
+    _average_linkage, _coassociation, _validate_coassociation,
+)
+
+from .common import MAIN, LOSS, WEIGHTS, check, csv_table, read, sha
+from .dynamics import evidence
+from .model import restore
+
+
+def ratio(a, b):
+    return float(a / b) if b > 0 else None
+
+
+def cka(x, y):
+    x, y = (a - a.mean(0) for a in (x, y))
+    return ratio(np.linalg.norm(x.T @ y)**2, np.linalg.norm(x.T @ x) * np.linalg.norm(y.T @ y))
+
+
+def spectrum(x, cap=None):
+    s = np.linalg.svd(x, compute_uv=False)
+    energy = s[s > 0] ** 2
+    p = energy / energy.sum() if len(energy) else energy
+    return dict(singular_values=s.tolist(), norm=np.linalg.norm(x), rms=np.sqrt(np.mean(x*x)),
+                rank_cap=min(*x.shape, cap if cap is not None else x.shape[1]),
+                effective_rank=np.exp(-np.dot(p, np.log(p))) if len(p) else None)
+
+
+def temporal(x):
+    # [..., 48, D] has two separate rings. TOD has a single 288-slot ring.
+    if x.shape[-2] == 288:
+        return dict(adjacent=np.linalg.norm(x - np.roll(x, 1, axis=-2), axis=-1).mean())
+    rings = x.reshape(-1, 2, 24, x.shape[-1])
+    return dict(adjacent=np.linalg.norm(rings - np.roll(rings, 1, axis=2), axis=-1).mean(),
+                day_type_distance=np.linalg.norm(rings[:, 0] - rings[:, 1], axis=-1).mean())
+
+
+def decompose(w, pc, pq):
+    mu = np.einsum("i,j,ijd->d", pc, pq, w)
+    s = np.einsum("j,ijd->id", pq, w)[:, None] - mu
+    t = np.einsum("i,ijd->jd", pc, w)[None] - mu
+    interaction = w - mu - s - t
+    parts = dict(space=s, time=t, interaction=interaction)
+    weight = pc[:, None, None] * pq[None, :, None]
+
+    def inner(x, y):
+        return float(np.sum(weight * x * y))
+
+    energy = {k: inner(v, v) for k, v in parts.items()}
+    centered = inner(w - mu, w - mu)
+    residual = dict(
+        reconstruction=np.max(np.abs(mu + sum(parts.values()) - w)),
+        marginal=max(np.max(np.abs(np.einsum("i,ijd->jd", pc, v))) for v in (s, interaction)),
+        time_marginal=max(np.max(np.abs(np.einsum("j,ijd->id", pq, v))) for v in (t, interaction)),
+        cross=max(abs(inner(a, b)) for a, b in combinations(parts.values(), 2)),
+        energy_residual=abs(centered - sum(energy.values())))
+    check(max(residual.values()) < 1e-10, residual)
+    metrics = dict(**energy, centered=centered, mean_energy=inner(mu, mu), total=inner(w, w), **residual,
+                   **{k + "_share": ratio(v, centered) for k, v in energy.items()})
+    return dict(mu=mu, **parts), metrics
+
+
+def st_analysis(out, result, name, w, train):
+    size = len(w)
+    require(w.shape, (len(train["pc"]), 48, 24), "ST")
+    for mode in WEIGHTS:
+        pc, pq = ((np.full(size, 1/size), np.full(48, 1/48)) if mode == "uniform"
+                  else (train["pc"], train["pq"]))
+        parts, stats = decompose(w, pc, pq)
+        tag = dict(snapshot=name, weight=mode)
+        if name in (MAIN, LOSS):
+            file = out / f"{name}_{mode}.npz"
+            np.savez(file, **parts, pc=pc, pq=pq)
+            stats["file_sha256"] = sha(file)
+        result["st_decomposition"].append(dict(**tag, **stats))
+        for key, x in dict(full=w, **parts).items():
+            if key == "mu":
+                continue
+            extra = temporal(x) if x.shape[1] == 48 else {}
+            if len(x) > 1:
+                flat = x.reshape(len(x), -1)
+                extra["class_distances"] = pdist(flat).tolist()
+                extra["class_cosines"] = cosine_pairs(flat)
+            cap = {"space": size-1, "time": 47, "interaction": (size-1)*47}.get(key)
+            result["st_spectrum"].append(dict(**tag, component=key,
+                                              **spectrum(x.reshape(-1, 24), cap), **extra))
+
+
+def cosine_pairs(x):
+    norm = np.linalg.norm(x, axis=1)
+    return [ratio(x[i] @ x[j], norm[i] * norm[j]) for i, j in combinations(range(len(x)), 2)]
+
+
+def pe_analysis(result, name, x, init):
+    require(x.shape, (12, 8), "PE")
+    dist = cdist(x, x)
+    norms = np.linalg.norm(x, axis=1)
+    center = x - x.mean(0)
+    result["pe_structure"].append(dict(
+        snapshot=name, **spectrum(center), row_norms=norms.tolist(),
+        displacement=None if init is None else np.linalg.norm(x-init, axis=1).tolist(),
+        adjacent=dist.diagonal(1).tolist(), adjacent_mean=dist.diagonal(1).mean(),
+        last_to_previous=dist[-1, :-1].mean(), all_pairs_mean=pdist(x).mean()))
+    for i in range(12):
+        for j in range(12):
+            result["pe_pairs"].append(dict(snapshot=name, i=i, j=j, distance=dist[i, j],
+                                           cosine=ratio(x[i] @ x[j], norms[i]*norms[j])))
+
+
+def separation(x, labels):
+    centers = np.stack([x[labels == k].mean(0) for k in range(labels.max()+1)])
+    within = np.square(x - centers[labels]).sum()
+    total = np.square(x - x.mean(0)).sum()
+    return dict(within=within, between=total-within, within_share=ratio(within, total))
+
+
+def recluster(x, job, labels, out):
+    require(sklearn.__version__, AUDITED_SKLEARN, "consensus sklearn")
+    matrix, info = prepare_matrix(x, job["preprocess"])
+    draws = []
+    for seed in CLUSTER_SEEDS:
+        row = _fit_draw(matrix, job["k"], seed)
+        check(row["status"] == "ok", row.get("reason"))
+        draws.append(row["labels"])
+    co = _coassociation(np.stack(draws))
+    _validate_coassociation(co)
+    distance = np.maximum(1-co, 0)
+    np.fill_diagonal(distance, 0)
+    new = renumber_by_min_index(_average_linkage(np.ascontiguousarray((distance + distance.T)*.5), job["k"]))
+    np.save(out / "diagnostic_consensus.npy", new)
+    return dict(ari=adjusted_rand_score(labels, new), nmi=normalized_mutual_info_score(labels, new),
+                draws=len(draws), **info, **separation(x, new))
+
+
+def compare(tables, labels, job, out, result, curves, mean, days):
+    norm = curves.mean(1, keepdims=True)
+    shape = np.divide(curves, norm, out=np.zeros_like(curves), where=norm > 0)
+    for c in range(job["k"]):
+        members = labels == c
+        for kind in np.flatnonzero(days):
+            active = members & (norm[kind, 0] > 0)
+            raw = curves[kind][:, members].mean(1)
+            profile = shape[kind][:, active].mean(1) if active.any() else [None]*288
+            for slot in range(288):
+                result["class_curves"].append(dict(class_id=c, day_type=kind, slot=slot,
+                    roads=members.sum(), zero_roads=(members & ~active).sum(), raw=raw[slot], normalized=profile[slot]))
+    refs = {}
+    for ref in ("e", "adaptive0"):
+        path = out.parents[1] / ref / f"{MAIN}.npz"
+        if path.exists() and (path.parent / "done.json").exists():
+            with np.load(path) as data:
+                refs[ref] = dict(data)
+    records = result["representation_comparison"]
+    for name, arr in {**refs, **tables}.items():
+        records.append(dict(snapshot=name, table="nid", reference="fixed_classes",
+                            **separation(arr["nid"], labels)))
+    for name, arr in tables.items():
+        for ref, base in refs.items():
+            for key in base:
+                records.append(dict(snapshot=name, table=key, reference=ref, cka=cka(arr[key], base[key])))
+        for mode in WEIGHTS:
+            with np.load(out / f"{name}_{mode}.npz") as comp:
+                t = comp["time"][0]
+                for key, aligned in (("jointhour", arr["jointhour"]),
+                                     ("tod_hour", np.tile(arr["tod"].reshape(24, 12, 8).mean(1), (2, 1))),
+                                     ("nid", arr["nid"])):
+                    shared = comp["space"][labels, 0] if key == "nid" else t
+                    records.append(dict(snapshot=name, table=key, reference="st_" + mode, cka=cka(aligned, shared)))
+    records.append(dict(snapshot=MAIN, table="nid", reference="diagnostic_consensus",
+                        **recluster(tables[MAIN]["nid"], job, labels, out)))
+    for key, x in (("inflow_scale", mean[:, None]), ("inflow_shape", shape.reshape(-1, 1406).T)):
+        records.append(dict(snapshot="train", table=key, reference="fixed_classes", **separation(x, labels)))
+
+
+def analyze(audit, key, out):
+    job = audit.sources[key]
+    data = read(audit.prep(job["frequency"]) / "data.json")
+    result = defaultdict(list)
+    tables = {}
+    with np.load(audit.cache / "traffic.npz") as traffic:
+        mean, curves, days = (traffic[k] for k in ("mean", "curves", "days"))
+    for role in (MAIN, LOSS) if job["kind"] == "stage2" else (MAIN,):
+        run, model, parameters, counts = restore(audit, key, role, "cpu")
+        result["parameter_counts"].append(counts)
+        arrays = {k: v.detach().numpy().astype(float) for k, v in parameters.items()}
+        np.savez(out / f"{role}.npz", **arrays)
+        tables[role] = arrays
+        for name, x in arrays.items():
+            flat = x.reshape(-1, x.shape[-1])
+            extra = {}
+            if name == "nid":
+                norms = np.linalg.norm(x, axis=1)
+                extra = dict(scale_cka=cka(x, mean[:, None]), curve_cka=cka(x, curves.reshape(-1, 1406).T),
+                             norm_scale_corr=np.corrcoef(norms, mean)[0, 1] if norms.std()*mean.std() else None)
+                for i, value in enumerate(norms):
+                    result["nid_roads"].append(dict(role=role, node_index=i, road_id=run.graph_info["node_ids"][i],
+                                                    norm=value, train_inflow=mean[i], zero=mean[i] == 0))
+            if name in ("tod", "jointhour"):
+                extra = temporal(x)
+                extra["lag_distances"] = [np.linalg.norm(x - np.roll(x, k, axis=0), axis=1).mean()
+                                          for k in range(1, 145)] if name == "tod" else pdist(x).tolist()
+            result["representation_spectrum"].append(dict(role=role, table=name, **spectrum(flat), **extra))
+    summary = dict(parameters=result["parameter_counts"])
+    if job["kind"] == "stage2":
+        labels = run.class_time_ids
+        snapshots, train, logs = evidence(audit.run(key), out, labels, data, job, tables)
+        summary.update(logs)
+        for name, arr in {**snapshots, **tables}.items():
+            st_analysis(out, result, name, arr["st"], train)
+            pe_analysis(result, name, arr["pe"], snapshots.get("init", {}).get("pe"))
+        if "init" in snapshots:
+            init = snapshots["init"]["nid"]
+            for role, arr in tables.items():
+                result["representation_comparison"].append(dict(snapshot=role, table="nid", reference="init",
+                    cka=cka(arr["nid"], init), displacement=np.linalg.norm(arr["nid"]-init)))
+        compare(tables, labels, job, out, result, curves, mean, days)
+    for name, records in result.items():
+        csv_table(out / f"{name}.csv", records)
+    return summary
