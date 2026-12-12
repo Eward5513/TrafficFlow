@@ -1,0 +1,17 @@
+{
+  "strict_inflow_relative": 0.01,
+  "loose_inflow_relative": 0.02,
+  "other_state_relative": 0.02,
+  "negative_fraction_increase": 0.0001,
+  "conservation_abs_increase": 0.001,
+  "conservation_rel_increase": 0.02,
+  "obs_lower_increase_if_training_constraint": 0.0001,
+  "min_stratum_roads": 5,
+  "aggregation": "Per window relative_delta = (MAE - native MAE) / native MAE. Periods of one date are equal-weighted. Dates of one split are equal-weighted. The ratio of averaged MAE is reported and is not the gate.",
+  "high_flow": "worst date of the period-equal high-flow relative inflow delta",
+  "not_a_significance_test": true,
+  "accuracy_only": "strict_accuracy and loose_accuracy use the same inflow, worst-date, high-flow, other-state, and raw-inflow thresholds. Physical constraints are reported separately and are not part of those two booleans.",
+  "negative_magnitude": "Diagnostic only. No additional pass threshold.",
+  "selection_unit": "For each family, method, and head scope, validation may keep the smallest m or rank that passes. Head drop and shared-component removal are diagnostic and are not selected.",
+  "rules_sha256": "f1c6e0176371fe1dead73891b92936eb02ac2297158375e010d0e2afa9839434"
+}
