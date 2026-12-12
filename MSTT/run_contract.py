@@ -28,7 +28,7 @@ METRIC_FILES = (
     "validation_metrics.json", "test_metrics.json",
     "validation_sampling_metrics.json", "test_sampling_metrics.json",
 )
-UNRECOVERABLE = {"inflow_checkpoint", "loss_checkpoint", "winner_epochs", "history"}
+UNRECOVERABLE = {"inflow_checkpoint", "loss_checkpoint", "winner_epochs", "history", "spatial_lr_evidence"}
 
 
 def read_object(path: Path) -> dict:
@@ -325,6 +325,13 @@ def final_status(
             stages["class_time"] = "missing"
         else:
             stages["class_time"] = "ok"
+    if config.get('spatial_lowrank'):
+        from MSTT.spatial_evidence import verify_evidence
+        try:
+            verify_evidence(directory, run_id or config['run_id'], rows)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            missing['spatial_lr_evidence'] = str(exc)
+        stages['spatial_lr'] = 'missing' if 'spatial_lr_evidence' in missing else 'ok'
     if include_acceptance:
         problems = []
         if str(meta.get("status")) != "completed":
@@ -455,6 +462,8 @@ def assess_run(
         rows = last["history"] or history_rows(directory)
         status = final_status(directory, config=config, meta=meta, rows=rows, epochs=required, run_id=run_id)
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
+        if 'spatial_lr_evidence' in status['missing']:
+            return {**base,'phase':'blocked','missing':status['missing'],'reason':status['missing']['spatial_lr_evidence']}
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
         return {

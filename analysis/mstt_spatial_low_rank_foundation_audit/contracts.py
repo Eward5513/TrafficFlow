@@ -106,6 +106,8 @@ def cases(job, rows):
 
 
 def expected(stage, job, rows):
+    if stage == 'archive_replay':
+        return job['missing_archives']
     if stage == 'description':
         return [row['key'] for row in rows]
     if stage == 'representatives':

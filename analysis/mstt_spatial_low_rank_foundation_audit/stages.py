@@ -69,11 +69,16 @@ def stream(stage,run,model,samples,job,rows,binding,root):
     layers=np.array(binding['layer'])
     if stage=='benchmark':
         yield from bench(model,samples,next(row for row in rows if row['split']=='train'))
+    elif stage=='archive_replay':
+        from .predictions import replay_missing
+        yield from replay_missing(run,model,samples,job,root)
     elif stage=='full':
         yield from full(run,model,samples,job,root,layers)
     elif stage=='interventions':
         yield from interventions(run,model,samples,job,rows,layers)
     elif stage=='gradients':
+        from .gradient_groups import layout_receipt
+        write(root/'gradient_layout.json',layout_receipt(model.blocks[0].spatial,job))
         for row in rows:
             if row['sampling_seed']!=42:
                 continue
@@ -106,10 +111,22 @@ def stream(stage,run,model,samples,job,rows,binding,root):
             path=root/(sha(row['key'])+'.npz')
             if stage=='description':
                 detail,bases=describe(model,cap,binding['probe'],layers)
+                raw=batch['x_raw'][0,-1,binding['probe']].cpu().numpy()
+                masks={'flow_layer':layers[binding['probe']],
+                       **{name:np.searchsorted(edges,raw[:,5 if name=='count' else 0],side='right')
+                          for name,edges in binding['observation_bins'].items()}}
+                for heads in detail['gates'].values():
+                    for item in heads.values():
+                        probe=np.asarray(item['probe_gates'])
+                        item['road_variance']=probe.var(0).mean().item()
+                        item['bins']={name:[dict(bin=int(bin_id),roads=int((bins==bin_id).sum()),
+                                                 mean=float(probe[bins==bin_id].mean()),std=float(probe[bins==bin_id].std()))
+                                           for bin_id in np.unique(bins)] for name,bins in masks.items()}
             else:
                 logits,weights=attention(cap,-1)
                 arrays={key:cap[key][-1].cpu().numpy() for key in ('q','k','q_pre_norm','k_pre_norm','value_latent','aggregated_latent')}
                 arrays.update(logits=logits.cpu().numpy(),attention=weights.cpu().numpy(),per_head_output=cap['per_head_output_96'][0,-1].cpu().numpy(),spatial_output=cap['spatial_output_96'][0,-1].cpu().numpy())
+                arrays['top100']=np.stack([np.argsort(-head,axis=-1,kind='stable')[:,:100].astype(np.int16) for head in arrays['attention']])
                 np.savez(path,**arrays)
                 truncated=[]
                 for matrix in arrays['attention']:
@@ -152,10 +169,51 @@ def verify(root,identity,keys):
         required.update(sha(key)+suffix for key in keys)
     if stage=='description':
         required.update(('weight_spectra.json','q_weight.npz','k_weight.npz','vo_weight.npz'))
+    if stage=='archive_replay':
+        required.update(key.replace('/','_')+'.npz' for key in keys)
+    if stage=='gradients':
+        required.add('gradient_layout.json')
+    if stage=='full':
+        required.update(f'{split}_{seed}_{date}_neg.npz' for split,dates in identity['dates'].items() if split in ('validation','test')
+                        for date in dates for seed in range(42,47))
+    if stage=='description' and identity.get('mechanism'):
+        from MSTT.model.spatial_lowrank import PATHS
+        spec=identity['mechanism']
+        required.update(path+'_'+side+'_weight.npz' for path in PATHS[spec['scope']] for side in ('left','right'))
+        if spec['mode']=='D':
+            required.add('train_gate_means.npz')
     require(required <= receipt['files'].keys(),f'missing scientific outputs: {required-receipt["files"].keys()}')
     for item,digest in receipt['files'].items():
-        require((root/item).stat().st_size and file_digest(root/item)==digest,f'corrupt artifact {root/item}')
-    actual=Counter(record['key'] for record in read_rows(root))
+        require(Path(item).name==item and (root/item).stat().st_size==receipt['sizes'][item]>0 and file_digest(root/item)==digest,f'corrupt artifact {root/item}')
+    actual=Counter()
+    if stage=='gradients':
+        layout=read(root/'gradient_layout.json')
+        require(layout['model']==identity['model_id'] and layout['checkpoint_sha256']==identity['checkpoint_sha256'],'gradient layout identity')
+        length=sum(item['length'] for item in layout['parameters'])
+    for record in read_rows(root):
+        key=record['key']
+        actual[key]+=1
+        val=record['values']
+        if stage=='full':
+            split,seed=key.split('/')
+            groups=val['groups']
+            by_date=[row for row in groups if row['period']=='all' and row['layer']=='all' and row['role']=='final']
+            require(sorted(row['date'] for row in by_date)==sorted(identity['dates'][split]) and
+                    sum(row['windows'] for row in by_date)==val['count'],'full date/sample coverage')
+            require(all(row['states'][state]['count']>0 for row in groups for state in STATE),'empty group')
+            require(len({row['metric'] for row in val['reconciliation']})==len(val['reconciliation']) and
+                    all(any(row['metric']==state+'_'+metric and row['status']!='not_recorded' for row in val['reconciliation'])
+                        for state in STATE for metric in ('mae','rmse','wape','mape_nonzero')),'native metric coverage')
+        elif stage=='interventions':
+            require(key=='/'.join(val[name] for name in ('window','family','target','donor')) and val['groups'],'unpaired intervention')
+        elif stage=='gradients':
+            vector=np.load(root/(sha(key)+'.npy'),mmap_mode='r')
+            require(vector.shape==(length,) and vector.dtype==np.float32 and np.isfinite(vector).all(),'gradient coordinates')
+        elif stage=='representatives':
+            with np.load(root/(sha(key)+'.npz')) as arrays:
+                require({'attention','logits','q','k','spatial_output','top100'}<=set(arrays.files),'representative matrix schema')
+        elif stage=='description':
+            require(val['spectra'] and len(val['attention']['entropy'])==4,'description head/spectrum schema')
     require(actual==Counter(keys), f'{root}: missing={list((Counter(keys)-actual))}, extra={list((actual-Counter(keys)))}')
     return receipt
 
@@ -165,12 +223,21 @@ def execute(stage,job,rows,binding,root,identity):
     if stage=='benchmark':
         require(os.environ['CUDA_VISIBLE_DEVICES']==identity['benchmark_uuid'],'benchmark moved to another physical GPU')
     if root.exists():
-        return verify(root,identity,keys)
+        try:
+            prior=verify(root,identity,keys)
+            if stage=='full':
+                require(all(entry['status']!='failed' for item in read_rows(root) for entry in item['values']['reconciliation']), 'reconciliation failed')
+            return prior
+        except Exception as exc:
+            quarantine=root.with_name(root.name+'.quarantine.'+str(time.time_ns()))
+            os.rename(root,quarantine)
+            write(quarantine.with_suffix(quarantine.suffix+'.json'),dict(reason=str(exc),original=str(root),files={path.name:file_digest(path) for path in quarantine.iterdir() if path.is_file()}))
     root.parent.mkdir(parents=True,exist_ok=True)
     started=time.monotonic()
-    run=runtime(job,('train','validation','test'))
+    cpu=identity.get('resource_kind')=='cpu'
+    run=runtime(job,('train','validation','test'),'cpu' if cpu else 'cuda:0')
     require(sha(list(run.graph_info['node_ids']))==binding['node_order_sha256'],'node order mismatch')
-    model,epoch=restore(run,Path(job['directory'])/'best_checkpoint.pt')
+    model,epoch=(None,job['checkpoint_epoch']) if cpu else restore(run,Path(job['directory'])/'best_checkpoint.pt')
     samples=Samples(run)
     loaded=time.monotonic()
     from contextlib import nullcontext
@@ -184,9 +251,11 @@ def execute(stage,job,rows,binding,root,identity):
                 seen.append(key)
         require(Counter(seen)==Counter(keys),'scientific primary key mismatch')
         hashes={path.name:file_digest(path) for path in dest.iterdir()}
-        receipt=dict(identity=identity,epoch=epoch,rows=len(keys),files=hashes,expected_key_set_sha256=sha(sorted(keys)),
+        receipt=dict(identity=identity,epoch=epoch,rows=len(keys),files=hashes,sizes={name:(dest/name).stat().st_size for name in hashes},
+                     threads=torch.get_num_threads(),expected_key_set_sha256=sha(sorted(keys)),
                      wall_seconds=time.monotonic()-started,load_seconds=loaded-started,peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                     peak_allocated=torch.cuda.max_memory_allocated(),peak_reserved=torch.cuda.max_memory_reserved())
+                     peak_allocated=None if cpu else torch.cuda.max_memory_allocated(),peak_reserved=None if cpu else torch.cuda.max_memory_reserved())
         write(dest/'receipt.json',receipt)
+        verify(dest,identity,keys)
         os.rename(dest,root)
     return receipt

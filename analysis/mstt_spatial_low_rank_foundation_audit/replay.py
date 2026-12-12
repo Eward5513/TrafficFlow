@@ -1,6 +1,7 @@
 """Replay the trainer's model, date wrapper, scalers and projected prediction."""
 
 from dataclasses import replace
+import os
 from pathlib import Path
 
 import numpy as np
@@ -83,6 +84,39 @@ def compare(actual, reference, name):
     return summary
 
 
+def training_shape_qc(run, model):
+    from MSTT.utils.losses import conservation_objective
+    dataset = run.datasets['train']
+    batch = move_batch(default_collate([dataset[index] for index in range(16)]), run.device)
+    model.train()
+    try:
+        with torch.enable_grad(), torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            torch.cuda.reset_peak_memory_stats()
+            result = outputs(model,batch)
+            loss, _ = conservation_objective(run.criterion,result,batch['y_raw'],run.config)
+            loss.backward()
+            for name, param in model.named_parameters():
+                require(not param.requires_grad or (param.grad is not None and torch.isfinite(param.grad).all()), 'invalid backward: '+name)
+            metrics=dict(loss=float(loss.detach()), batch=16, input_dtype=str(batch['x'].dtype),output_dtype=str(result['final_pred'].dtype),
+                        chunk=model.blocks[0].spatial.chunk_size,torch_version=str(torch.__version__),cuda=torch.version.cuda,
+                        gpu_uuid=os.environ['CUDA_VISIBLE_DEVICES'],free_total=torch.cuda.mem_get_info(),
+                        allocated=torch.cuda.max_memory_allocated(),reserved=torch.cuda.max_memory_reserved(),
+                        backend=[])
+        metrics['backend']=[event.key for event in profile.key_averages() if 'attention' in event.key]
+        model.eval()
+        model.zero_grad(set_to_none=True)
+        del batch,result,loss
+        eval_batch=move_batch(default_collate([dataset[index] for index in range(32)]),run.device)
+        with torch.no_grad():
+            output=outputs(model,eval_batch)
+            require(all(torch.isfinite(output[key]).all() for key in ('raw_pred','final_pred')), 'batch32 eval')
+        metrics['eval_batch']=32
+        return metrics
+    finally:
+        model.zero_grad(set_to_none=True)
+        model.eval()
+
+
 def paired_qc(run, rows):
     cfg = run.model_config
     row = next(item for item in rows if item['split'] == 'train')
@@ -95,6 +129,7 @@ def paired_qc(run, rows):
     try:
         with torch.random.fork_rng(devices=[run.device]), torch.no_grad():
             dense = build(None)
+            records['dense_backward'] = training_shape_qc(run, dense)
             reference, refcap = replay(dense, batch)
             native = outputs(dense, batch)
             for key in ('raw_pred', 'final_pred'):
@@ -108,6 +143,7 @@ def paired_qc(run, rows):
                 receipt = None
                 for mode in 'SD':
                     model = build(recipe(scope, rank, mode))
+                    backward = training_shape_qc(run, model)
                     optimizer = build_optimizer(model, run.config)
                     require(sorted(id(param) for group in optimizer.param_groups for param in group['params']) ==
                             sorted(id(param) for param in model.parameters() if param.requires_grad), 'optimizer inventory')
@@ -117,6 +153,15 @@ def paired_qc(run, rows):
                     if capture['value_head_dim'] not in checked_widths:
                         from MSTT.model.attention import global_softmax_attention
                         inputs = [capture[key] for key in ('q','k','value_latent')]
+                        with torch.enable_grad():
+                            query,key,value=[tensor[:1].detach().requires_grad_() for tensor in inputs]
+                            native=torch.nn.functional.scaled_dot_product_attention(query,key,value)
+                            equivalent=global_softmax_attention(query,key,value)
+                            checks.append(compare(equivalent,native,'native SDPA equivalence'))
+                            cotangent=torch.ones_like(native)/native.shape[-2]
+                            for label,actual,ref in zip(('q','k','v'),torch.autograd.grad(equivalent,(query,key,value),cotangent),
+                                                        torch.autograd.grad(native,(query,key,value),cotangent)):
+                                checks.append(compare(actual,ref,'native SDPA VJP '+label))
                         for size in (16,32):
                             repeated = [value.repeat(size,1,1,1) for value in inputs]
                             aggregated = global_softmax_attention(*repeated,chunk_size=64)
@@ -152,7 +197,7 @@ def paired_qc(run, rows):
                         checks.extend(compare(run.criterion.denormalize(result[key]),run.criterion.denormalize(reference[key]),
                                               'physical rank24 dense ' + key) for key in ('raw_pred','final_pred'))
                         checks.append(compare(capture['spatial_output_96'], refcap['spatial_output_96'], 'rank24 spatial'))
-                    records[f'{mode}_{scope}_R{rank}'] = dict(window=row['key'], local_matrix_errors=local, checks=checks, **model.spatial_init)
+                    records[f'{mode}_{scope}_R{rank}'] = dict(window=row['key'], local_matrix_errors=local, checks=checks, backward=backward, **model.spatial_init)
     finally:
         run.model_config = cfg
     return records
@@ -196,9 +241,14 @@ def data_qc(run, rows):
                 source = Path(view.data_root)/RATE/split/day/filename
                 files[str(source)] = dict(size=source.stat().st_size,mtime_ns=source.stat().st_mtime_ns,sha256=file_digest(source))
                 require(mmap_sources[str(source)]==files[str(source)]['sha256'],f'mapped cache refers to different bytes: {source}')
+    probes_array=np.asarray(probes)
+    train_rows=[item for item in rows if item['split']=='train']
+    observations=np.stack([dataset.x_raw[samples.index(item),-1,probes_array] for item in train_rows])
+    edges={name:np.quantile(values,[.25,.5,.75]).tolist() for name,values in
+           [('count',observations[...,5]),('observed_inflow',observations[...,0])]}
     from MSTT.data.dataset import train_data_sha256
     training_sha=train_data_sha256(run.data_root,run.rate,run.task,run.package['days']['train'])
-    return dict(nodes=order, layer=layers.tolist(), mean_inflow=mean.tolist(), probe=probes, dates=samples.dates, sources=files,
+    return dict(nodes=order, layer=layers.tolist(), mean_inflow=mean.tolist(), probe=probes, observation_bins=edges, dates=samples.dates, sources=files,
                 labels_by_split=labels_by_split,training_data_sha256=training_sha,normalization_sha256=run.package['state_normalization_sha256'],
                 label_sha256=label_digest.hexdigest(), slot_sha256=sha(dataset.target_slot.tolist()),
                 input_scaler_sha256=scalers[0], target_scaler_sha256=sha([run.mean_y.tolist(), run.std_y.tolist()]), node_order_sha256=sha(order))

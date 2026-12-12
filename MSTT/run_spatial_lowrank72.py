@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ import time
 import traceback
 import uuid
 
+if __name__=='__main__' and 'LR72_CPUSET' in os.environ:
+    os.sched_setaffinity(0,set(map(int,os.environ['LR72_CPUSET'].split(','))))
 if __name__=='__main__' and 'LR72_TOKEN' not in os.environ:
     for variable in ('MSTT_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','NUMEXPR_NUM_THREADS'):
         os.environ[variable]='1'
@@ -32,32 +35,20 @@ def git(*args):
     return subprocess.check_output(['git','-C',str(code_root()),*args])
 
 
+@lru_cache(maxsize=None)
 def source_hash(stage):
-    import ast
-
     root=code_root()
     package=root/'analysis'/PACKAGE
-    files=[root/'data_root.py',root/'task_runtime.py',root/BASE,root/'MSTT/configs/default.json']
+    files={root/'data_root.py',root/'task_runtime.py',root/BASE,root/'MSTT/configs/default.json',
+           root/SAMPLES/'train_manifest.json',root/SAMPLES/'eval_manifest.json'}
     for directory in ('MSTT/model','MSTT/data','MSTT/utils','reimplementation/common'):
-        files.extend((root/directory).rglob('*.py'))
-    files.extend(root/'MSTT'/name for name in ('trainer.py','config.py','train.py','monitoring.py','update_monitor.py','time_calendar.py','time_tables.py','run_contract.py','prediction_archive.py','finish_run.py'))
-    hashes={str(path.relative_to(root)):file_digest(path) for path in files}
-    def symbols(filename,names):
-        tree=ast.parse((package/filename).read_text(encoding='utf-8'))
-        hashes[filename]=sha([ast.dump(node) for node in tree.body if getattr(node,'name',None) in names or isinstance(node,(ast.Assign,ast.Import,ast.ImportFrom))])
-    symbols('contracts.py',{'windows','expected','cases','donor_map','representative','deep','sha','require'} if stage!='train' else {'windows','require'})
-    common={'Samples','outputs','replay','compare','gate_stats'}
-    symbols('replay.py',common|({'snapshot'} if stage=='train' else {'runtime','restore','paired_qc','data_qc'} if stage=='preflight' else {'runtime','restore'}))
-    if stage in ('preflight','gradients','representatives','description','interventions'):
-        groups={'preflight':{'matrices'},'gradients':{'matrices','vjps','tangent'},'representatives':{'attention'},
-                'description':{'matrices','describe','attention','spectrum','spectra'},'interventions':{'attention'}}
-        symbols('geometry.py',groups[stage])
-    if stage not in ('train','preflight'):
-        symbols('stages.py',{'execute','stream','read_rows','verify'}|({'bench'} if stage=='benchmark' else set()))
-        groups={'full':{'scores','group_metrics','full','physical'},'interventions':{'interventions','calibration','gates','physical','group_metrics','scores'},'description':{'calibration','gates'}}
-        if stage in groups:
-            symbols('predictions.py',groups[stage])
-    return sha(hashes)
+        files.update((root/directory).rglob('*.py'))
+    files.update(path for path in (root/'MSTT').glob('*.py') if not path.name.startswith(('run_','plot_','audit_')))
+    files.update(root/'MSTT'/name for name in ('run_contract.py','run_temporal_mix_e_stage2.py','run_time_decomposition.py'))
+    files.update(package/(name+'.py') for name in ('contracts','replay'))
+    if stage!='train':
+        files.update(package/(name+'.py') for name in ('geometry','stages','predictions','gradient_groups'))
+    return sha({str(path.relative_to(root)):file_digest(path) for path in files})
 
 
 def locations(job):
@@ -113,7 +104,7 @@ def make_manifest(ops,campaign):
     return manifest
 
 
-def check_model(job,binding=None):
+def check_model(job,binding=None,*,audit_partial=False):
     from MSTT.config import task_spec
     from MSTT.run_contract import assess_run,history_rows,_torch_load
     from MSTT.trainer import assert_run_dir_matches,earliest_minimum
@@ -133,7 +124,7 @@ def check_model(job,binding=None):
         require(meta.get('data_file_sha256')==binding['training_data_sha256'] and meta.get('state_normalization_sha256')==binding['normalization_sha256'] and
                 meta.get('split_manifest_sha256')==binding['split_manifest_sha256'], 'historical/training data identity mismatch')
     best=folder/'best_checkpoint.pt'
-    if job['mode']!='E':
+    if job['mode']!='E' and not audit_partial:
         verdict=assess_run(folder,run_id=job['run_id'],epochs=100)
         require(verdict['phase']=='complete',f'canonical run incomplete: {verdict}')
         require(read(folder/'spatial_initialization.json')['scope']==job['scope'],'initialization receipt')
@@ -146,9 +137,22 @@ def check_model(job,binding=None):
     digest=file_digest(best)
     if job['mode']=='E':
         require(digest==job['archive_sha256'],'historical checkpoint SHA changed')
+    report=read(folder/'validation_sampling_metrics.json',{})
+    if not audit_partial or report:
+        require(report.get('aggregation')=='unweighted_mean_of_per_seed_metrics' and
+                set(report['per_seed'])==set(map(str,range(42,47))), 'validation seed aggregation mismatch')
+        native_mean=sum(row['inflow_mae'] for row in report['per_seed'].values())/5
+        selected=earliest_minimum(history_rows(folder),'selection_value')['selection_value']
+        require(abs(native_mean-selected)<=1e-4*max(1,abs(selected)), 'five-seed winner discrepancy')
     payload=_torch_load(best)
     require(payload and payload.get('selection_rule')=='best_by_inflow' and
             payload['epoch']==earliest_minimum(history_rows(folder),'selection_value')['epoch'],'checkpoint role/epoch mismatch')
+    from MSTT.trainer import assert_model_checkpoint_matches,model_config
+    assert_model_checkpoint_matches(payload,model_config(cfg,task_spec(TASK)).to_dict())
+    require(actual['epochs']==cfg['epochs']==100 and actual['batch_size']==16 and actual['eval_batch_size']==32,'training config')
+    if binding:
+        require(payload['graph_sha256']==binding['graph_sha256'] and payload['data_file_sha256']==binding['training_data_sha256'],'checkpoint graph/data')
+        require(actual.get('calendar_sha256')==binding['calendar_sha256'],'calendar identity')
     return dict(checkpoint_sha256=digest,checkpoint_role='best_by_inflow',checkpoint_epoch=payload['epoch'])
 
 
@@ -206,7 +210,11 @@ def worker(path):
     try:
         require(sha(read(Path(job['config'])))==job['config_sha256'],'config digest changed')
         if stage=='train':
+            os.environ['LR72_EXPECTED_INIT']=str(ops/'expected_init'/(job['task_id']+'.json'))
             receipt.update(training(job,folder))
+        elif stage=='derived':
+            from analysis.mstt_spatial_low_rank_foundation_audit.derived import execute_derived
+            execute_derived(task)
         elif stage=='preflight':
             freq=job['frequency']
             binding=input_preflight(freq)['identity']
@@ -214,8 +222,10 @@ def worker(path):
             rows=windows()[freq]
             data=data_qc(run,rows)
             qc=paired_qc(run,rows)
-            immutable(ops/'inputs'/(freq+'.json'),{**binding,**data})
-            immutable(ops/'qc'/(freq+'.json'),qc)
+            write(ops/'inputs'/(freq+'.json'),{**binding,**data})
+            write(ops/'qc'/(freq+'.json'),qc)
+            write(ops/'preflight_receipts'/(freq+'.json'),dict(identity=task['identity'],**{
+                name:file_digest(ops/name/(freq+'.json')) for name in ('inputs','qc')}))
         else:
             require(file_digest(Path(job['directory'])/'best_checkpoint.pt')==job['checkpoint_sha256'],'stale checkpoint')
             execute(stage,job,windows()[job['frequency']],read(ops/'inputs'/(job['frequency']+'.json')),Path(task['output']),task['binding'])
@@ -253,8 +263,18 @@ def disk_budget(ops,external,jobs):
     shared=parent.stat().st_dev==tmp_root().stat().st_dev
     write(ops/'disk_budget.json',dict(bytes_estimated=estimates,counts=counts,shared_filesystem=shared,
           output_free=shutil.disk_usage(parent).free,tmp_free=shutil.disk_usage(tmp_root()).free))
-    available_root(external,reserve=result+temp if shared else result)
-    available_root(tmp_root(),reserve=temp)
+    candidates=[(external,result+64*GIB,'external results, derived shards and report staging'),
+                (tmp_root(),temp+sum(not (tmp_root()/'trafficflow/baseline_cache'/job['archive_sha256']).exists() for job in jobs[72:])*per_model,'training TMP, mapped cache and historical cache'),
+                (code_root()/'analysis'/PACKAGE,64*GIB,'review export')]
+    volumes={}
+    for directory,size,label in candidates:
+        existing_dir=next(path for path in (directory,*directory.parents) if path.is_dir())
+        device=existing_dir.stat().st_dev
+        volumes.setdefault(device,[]).append(dict(directory=str(directory),bytes=size,purpose=label))
+    write(ops/'disk_reservations.json',volumes)
+    for items in volumes.values():
+        for item in items:
+            available_root(Path(item['directory']),reserve=sum(entry['bytes'] for entry in items))
 
 
 def run(args,ops,manifest,resources):
@@ -265,7 +285,25 @@ def run(args,ops,manifest,resources):
     stop=lambda:(ops/'STOP').exists()
     external=xuancheng26_training_results_3s_root()/'audits'/PACKAGE/campaign
     if args.report_only:
-        return report(ops,external,manifest)
+        from analysis.mstt_spatial_low_rank_foundation_audit.derived import plan
+        from analysis.mstt_spatial_low_rank_foundation_audit.leases import accept
+        audit=read(ops/'audit_manifest.json',{'tasks':{},'models':{}})
+        valid={}
+        for key,task in audit['tasks'].items():
+            if task['stage']=='derived':
+                continue
+            try:
+                require(task['binding']['method_source_sha256']==source_hash(task['stage']),'obsolete method')
+                accept(task,ops)
+                valid[key]=task
+            except (OSError,ValueError,KeyError,TypeError):
+                continue
+        bindings={freq:read(ops/'inputs'/(freq+'.json'),{}) for freq in FREQ}
+        derived=plan(valid,jobs,external,bindings)
+        audit['tasks']={key:task for key,task in audit['tasks'].items() if task['stage']!='derived'}
+        audit['tasks'].update(derived)
+        dispatch(ops,'cpu_rebuild',{key:dict(task,dependencies=[]) for key,task in derived.items()},resources,stop)
+        return report(ops,external,manifest,audit)
     if stop():
         (ops/'STOP').unlink()
     for sig in (signal.SIGINT,signal.SIGTERM):
@@ -274,10 +312,14 @@ def run(args,ops,manifest,resources):
     samples={freq:dict(windows=rows[freq],donors=donor_map(rows[freq])) for freq in FREQ}
     immutable(ops/'sample_manifest.json',dict(sources={name:file_digest(code_root()/SAMPLES/name) for name in ('train_manifest.json','eval_manifest.json')},frequencies=samples))
     immutable(ops/'gate_donors.json',{freq:samples[freq]['donors'] for freq in FREQ})
-    if not args.audit_only:
+    pre_signature=source_hash('preflight')
+    pre={freq:dict(job=next(job for job in jobs if job['frequency']==freq),stage='preflight',identity=sha([pre_signature,samples[freq]])) for freq in FREQ}
+    if args.audit_only:
+        from analysis.mstt_spatial_low_rank_foundation_audit.leases import accept
+        for task in pre.values():
+            accept(task,ops)
+    else:
         disk_budget(ops,external,jobs)
-        pre_signature=source_hash('preflight')
-        pre={freq:dict(job=next(job for job in jobs if job['frequency']==freq),stage='preflight',identity=sha([pre_signature,samples[freq]])) for freq in FREQ}
         qc=dispatch(ops,'preflight',pre,resources,stop)
         if stop() or any(val['status']!='COMPLETE' for val in qc.values()):
             return 2
@@ -293,14 +335,26 @@ def run(args,ops,manifest,resources):
             if info.st_size!=item['size'] or info.st_mtime_ns!=item['mtime_ns']:
                 require(file_digest(Path(path))==item['sha256'],f'{freq}: changed window file: {path}')
     require(all(all(data[key]==bindings['30min'][key] for key in ('labels_by_split','label_sha256','slot_sha256','dates','target_scaler_sha256','nodes','layer','probe')) for data in bindings.values()),'unpaired cross-frequency physical targets, dates or node order')
-    immutable(ops/'init_pairing_qc.json',{freq:read(ops/'qc'/(freq+'.json')) for freq in FREQ})
+    write(ops/'init_pairing_qc.json',{freq:read(ops/'qc'/(freq+'.json')) for freq in FREQ})
     baseline_info={}
     for job in jobs[72:]:
         try:
-            baseline_info[job['task_id']]=dict(status='COMPLETE',**check_model(job,bindings[job['frequency']]))
+            from analysis.mstt_spatial_low_rank_foundation_audit.baseline import resolve
+            found=resolve(job,bindings[job['frequency']],resources.get('baseline_root'),ops,check_model)
+            baseline_info[job['task_id']]=found
+            job['directory']=found['directory']
         except Exception as exc:
             baseline_info[job['task_id']]=dict(status='BLOCKED',reason=str(exc))
+            write(ops/'baseline_history'/job['task_id']/f'{time.time_ns()}.json',baseline_info[job['task_id']])
     write(ops/'baseline_identity.json',baseline_info)
+    for job in jobs[:72]:
+        freq=job['frequency']
+        detail=read(ops/'qc'/(freq+'.json'))[job['variant_id']]
+        init={key:value for key,value in detail.items() if key not in ('window','local_matrix_errors','checks','backward')}
+        receipt=dict(init=init,run_id=job['run_id'],campaign=campaign,config_sha256=job['config_sha256'],
+                     data_sha256=sha(bindings[freq]),training_source=manifest['training_source_sha256'],
+                     probe_keys=[row['key'] for row in rows[freq] if row['split']=='train' and row['date']=='2023_04_01'])
+        immutable(ops/'expected_init'/(job['task_id']+'.json'),dict(receipt,digest=sha(receipt)))
     if args.preflight:
         return 0
     if not args.audit_only:
@@ -324,30 +378,61 @@ def run(args,ops,manifest,resources):
     inventory={}; tasks={}; source={stage:source_hash(stage) for stage in STAGES}
     for job in jobs:
         try:
+            if job['mode']=='E':
+                require(baseline_info[job['task_id']]['status']=='COMPLETE',str(baseline_info[job['task_id']]))
             info=check_model(job,bindings[job['frequency']])
             if job['mode']!='E':
                 init=read(Path(job['directory'])/'spatial_initialization.json')
                 expected_init=read(ops/'qc'/(job['frequency']+'.json'))[job['variant_id']]
                 require(all(init[key]==expected_init[key] for key in ('canonical_dense_hash','factor_hashes','untouched_parameters_hash','router_init_hashes')), 'training initialization differs from preflight')
         except Exception as exc:
+            from MSTT.run_contract import assess_run
             inventory[job['task_id']]=dict(status='BLOCKED',reason=str(exc))
-            continue
-        inventory[job['task_id']]=dict(status='COMPLETE',**info)
+            if job['mode']=='E':
+                continue
+            temp=locations(job)[1]['temp_run']
+            candidate=Path(job['directory']) if Path(job['directory']).exists() else temp
+            verdict=assess_run(candidate,run_id=job['run_id'],epochs=100)
+            if 'spatial_lr_evidence' not in verdict['missing']:
+                continue
+            try:
+                info=check_model(dict(job,directory=str(candidate)),bindings[job['frequency']],audit_partial=True)
+            except Exception:
+                continue
+            job['directory']=str(candidate)
+            inventory[job['task_id']].update(auditable=True,**info)
+        else:
+            inventory[job['task_id']]=dict(status='COMPLETE',**info)
         job=dict(job,**info)
         freq=job['frequency']; data=bindings[freq]
-        for stage in applicable(job):
+        from analysis.mstt_spatial_low_rank_foundation_audit.predictions import missing_archives
+        job['missing_archives']=missing_archives(job)
+        job['archives']={f'{split}/{seed}':file_digest(Path(job['directory'])/'predictions'/f'seed_{seed}'/(split+'.npz'))
+                         for split in ('validation','test') for seed in range(42,47) if f'{split}/{seed}' not in job['missing_archives']}
+        replay_key=job['task_id']+'_archive_replay'
+        for stage in (['archive_replay'] if job['missing_archives'] else [])+applicable(job):
             identity=dict(model_id=job['task_id'],stage=stage,**info,config_sha256=job['config_sha256'],frequency=freq,
                           sample_manifest_sha256=sha(rows[freq]),donor_manifest_sha256=sha(samples[freq]['donors']),
                           calibration_sha256=sha([row for row in rows[freq] if row['split']=='train']),data_sha256=sha(data),
                           **{key:data[key] for key in ('input_scaler_sha256','target_scaler_sha256','node_order_sha256')},
-                          rules_sha256=sha(RULES),method_source_sha256=source[stage],training_source_sha256=manifest['training_source_sha256'],
+                          rules_sha256=sha(RULES),method_source_sha256=source.get(stage) or source_hash(stage),training_source_sha256=manifest['training_source_sha256'],
                           numeric_precision='float32; float64 statistics',mechanism=job['spatial_lowrank'],schema=1,
-                          backend='explicit_all_key_query_chunk64' if stage=='gradients' else 'native_sdpa',
+                          backend='explicit_all_key_query_chunk64' if stage=='gradients' else 'sdpa_pad_v_to_24_if_narrow',
                           torch_version=str(torch.__version__),cuda_version=torch.version.cuda,benchmark_uuid=bench_uuid if stage=='benchmark' else None,
                           expected_key_set_sha256=sha(sorted(expected(stage,job,rows[freq]))))
+            kind='cpu' if stage=='full' else 'gpu_light' if stage in ('description','interventions') else 'benchmark' if stage=='benchmark' else 'gpu_heavy'
+            deps=[replay_key] if stage=='full' and replay_key in tasks else []
+            if stage=='full':
+                identity['native_archive_sha256']=job['archives']
+            if deps:
+                identity['replay_identity']=tasks[replay_key]['identity']
+                job=dict(job,replay_root=tasks[replay_key]['output'])
+            identity.update(resource_kind=kind,dates=data['dates'])
             key=job['task_id']+'_'+stage
-            tasks[key]=dict(job=job,stage=stage,binding=identity,identity=sha(identity),output=str(external/job['task_id']/stage/sha(identity)))
-    write(ops/'baseline_identity.json',{key:val for key,val in inventory.items() if key.startswith('E_')})
+            tasks[key]=dict(job=job,stage=stage,dependencies=deps,resource_kind=kind,binding=identity,identity=sha(identity),output=str(external/job['task_id']/stage/sha(identity)))
+    from analysis.mstt_spatial_low_rank_foundation_audit.derived import plan
+    tasks.update(plan(tasks,jobs,external,bindings))
+    write(ops/'resolved_locations.json',{job['task_id']:job['directory'] for job in jobs})
     write(ops/'audit_manifest.json',dict(models=inventory,tasks=tasks,source_commit=git('rev-parse','HEAD').decode().strip()))
     dispatch(ops,'auditing',tasks,resources,stop)
     return 2 if stop() else report(ops,external,manifest)
@@ -359,6 +444,8 @@ def main(argv=None):
     for option in ('plan','preflight','run','status','resume','audit-only','report-only','stop-dispatch'):
         group.add_argument('--'+option,action='store_true')
     group.add_argument('--worker',type=Path,help=argparse.SUPPRESS)
+    parser.add_argument('--baseline-root',type=Path,help='Read-only training_results_3s root')
+    parser.add_argument('--retry-failed',action='store_true',help='Reopen exhausted audit tasks (audit-only)')
     parser.add_argument('--campaign-id'); parser.add_argument('--gpus')
     parser.add_argument('--audit-slots-per-gpu',type=int,choices=(2,4))
     args=parser.parse_args(argv)
@@ -374,14 +461,20 @@ def main(argv=None):
     if args.stop_dispatch:
         (ops/'STOP').touch(); return 0
     if args.status:
-        print(json.dumps({name:read(ops/(name+'.json'),{}) for name in ('preflight','training','auditing')},indent=2)); return 0
+        print(json.dumps({name:read(ops/(name+'.json'),{}) for name in ('preflight','training','auditing','cpu_rebuild','lease_status','disk_budget','resources')},indent=2)); return 0
     try:
         controller=lock(ops/'controller.lock')
     except BlockingIOError:
         parser.exit(2,f'Campaign controller already active: {read(ops/"controller.json")}\n')
     with controller:
         write(ops/'controller.json',dict(pid=os.getpid(),ticks=start_ticks(os.getpid()),campaign_id=campaign))
-        resources=read(ops/'resources.json',dict(gpus='0,1,2,3,4,5,6,7',slots=2,light_mib=4096,heavy_mib=10240))
+        resources=read(ops/'resources.json',dict(gpus='0,1,2,3,4,5,6,7',slots=2,light_mib=4096,heavy_mib=10240,
+                                                train_threads=8,heavy_threads=8,preflight_threads=8))
+        if args.retry_failed and not args.audit_only:
+            parser.error('--retry-failed requires --audit-only')
+        resources['retry_failed']=args.retry_failed
+        if args.baseline_root:
+            resources['baseline_root']=str(args.baseline_root.resolve())
         if args.gpus is not None:
             resources['gpus']=args.gpus
         if args.audit_slots_per_gpu:

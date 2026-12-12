@@ -79,6 +79,15 @@ class PathFactors(nn.Module):
 
 
 def convert(model, spec):
+    threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(1)
+        return _convert_template(model, spec)
+    finally:
+        torch.set_num_threads(threads)
+
+
+def _convert_template(model, spec):
     validate(spec)
     spatial = model.blocks[0].spatial
     if (len(model.blocks), type(spatial).__name__, spatial.d_model, spatial.num_heads, spatial.head_dim,
@@ -112,6 +121,7 @@ def convert(model, spec):
     if count != COUNTS[spec['scope'], spec['rank']][spec['mode'] == 'D'] or unchanged != digest(keep()):
         raise ValueError('converted parameter inventory differs from the paired template')
     return dict(canonical_dense_hash=dense_hash, untouched_parameters_hash=unchanged, untouched_projection_hashes=untouched_slices,
+                shapes={name: list(param.shape) for name, param in spatial.named_parameters()},
                 model_seed=42, factor_dtype='float32', projection_count=count,
                 source_projection_hashes={path: digest([('matrix', weight)]) for path, weight in sources.items()},
                 factor_hashes={path: digest([('left', part.left), ('right', part.right)]) for path, part in spatial.factors.items()},
