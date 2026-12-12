@@ -15,7 +15,7 @@ def pairs(jobs):
         elif left['scope']==right['scope'] and left['rank']==right['rank'] and left['mode']!=right['mode']:
             yield (right,left,'D-S') if right['mode']=='D' else (left,right,'D-S')
         elif left['mode']==right['mode'] and left['scope']==right['scope'] and left['rank']!=right['rank']:
-            yield left,right,'rank'
+            yield (left,right,'rank') if left['rank']<right['rank'] else (right,left,'rank')
         elif left['mode']==right['mode'] and left['rank']==right['rank']==16:
             yield left,right,'scope'
 
@@ -64,16 +64,27 @@ def gradient_pairs(root,rows):
             yield dict(first=row['key'],second=row['key'],objectives=first+'/'+second,cosine=cosine,conflict=None if cosine is None else cosine<0)
 
 
-def compare_attention(left,right):
-    for head,(first,second) in enumerate(zip(left,right)):
-        first,second=first.astype(float),second.astype(float)
-        mixture=.5*(first+second)
-        js=.5*(first*np.log(np.maximum(first,1e-300)/np.maximum(mixture,1e-300))+second*np.log(np.maximum(second,1e-300)/np.maximum(mixture,1e-300))).sum(-1)
-        metrics={'js':js,'row_cosine':(first*second).sum(1)/(np.linalg.norm(first,axis=1)*np.linalg.norm(second,axis=1))}
-        for count in RULES['topk']:
-            left_order=np.argsort(-first,kind='stable')[:,:count];right_order=np.argsort(-second,kind='stable')[:,:count]
-            metrics[f'top{count}_overlap']=np.array([len(set(a)&set(b))/count for a,b in zip(left_order,right_order)])
-        yield dict(head=head,relative_frobenius=np.linalg.norm(first-second)/np.linalg.norm(second),
+def compare_attention(left,right,left_order,right_order):
+    for head,(lhs,rhs) in enumerate(zip(left,right)):
+        chunks={}
+        numerator=denominator=0.
+        for start in range(0,len(lhs),64):
+            part=slice(start,start+64)
+            first,second=lhs[part].astype(float),rhs[part].astype(float)
+            mixture=.5*(first+second)
+            js=.5*(first*np.log(np.maximum(first,1e-300)/np.maximum(mixture,1e-300))+second*np.log(np.maximum(second,1e-300)/np.maximum(mixture,1e-300))).sum(-1)
+            metrics={'js':js,'row_cosine':(first*second).sum(1)/(np.linalg.norm(first,axis=1)*np.linalg.norm(second,axis=1))}
+            numerator+=np.square(first-second).sum()
+            denominator+=np.square(second).sum()
+            for count in RULES['topk']:
+                indices=left_order[head,part,:count]
+                mask=np.zeros(first.shape,dtype=bool)
+                np.put_along_axis(mask,indices,True,axis=1)
+                metrics[f'top{count}_overlap']=np.take_along_axis(mask,right_order[head,part,:count],axis=1).mean(1)
+            for name,values in metrics.items():
+                chunks.setdefault(name,[]).append(values)
+        metrics={name:np.concatenate(values) for name,values in chunks.items()}
+        yield dict(head=head,relative_frobenius=np.sqrt(numerator/denominator),
                    **{label:float(values.mean()) for label,values in metrics.items()},
                    quantiles={label:np.quantile(values,[.1,.5,.9]).tolist() for label,values in metrics.items()})
 
@@ -128,7 +139,9 @@ def transition_rows(candidate,reference,layers):
             require(all(np.array_equal(first[key],second[key]) for key in ('indices','slots')),'negative transition sample identity')
             for role in ('raw','final'):
                 new,old=first[role],second[role]
-                for period,mask in [('all',slice(None)), *((key,(first['slots']>=lo)&(first['slots']<hi)) for key,(lo,hi,_) in PERIOD.items())]:
+                masks={key:(first['slots']>=lo)&(first['slots']<hi) for key,(lo,hi,_) in PERIOD.items()}
+                masks['other']=~np.logical_or.reduce(list(masks.values()))
+                for period,mask in [('all',slice(None)),*masks.items()]:
                     for layer,nodes in [('all',slice(None)),*((key,layers==idx) for idx,key in enumerate(('low','medium','high')))]:
                         before,after=old[mask][:,nodes],new[mask][:,nodes]
                         for idx,state in enumerate(STATE):

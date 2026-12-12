@@ -239,6 +239,9 @@ class SparseSpatialAttention(nn.Module):
 
 
 def _dense_attention_chunk(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, dropout_p: float) -> torch.Tensor:
+    if v.size(-1) < q.size(-1):
+        padded = F.pad(v, (0, q.size(-1) - v.size(-1)))
+        return F.scaled_dot_product_attention(q, k, padded, dropout_p=dropout_p, is_causal=False)[..., :v.size(-1)]
     return F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p, is_causal=False)
 
 

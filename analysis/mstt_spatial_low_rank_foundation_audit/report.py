@@ -76,6 +76,14 @@ def findings(directory):
         table=pd.read_csv(path)
         for route,rows in table.groupby('path'):
             lines.append(f'{route}: median ambient tangent retention {rows.retention.median():.4g}, {rows.retention.notna().sum()} nonzero-gradient head/objective observations.')
+    for name,columns in [('model_comparison_summary',['frequency','mode','scope','rank','model','mean','delta_E','delta_S']),
+                         ('mechanism_verdicts',['frequency','model','validation_delta','test_delta','status'])]:
+        path=directory/(name+'.csv')
+        if path.exists():
+            frame=pd.read_csv(path)
+            if name=='model_comparison_summary':
+                frame=frame[(frame.split=='validation') & (frame.role=='final') & (frame.state=='inflow')]
+            lines.append(name+'：\n\n```\n'+frame[columns].to_string(index=False)+'\n```')
     return lines
 
 
@@ -117,13 +125,43 @@ def write_plots(directory):
         fig.tight_layout();fig.savefig(directory/'error_cost.png');plt.close(fig)
 
 
-def report(ops,external,manifest):
+def report(ops,external,manifest,audit=None):
+    from contextlib import ExitStack
+    from threadpoolctl import threadpool_limits
+    from MSTT.run_temporal_mix_e_stage2 import lock
+    from .leases import budget
+    count=min(4,budget())
+    before=os.sched_getaffinity(0)
+    with ExitStack() as leases:
+        cores=[]
+        for core in sorted(before)[:budget()]:
+            try:
+                leases.enter_context(lock(ops.parent/'cpu_leases'/f'cpu_{core}.lock'))
+            except BlockingIOError:
+                continue
+            cores.append(core)
+            if len(cores)==count:
+                break
+        if not cores:
+            raise RuntimeError('no CPU lease for report merge; retry --report-only')
+        os.sched_setaffinity(0,cores)
+        try:
+            with threadpool_limits(limits=len(cores)):
+                return merge_report(ops,external,manifest,audit)
+        finally:
+            os.sched_setaffinity(0,before)
+
+
+def merge_report(ops,external,manifest,audit=None):
     from data_root import code_root
     from MSTT.run_spatial_lowrank72 import source_hash
 
-    audit=read(ops/'audit_manifest.json',{'tasks':{},'models':{}})
+    if audit is None:
+        audit=read(ops/'audit_manifest.json',{'tasks':{},'models':{}})
     audit_state=read(ops/'auditing.json',{}); train_state=read(ops/'training.json',{})
     samples=windows(); jobs=manifest['jobs']; inventory=audit['models']
+    locations=read(ops/'resolved_locations.json',{})
+    jobs=[dict(job,directory=locations.get(job['task_id'],job['directory'])) for job in jobs]
     binding={freq:read(ops/'inputs'/(freq+'.json'),{}) for freq in FREQ}
     sources={stage:source_hash(stage) for stage in STAGES}
     external.mkdir(exist_ok=True,parents=True)
@@ -134,12 +172,16 @@ def report(ops,external,manifest):
         missing.append(dict(model=model,stage=stage,status=status,reason=reason,count=len(keys)))
         for key in keys:
             tables.row('missing_or_failed_items',model=model,stage=stage,key=key,status=status,reason=reason)
+    from .science import dynamics,model_summary
+    efficiency={}
     decision=validation(jobs,inventory)
     write(destination/'validation_decision.json',decision)
     for job in jobs:
         model=job['task_id']; freq=job['frequency']; folder=Path(job['directory']); rows=samples[freq]
         info=inventory.get(model,{})
         status=train_state.get(model,{})
+        if info.get('auditable'):
+            gap(model,'training_monitoring',info['reason'],['training_evidence'])
         tables.row('training_status',model=model,run_id=job['run_id'],status=status.get('status','HISTORICAL' if job['mode']=='E' else 'PENDING'),attempts=status.get('attempts',[]))
         for attempt in status.get('attempts',[]):
             if 'finished' in attempt:
@@ -147,7 +189,10 @@ def report(ops,external,manifest):
                 tables.row('runtime_costs',model=model,stage='training_native_finalize_publish',seconds=seconds,gpu_hours=seconds/3600,peak_rss_kib=None,allocated=None,reserved=None)
         if info.get('status')=='COMPLETE':
             for row in read(folder/'training_history.json',[]):
-                tables.row('training_metrics',model=model,epoch=row['epoch'],selection=row['selection_value'],objective=row['val_objective_loss'],wall_seconds=row.get('epoch_total_seconds'),learning_rate=row.get('learning_rate'),grad_norm_max=row.get('grad_norm_max'))
+                tables.row('training_metrics',model=model,epoch=row['epoch'],selection=row['selection_value'],objective=row['val_objective_loss'],
+                           online_train_inflow_mae=row.get('train_inflow_mae_online'),eval_validation_inflow_mae=row.get('val_inflow_mae'),
+                           wall_seconds=row.get('epoch_total_seconds'),learning_rate=row.get('learning_rate'),grad_norm_max=row.get('grad_norm_max'))
+            dynamics(folder,model,tables)
             comparison=read(folder/'checkpoint_comparison.json',{})
             for role in ('best_by_inflow','best_by_loss'):
                 tables.row('checkpoint_comparison',model=model,role=role,metrics=comparison.get(role),delta=comparison.get('delta_loss_minus_inflow'))
@@ -170,7 +215,29 @@ def report(ops,external,manifest):
                 gap(model,stage,str(exc),keys,'FAILED');continue
             roots[model,stage]=root;counts[stage]+=len(keys)
             index[label]=dict(status='COMPLETE',uri=str(root),sha256=file_digest(root/'receipt.json'),schema=1,rows=len(keys),identity=ident)
-            tables.row('runtime_costs',model=model,stage=stage,seconds=receipt['wall_seconds'],gpu_hours=receipt['wall_seconds']/3600,peak_rss_kib=receipt['peak_rss_kib'],allocated=receipt['peak_allocated'],reserved=receipt['peak_reserved'])
+            tables.row('runtime_costs',model=model,stage=stage,seconds=receipt['wall_seconds'],gpu_hours=None if ident.get('resource_kind')=='cpu' else receipt['wall_seconds']/3600,peak_rss_kib=receipt['peak_rss_kib'],allocated=receipt['peak_allocated'],reserved=receipt['peak_reserved'])
+            if stage=='full':
+                invalid=[]
+                recon=defaultdict(list)
+                for item in read_rows(root):
+                    split,seed=item['key'].split('/')
+                    values=item['values']
+                    for entry in values['reconciliation']:
+                        context=dict(model=model,frequency=freq,split=split,seed=seed,source='archive' if values['archive_reused'] else 'replay',
+                                     sample_count=values['count'],state_elements=values['count']*1406)
+                        tables.row('native_metric_reconciliation',**context,**entry)
+                        recon[split,entry['metric']].append(entry)
+                        if entry['status']=='failed':
+                            invalid.append(item['key']+'/'+entry['metric'])
+                for (split,metric),items in sorted(recon.items()):
+                    tables.row('native_metric_reconciliation_summary',model=model,split=split,metric=metric,seeds=len(items),
+                               passed=sum(item['status']=='ok' for item in items),not_recorded=sum(item['status']=='not_recorded' for item in items),
+                               mean_delta=np.mean([item['delta'] for item in items]) if all(item['delta'] is not None for item in items) else None)
+                if invalid:
+                    gap(model,stage,'native metric mismatch',invalid,'FAILED')
+                    del roots[model,stage]
+                    counts[stage]-=len(keys)
+                    continue
             gated={}
             for record in read_rows(root):
                 key=record['key']; val=record['values']
@@ -181,8 +248,7 @@ def report(ops,external,manifest):
                         for state,detail in group['states'].items():
                             row=dict(model=model,split=split,seed=seed,state=state,**context,**detail)
                             tables.row('physical_metrics',**row,conservation_signed=group['conservation_signed'],conservation_abs=group['conservation_abs'],conservation_quantiles=group['conservation_quantiles'])
-                            if group['period']=='all':
-                                physics[model,split][group['date'],seed,group['layer'],group['role'],state]=(detail['negative_rate'],group['conservation_abs'])
+                            physics[model,split][group['date'],seed,group['layer'],group['role'],state,group['period']]=(detail['negative_rate'],group['conservation_abs'],detail['bound_gap'],detail['mae'],detail['count'])
                             if group['period']=='all':
                                 tables.row('road_layer_metrics',**row)
                                 if group['layer']=='all':
@@ -197,12 +263,18 @@ def report(ops,external,manifest):
                                    mape=sum((item['mape'] or 0)*item['positive_count'] for item in items)/pos if pos else None)
                 elif stage=='description':
                     for tensor,detail in val['spectra'].items():
-                        tables.row('spectra_summary',model=model,key=key,tensor=tensor,effective=detail.get('effective'),stable=detail.get('stable'),numeric_rank=detail['numeric_rank'],r95=detail.get('r95'))
+                        tables.row('spectra_summary',model=model,key=key,tensor=tensor,effective=detail.get('effective'),stable=detail.get('stable'),numeric_rank=detail['numeric_rank'],r95=detail.get('r95'),detail=detail)
+                    for path,probes in val['conditional'].items():
+                        for probe,heads in zip(binding[freq]['probe'],probes):
+                            for head,spectrum in enumerate(heads):
+                                tables.row('conditional_spectra',model=model,key=key,path=path,road_index=probe,head=head,spectrum=spectrum)
                     for head,entropy in enumerate(val['attention']['entropy']):
                         tables.row('attention_summary',model=model,key=key,head=head,entropy=entropy,top10=val['attention']['top10'][head],top50=val['attention']['top50'][head],top100=val['attention']['top100'][head],self_weight=val['attention']['self_weight'][head])
                     for path,heads in val['gates'].items():
                         for head,detail in heads.items():
                             gated.setdefault(key,{})[path,head]=np.array(detail['probe_gates'])
+                            tables.row('gate_observation_bins',model=model,frequency=freq,key=key,path=path,head=head,
+                                       edges=binding[freq]['observation_bins'],bins=detail['bins'],probe_road_variance=detail['road_variance'])
                             tables.row('gate_summary',model=model,key=key,path=path,head=head,mean=detail['mean'],std=detail['std'],direction_std=detail['direction_std'],boundary_fraction=detail['boundary_fraction'],calibration_deviation=detail['mean_abs_from_calibration'])
                 elif stage=='interventions':
                     group=next(item for item in val['groups'] if (item['role'],item['layer'],item['period'])==('final','all','all'))
@@ -213,20 +285,23 @@ def report(ops,external,manifest):
                         for head,detail in enumerate(heads):
                             tables.row('tangent_retention',model=model,key=key,path=path,head=head,retention=detail['retention'],numeric_rank=detail['numeric_rank'],detail=detail)
                 elif stage=='benchmark':
+                    if key=='batch1':
+                        efficiency[model]={field:val.get(field) for field in ('median','total_parameters','allocated','windows_per_second')}
                     tables.row('efficiency',model=model,batch=key,status=val['status'],median=val.get('median'),p90=val.get('p90'),total_parameters=val.get('total_parameters'),uuid=val['uuid'],measurements=val)
             if stage=='gradients':
-                for row in gradient_pairs(root,rows):
-                    tables.row('gradient_pairwise',model=model,**row)
+                shutil.copyfile(root/'gradient_layout.json',destination/(model+'_gradient_layout.json'))
             if stage=='description':
-                for row in gate_variation(gated):
-                    tables.row('gate_variation',model=model,**row)
-                for row in temporal_geometry(root,rows):
-                    tables.row('subspace_periods',model=model,**row)
-            if stage=='representatives':
-                for split in ('validation','test'):
-                    selected={row['period']:row['key'] for row in representative(rows) if row['split']==split}
-                    with np.load(root/(sha(selected['evening'])+'.npz')) as evening,np.load(root/(sha(selected['morning'])+'.npz')) as morning:
-                        np.savez_compressed(destination/(model+'_'+split+'_attention_delta.npz'),delta=evening['attention']-morning['attention'])
+                for item in gate_variation(gated):
+                    tables.row('gate_variation',model=model,**item)
+                for split in ('train','validation','test'):
+                    selected=[item for key,item in gated.items() if key.split('|')[1]==split]
+                    for path,head in sorted(selected[0] if selected else {}):
+                        values=np.stack([item[path,head] for item in selected])
+                        tables.row('gate_variance_components',model=model,split=split,path=path,head=head,windows=len(values),
+                                   roads=values.shape[1],within_road=values.var(0).mean(),between_road=values.mean(0).var(0).mean(),
+                                   common_scale=values.mean(-1).var(),direction=(values-values.mean(-1,keepdims=True)).var())
+                tables.row('parameter_spectra',model=model,detail=read(root/'weight_spectra.json'))
+    model_summary(jobs,metrics,decision,tables,efficiency,physics)
     for left,right,kind in pairs(jobs):
         first,second=left['task_id'],right['task_id'];freq=left['frequency']
         for split in ('validation','test'):
@@ -236,6 +311,10 @@ def report(ops,external,manifest):
                     if a and b:
                         result=paired(a,b)
                         relative=result['relative_delta']
+                        if kind in ('rank','scope'):
+                            tables.row('rank_effect_summary',frequency=freq,comparison=kind,mode=left['mode'],candidate=first,reference=second,
+                                       candidate_rank=left['rank'],reference_rank=right['rank'],candidate_scope=left['scope'],reference_scope=right['scope'],
+                                       split=split,role=role,state=state,**result)
                         tables.row('paired_comparisons',candidate=first,reference=second,comparison=kind,split=split,role=role,state=state,
                                    strict_compatible=None if relative is None else relative<=(.01 if (role,state)==('final','inflow') else .02),
                                    loose_compatible=None if relative is None else relative<=.02,**result)
@@ -243,45 +322,55 @@ def report(ops,external,manifest):
             continue
         for split in ('validation','test'):
             actual,base=physics[first,split],physics[second,split]
-            for key in actual.keys() & base.keys():
-                date,seed,layer,role,state=key
+            worst={}
+            for key in sorted(actual.keys() & base.keys()):
+                date,seed,layer,role,state,period=key
+                for idx,metric in enumerate(('negative_rate','conservation_abs','bound_gap','mae')):
+                    group=(seed,layer,role,state,period,metric)
+                    delta=actual[key][idx]-base[key][idx]
+                    if group not in worst or delta>worst[group]['delta']:
+                        limit=(1e-4 if idx==0 else max(.001,.02*base[key][idx]) if idx==1 else
+                               base[key][idx]*(.01 if (role,state)==('final','inflow') else .02) if idx==3 else None)
+                        worst[group]=dict(date=date,candidate_value=actual[key][idx],reference_value=base[key][idx],delta=delta,
+                                          count=actual[key][4],limit=limit,exceeds=None if limit is None else delta>limit)
+                if period!='all':
+                    continue
                 negative=actual[key][0]-base[key][0];residual=actual[key][1]-base[key][1]
                 tables.row('physical_compatibility',candidate=first,reference=second,split=split,date=date,seed=seed,layer=layer,role=role,state=state,
                            negative_delta=negative,negative_compatible=negative<=1e-4,conservation_delta=residual,conservation_reference=base[key][1],
                            conservation_relative=residual/base[key][1] if base[key][1] else None,conservation_compatible=residual<=max(.001,.02*base[key][1]))
-        if all((key,'description') in roots for key in (first,second)):
-            for row in weight_geometry(roots[first,'description'],roots[second,'description']):
-                tables.row('subspace_weights',candidate=first,reference=second,**row)
-        if all((key,'full') in roots for key in (first,second)):
-            for row in transition_rows(roots[first,'full'],roots[second,'full'],np.array(binding[freq]['layer'])):
-                tables.row('negative_transition_metrics',candidate=first,reference=second,**row)
-        for row in representative(samples[freq]):
-            filename=sha(row['key'])+'.npz'
-            if all((key,'representatives') in roots for key in (first,second)):
-                with np.load(roots[first,'representatives']/filename) as a,np.load(roots[second,'representatives']/filename) as b:
-                    for detail in compare_attention(a['attention'],b['attention']):
-                        tables.row('attention_paired',candidate=first,reference=second,key=row['key'],**detail)
-                    for name in ('logits','q_pre_norm','k_pre_norm','q','k','per_head_output','spatial_output'):
-                        av,bv=a[name],b[name]; norm=np.linalg.norm(bv)
-                        tables.row('activation_paired',candidate=first,reference=second,key=row['key'],tensor=name,
-                                   relative_frobenius=float(np.linalg.norm(av-bv)/norm) if norm else None)
-            if all((key,'description') in roots for key in (first,second)):
-                with np.load(roots[first,'description']/filename) as a,np.load(roots[second,'description']/filename) as b:
-                    for name in a.files:
-                        if a[name].shape[0]==b[name].shape[0] and name.split('.')[0] not in ('value_latent','aggregated_latent'):
-                            tables.row('subspace_summary',candidate=first,reference=second,key=row['key'],tensor=name,**compare_basis(a[name],b[name]))
+            for (seed,layer,role,state,period,metric),detail in sorted(worst.items()):
+                tables.row('physical_worst_cases',candidate=first,reference=second,split=split,seed=seed,layer=layer,role=role,state=state,period=period,metric=metric,**detail)
+    from .derived import merge_derived
+    merge_derived(audit,tables,gap,roots)
+    for key,task in audit['tasks'].items():
+        path=Path(task['output'])
+        receipt=read(path/'receipt.json',{})
+        if receipt:
+            index[key]=dict(status='external_raw',uri=str(path),receipt_sha256=file_digest(path/'receipt.json'),
+                            scientific_identity=task['identity'],files=receipt['files'],sizes=receipt.get('sizes'),schema=task['stage'])
+    for stream,_ in tables.handles.values():
+        stream.flush()
+    from .science import conclusion_tables
+    conclusion_tables(destination,tables,jobs)
     tables.close()
     if not missing:
         (destination/'missing_or_failed_items.csv').write_text('model,stage,key,status,reason\n',encoding='utf-8')
     write_plots(destination)
     status='COMPLETE' if not missing else ('PARTIAL' if roots else 'FAILED' if any(row['status']=='FAILED' for row in missing) else 'BLOCKED')
-    write(destination/'coverage.json',dict(status=status,completed_keys=dict(counts),missing=missing))
+    write(destination/'coverage.json',dict(status=status,completed_keys=dict(counts),missing=missing,
+          expected={stage:sum(len(expected(stage,job,samples[job['frequency']])) for job in jobs if stage in applicable(job)) for stage in STAGES}))
     write(destination/'qc_summary.json',dict(status=status,verified_shards=len(roots),failed=[row for row in missing if row['status']=='FAILED']))
     write(destination/'artifact_index.json',dict(shards=index,tables={name:dict(rows=count,sha256=file_digest(destination/(name+'.csv'))) for name,count in tables.counts.items()}))
     for name in ('experiment_manifest','audit_manifest','baseline_identity','environment_receipt','init_pairing_qc','gate_donors'):
         if (ops/(name+'.json')).is_file():
             shutil.copyfile(ops/(name+'.json'),destination/(name+'.json'))
-    text=[f"# GPU1 spatial LR72 — {status}",f"Campaign: {manifest['campaign_id']}. Measured coverage: {dict(counts)}.",
+    write(destination/'audit_manifest.json',audit)
+    text=[f"# GPU1 空间低秩实验 — {status}",f"运行：{manifest['campaign_id']}；验收通过的科学记录：{dict(counts)}。",
+          '以 validation 冻结候选，测试集不参与选择。精度及五个观测种子离散度见 model_comparison_summary，秩/路径对照见 rank_effect_summary。',
+          'gate_effect_summary 分层报告替换相对 native 的误差；gate_effect_detail 提供对应日期、方向门与输出变化。identity 有差异不能单独证明输入适配。',
+          'gradient_conflict_summary 仅在同模型同坐标配对。tangent_retention 是静态环境梯度；动态门不对应全体样本共享的有效矩阵。',
+          '参数谱与条件谱不同于激活能量分布。physical_worst_cases 给出最差日期而非全局平均。效率请结合实际 backend、线程数和显存解读。',
           f"Missing model/stage dependencies: {len(missing)}. See coverage.json for individual gaps.",
           'Validation-only candidates (manifest-order tie break): '+str(decision['candidates']),
           'Positive paired error deltas mean worse. Date-cluster intervals describe four validation or five test dates, not independent training replicates.',
@@ -291,13 +380,12 @@ def report(ops,external,manifest):
     (destination/'REPORT.md').write_text('\n\n'.join(text)+'\n',encoding='utf-8')
     small=code_root()/'analysis'/PACKAGE/'report/gpu1'/manifest['campaign_id']
     revision=small/'revisions'/version
-    revision.mkdir(parents=True,exist_ok=False)
-    for path in destination.iterdir():
-        if path.suffix in ('.md','.json','.png','.csv') and path.stat().st_size<4*1024**2:
-            shutil.copyfile(path,revision/path.name)
-    write(small/'LATEST.json',dict(status=status,revision=version,report=f'revisions/{version}/REPORT.md',external=str(destination)))
-    with tempfile.NamedTemporaryFile(dir=small,delete=False) as temp:
-        temp.write((destination/'REPORT.md').read_bytes())
-    os.replace(temp.name,small/'REPORT.md')
+    from .export import export
+    export(destination,revision)
+    if (revision/'REPORT.md').exists():
+        with tempfile.NamedTemporaryFile(dir=small,delete=False) as temp:
+            temp.write((revision/'REPORT.md').read_bytes())
+        os.replace(temp.name,small/'REPORT.md')
+    write(small/'LATEST.json',dict(status=status,revision=version,index=f'revisions/{version}/report_export_manifest.json',external=str(destination)))
     print(status,destination,flush=True)
     return 0 if status=='COMPLETE' else 2

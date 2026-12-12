@@ -16,6 +16,7 @@ def spectrum(singular, shape, eps):
     tol = max(shape) * eps * singular[0]
     result = dict(shape=list(shape), singular=singular.tolist(), numeric_tol=float(tol), numeric_rank=int((singular > tol).sum()),
                   rank_at_1e_4=int((singular > 1e-4*singular[0]).sum()), zero_energy=not bool(total), source_epsilon=float(eps))
+    result['condition']=float(singular[0]/singular[-1]) if singular[-1]>tol else None
     if not total:
         return dict(result, effective=None, stable=None)
     prob = energy / total
@@ -40,7 +41,7 @@ def spectra(matrix, centered):
     singular = np.sqrt(np.where(values[::-1] > floor, values[::-1], 0)*len(rows))
     result = spectrum(singular, rows.shape, torch.finfo(matrix.dtype).eps)
     result.update(centered=centered, gram_roundoff=float(floor), negative_eigenvalues=int((values < 0).sum()))
-    return result, vectors[:,::-1][:,:min(result['numeric_rank'], 8)].copy()
+    return result, vectors[:,::-1][:,:min(result['numeric_rank'], 24)].copy()
 
 
 def matrices(spatial):

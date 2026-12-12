@@ -231,6 +231,7 @@ def _effective_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
     ``projection_mlp_hidden_dim`` is inactive unless conservation is projected.
     """
     result = dict(payload)
+    result.setdefault("spatial_lowrank", None)
     if result.get("conservation_mode", "none") != "projected":
         result.pop("projection_mlp_hidden_dim", None)
     if result.get("embedding_fusion") == "add":
@@ -1152,15 +1153,16 @@ def train_step(
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
     if hasattr(model, 'spatial_init') and epoch == 0 and step_index in (0, 1):
+        if grad_scaler.is_enabled():
+            raise ReimplementationError('LR72 evidence requires AMP none')
         evidence = {}
+        before = {name: param.detach().clone() for name, param in model.blocks[0].spatial.factors.named_parameters()}
         for name, param in model.blocks[0].spatial.factors.named_parameters():
             if param.grad is None or not torch.isfinite(param.grad).all():
                 raise ReimplementationError(f'non-finite or disconnected spatial gradient: {name}')
             norm = float(param.grad.norm())
             evidence[name] = {'norm': norm, 'expected_initial_zero': step_index == 0 and '.router.0.' in name}
-            if '.router.2.weight' in name and norm == 0:
-                raise ReimplementationError(f'disconnected spatial router output: {name}')
-        atomic_write_json(run.run_dir / 'monitoring' / 'spatial_lr' / f'gradient_step_{step_index}.json', evidence)
+            evidence[name]['preclip_norm'] = norm
     if class_time_evidence is not None and epoch == 0 and step_index == 0:
         class_time_evidence.check_first_gradients()
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
@@ -1239,6 +1241,10 @@ def train_step(
                 )
     try:
         grad_scaler.step(optimizer)
+        if hasattr(model, 'spatial_init') and epoch == 0 and step_index in (0, 1):
+            for name, param in model.blocks[0].spatial.factors.named_parameters():
+                evidence[name].update(postclip_norm=float(param.grad.norm()), update_norm=float((param.detach()-before[name]).norm()))
+            atomic_write_json(run.run_dir / 'monitoring' / 'spatial_lr' / f'gradient_step_{step_index}.json', evidence)
         if joint_tracking:
             from MSTT import joint_identity
 
@@ -1706,6 +1712,10 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
+        if config.get('spatial_lowrank'):
+            from MSTT.run_contract import assess_run
+            if assess_run(planned_dir)['phase']!='complete':
+                raise ReimplementationError('incomplete LR72 evidence; retain checkpoint and use campaign recovery')
         release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -1794,6 +1804,9 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
+    if hasattr(model, 'spatial_init'):
+        from MSTT.spatial_evidence import check_initialization, spatial_epoch_hashes
+        check_initialization(model, optimizer, cfg, run_dir, resume_path)
     if hasattr(model, 'spatial_init') and resume_path is None:
         from analysis.mstt_spatial_low_rank_foundation_audit.replay import snapshot
 
@@ -2083,6 +2096,7 @@ def train_task(
                     if online_inflow_count
                     else {}
                 ),
+                **({"spatial_evidence": spatial_epoch_hashes(run_dir,epoch)} if hasattr(model,'spatial_init') else {}),
                 "epoch_train_seconds": train_seconds,
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),

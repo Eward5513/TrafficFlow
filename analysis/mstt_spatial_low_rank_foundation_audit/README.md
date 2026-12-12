@@ -38,7 +38,23 @@ python -m MSTT.run_spatial_lowrank72 --report-only --campaign-id "$campaign"
 
 controller、job、全机 GPU UUID 三层锁相互独立。只在继承的可见范围内选择指定物理卡，检查外部 compute PID、实际显存和预留，取 UUID 锁后重查。每个训练独占一张卡；原生评估、Level4、验收和发布都是训练 job 的一部分。整批训练进入终态后才派专项审计。单卡的普通审计共享**同一个**卡锁 FD，通过独立 job FD 区分槽；代表矩阵、VJP、benchmark 独占。benchmark 固定请求列表的第一张可见卡，使 E/S/D 在同卡测量。benchmark 为 batch1/16、预热20、同步计时100次；batch16 OOM 单列容量，不替换成小 batch。
 
-训练线程上限 4、GPU 审计 2，还受 affinity、cgroup 和总预算限制。显存、RAM 不足先等待；普通审计 OOM 降低每卡槽数至 2/1，重放以单窗为最小单元。训练 OOM 不换 batch、精度或模型。轮询约 20 秒；崩溃后由继承的锁保护仍在工作的进程，新 controller 核对 token、PID、start ticks、命令行、run ID 和 UUID，先等旧租约自然结束。不要手工删除锁或杀陌生 PID。
+总预算为 min(120, max(1, affinity/cgroup 可用 CPU − 8))。每个 worker 在导入数值库前固定 cpuset、BLAS/torch 线程，继承逐核心锁；不同类型不能叠加超出预算。下表为 128 CPU、8 卡且资源足够时的上限，并非实测吞吐。
+
+| 类型 | 最大并发 | 每 worker 线程 | 单独运行的线程数 |
+|---|---:|---:|---:|
+| 四频 preflight | 4 | 8 | 32 |
+| 训练/原生收尾 | 8 | 8 | 64 |
+| 普通 GPU：2/4 槽 | 16/32 | 5/3 | 80/96 |
+| GPU 重放、代表窗、VJP | 8 | 8 | 64 |
+| 固定 UUID benchmark | 1 | 4 | 4 |
+| CPU 轻/中/重分片 | 24/12/8 | 5/8/15 | 120/96/120 |
+| 最后报告 | 1 | 至多 4 | 4，不与本批 worker 并行 |
+
+四槽要等同卡同阶段峰值收据，队列共享 RAM/CPU 准入；普通审计 OOM 仅下调该阶段该卡槽数。原训练不换 batch/精度；历史 E 使用的 CPU 线程数可能不同，训练耗时不是结构加速比。不要删除活动锁。可在 controller 停止时调整 control 下 resources.json 中的 train_threads、preflight_threads、heavy_threads（1–15）。
+
+历史来源可通过 `--baseline-root /只读盘/xuancheng26/training_results_3s` 指定（不是 TrafficFlow 根）。顺序为 canonical、指定根、原 catalog source/staged；按 SHA 校验后仅复制必要文件到 TMP 的 trafficflow/baseline_cache。来源收据在 baseline_history；缺 E 不阻断训练。补回后运行 `--audit-only --retry-failed`。损坏审计目录隔离后按阶段重建。缺失历史训练轨迹不伪造：发布阻断，仍可用通过身份核验的权重做后验分析。
+
+SVD 与 VO 模板乘法在固定单线程 CPU 中完成。首次更新前比对 run 绑定的 expected_init，resume 比对原始收据；快照散列随 epoch history 提交。训练 batch16 真实反传、batch32 前向仅在用户运行 preflight 时发生。窄 VO 的 SDPA 将 r 维 V 零填充至 24 后切回，不增加有效参数；测试误差门限不放宽。GPU fallback 只补缺归档，从 batch32 开始，CPU 按原生统计逐 seed 对账。
 
 每个可恢复子任务最多三次实际启动。先读状态、`logs/<job>/<token>/worker.log`、`phase.json`、`exit.json` 判断故障；非法身份或数值 QC 应先修原因。`assess_run` 决定同 ID 恢复 optimizer/scheduler/RNG、零新增 epoch 收尾、仅 finish 或仅 publish。切勿用新 run ID 搬运已训完结果。训练科学配置或核心实现变更应另开 campaign；审计方法、数据或 checkpoint 身份改变则分片地址改变，旧结果保留。不要在尚有活动 worker 时更新 checkout。
 
@@ -58,4 +74,16 @@ controller、job、全机 GPU UUID 三层锁相互独立。只在继承的可见
 - 控制：`$TRAFFICFLOW_TMP_ROOT/trafficflow/control/spatial_lowrank72/<campaign>/`：冻结配置、源版本/哈希、运行 ID、机器与数据收据、配对 QC、donors、任务状态、日志和历史尝试。
 - 训练：现有 `training_results_3s/datasets/.../spatial_lr72_e_<variant>/seed_42/<run_id>/`，正式路径见 `experiment_manifest.json`。训练 TMP 发布后可由原契约清理。
 - 审计：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_spatial_low_rank_foundation_audit/<campaign>/<model>/<stage>/<identity>/`。JSONL 分片、矩阵、梯度向量及 receipt 不进 Git；report 复验 SHA 与键，不以空文件代替验收。
-- 报告：同一外部 campaign 的 `reports/<revision>/` 保存完整 CSV、图、索引、缺件和报告。小型文件导出到 `analysis/mstt_spatial_low_rank_foundation_audit/report/gpu1/<campaign>/`。历史 CPU2 报告仅提供样本与比较背景，不是本轮结果。
+- 报告：外部 `reports/<revision>/` 保存原表与重数据索引；所有审查表导出至 checkout 的 `analysis/mstt_spatial_low_rank_foundation_audit/report/gpu1/<campaign>/revisions/<revision>/`。每个文件严格小于十进制 100 MB，默认 90 MB 拆分；CSV 各 part 含相同 header，按 manifest 顺序跳过重复表头读取。JSON 超限按带路径的完整记录拆分。细节与 SHA 见 revision 内 `report_export_manifest.json`；只有通过 QC 才更新 LATEST。checkpoint、预测归档、梯度向量、N² 原矩阵不入 Git。
+
+未来正式生成后，人工检查（不属于本轮执行）：
+
+```bash
+dir="analysis/mstt_spatial_low_rank_foundation_audit/report/gpu1/$campaign"
+revision=$(jq -r .revision "$dir/LATEST.json")
+python -m analysis.mstt_spatial_low_rank_foundation_audit.export "$dir/revisions/$revision"
+git status --short -- "$dir"
+git add -- "$dir/revisions/$revision" "$dir/REPORT.md" "$dir/LATEST.json"
+git diff --cached --stat
+git commit -m "Publish reviewed LR72 report $revision"
+```
