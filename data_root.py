@@ -407,6 +407,7 @@ _CONFIG_PATH_ROLES = {
     "r_nodes": "input",
     "inflow_statistics_path": "input",
     "road_class_path": "input",
+    "class_time_manifest_path": "input",
     "output_root": "output",
     "official_output_root": "output",
     "staged_parent_run_dir": "output",

@@ -31,6 +31,10 @@ def shapes(layout: str) -> dict[str, tuple[int, int]]:
     raise ValueError(f"unknown time layout {layout!r}")
 
 
+def joint_hour_index(slot: torch.Tensor, day_type: torch.Tensor) -> torch.Tensor:
+    return 24 * day_type + slot // 12
+
+
 class TimeTables(nn.Module):
     def __init__(self, layout: str, *, seed: int = 42) -> None:
         super().__init__()
@@ -58,5 +62,5 @@ class TimeTables(nn.Module):
         if self.layout == "joint_slot":
             return self._row("joint", kind * 288 + slot)
         if self.layout == "joint_hour":
-            return self._row("joint", kind * 24 + slot // 12)
-        return torch.cat((self._row("tod", slot), self._row("jointhour", kind * 24 + slot // 12)), dim=-1)
+            return self._row("joint", joint_hour_index(slot, kind))
+        return torch.cat((self._row("tod", slot), self._row("jointhour", joint_hour_index(slot, kind))), dim=-1)

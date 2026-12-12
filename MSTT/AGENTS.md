@@ -225,3 +225,10 @@ criterion. A finished run writes `checkpoint_comparison.json` and then removes
   model's loss to match MSTT.
 - Smoke runs (`--max-train-batches` / `--max-eval-batches`) keep the `_smoke` segment that `train.py` appends. For a projected run that segment sits under `MSTT/v0.2_concat_A2A_projected/_smoke/datasets/...`. The canonical builder would otherwise drop it and write the smoke into the official experiment directory.
 - Nothing under `CODE_ROOT`.
+
+`use_class_time_embedding` enables the temporal-mix E Stage 2 layout
+Value32/NID16/TOD8/JointHour8/ST24/PE8 at width 96. The single-frequency
+class package is a versioned input under `training_data_3s/shared/road_classes/`.
+A canonical run carries a verified copy and checks its external mapping before
+restoring weights. See the Stage 2 operations README for the twenty-job matrix,
+the local queue, and the separate CPU2 archive.

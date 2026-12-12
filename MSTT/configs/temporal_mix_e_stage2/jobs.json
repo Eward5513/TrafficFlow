@@ -1,0 +1,21 @@
+{
+  "reference_config_path": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "task": "AllSpC2All",
+  "observation_key": "p5_p15",
+  "model_seed": 42,
+  "train_sampling_seed": 42,
+  "evaluation_sampling_seeds": [42, 43, 44, 45, 46],
+  "candidates": [
+    {"preprocess": "raw", "k": 5, "experiment_id": "state_aux_gate_tod8_jointhour8_st24_pe8_single_raw_k5"},
+    {"preprocess": "raw", "k": 4, "experiment_id": "state_aux_gate_tod8_jointhour8_st24_pe8_single_raw_k4"},
+    {"preprocess": "row_l2", "k": 5, "experiment_id": "state_aux_gate_tod8_jointhour8_st24_pe8_single_row_l2_k5"},
+    {"preprocess": "raw", "k": 7, "experiment_id": "state_aux_gate_tod8_jointhour8_st24_pe8_single_raw_k7"},
+    {"preprocess": "row_l2", "k": 4, "experiment_id": "state_aux_gate_tod8_jointhour8_st24_pe8_single_row_l2_k4"}
+  ],
+  "datasets": {
+    "30min": "variable_30min_p5_p15",
+    "1h": "variable_1h_p5_p15",
+    "2h": "variable_2h_p5_p15",
+    "day": "variable_day_p5_p15"
+  }
+}

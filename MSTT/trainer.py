@@ -530,6 +530,10 @@ class TaskRun:
         from data_root import SAMPLING_SEEDS
 
         official_output = dict(config).get("official_output_root")
+        if config.get("use_class_time_embedding"):
+            from data_root import bind_runtime_config
+
+            config = bind_runtime_config(dict(config))
         config = configure_sampling(config, model_name="MSTT", allowed_train_sampling_seeds=SAMPLING_SEEDS)
         validate_config(config)
         validate_conservation_task(config, task_spec(task))
@@ -561,6 +565,13 @@ class TaskRun:
             expected_nodes=self.num_nodes,
             direction=str(config["spatial_direction"]),
         )
+        self.class_time_ids = None
+        if self.config.get("use_class_time_embedding"):
+            from MSTT.class_time_data import verify_binding
+
+            self.class_time_manifest, self.class_time_ids, self.class_time_package = verify_binding(
+                self.config, self.task.name, self.rate, self.graph_info,
+            )
         self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
         self.input_normalization = load_input_normalization(
             self.config, task=self.task, data_root=self.data_root, rate=self.rate,
@@ -679,7 +690,15 @@ class TaskRun:
             target_std=self.std_y,
             inflow_statistics=statistics,
             road_class_ids=self.road_class_ids,
+            class_time_ids=None if self.class_time_ids is None else torch.from_numpy(self.class_time_ids),
         ).to(self.device)
+
+    def assert_class_time_checkpoint(self, payload, *, role=None):
+        if self.class_time_ids is not None:
+            from MSTT.class_time_runtime import assert_checkpoint
+
+            assert_model_checkpoint_matches(payload, self.model_config.to_dict())
+            assert_checkpoint(payload, self.config, self.class_time_ids, self.class_time_manifest, role=role)
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
         if split not in self.loaders:
@@ -1103,6 +1122,9 @@ def train_step(
     step_index: int = 0,
 ) -> tuple[float, float]:
     """One optimizer step; returns (loss, pre-clip grad norm or 0.0 without clipping)."""
+    class_time_evidence = getattr(run, "class_time_evidence", None)
+    if class_time_evidence is not None:
+        class_time_evidence.record_batch(batch, epoch=epoch, step_index=step_index)
     batch = move_batch(batch, run.device)
     if int(epoch) == 0 and int(step_index) == 0 and hasattr(model, "_nzt"):
         model._nzt["armed"] = True
@@ -1129,6 +1151,8 @@ def train_step(
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
+    if class_time_evidence is not None and epoch == 0 and step_index == 0:
+        class_time_evidence.check_first_gradients()
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
     capture = monitor is not None and monitor.wants_capture(epoch, step_index)
     need_norm = clip > 0.0 or (monitor is not None and monitor.active())
@@ -1277,7 +1301,7 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
         wanted = visible.split(",")[0].strip()
         for line in listed.stdout.splitlines():
             index, card = [part.strip() for part in line.split(",", 1)]
-            if index == wanted:
+            if wanted in (index, card):
                 uuid = card
     except (OSError, subprocess.CalledProcessError, ValueError):
         uuid = ""
@@ -1482,6 +1506,10 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
     verdict = contract.assess_run(run_dir)
+    if config.get("use_class_time_embedding"):
+        from MSTT.class_time_data import RATE, TASK, verify_binding
+
+        verify_binding(config, TASK, RATE)
     if verdict["phase"] == "complete":
         return {"run_dir": run_dir.as_posix(), "status": "already_complete", "checkpoint_sha256": verdict.get("checkpoint_sha")}
     if verdict["phase"] != "finish":
@@ -1515,9 +1543,14 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
         cfg.setdefault("window_storage", "mapped")
         cfg["device"] = device_name
+        base = Path(str(cfg["output_root"]))
+        if cfg.get("use_class_time_embedding"):
+            from data_root import parse_canonical_run
+
+            base = Path(parse_canonical_run(run_dir)["results_root"]) / "MSTT"
         run = TaskRun(
             cfg, task=str(cfg["task"]), rate=str(cfg["penetration"]),
-            output_root=Path(str(cfg["output_root"])), splits=("validation",),
+            output_root=base, splits=("validation",),
         )
         if run.run_dir.resolve() != run_dir.resolve():
             raise ReimplementationError(f"finish resolved {run.run_dir} != {run_dir}")
@@ -1533,6 +1566,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
         def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
             checkpoint = load_checkpoint(path, map_location=run.device)
+            run.assert_class_time_checkpoint(
+                checkpoint, role="best_by_inflow" if role == "inflow" else "best_by_loss",
+            )
             model.load_state_dict(checkpoint["model_state_dict"])
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
@@ -1581,6 +1617,10 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         summary = replay_level4(run_dir, device=device_name)
         if summary.get("status") != "completed" or summary.get("associations_written") is not True:
             raise ReimplementationError(f"monitoring replay ended {summary.get('status')!r}, associations_written={summary.get('associations_written')}")
+    if config.get("use_class_time_embedding") and "class_time_evidence" in status["missing"]:
+        from MSTT.class_time_runtime import finish_evidence
+
+        finish_evidence(run_dir, config, status_now(include_acceptance=False))
     after = status_now(include_acceptance=False)
     if after["missing"]:
         raise ReimplementationError(
@@ -1651,6 +1691,8 @@ def train_task(
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
             raise ReimplementationError("cannot overwrite a different conservation mode; use an independent output root")
+    if config.get("use_class_time_embedding") and overwrite:
+        raise ValueError("ST24 runs are immutable; --overwrite is unavailable")
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
@@ -1751,7 +1793,10 @@ def train_task(
     best_loss_value, best_loss_epoch = float("inf"), -1
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
+        if run.class_time_ids is not None and Path(resume_path).resolve() != (run_dir / "last_checkpoint.pt").resolve():
+            raise ValueError("ST24 only resumes from the same run's last_checkpoint.pt")
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
+        run.assert_class_time_checkpoint(payload)
         assert_conservation_checkpoint(payload, cfg, normalization_sha256=run.package["state_normalization_sha256"])
         assert_checkpoint_compatible(
             payload,
@@ -1815,6 +1860,23 @@ def train_task(
     from data_root import relativize_config_paths
 
     saved_config = relativize_config_paths(saved_config)
+    run.class_time_evidence = None
+    class_time_metadata = {}
+    if run.class_time_ids is not None:
+        from MSTT.class_time_data import SNAPSHOT, binding_fields, install_package, load_package
+        from MSTT.class_time_runtime import TrainingEvidence
+
+        def snapshot_digest(directory):
+            return load_package(
+                directory, frequency=cfg["class_time_frequency"], preprocess=cfg["class_time_preprocess"],
+                k=cfg["class_time_class_count"], manifest_sha=cfg["class_time_manifest_sha256"],
+            )[3]
+
+        install_package(run.class_time_package, run_dir / SNAPSHOT, snapshot_digest)
+        class_time_metadata["class_time_binding"] = binding_fields(
+            run.class_time_manifest, cfg["class_time_manifest_sha256"],
+        ) | {key: saved_config[key] for key in ("class_time_manifest_path", "class_time_config_sha256")}
+        run.class_time_evidence = TrainingEvidence(run, model, optimizer, start_epoch)
     atomic_write_json(run_dir / "resolved_config.json", saved_config)
     _write_reference_config_diff(run_dir, saved_config)
     param_count = model.parameter_count()
@@ -1911,6 +1973,8 @@ def train_task(
             component_sums, train_samples = {}, 0
             online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
+            if run.class_time_evidence is not None:
+                run.class_time_evidence.begin_epoch()
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
@@ -1930,6 +1994,8 @@ def train_task(
                 if run.last_online_inflow_count:
                     online_inflow_abs += float(run.last_online_inflow_abs)
                     online_inflow_count += int(run.last_online_inflow_count)
+            if run.class_time_evidence is not None:
+                run.class_time_evidence.end_epoch(epoch, train_samples)
             if identity_active(model):
                 from MSTT.identity_runtime import flush_identity_epoch
 
@@ -2079,6 +2145,8 @@ def train_task(
         expected_loss = earliest_minimum(history, "val_objective_loss")
         inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
         loss_ckpt = load_checkpoint(run_dir / BEST_BY_LOSS_FILE, map_location=run.device)
+        run.assert_class_time_checkpoint(inflow_ckpt, role="best_by_inflow")
+        run.assert_class_time_checkpoint(loss_ckpt, role="best_by_loss")
         if int(loss_ckpt["epoch"]) != int(expected_loss["epoch"]):
             raise ReimplementationError(
                 f"loss checkpoint epoch {loss_ckpt['epoch']} != history {expected_loss['epoch']}"
@@ -2213,6 +2281,7 @@ def train_task(
                     else ("val_mae" if cfg.get("conservation_mode", "none") != "none" else cfg["selection_metric"])
                 ),
                 **model_reports(model),
+                **class_time_metadata,
             },
         )
         metadata["total_epochs_executed"] = len(history)
@@ -2236,8 +2305,17 @@ def train_task(
                 run_dir, seeds=seeds, splits=("validation", "test"),
                 checkpoint_sha=str(run.inflow_capture_sha), counts=counts,
             )
+            if run.class_time_ids is not None:
+                from MSTT.class_time_runtime import finish_evidence
+
+                finish_evidence(run_dir, saved_config, {
+                    "checkpoint_sha": str(run.inflow_capture_sha),
+                    "loss_sha": _file_sha256(run_dir / BEST_BY_LOSS_FILE),
+                    "same_epoch": same_epoch,
+                })
             contract = final_status(
-                run_dir, config=cfg, meta=metadata, rows=history, epochs=epochs,
+                run_dir, config=saved_config if run.class_time_ids is not None else cfg,
+                meta=metadata, rows=history, epochs=epochs,
                 run_id=str(cfg.get("run_id") or ""), include_acceptance=False,
             )
             if contract["missing"]:
