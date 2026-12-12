@@ -14,7 +14,7 @@
 
 ## GPU1 环境与准备
 
-在 GPU1 的正常训练终端执行。下例采用已存在的本机发布根 `/data5/tzhang174/TrafficFlow`。GPU1 沙箱盘点时 `/data5` 与 CPU2 NFS 都报告为只读，开跑前必须在训练终端确认 DATA、TMP 和本机 OUTPUT 都可写。若本机发布根需要另选，替换 `TRAFFICFLOW_OUTPUT_ROOT`。CPU2 挂载独立用于读取已归档的历史对照。
+在 GPU1 的正常训练终端执行。下例采用已存在的本机发布根 `/data5/tzhang174/TrafficFlow`。在 GPU1 宿主环境已核对 `/data5` 和 `/mnt/cpu2Data` 均以 `rw` 挂载，当前账号对下列输入、临时、发布目录及 CPU2 归档挂载均有写权限。Codex 沙箱内这两处挂载显示为 `ro`。正式训练发布到 GPU1 本机，CPU2 挂载用于读取历史对照和回验归档。若本机发布根需要另选，替换 `TRAFFICFLOW_OUTPUT_ROOT`。
 
 ```bash
 export TRAFFICFLOW_CODE_ROOT=/mnt/gpu2Data/tzhang174/worktrees/gpu1
