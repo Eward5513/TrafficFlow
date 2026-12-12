@@ -112,3 +112,10 @@ directories were removed from the data disk after the five-seed metrics were cop
 ## RoadTOD32 and independent NID32
 
 `adaptive_embedding_index_mode = road_tod` (config `MSTT/configs/road_tod32/road_tod32.json`) is a free road x time-of-day table `[288,N,32]` shared across weekdays; `fixed_zero_tail_dim` (config `MSTT/configs/nid32_zero32/nid32_zero32.json`) gives Value32 | NID32 | zero 32 with no other identity. `python MSTT/run_road_tod32_nid32.py` launches the eight trainings (A and B x four frequencies) under a 50-CPU budget, dispatches the audits in `analysis/mstt_road_tod32_nid32/` after training and writes the Chinese report to `analysis/mstt_road_tod32_nid32/report/`; see `MSTT/AGENTS.md`.
+
+## GPU4 自动学习样本分配
+
+[实验说明与操作命令](../analysis/mstt_auto_functional_routing/README.md) 和
+[GPU4 机器盘点](../analysis/mstt_auto_functional_routing/MACHINE_CONTEXT_GPU4.md)
+对应独立入口 `MSTT.run_auto_functional_routing`。仅五个 AFR 配置启用
+`direct_final` 和验证 RAM 缓存，默认训练路径继续暂存并发布。

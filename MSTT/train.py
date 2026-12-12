@@ -80,6 +80,15 @@ def mstt_locations(config: dict, task: str, rate: str, official_base: Path) -> d
     root = output_root().resolve()
     result_rel = official_run.resolve().relative_to(root)
     base_rel = official_base.resolve().relative_to(root)
+    if config.get("result_write_mode") == "direct_final":
+        from MSTT.afr_runtime import check_mount, direct
+
+        if not direct() or is_smoke(config) or task != "AllSpC2All" or rate != "p5_p15":
+            raise ValueError("use the AFR controller for direct_final")
+        check_mount(official_run)
+        return dict(task_id=task_id, result_rel=result_rel, official_base=official_base,
+                    official_run=official_run, visible=official_run, write_base=official_base,
+                    smoke=False, temp_complete=False, official_complete=run_is_complete(official_run))
     work = task_dir(task_id)
     temp_run = work / result_rel
     official_complete = official_run.exists() and run_is_complete(official_run)
@@ -159,7 +168,9 @@ def main(argv: list[str] | None = None) -> dict:
 
             torch.cuda.set_device(torch.device(config["device"]))
             torch.empty(1, device=config["device"])
-        begin_task(str(places["task_id"]))
+        direct_final = config.get("result_write_mode") == "direct_final"
+        if not direct_final:
+            begin_task(str(places["task_id"]))
         summary = train_task(
             config,
             task=args.task,
@@ -168,7 +179,9 @@ def main(argv: list[str] | None = None) -> dict:
             overwrite=bool(args.overwrite),
             resume=args.resume,
         )
-        if not places["smoke"] and not args.defer_publish:
+        if direct_final:
+            _mstt_contract(Path(places["official_run"]))
+        elif not places["smoke"] and not args.defer_publish:
             summary = summary_from_disk(publish_mstt_run(places))
     summary["result_rel"] = Path(places["result_rel"]).as_posix()
     summary["run_dir"] = Path(summary.get("run_dir") or places["visible"]).as_posix()

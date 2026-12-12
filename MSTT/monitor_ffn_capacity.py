@@ -121,6 +121,12 @@ def _cosine(left: torch.Tensor, right: torch.Tensor) -> float | None:
 
 def summarize_ffn_capacity(ffn, ffn_in: torch.Tensor, ffn_out: torch.Tensor, hidden_before: torch.Tensor, residual_sum: torch.Tensor) -> dict:
     """Summarize one probe. SiLU is not a probability gate."""
+    if hasattr(ffn, "shared") and hasattr(ffn, "experts"):
+        with torch.no_grad():
+            return {"applicable": False, "status": "not_applicable", "reason": "split SwiGLU has no single gate",
+                    "actual_output_rms": _rms(ffn_out), "shared_rms": _rms(ffn.shared(ffn_in)),
+                    "dense_expert_rms": [_rms(m(ffn_in)) for m in ffn.experts],
+                    "actual_residual_max_error": float((hidden_before + ffn_out - residual_sum).abs().max())}
     if not hasattr(ffn, "w_gate") or not hasattr(ffn, "w_value") or not hasattr(ffn, "w_out"):
         return {"applicable": False, "reason": "this FFN is not one shared SwiGLU"}
     with torch.no_grad():

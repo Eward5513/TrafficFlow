@@ -94,7 +94,7 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 
 BATCH_KEYS = (
     "x", "y", "y_raw", "x_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
-    "day_type",
+    "day_type", "fixed_route_ids",
 )
 CHECKPOINT_FORMAT = 2
 BEST_BY_INFLOW_FILE = "best_checkpoint.pt"
@@ -377,7 +377,8 @@ def predict(model: MSTT, batch: Mapping[str, torch.Tensor], *, amp: str, device:
     """Normalized prediction shaped like ``batch['y']``: ``[B, 1, N, C_out]``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
-        output = model(batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch))
+        output = model(batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch),
+                       fixed_route_ids=batch.get("fixed_route_ids"))
     return output.float().unsqueeze(1)
 
 
@@ -387,6 +388,7 @@ def predict_with_aux(model, batch, *, amp, device):
     with autocast_context(device, amp):
         outputs = model.forward_with_aux(
             batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch),
+            fixed_route_ids=batch.get("fixed_route_ids"),
         )
     return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
@@ -529,6 +531,10 @@ class TaskRun:
     def __init__(self, config: Mapping[str, Any], *, task: str, rate: str, output_root: Path, splits=SPLITS) -> None:
         from data_root import SAMPLING_SEEDS
 
+        from MSTT.afr_runtime import direct
+        if direct() or config.get("result_write_mode") == "direct_final":
+            from data_root import bind_runtime_config
+            config = bind_runtime_config(dict(config))
         official_output = dict(config).get("official_output_root")
         config = configure_sampling(config, model_name="MSTT", allowed_train_sampling_seeds=SAMPLING_SEEDS)
         validate_config(config)
@@ -550,6 +556,8 @@ class TaskRun:
         self.data_root = Path(config["data_root"])
         self.device, self.device_info = resolve_device(str(config["device"]))
         if self.device.type == "cuda":
+            if os.environ.get("CUDA_VISIBLE_DEVICES", "").startswith("GPU-"):
+                self.device_info.update(physical_gpu_index=None, gpu_uuid=os.environ["CUDA_VISIBLE_DEVICES"])
             torch.cuda.set_device(self.device)
             torch.backends.cuda.matmul.allow_tf32 = bool(config["allow_tf32"])
             torch.backends.cudnn.allow_tf32 = bool(config["allow_tf32"])
@@ -568,6 +576,7 @@ class TaskRun:
         self.config["input_normalization_mode"] = self.input_normalization.mode
         self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
         self.config["input_normalization"] = self.input_normalization.record()
+        load_start = time.monotonic()
         self.datasets = self._open_splits(tuple(splits))
         self.capture_predictions = False
         self.capture_root = None
@@ -581,6 +590,12 @@ class TaskRun:
             )
             for split, dataset in self.datasets.items()
         }
+        self.validation_cache = None
+        self.routing_monitor = None
+        if direct():
+            from MSTT.afr_runtime import ValidationCache
+            self.validation_cache = ValidationCache(self, config.get("validation_cache_gib") or 128,
+                                                    time.monotonic() - load_start)
         self.criterion = RawScaleLoss(
             self.mean_y,
             self.std_y,
@@ -643,6 +658,13 @@ class TaskRun:
                 from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels
 
                 datasets = {split: attach(dataset, split) for split, dataset in datasets.items()}
+                from MSTT.afr_runtime import direct
+                if direct() or self.config.get("functional_routing", "none") != "none":
+                    from MSTT.functional_routing import attach_routes
+
+                    for split, dataset in datasets.items():
+                        attach_routes(dataset, self.graph_info["node_ids"], self.package["days"][split],
+                                      self.config.get("functional_routing", "none") not in ("none", "shared152"))
                 self.config["calendar_sha256"] = calendar_sha256()
                 self.config["day_type_sha256"] = {split: digest_of_labels(dataset) for split, dataset in datasets.items()}
             return datasets
@@ -682,6 +704,8 @@ class TaskRun:
         ).to(self.device)
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
+        if split == "test" and self.validation_cache:
+            self.validation_cache.clear()
         if split not in self.loaders:
             from MSTT.data.forecast import RECON_SOURCE, ensure_test_cache, forecast_enabled
 
@@ -720,11 +744,28 @@ class TaskRun:
 
                 root = Path(self.capture_root) if self.capture_root else Path(self.run_dir) / "_capture"
                 capture = capture_path(root, role, checkpoint_sha or "unspecified", split, seed_number)
+            route_counts = [0, 0]
+
+            def deployed(batch):
+                if not getattr(model, "routed", False):
+                    return predict_with_aux(model, batch, amp=amp, device=self.device)
+                from MSTT.functional_routing import dual
+
+                pair = dual(model, batch)
+                ones = int(pair.route.sum())
+                route_counts[0] += pair.route.numel() - ones
+                route_counts[1] += ones
+                return {k: v.float().unsqueeze(1) for k, v in pair.selected().items()}
+
             metrics, packed = stream_conservation_metrics(
                 _limited(loader, limit),
-                lambda batch: predict_with_aux(model, batch, amp=amp, device=self.device),
+                deployed,
                 criterion=self.criterion, device=self.device, config=self.config, capture_path=capture,
             )
+            if getattr(model, "routed", False):
+                if sum(route_counts) != self.num_nodes * int(packed["sample_count"]):
+                    raise ValueError("inference route denominator")
+                metrics.update(route_0=route_counts[0], route_1=route_counts[1])
             if capture is not None:
                 from MSTT.prediction_archive import write_identity
 
@@ -885,9 +926,11 @@ def commit_epoch_checkpoints(
         staged.append((run_dir / PENDING_INFLOW_FILE, inflow_payload))
     if loss_payload is not None:
         staged.append((run_dir / PENDING_LOSS_FILE, loss_payload))
+    from MSTT import afr_runtime
+    save = afr_runtime.checkpoint if afr_runtime.direct() else save_checkpoint
     for path, body in staged:
-        save_checkpoint(path, body)
-    save_checkpoint(run_dir / "last_checkpoint.pt", payload)
+        save(path, body)
+    save(run_dir / "last_checkpoint.pt", payload)
     if inflow_payload is not None:
         os.replace(run_dir / PENDING_INFLOW_FILE, run_dir / BEST_BY_INFLOW_FILE)
     if loss_payload is not None:
@@ -1107,7 +1150,11 @@ def train_step(
     if int(epoch) == 0 and int(step_index) == 0 and hasattr(model, "_nzt"):
         model._nzt["armed"] = True
     mode = run.config.get("conservation_mode", "none")
-    if mode == "none":
+    routing = getattr(run, "routing_monitor", None)
+    if getattr(model, "routed", False):
+        from MSTT.functional_routing import train_candidates
+        loss, parts, outputs = train_candidates(run, model, batch, epoch)
+    elif mode == "none":
         prediction = predict(model, batch, amp=amp, device=run.device)
         loss = run.criterion(prediction, batch["y_raw"])
         supervised_name = "supervised_mae" if run.criterion.describe() == "mae_raw" else "supervised_loss"
@@ -1129,6 +1176,8 @@ def train_step(
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
+    if routing:
+        routing.before(model)
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
     capture = monitor is not None and monitor.wants_capture(epoch, step_index)
     need_norm = clip > 0.0 or (monitor is not None and monitor.active())
@@ -1205,6 +1254,8 @@ def train_step(
                 )
     try:
         grad_scaler.step(optimizer)
+        if routing:
+            routing.after(model)
         if joint_tracking:
             from MSTT import joint_identity
 
@@ -1248,7 +1299,7 @@ def train_step(
             step_index=step_index,
         )
     run.last_train_components = {key: float(value.detach()) for key, value in parts.items()}
-    return float(loss.detach()), norm
+    return float((parts["task_loss"] if routing and model.routed else loss).detach()), norm
 
 
 def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: str) -> None:
@@ -1268,7 +1319,7 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
         }
     summary = model.embedding_summary()
     visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-    uuid = ""
+    uuid = visible if visible.startswith("GPU-") else ""
     try:
         listed = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
@@ -1481,6 +1532,13 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    if config.get("result_write_mode") == "direct_final":
+        from MSTT.afr_runtime import check_mount, direct, flush
+        if not direct():
+            raise RuntimeError("finish AFR through the batch scheduler")
+        check_mount(run_dir)
+        from data_root import bind_runtime_config
+        config = bind_runtime_config(config)
     verdict = contract.assess_run(run_dir)
     if verdict["phase"] == "complete":
         return {"run_dir": run_dir.as_posix(), "status": "already_complete", "checkpoint_sha256": verdict.get("checkpoint_sha")}
@@ -1579,6 +1637,8 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         from MSTT.monitoring import replay_level4
 
         summary = replay_level4(run_dir, device=device_name)
+        if config.get("result_write_mode") == "direct_final":
+            flush()
         if summary.get("status") != "completed" or summary.get("associations_written") is not True:
             raise ReimplementationError(f"monitoring replay ended {summary.get('status')!r}, associations_written={summary.get('associations_written')}")
     after = status_now(include_acceptance=False)
@@ -1780,6 +1840,12 @@ def train_task(
                 f"checkpoint staged_parent_sha256={payload.get('staged_parent_sha256')!r} != requested "
                 f"{cfg.get('staged_parent_sha256')!r}; a staged run only resumes from its own parent"
             )
+        if cfg.get("result_write_mode") == "direct_final":
+            if (payload["config"].get("run_id") != cfg["run_id"]
+                    or payload["config"].get("dataset_id") != cfg["dataset_id"]
+                    or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
+                    or payload.get("routing_phase") != payload["history"][-1]["phase"]):
+                raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
         model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
@@ -1848,6 +1914,7 @@ def train_task(
             "inflow_rule": "applicable" if inflow_applicable else "not_applicable",
             "wait": wait,
             "history": history,
+            **({"routing_phase": history[-1]["phase"]} if run.routing_monitor else {}),
             "cumulative_wall_seconds": previous_wall_seconds + time.perf_counter() - process_start,
             "rng_state": _rng_state(train_loader),
             "config": saved_config,
@@ -1883,6 +1950,10 @@ def train_task(
 
     assert_expert_training_ready(model, optimizer)
     monitor = RunMonitor(run, model, train_data_sha256=data_sha)
+    from MSTT import afr_runtime
+    if afr_runtime.direct():
+        from MSTT.monitor_functional_routing import RoutingMonitor
+        run.routing_monitor = RoutingMonitor(run, model, history, resume_path)
     training_finalized = False
     reset_peak_memory(run.device)
     clock.mark_train_start()
@@ -1905,6 +1976,8 @@ def train_task(
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
+            if afr_runtime.direct():
+                afr_runtime.check_mount(run_dir)
             epoch_start = time.perf_counter()
             model.train()
             loss_sum, loss_batches, grad_norm_max = 0.0, 0, 0.0
@@ -1942,8 +2015,12 @@ def train_task(
             if scheduler is not None:
                 scheduler.step(epoch + 1)
             train_seconds = time.perf_counter() - epoch_start
+            if run.routing_monitor:
+                afr_runtime.check_mount(run_dir)
             val_metrics, val_packed = run.evaluate(model, "validation", cfg.get("max_eval_batches"))
             validation_seeds = validation_seed_report(val_packed)
+            if run.routing_monitor:
+                online_validation = val_packed["sampling_metrics"]["per_seed"]
             val_packed.pop("sampling_predictions", None)
             for packed_key in list(val_packed):
                 if isinstance(val_packed.get(packed_key), np.ndarray):
@@ -2002,6 +2079,12 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
+            if run.routing_monitor:
+                for seed, values in online_validation.items():
+                    fields = ("inflow_mae", "objective_loss", "sample_count")
+                    for field in fields + (("route_0", "route_1") if model.routed else ()):
+                        row[f"validation_seed_{seed}_{field}"] = values[field]
+                run.routing_monitor.finish(model, row)
             history.append(row)
             epochs_this_process += 1
             if monitor.active():
@@ -2013,6 +2096,9 @@ def train_task(
                     train_samples=int(train_samples),
                     validation_seeds=validation_seeds,
                 )
+            afr_runtime.flush()
+            if run.routing_monitor:
+                row["epoch_total_seconds"] = time.perf_counter() - epoch_start
             _write_history(run_dir, history)
             logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             inflow_text = f" val_inflow={row['val_inflow_mae']:.5f}" if "val_inflow_mae" in row else ""
@@ -2075,6 +2161,10 @@ def train_task(
             early_stopped=early_stopped, history_epochs=len(history),
         )
         training_done = True
+        if afr_runtime.direct():
+            afr_runtime.check_mount(run_dir)
+            run.routing_monitor.release_train_probes(monitor)
+            del train_loader
         expected_inflow = earliest_minimum(history, "selection_value")
         expected_loss = earliest_minimum(history, "val_objective_loss")
         inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
@@ -2257,6 +2347,8 @@ def train_task(
         release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:
+            if afr_runtime.direct():
+                afr_runtime.flush()
             # Keep every metadata field already on disk. Two best files can exist from the earliest epochs,
             # so weights_ready is claimed only when the loop reached its end and that end was committed.
             failure = _read_json_object(run_dir / "run_metadata.json")
@@ -2274,10 +2366,12 @@ def train_task(
                 monitor.fail(exc)
         raise
     finally:
+        afr_runtime.flush()
         monitor.close()
         logger.close()
     summary = summary_from_disk(run_dir)
-    merge_summary(output_root, [summary])
+    if not afr_runtime.direct():
+        merge_summary(output_root, [summary])
     print(
         f"[MSTT] done {run.task.name} {run.rate} best_epoch={best_epoch} "
         f"val_mae={val_metrics['mae']:.5f} val_wape={val_metrics['wape']:.3f}",

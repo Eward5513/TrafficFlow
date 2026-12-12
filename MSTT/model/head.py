@@ -44,6 +44,9 @@ class PredictionHead(nn.Module):
 
     def describe(self) -> dict[str, object]:
         expert_proj = getattr(self, "expert_proj", None)
+        if hasattr(self, "linears"):
+            return dict(type=self.head_type, norm="RMSNorm", in_features=self.linears[0].in_features,
+                        out_features=self.linears[0].out_features, expert_count=len(self.linears), shared_norm=True)
         projection = self.proj if expert_proj is None else expert_proj.experts[0]
         return {
             "type": self.head_type,
