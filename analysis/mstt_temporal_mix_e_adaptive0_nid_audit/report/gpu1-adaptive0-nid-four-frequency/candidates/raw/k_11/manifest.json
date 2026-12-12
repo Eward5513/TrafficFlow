@@ -1,0 +1,371 @@
+{
+  "status": "published",
+  "scope": "four_frequency_provisional",
+  "not_a_scope": "final_four_frequency",
+  "preprocess": "raw",
+  "k": 11,
+  "n_nodes": 1406,
+  "class_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "class_sizes": [
+    112,
+    82,
+    93,
+    134,
+    61,
+    118,
+    71,
+    105,
+    149,
+    438,
+    43
+  ],
+  "empty_classes": 0,
+  "frequencies": [
+    "30min",
+    "1h",
+    "2h",
+    "day"
+  ],
+  "frequency_weight": "equal",
+  "frequency_weights": {
+    "30min": 0.25,
+    "1h": 0.25,
+    "2h": 0.25,
+    "day": 0.25
+  },
+  "draw_weight_within_frequency": "equal",
+  "expected_draws": 20,
+  "actual_draws": {
+    "30min": 20,
+    "1h": 20,
+    "2h": 20,
+    "day": 20
+  },
+  "algorithm": "average-linkage agglomerative clustering on distance 1-S",
+  "sklearn": "1.9.1",
+  "label_order": "class 0 contains the smallest node_index among its members; remaining classes follow first occurrence",
+  "node_order_sha256": "227e59b1a27d391b61888bcfc4031bfd9d98f3f8d0852707d99dd7ae362eacd5",
+  "road_ids_sha256": "227e59b1a27d391b61888bcfc4031bfd9d98f3f8d0852707d99dd7ae362eacd5",
+  "mapping_sha256": "e5064e887b89da9e9088d4656edf533a2d5cee7b68a5b434a57149015b6ab7a2",
+  "ids_sha256": "59b6cd92934b3142675aee602f87ccd2dbc565273f78c0496a1a6a24ffb5ee2d",
+  "ids_array_sha256": "db5c36dd695aaf7ab3054ebec4448552e364d89571486e89867159d23913a86f",
+  "coassociation_path": "/tmp/trafficflow-audits-1027/gpu1-adaptive0-nid-four-frequency/consensus/30min-1h-2h-day/raw/k_11/coassociation.npz",
+  "coassociation_sha256": "f235582f6cbb810ca998b0ae0e2ea3fa8ff22a513a45bebe01595fc989fa744f",
+  "stability_definition": "mean over frequencies of the fraction of draws whose Hungarian-aligned label equals the consensus class; not a calibrated probability",
+  "representative_frequencies_agree_definition": "1 when every frequency's Hungarian-aligned representative label is the same, even if that shared label is not the consensus class",
+  "representatives_match_consensus_definition": "1 when every frequency's Hungarian-aligned representative label equals the consensus class",
+  "verified_identity": {
+    "30min": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    },
+    "1h": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    },
+    "2h": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    },
+    "day": {
+      "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+      "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "validation_dates": [
+        "2023_04_22",
+        "2023_04_23",
+        "2023_04_24",
+        "2023_04_25"
+      ]
+    }
+  },
+  "margin_definition": "mean co-association to other members of the assigned class, excluding self, minus mean co-association to roads outside the class; NA for a singleton",
+  "unstable_rule": "singleton or stability < 0.5 or margin < 0.05; the road still keeps its hard class_id",
+  "unstable_count": 186,
+  "singleton_count": 0,
+  "mean_stability": 0.7954302987197724,
+  "frequencies_detail": {
+    "30min": {
+      "winner_seed": 46,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8317794061116961,
+      "nmi_representative": 0.8100362448108005,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 3,
+        "4": 4,
+        "5": 5,
+        "6": 6,
+        "7": 7,
+        "8": 8,
+        "9": 9,
+        "10": 10
+      },
+      "checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+      "epoch": 82,
+      "nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+      "selection_rule": "best_by_inflow",
+      "run_id": "20261211T225222_42a57aa9"
+    },
+    "1h": {
+      "winner_seed": 49,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8371886100501594,
+      "nmi_representative": 0.7851776975166671,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 10,
+        "4": 4,
+        "5": 5,
+        "6": 3,
+        "7": 7,
+        "8": 8,
+        "9": 6,
+        "10": 9
+      },
+      "checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+      "epoch": 78,
+      "nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "selection_rule": "best_by_inflow",
+      "run_id": "20261211T225222_4e6e2c79"
+    },
+    "2h": {
+      "winner_seed": 55,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8341934634116683,
+      "nmi_representative": 0.79320887107177,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 3,
+        "2": 2,
+        "3": 4,
+        "4": 5,
+        "5": 6,
+        "6": 7,
+        "7": 1,
+        "8": 8,
+        "9": 9,
+        "10": 10
+      },
+      "checkpoint_sha256": "5d86bc14ed0e823f72c58f908cf4d562342ddafc7d9e10e3ab3ccf29fd88d29f",
+      "epoch": 51,
+      "nid_sha256": "45b710bb655a26b528ca49a4e1b9e7c943357a3b38d1baed27b55e338260d351",
+      "selection_rule": "best_by_inflow",
+      "run_id": "20261211T232456_9bf33036"
+    },
+    "day": {
+      "winner_seed": 48,
+      "draws": 20,
+      "mean_ari_to_consensus": 0.8362516024761557,
+      "nmi_representative": 0.819199094006339,
+      "hungarian_match_representative_to_consensus": {
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 10,
+        "4": 4,
+        "5": 5,
+        "6": 3,
+        "7": 7,
+        "8": 8,
+        "9": 9,
+        "10": 6
+      },
+      "checkpoint_sha256": "371e72d83033434bd16b546c604fb25072913a4972550ab79ce08f57fa2e0034",
+      "epoch": 55,
+      "nid_sha256": "0e9dc2f39eb8446bbb10eefe8f07e3335715b41e5f1130b3e9bacd24312620e5",
+      "selection_rule": "best_by_inflow",
+      "run_id": "20261211T232456_aeea23ba"
+    }
+  },
+  "hard_class": true,
+  "static_road_attribute": true,
+  "time_varying": false,
+  "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+  "node_mapping_sha256": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+  "cluster_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61
+  ],
+  "files_sha256": {
+    "road_class_mapping.csv": "e5064e887b89da9e9088d4656edf533a2d5cee7b68a5b434a57149015b6ab7a2",
+    "road_class_ids.npy": "59b6cd92934b3142675aee602f87ccd2dbc565273f78c0496a1a6a24ffb5ee2d",
+    "road_class_stability.csv": "e5064e887b89da9e9088d4656edf533a2d5cee7b68a5b434a57149015b6ab7a2",
+    "frequency_labels.csv": "4a8fbccbba0f1d5d27303b4475d8d70cf908d9ded080dc8ab07d37d2966ba666",
+    "unstable_roads.csv": "6f0d2a9215b082aa74b07e73b099cd6dde8b48464f2f939eeabaa176aafde56d"
+  },
+  "stability_lt_half_count": 186,
+  "stability_eq_half_count": 9,
+  "stability_le_half_count": 195,
+  "stability_all_draws_count": 385,
+  "representatives_match_consensus_count": 891,
+  "class_stability": [
+    {
+      "class_id": 0,
+      "stability_p10_p50_p90": [
+        0.3875,
+        0.85625,
+        0.9375
+      ]
+    },
+    {
+      "class_id": 1,
+      "stability_p10_p50_p90": [
+        0.38875,
+        0.5625,
+        0.6875
+      ]
+    },
+    {
+      "class_id": 2,
+      "stability_p10_p50_p90": [
+        0.48,
+        0.8,
+        0.9225
+      ]
+    },
+    {
+      "class_id": 3,
+      "stability_p10_p50_p90": [
+        0.40375,
+        0.75625,
+        0.875
+      ]
+    },
+    {
+      "class_id": 4,
+      "stability_p10_p50_p90": [
+        0.5875,
+        0.9375,
+        0.975
+      ]
+    },
+    {
+      "class_id": 5,
+      "stability_p10_p50_p90": [
+        0.505,
+        0.8625,
+        0.95
+      ]
+    },
+    {
+      "class_id": 6,
+      "stability_p10_p50_p90": [
+        0.3875,
+        0.65,
+        0.8375
+      ]
+    },
+    {
+      "class_id": 7,
+      "stability_p10_p50_p90": [
+        0.5925,
+        0.875,
+        0.95
+      ]
+    },
+    {
+      "class_id": 8,
+      "stability_p10_p50_p90": [
+        0.475,
+        0.7625,
+        0.975
+      ]
+    },
+    {
+      "class_id": 9,
+      "stability_p10_p50_p90": [
+        0.9625,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "class_id": 10,
+      "stability_p10_p50_p90": [
+        0.1525,
+        0.25,
+        0.325
+      ]
+    }
+  ]
+}
