@@ -3,7 +3,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .common import MAIN, LOSS, STATES, csv_table, rows
+from .common import MAIN, LOSS, SEEDS, STATES, csv_table, rows
 
 
 def fmt(v):
@@ -15,10 +15,34 @@ def mean(values):
     return np.mean(keep) if keep else None
 
 
+def shape_description(day, row, train_days):
+    title = f"- {day}（{'工作日' if day == 'work' else '休息日'}）非零流形状类内份额"
+    if not row:
+        reason = "无该日型训练日期" if train_days.get(day) == 0 else "缺少形状统计记录"
+        return f"{title} NA（{reason}）。"
+    if any(row.get(k) in (None, "") for k in ("eligible_roads", "excluded_zero_roads", "nonempty_eligible_classes")):
+        return f"{title} NA（缺少道路或类别支持数）。"
+    share = fmt(row.get("within_share"))
+    if share == "NA":
+        reason = {"no_eligible_roads": "无非零流道路", "single_road": "仅一条有效道路",
+                  "zero_total_dispersion": "形状总离散为零"}.get(row.get("reason"), "缺少离散份额")
+        share += f"（{reason}）"
+    classes = row["nonempty_eligible_classes"]
+    note = "仅一个有效类别，无法判断类间分离。" if int(classes) == 1 else ""
+    return (f"{title} {share}，有效道路 {row['eligible_roads']} 条，零流道路 {row['excluded_zero_roads']} 条，"
+            f"有效类别 {classes} 个。{note}")
+
+
 def describe(audit, out, t, coverage):
     lines = ["# Stage 2 单频 ST24 与 PE8 训练后审计", "",
-             f"CPU 角色 {coverage['completed_roles']}/48，GPU 条件 {coverage['completed_conditions']}/620。"
-             f"本次{'完整' if coverage['complete'] else '覆盖不足，缺项见 coverage.json 和 QC.json'}。", "",
+             f"CPU 预测统计完成 Stage 2 {coverage['completed_stage2']}/20、历史对照 {coverage['completed_controls']}/8，"
+             f"共 {coverage['completed_roles']}/48 个 checkpoint 角色。GPU 完成 {coverage['completed_gpu_models']}/20 "
+             f"个模型、{coverage['completed_conditions']}/620 个条件。"
+             f"本次{'完整' if coverage['complete'] else '覆盖不足，缺项见 coverage.json 和 QC.json'}。"]
+    if coverage["training_failed"]:
+        lines.extend(["", "、".join(coverage["training_failed"]) + " 已知训练失败（training_failed / unavailable）。"
+                      "这些任务保留在原矩阵中，未计入 GPU3 计算失败。"])
+    lines += ["",
              "## 四状态性能与参数", "",
              "原物理单位，五个评估采样 seed 等权。正的 MAE 差表示变差。表中状态顺序为流入、流出、期初存量、期末存量。"
              "只按验证流入 MAE 排序。R 为 (A0−本轮)/(A0−E)，分母 ≤1e-8 时留空。"
@@ -57,10 +81,10 @@ def describe(audit, out, t, coverage):
             key = ordered[0]
             choices.append(key)
             best = performance[key, "validation", "inflow"]
-            complete = all(np.isfinite(score(k)) for k in ordered)
-            lines.append(f"\n{'五项中' if complete else '仅在已有结果中'} {key} 的验证流入误差最低，"
+            available = sum(np.isfinite(score(k)) for k in ordered)
+            lines.append(f"\n在有验证结果的 {available}/{len(ordered)} 个候选中，{key} 的验证流入误差最低，"
                          f"与 E 差 {fmt(best.get('delta_e_mae'))}。"
-                         + ("可优先复核该候选的独立训练重复。" if complete else "补齐候选后再作同频选择。"))
+                         + ("可优先复核该候选的独立训练重复。" if available == len(ordered) else "排序仅覆盖已有结果。"))
             for ref in ("e", "adaptive0"):
                 delta = "delta_"+ref+"_mae"
                 comparable = [k for k in ordered if performance.get((k, "validation", "inflow"), {}).get(delta) is not None]
@@ -76,7 +100,12 @@ def describe(audit, out, t, coverage):
               "ST+PE 替换 E 的 539904 个 Adaptive 参数，全模型参数另列。空间秩上界为 K−1。"
               "谱有效秩是归一化奇异值平方分布的熵指数。时间相邻只在各日型内循环。"
               "TOD 每小时平均 12 行再重复到两日型，NID 与按道路广播的空间项比较，CKA 衡量同索引结构。"
-              "类别曲线以训练全量流入计算，形状先除以每路本日型均值，零流道路单列。类号只在本任务内有意义。",
+              "类号只在本任务内有意义。",
+              "", "形状按官方工作日和休息日分别统计，仅纳入该日型训练均流大于零的道路。"
+              "每条有效道路的 288 槽训练全量流入曲线除以本日型均值，各路等权。"
+              "类内份额越低，原类别解释的有效道路形状离散越多。两日型的有效道路集合可能不同，不能直接按配对样本比较。"
+              "区分零流道路的能力另看各类零流占比，即 class_zero_counts 除以对应类的有效与零流道路数之和。"
+              "这些表征统计不能直接证明功能分类或预测贡献。",
               "", "训练记录保留在线误差、更新和裁剪。机制梯度对应记录中的 FFN 参数，首次 ST/PE 梯度对应总损失。"
               "每十轮只观察 ST/PE，不能还原其余三表的完整历史。硬件与峰值仅供核查。",
               "", "冻结依赖使用同频相同的 128 条验证窗口和全部道路，以下 Δ 均为投影后流入 MAE 相对本模型的差。"
@@ -92,7 +121,7 @@ def describe(audit, out, t, coverage):
     for key in stages:
         lines += ["", f"### {key}", ""]
         if key not in params:
-            lines.append("静态核验未通过或来源不足。")
+            lines.append("已知训练失败，无可用模型。" if key in coverage["training_failed"] else "静态核验未通过或来源不足。")
             continue
         for mode in ("uniform", "train_product"):
             energy = energies[key, MAIN, mode]
@@ -117,14 +146,18 @@ def describe(audit, out, t, coverage):
         lines.append(f"- PE 相邻距离均值 {fmt(pos['adjacent_mean'])}，全对均值 {fmt(pos['all_pairs_mean'])}，"
                      f"末位置到其余位置均值 {fmt(pos['last_to_previous'])}，按损失选优时相邻均值 "
                      f"{fmt(after['adjacent_mean'])}。PE 描述窗口位置，与 RoPE 分开。")
-        comparisons = {(r["reference"], r["table"]): r for r in t["representation_comparison"] if r["key"] == key
-                       and r["snapshot"] in (MAIN, "train")}
+        records = [r for r in t["representation_comparison"] if r["key"] == key and r["snapshot"] in (MAIN, "train")]
+        comparisons = {(r["reference"], r["table"]): r for r in records if r["table"] != "inflow_shape"}
+        shapes = {r.get("day_type"): r for r in records if r["table"] == "inflow_shape"
+                  and r["snapshot"] == "train" and r["reference"] == "fixed_classes"}
         within = comparisons["fixed_classes", "nid"]["within_share"]
         ari = comparisons["diagnostic_consensus", "nid"]["ari"]
-        structure = [fmt(comparisons["fixed_classes", "inflow_"+n]["within_share"]) for n in ("scale", "shape")]
+        scale = comparisons["fixed_classes", "inflow_scale"]["within_share"]
         lines.append(f"- 原类别内 NID 离散份额 {fmt(within)}，同协议重聚类 ARI {fmt(ari)}。"
-                     f"流入规模和形状的类内份额分别为 {'、'.join(structure)}，越小表示分类对该属性解释越多。"
-                     "表征相似度不能替代功能干预。")
+                     f"全道路流入规模类内份额 {fmt(scale)}。")
+        train_days = coverage["jobs"][key]["static"].get("train_days", {})
+        for day in ("work", "rest"):
+            lines.append(shape_description(day, shapes.get(day), train_days))
         lines.append("- 训练权重下 ST 与 NID（空间）、TOD 小时均值和 JH（时间）的 CKA 分别为 " +
                      "、".join(fmt(comparisons["st_train_product", name]["cka"])
                               for name in ("nid", "tod_hour", "jointhour")) + "。")

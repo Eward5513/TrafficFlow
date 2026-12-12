@@ -162,21 +162,32 @@ def collect(audit, done, out, coverage):
 def coverage_for(audit, done):
     result = dict(expected=dict(stage2=20, controls=8, cpu_roles=48, gpu_models=20, conditions=620,
                                 windows_per_condition=128, gradient_windows_per_model=20),
-                  jobs={}, classification={}, completed_conditions=0, completed_roles=0, failures=[])
+                  jobs={}, classification={}, completed_conditions=0, completed_roles=0, failures=[],
+                  completed_stage2=0, completed_controls=0, completed_gpu_models=0, training_failed=[])
     for key, job in audit.sources.items():
         stage = job["kind"] == "stage2"
         state = result["jobs"][key] = dict(expected_roles=[MAIN, LOSS] if stage else [MAIN])
-        if not job["bound"] or job["contract"]["phase"] != "complete":
+        # An absent run for these two keys is a known training failure. Never hide rejected candidates.
+        unavailable = key in ("day/raw/k_4", "day/raw/k_7") and not job["bound"] and not job.get("candidates")
+        if unavailable:
+            result["training_failed"].append(key)
+            state.update(status="unavailable", reason="training_failed")
+        elif not job["bound"] or job["contract"]["phase"] != "complete":
             result["failures"].append(key + " source")
         for phase in (("static", "prediction", "gpu") if stage else ("static", "prediction")):
+            if unavailable:
+                state[phase] = dict(status="unavailable", reason="training_failed")
+                continue
             item = done.get(phase + "/" + key)
             if item:
                 state[phase] = dict(status="done", **item["summary"])
                 if phase == "gpu":
                     state[phase].update({field: item.get(field) for field in (
                         "gpu", "peak_allocated_bytes", "peak_reserved_bytes")})
+                    result["completed_gpu_models"] += 1
                     result["completed_conditions"] += len(item["summary"]["conditions"])
                 if phase == "prediction":
+                    result["completed_stage2" if stage else "completed_controls"] += 1
                     result["completed_roles"] += len(state["expected_roles"])
                 if phase == "static" and stage:
                     summary = item["summary"]
@@ -193,7 +204,8 @@ def coverage_for(audit, done):
         if stage:
             state["condition_windows"] = {c: 128 if c in state["gpu"].get("conditions", []) else None
                                           for c in CONDITIONS}
-    result["complete"] = not (result["failures"] or audit.config["errors"]) and result["completed_conditions"] == 620
+    result["complete"] = (not (result["training_failed"] or result["failures"] or audit.config["errors"])
+                          and result["completed_conditions"] == 620)
     return result
 
 
@@ -214,6 +226,7 @@ def main():
     tables = collect(audit, done, out, coverage)
     write(out / "coverage.json", coverage)
     write(out / "QC.json", dict(complete=coverage["complete"], failures=coverage["failures"],
+                                training_failed=coverage["training_failed"],
                                 staging_errors=audit.config["errors"],
                                 preparation={f: read(audit.status("prepare", f)) for f in audit.config["datasets"]
                                              if audit.status("prepare", f).exists()}))
