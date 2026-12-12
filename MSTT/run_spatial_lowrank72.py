@@ -63,6 +63,16 @@ def locations(job):
     return cfg,mstt_locations(cfg,TASK,RATE,resolve_output_root(cfg))
 
 
+def check_training_run_ids(jobs):
+    owners={}
+    require(len(jobs)==72,'expected 72 LR72 training run IDs')
+    for job in jobs:
+        run_id=validate_task_id(job['run_id'])
+        require(run_id==job['run_id'],f"invalid stored run_id for {job['task_id']}")
+        require(run_id not in owners,f"duplicate LR72 run_id {run_id!r}: {owners.get(run_id)} and {job['task_id']}")
+        owners[run_id]=job['task_id']
+
+
 def make_manifest(ops,campaign):
     from data_root import relativize_config_paths
 
@@ -78,12 +88,14 @@ def make_manifest(ops,campaign):
     frozen=read(path)
     if frozen:
         require(frozen['training_source_sha256']==signature and frozen['design_sha256']==sha(jobs),'training semantics changed; use an independent campaign ID')
-    alljobs=[]
-    for idx,job in enumerate(jobs+baselines):
+    for idx,job in enumerate(jobs):
         if frozen:
             job['run_id']=frozen['jobs'][idx]['run_id']
-        if not job.get('run_id'):
-            job['run_id']=new_run_id('MSTT',job['dataset_id'])
+        else:
+            job['run_id']=f"{new_run_id('MSTT',job['dataset_id'])}_{job['task_id']}"
+    check_training_run_ids(jobs)
+    alljobs=[]
+    for job in jobs+baselines:
         config=config_for(job)
         job['config_sha256']=sha(config)
         job['config']=str(ops/'configs'/(job['task_id']+'.json'))
@@ -480,7 +492,9 @@ def main(argv=None):
         if args.audit_slots_per_gpu:
             resources['slots']=args.audit_slots_per_gpu
         if args.report_only:
-            return run(args,ops,read(ops/'experiment_manifest.json'),resources)
+            manifest=read(ops/'experiment_manifest.json')
+            check_training_run_ids(manifest['jobs'][:72])
+            return run(args,ops,manifest,resources)
         write(ops/'resources.json',resources)
         manifest=make_manifest(ops,campaign)
         write(ops/'environment_receipt.json',dict(host=platform.node(),python=sys.executable,roots=runtime_roots(),affinity=sorted(os.sched_getaffinity(0)),
