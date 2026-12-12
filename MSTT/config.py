@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from data_root import bind_runtime_config, output_root
+from MSTT.class_time_config import CLASS_TIME_DEFAULTS, validate_layout as validate_class_time_layout
 
 STATE_CHANNELS = ("inflow", "outflow", "accumulation_start", "accumulation_end")
 # Input-only extension. It is not a prediction target and not a baseline state type.
@@ -101,6 +102,7 @@ def rate_tag(rate: str | int, *, allowed: tuple[str, ...] | list[str] | None = N
 
 
 MODEL_DEFAULTS: dict[str, Any] = {
+    **CLASS_TIME_DEFAULTS,
     "d_model": 64,
     "num_heads": 4,
     "temporal_num_heads": None,
@@ -172,6 +174,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
 # inside a nested ``model_config``. Fill these in before rebuilding an old
 # model from its resolved_config.json.
 LEGACY_DEFAULTS: dict[str, Any] = {
+    **CLASS_TIME_DEFAULTS,
     "attention_order": "TS",
     "attention_layout": "factorized_ts",
     "temporal_num_heads": None, "spatial_num_heads": None,
@@ -275,6 +278,7 @@ DATA_DEFAULTS: dict[str, Any] = {
     "inflow_statistics_path": "",
     "inflow_statistics_sha256": "",
     "road_class_path": "",
+    "class_time_manifest_path": "",
     "forecast_horizon": 0,
     "forecast_sample_protocol": "",
     "forecast_input_source": "",
@@ -796,7 +800,7 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
     adaptive = bool(config.get("use_adaptive_embedding"))
     adaptive0 = layout == "tod_jointhour" and not adaptive
     expected = {
-        "d_model": 64 if adaptive0 else 96,
+        "d_model": 64 if adaptive0 and not config.get("use_class_time_embedding") else 96,
         "base_embedding_dim": 64,
         "value_embedding_dim": 32,
         "node_embedding_dim": 16,
@@ -839,7 +843,12 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_road_dow_tod(config)
     _validate_road_tod(config)
     _validate_zero_tail(config)
+    independent_dim = validate_class_time_layout({**MODEL_DEFAULTS, **config})
     _validate_time_layout(config)
+    if independent_dim:
+        from MSTT.class_time_data import validate_binding_config
+
+        validate_binding_config(config)
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
     layout = str(config.get("attention_layout", "factorized_ts"))
@@ -943,6 +952,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
         config["d_model"], config.get("base_embedding_dim"), config.get("adaptive_embedding_dim"),
         adaptive=config["use_adaptive_embedding"], fusion=config.get("adaptive_embedding_fusion", "add"),
         extra_concat_dim=statistics_extra, zero_tail_dim=int(config.get("fixed_zero_tail_dim", 0) or 0),
+        independent_concat_dim=independent_dim,
     )
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths

@@ -1,0 +1,316 @@
+"""Training evidence and checkpoint checks for the ST24 + PE8 run contract."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
+    array_sha256, atomic_json, atomic_npz, file_sha256, read_json,
+)
+from MSTT.class_time_data import (
+    EVAL_SEEDS, INPUT_REL, N_NODES, PHYSICAL, RATE, SNAPSHOT, TASK, WEIGHT_KEY,
+    binding_fields, candidate_key, require, verify_binding,
+)
+
+EVIDENCE = "monitoring/class_time"
+CLASS_ERRORS = "class_time_errors.json"
+WINNERS = (("best_by_inflow", "best_checkpoint.pt"), ("best_by_loss", "best_by_loss_checkpoint.pt"))
+TABLES = ("st_table", "pe_table")
+
+
+def assert_checkpoint(payload, config, labels, manifest, *, role=None):
+    identity = payload["config"]
+    fields = (
+        "run_id", "dataset_id", "experiment_id", "model_seed", "train_sampling_seed", "evaluation_sampling_seeds",
+        "class_time_frequency", "class_time_preprocess", "class_time_class_count", "class_time_version",
+        "class_time_manifest_sha256", "class_time_ids_sha256", "class_time_ids_array_sha256",
+        "class_time_source_run_id", "class_time_source_checkpoint_sha256", "class_time_source_nid_sha256",
+        "class_time_config_sha256",
+    )
+    for key in fields:
+        require(identity.get(key), config[key], f"ST24 checkpoint {key}")
+    for key, value in {"task": TASK, "penetration_rate": RATE, "physical_definition_version": PHYSICAL,
+                       "model_seed": 42, "train_sampling_seed": 42, "evaluation_sampling_seeds": list(EVAL_SEEDS)}.items():
+        require(payload.get(key), value, f"ST24 checkpoint {key}")
+    for key in ("schedule_sha256", "calendar_sha256"):
+        require(identity.get(key), manifest[key], f"ST24 checkpoint {key}")
+    key = candidate_key(manifest["frequency"], manifest["preprocess"], manifest["k"])
+    require(Path(identity["class_time_manifest_path"]), INPUT_REL / key / "manifest.json", "ST24 checkpoint label path")
+    require(payload.get("graph_sha256"), manifest["graph_sha256"], "ST24 checkpoint training graph")
+    if role is not None:
+        require(payload.get("selection_rule"), role, "ST24 checkpoint selection role")
+    state = payload["model_state_dict"]
+    saved = state[WEIGHT_KEY].detach().cpu().numpy()
+    if (saved.dtype != labels.dtype or not np.array_equal(saved, labels)
+            or array_sha256(saved) != config["class_time_ids_array_sha256"]):
+        raise ValueError("ST24 checkpoint buffer differs from the external road-class package")
+    for name, shape in zip(TABLES, ((config["class_time_class_count"], 48, 24), (12, 8))):
+        table = state[f"class_time.{name}"]
+        require(tuple(table.shape), shape, f"ST24 checkpoint {name} shape")
+        if table.dtype != torch.float32 or not bool(table.isfinite().all()):
+            raise ValueError(f"ST24 checkpoint has invalid {name}")
+    if any(key.startswith("adaptive.") for key in state):
+        raise ValueError("ST24 checkpoint contains an adaptive embedding")
+
+
+def table_arrays(module):
+    return {name: getattr(module, name).detach().cpu().numpy().copy() for name in TABLES}
+
+
+class TrainingEvidence:
+    def __init__(self, run, model, optimizer, start_epoch):
+        self.run, self.model = run, model
+        self.root = run.run_dir / EVIDENCE
+        self.module = model.class_time
+        self.sizes = np.bincount(run.class_time_ids, minlength=model.config.class_time_class_count)
+        self.manifest_sha = run.config["class_time_manifest_sha256"]
+        files = ("epoch_*.json", "epoch_*.npz")
+        for pattern in files:
+            for file in self.root.glob(pattern):
+                if int(file.stem.split("_")[-1]) >= start_epoch:
+                    file.unlink()
+        if start_epoch == 0:
+            arrays = {**table_arrays(self.module), "nid": model.embedding.node_embedding.weight.detach().cpu().numpy()}
+            atomic_npz(self.root / "init.npz", **arrays)
+            atomic_json(self.root / "init.json", {
+                "label_manifest_sha256": self.manifest_sha, "npz_sha256": file_sha256(self.root / "init.npz"),
+                "model_seed": run.seed, "initial_array_hashes": {key: array_sha256(val) for key, val in arrays.items()},
+                **model.embedding_summary()["class_time"],
+            })
+        with np.load(self.root / "init.npz", allow_pickle=False) as arrays:
+            self.initial = {name: arrays[name] for name in TABLES}
+        self.previous = table_arrays(self.module)
+        parameters = {id(param) for group in optimizer.param_groups for param in group["params"]}
+        if any(id(param) not in parameters or not param.requires_grad for param in (
+            self.module.st_table, self.module.pe_table, model.embedding.node_embedding.weight
+        )) or self.module.class_ids.requires_grad or id(self.module.class_ids) in parameters:
+            raise ValueError("ST24 requires trainable ST, PE and NID and a fixed label buffer")
+        self.first_batch = None
+        self.shape_hook = None
+
+    def capture_shapes(self, module, inputs, output):
+        shape = list(output.shape)
+        self.first_batch["shapes"] = {"base": list(inputs[0].shape), "ST": shape[:-1] + [24],
+                                      "PE": shape[:-1] + [8], "hidden": shape}
+        self.shape_hook.remove()
+        self.shape_hook = None
+
+    def begin_epoch(self):
+        self.hour_hits = np.zeros(48, dtype=np.int64)
+        self.position_hits = np.zeros(12, dtype=np.int64)
+
+    def record_batch(self, batch, *, epoch, step_index):
+        from MSTT.data.dataset import time_features
+        from MSTT.model.embedding import replacement_time_indices
+        from MSTT.time_tables import joint_hour_index
+
+        slot, _ = time_features(batch, 12, steps_per_day=288)
+        slot, day = replacement_time_indices(slot, batch.get("day_type"), batch["x"].shape[0], 12, 288)
+        rows = joint_hour_index(slot, day)
+        hits = torch.bincount(rows.reshape(-1), minlength=48).numpy()
+        self.hour_hits += hits
+        self.position_hits += int(rows.shape[0]) * N_NODES
+        if epoch == 0 and step_index == 0:
+            self.first_batch = {
+                "epoch": 0, "step_index": 0, "label_manifest_sha256": self.manifest_sha,
+                "class_sizes": self.sizes.tolist(), "class_count": int(self.sizes.size),
+                "arranged_rest_hour_rows": np.flatnonzero(hits).tolist(),
+                "day_type_range": [int(day.min()), int(day.max())],
+                "history_slot_range": [int(slot.min()), int(slot.max())], "positions": list(range(12)),
+                "optimizer": {"ST": True, "PE": True, "NID": True, "class_ids": False},
+            }
+            self.shape_hook = self.module.register_forward_hook(self.capture_shapes)
+
+    def check_first_gradients(self):
+        self.verify_labels()
+        if "shapes" not in self.first_batch:
+            raise ValueError("first real training batch did not call the ST24 + PE8 module")
+        gradients = {}
+        for name, touched in (("st_table", self.first_batch["arranged_rest_hour_rows"]), ("pe_table", None)):
+            grad = getattr(self.module, name).grad
+            if grad is None or not bool(grad.isfinite().all()):
+                raise ValueError(f"first real batch has a missing or nonfinite {name} gradient")
+            selected = grad if touched is None else grad[:, touched, :]
+            if not bool(selected.ne(0).any()):
+                raise ValueError(f"first real batch has no nonzero gradient on visited {name} rows")
+            gradients[name] = {"finite": True, "l2": float(grad.norm()), "visited_l2": float(selected.norm())}
+        self.first_batch["preclip_gradients"] = gradients
+        atomic_json(self.root / "first_batch.json", self.first_batch)
+
+    def verify_labels(self):
+        labels = self.module.class_ids.detach().cpu().numpy()
+        require(array_sha256(labels), self.run.config["class_time_ids_array_sha256"], "live ST24 label hash")
+
+    def end_epoch(self, epoch, train_windows):
+        self.verify_labels()
+        st = self.sizes[:, None] * self.hour_hits[None, :]
+        expected = train_windows * 12 * N_NODES
+        require(int(st.sum()), expected, "ST24 epoch token count")
+        require(self.position_hits.tolist(), [train_windows * N_NODES] * 12, "PE8 epoch token count")
+        current = table_arrays(self.module)
+        summary = {}
+        for name, table in current.items():
+            summary[name] = {
+                "rms": float(np.sqrt(np.mean(table ** 2))), "l2": float(np.linalg.norm(table)),
+                "delta_l2_from_init": float(np.linalg.norm(table - self.initial[name])),
+                "delta_l2_from_previous_epoch": float(np.linalg.norm(table - self.previous[name])),
+                "array_sha256": array_sha256(table),
+            }
+        self.previous = current
+        record = {
+            "epoch": epoch, "windows": train_windows, "tokens_per_table": expected,
+            "label_manifest_sha256": self.manifest_sha, "class_sizes": self.sizes.tolist(),
+            "ST_hits": st.tolist(), "PE_hits": self.position_hits.tolist(),
+            "unvisited_ST_cells": np.argwhere(st == 0).tolist(), "tables": summary,
+        }
+        if (epoch + 1) % 10 == 0:
+            path = self.root / f"epoch_{epoch:03d}.npz"
+            atomic_npz(path, **current)
+            record["tables_file_sha256"] = file_sha256(path)
+        atomic_json(self.root / f"epoch_{epoch:03d}.json", record)
+
+
+def archive_errors(root, labels, status):
+    from MSTT.config import STATE_CHANNELS
+
+    groups = [np.flatnonzero(labels == k) for k in range(int(labels.max()) + 1)]
+    output = {}
+    for role, directory, sha in (
+        ("best_by_inflow", root, status["checkpoint_sha"]),
+        ("best_by_loss", root / "by_loss", status["loss_sha"]),
+    ):
+        if role == "best_by_loss" and status["same_epoch"]:
+            output[role] = {"checkpoint_sha256": sha, "same_predictions_as": "best_by_inflow"}
+            continue
+        splits = {}
+        for split in ("validation", "test"):
+            per_seed = {}
+            for seed in EVAL_SEEDS:
+                path = directory / "predictions" / f"seed_{seed}" / f"{split}.npz"
+                identity = read_json(path.with_suffix(".identity.json"))
+                require((identity["checkpoint_sha256"], identity["seed"], identity["split"]),
+                        (sha, seed, split), f"{path} identity")
+                with np.load(path, allow_pickle=False) as arrays:
+                    pred = arrays["pred_raw"].reshape(-1, N_NODES, 4)
+                    target = arrays["y_raw"].reshape(-1, N_NODES, 4)
+                    require(pred.shape, target.shape, f"{path} prediction shape")
+                    require(len(pred), identity["sample_count"], f"{path} window count")
+                    absolute = np.abs(pred - target)
+                if not np.isfinite(absolute).all():
+                    raise ValueError(f"{path} contains nonfinite absolute errors")
+                per_seed[str(seed)] = [
+                    {"class_id": k, "roads": len(roads), "windows": len(pred), "count_per_channel": len(pred) * len(roads),
+                     "absolute_error_sum": dict(zip(STATE_CHANNELS, absolute[:, roads, :].sum((0, 1), dtype=np.float64).tolist())),
+                     "mae": dict(zip(STATE_CHANNELS, absolute[:, roads, :].mean((0, 1), dtype=np.float64).tolist()))}
+                    for k, roads in enumerate(groups)
+                ]
+            pooled = []
+            for k in range(len(groups)):
+                rows = [seed_rows[k] for seed_rows in per_seed.values()]
+                count = sum(row["count_per_channel"] for row in rows)
+                totals = {name: sum(row["absolute_error_sum"][name] for row in rows) for name in STATE_CHANNELS}
+                pooled.append({"class_id": k, "count_per_channel": count, "absolute_error_sum": totals,
+                               "mae": {name: val / count for name, val in totals.items()}})
+            splits[split] = {"per_seed": per_seed, "pooled": pooled}
+        output[role] = {"checkpoint_sha256": sha, **splits}
+    return output
+
+
+def finish_evidence(directory, config, status):
+    from MSTT.run_contract import _torch_load
+
+    manifest, labels, _ = verify_binding(config, TASK, RATE)
+    root = directory / EVIDENCE
+    for role, filename in WINNERS:
+        path = directory / filename
+        payload = _torch_load(path)
+        assert_checkpoint(payload, config, labels, manifest, role=role)
+        tables = {name: payload["model_state_dict"][f"class_time.{name}"].detach().cpu().numpy() for name in TABLES}
+        snapshot = root / f"{role}.npz"
+        atomic_npz(snapshot, **tables)
+        atomic_json(root / f"{role}.json", {
+            "epoch": payload["epoch"], "role": role, "checkpoint_sha256": file_sha256(path),
+            "label_manifest_sha256": config["class_time_manifest_sha256"], "npz_sha256": file_sha256(snapshot),
+        })
+    atomic_json(directory / CLASS_ERRORS, {
+        "frequency": manifest["frequency"], "label_manifest_sha256": config["class_time_manifest_sha256"],
+        "roles": archive_errors(directory, labels, status),
+    })
+
+
+def verify_evidence(directory, config, meta, status, epochs):
+    from MSTT.run_contract import _torch_load
+
+    manifest, labels, _ = verify_binding(config, TASK, RATE, package_dir=directory / SNAPSHOT)
+    sha = config["class_time_manifest_sha256"]
+    require(meta["class_time_binding"], binding_fields(manifest, sha) | {
+        "class_time_config_sha256": config["class_time_config_sha256"],
+        "class_time_manifest_path": config["class_time_manifest_path"],
+    }, "metadata classification binding")
+    require(meta["graph"]["graph_sha256"], manifest["graph_sha256"], "run graph identity")
+    require(meta["split_manifest_sha256"], manifest["split_manifest_sha256"], "run split identity")
+    require(meta["evaluation_sampling_seeds"], list(EVAL_SEEDS), "run evaluation seeds")
+    require(epochs, 100, "ST24 training length")
+    architecture = meta["architecture"]
+    for key, value in {
+        "d_model": 96, "block_order": ["T", "S", "FFN"], "temporal_num_heads": 4, "spatial_num_heads": 4,
+        "temporal_head_dim": 24, "spatial_head_dim": 24,
+        "ffn_projections": {"gate": [96, 176], "value": [96, 176], "output": [176, 96]},
+        "head_projection": [1152, 4],
+        "projection_mlp": {"input_dim": 100, "hidden_dim": 32, "output_dim": 4, "joint_obs_lower_bound": False},
+    }.items():
+        require(architecture[key], value, f"ST24 architecture {key}")
+    require(architecture["total_parameters"], meta["parameter_count"], "model parameter count")
+    embedding = architecture["embedding"]
+    require(embedding["concat_widths"], dict(zip(
+        ("value", "node", "tod", "joint_hour", "class_time", "window_position"), (32, 16, 8, 8, 24, 8),
+    )), "embedding widths")
+    require((embedding["adaptive"]["enabled"], embedding["adaptive"]["parameters"]), (False, 0), "adaptive parameters")
+    require(embedding["class_time"]["parameters"], len(manifest["class_sizes"]) * 48 * 24 + 96, "tail parameters")
+    root = directory / EVIDENCE
+    for name in ("init", "first_batch"):
+        require(read_json(root / f"{name}.json")["label_manifest_sha256"], sha, name)
+    require(read_json(root / "init.json")["npz_sha256"], file_sha256(root / "init.npz"), "ST24 initialization")
+    require(sorted(path.name for path in root.glob("epoch_*.json")),
+            [f"epoch_{epoch:03d}.json" for epoch in range(epochs)], "ST24 evidence epoch coverage")
+    train_windows = meta["sample_counts"]["train"]
+    sizes = manifest["class_sizes"]
+    for epoch in range(epochs):
+        record = read_json(root / f"epoch_{epoch:03d}.json")
+        st = np.asarray(record["ST_hits"])
+        require(record["epoch"], epoch, "ST24 epoch index")
+        require(record["label_manifest_sha256"], sha, "ST24 epoch label identity")
+        require(record["windows"], train_windows, "ST24 epoch windows")
+        require(st.shape, (len(sizes), 48), "ST24 epoch lookup shape")
+        require(int(st.sum()), train_windows * 12 * N_NODES, "ST24 epoch lookup total")
+        require(record["PE_hits"], [train_windows * N_NODES] * 12, "PE8 epoch lookup total")
+        if (epoch + 1) % 10 == 0:
+            require(record["tables_file_sha256"], file_sha256(root / f"epoch_{epoch:03d}.npz"), "epoch table snapshot")
+    errors = read_json(directory / CLASS_ERRORS)
+    require((errors["label_manifest_sha256"], errors["frequency"]), (sha, manifest["frequency"]), "class error identity")
+    for (role, filename), sha_field in zip(WINNERS, ("checkpoint_sha", "loss_sha")):
+        payload = _torch_load(directory / filename)
+        assert_checkpoint(payload, config, labels, manifest, role=role)
+        require(payload["model_parameter_count"], meta["parameter_count"], f"{role} model parameter count")
+        state = payload["model_state_dict"]
+        snapshot = read_json(root / f"{role}.json")
+        require((snapshot["label_manifest_sha256"], snapshot["checkpoint_sha256"], snapshot["epoch"], snapshot["role"]),
+                (sha, status[sha_field], payload["epoch"], role), f"{role} table identity")
+        require(snapshot["npz_sha256"], file_sha256(root / f"{role}.npz"), f"{role} table file")
+        with np.load(root / f"{role}.npz", allow_pickle=False) as arrays:
+            for name in TABLES:
+                require(array_sha256(arrays[name]), array_sha256(state[f"class_time.{name}"].cpu().numpy()),
+                        f"{role} {name} array")
+        role_errors = errors["roles"][role]
+        require(role_errors["checkpoint_sha256"], status[sha_field], f"{role} class errors")
+        if role == "best_by_loss" and status["same_epoch"]:
+            require(role_errors["same_predictions_as"], "best_by_inflow", "shared winner")
+            continue
+        for split in ("validation", "test"):
+            require(set(role_errors[split]["per_seed"]), set(map(str, EVAL_SEEDS)), f"{role} {split} class metric seeds")
+            for data in role_errors[split]["per_seed"].values():
+                require([row["count_per_channel"] for row in data],
+                        [n * status["counts"][split] for n in sizes], f"{role} {split} class metric denominators")

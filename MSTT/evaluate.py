@@ -94,6 +94,7 @@ def main(argv=None) -> dict:
         raise SystemExit(str(exc)) from exc
     model = run.build_model()
     assert_statistics_checkpoint(checkpoint, run)
+    run.assert_class_time_checkpoint(checkpoint)
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     report = {"run_dir": run_dir.as_posix(), "checkpoint_epoch": int(checkpoint["epoch"]), "splits": {}}
     for split in args.splits:
