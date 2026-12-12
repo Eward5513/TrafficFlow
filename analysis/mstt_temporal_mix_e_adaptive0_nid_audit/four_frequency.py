@@ -123,7 +123,7 @@ def _history_comparison(history, roads, train, partitions, curves):
                         historical.get((*key, day_type, before)), curves.get((*key, day_type, after)),
                     ),
                 })
-    return summaries, members, contingencies
+    return summaries, members, contingencies, compatible
 
 
 def write_evidence(report, history, roads, train, partitions, consensus, recommendation, agreement, profiles, diurnal_rows, errors):
@@ -149,7 +149,7 @@ def write_evidence(report, history, roads, train, partitions, consensus, recomme
                 "opposite_peak_periods_within_20pct_mean": same_scale_opposed,
                 **row,
             })
-    history_rows, history_members, contingency = _history_comparison(history, roads, train, partitions, curves)
+    history_rows, history_members, contingency, compatible = _history_comparison(history, roads, train, partitions, curves)
     historic = {(row["preprocess"], row["k"]): row for row in history_rows}
     manifests = {(row["preprocess"], row["k"]): row for row in consensus if row["status"] == "published"}
     expected_pairs = set(combinations(FREQUENCIES, 2))
