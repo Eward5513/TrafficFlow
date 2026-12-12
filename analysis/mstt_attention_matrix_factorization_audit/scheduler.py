@@ -15,7 +15,7 @@ from .common import HERE, FREQS, digest, env, read, write, require, sha, shard
 
 from .protocol import SCHEMA, VERSIONS, REPLAY_STAGES, LEGACY_COUNTS, R1
 from .artifacts import view, read_rows, contained, inputs_for, origin_files, artifact
-from .lineage import metadata, inspect_origin, source_inputs
+from .lineage import metadata, inspect_origin, admissible
 
 CTX = {}
 
@@ -39,15 +39,14 @@ def affinity_sets(affinity, workers, threads):
     return sets
 
 
-def inspect_job(spec):
-    if 'input_hashes' in spec:
-        source_inputs(spec)
-    return inspect_origin(spec)
+class AdmissionBlocked(ValueError):
+    def __init__(self,blocked_tasks):
+        self.blocked_tasks=blocked_tasks
+        super().__init__(f'{len(blocked_tasks)} r1 tasks blocked admission. See REUSE_PLAN.json')
 
 
 def admit(p):
-    if not p.args.reuse_from:
-        return {}
+    require(p.args.reuse_from==R1,'r2 requires verified r1 inputs')
     specs=metadata(p.report,p.ws)
     workers,t=p.res['pools']['light']
     affinity=affinity_sets(p.res['affinity'],workers,t)
@@ -60,7 +59,7 @@ def admit(p):
     try:
         with ProcessPoolExecutor(workers,mp_context=ctx,initializer=initialize,
                 initargs=({},t,affinity,slots)) as pool:
-            remaining={pool.submit(inspect_job,s):k for k,s in specs.items()}
+            remaining={pool.submit(inspect_origin,s):k for k,s in specs.items()}
             tick=0
             while remaining:
                 done,_=wait(remaining,timeout=20,return_when=FIRST_COMPLETED)
@@ -73,19 +72,19 @@ def admit(p):
                           completed=len(results),total=len(specs),pending=len(remaining),last_heartbeat=tick))
     finally:
         os.environ.update(env(1))
-    # A regenerated basis may differ by a rotation. Never mix its coordinates
-    # with projections computed using the old basis for this frequency.
-    blocked=[stage for stage in LEGACY_COUNTS if all(v['reuse_kind']=='regenerate'
-             for k,v in results.items() if k.startswith(stage+'/'))]
-    invalid_basis={specs[k]['receipt']['frequency'] for k,v in results.items()
-                   if k.startswith('bases/') and v['reuse_kind']=='regenerate'}
-    for key,v in results.items():
-        r=specs[key]['receipt']
-        if r['stage'] in ('train_shared','discovery') and r['frequency'] in invalid_basis and v['reuse_kind']=='rescore':
-            results[key]=dict(reuse_kind='regenerate',origin_task_id=key,reason='basis unavailable')
-    write(p.report/'REUSE_PLAN.json',dict(status='BLOCKED' if blocked else 'ADMITTED',source=R1,tasks=results,excluded={'depth':'no completed r1 receipts'},
-          workers=workers,threads=t,affinity=affinity,blocked_stages=blocked))
-    require(not blocked,'BLOCKED entire legacy stage failed admission',blocked)
+    # A new hash cannot establish that an old context used a regenerated input.
+    blocked={}
+    for key,spec in specs.items():
+        entry=results.get(key,{})
+        if not admissible(key,entry):
+            blocked[key]=dict(file=entry.get('file',spec['receipt']['directory']),
+                              reason=entry.get('reason','missing or invalid r1 admission'))
+    write(p.report/'REUSE_PLAN.json',dict(status='BLOCKED' if blocked else 'ADMITTED',
+          source=R1,tasks=results,excluded={'depth':'no completed r1 receipts'},
+          workers=workers,threads=t,affinity=affinity,blocked_tasks=blocked,
+          blocked_stages=sorted({key.split('/',1)[0] for key in blocked})))
+    if blocked:
+        raise AdmissionBlocked(blocked)
     return results
 
 
@@ -230,8 +229,6 @@ class Pipeline:
                       'scheduler.py','lineage.py',*STAGE_SOURCES['capture']]
         self.origins=admit(self)
         self.reuse_records={}
-        if not self.origins:
-            write(report/'REUSE_PLAN.json',dict(source=None,tasks={}))
         self.ctx['versions']=VERSIONS
 
     def stage(self,name,pool,jobs,files=()):
@@ -272,6 +269,8 @@ class Pipeline:
             j.setdefault('scope',None)
             j.setdefault('expected_rows',len(j['windows']))
             origin=self.origins.get(j['task_id'])
+            if name in LEGACY_COUNTS:
+                require(origin and admissible(j['task_id'],origin),'missing or invalid admission',j['task_id'])
             j.update(reuse_kind='measured',versions={k:VERSIONS[k] for k in components},
                      freeze_hash=self.ctx.get('freeze_hash'),consumer_audit_id=self.args.audit_id)
             if origin and origin['reuse_kind']!='regenerate':

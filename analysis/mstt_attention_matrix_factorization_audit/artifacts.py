@@ -37,6 +37,11 @@ def view(receipt, root):
     """Merge newly written rows with registered, independently checked source files."""
     files = origin_files(receipt)
     local = contained(receipt['directory'], root/'tasks'/receipt['task_id'])
+    if receipt.get('origin'):
+        # Imported reference stages must expose the original rows and tensors.
+        output = 'reference.json' if receipt['reuse_kind']=='reference' else 'rows.json'
+        require(set(receipt['output_hashes'])=={str(local/output)},
+                'unexpected local override of r1 evidence',receipt['task_id'],local)
     for name, h in receipt['output_hashes'].items():
         path = contained(name, local)
         require(path.parent == local and (path.name not in files or path.name == 'rows.json'), path)

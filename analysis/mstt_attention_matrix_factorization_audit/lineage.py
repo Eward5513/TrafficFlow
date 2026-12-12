@@ -240,6 +240,23 @@ def check_context(path,uid,keys,rows):
     return count
 
 
+def reuse_kind(stage):
+    require(stage in LEGACY_COUNTS,'unknown r1 stage',stage)
+    if stage in REPLAY_STAGES:
+        return 'rescore'
+    return 'scope_qc' if stage=='identity_qc' else 'reference'
+
+
+def admissible(key,entry):
+    stage=key.split('/',1)[0]
+    if entry.get('origin_task_id')!=key:
+        return False
+    if entry.get('reuse_kind')=='regenerate':
+        return stage in REPLAY_STAGES and bool(entry.get('reason'))
+    return (entry.get('reuse_kind')==reuse_kind(stage) and entry.get('origin_stage')==stage
+            and entry.get('origin_audit_id')==R1 and bool(entry.get('files')))
+
+
 def inspect_origin(spec):
     """Run only after the archived receipt and code have been authenticated."""
     import numpy as np
@@ -248,17 +265,28 @@ def inspect_origin(spec):
     ws=spec['windows']
     stage=r['stage']
     key=r['task_id']
+    path=legacy_root()/'receipts.json'
     try:
         require(spec['ledger_match'],'missing or inconsistent local receipt',key)
-        record=contained(directory.parent/f"receipt-{r['attempt']}.json",legacy_root())
-        require(read(record)==r,record)
+        if stage in ('identity_qc','train_validation_capture'):
+            w=ws[0]
+            for field,filename in [('x','all_sp_c.npz'),('y','all.npz')]:
+                path=Path(w['path'])/filename
+                actual=sha(path)
+                require(actual==spec['input_hashes'][field] and
+                        (field!='y' or actual==w['source_all_sha']),'changed source data',field,actual)
+        path=contained(directory.parent/f"receipt-{r['attempt']}.json",legacy_root())
+        require(read(path)==r,'receipt does not match archive',path)
         files={}
         for name,h in r['output_hashes'].items():
             path=contained(name,directory)
             require(path.parent==directory and sha(path)==h,'invalid output',path)
             files[path.name]=dict(path=str(path),sha256=h,size=path.stat().st_size,schema=1)
-        require(set(files)=={p.name for p in directory.iterdir()},directory,'unregistered outputs')
-        rows=read(directory/'rows.json')
+        path=directory
+        actual={p.name for p in directory.iterdir()}
+        require(set(files)==actual,directory,'unregistered or missing outputs',sorted(set(files)^actual))
+        path=directory/'rows.json'
+        rows=read(path)
         require(len(rows)==r['actual_rows'],directory)
         files['rows.json']['rows']=len(rows)
         expected={'rows.json'}
@@ -267,11 +295,13 @@ def inspect_origin(spec):
                 name=w['uid']+'.pt'
                 expected.add(name)
                 require(all(row['files'][k]==v for k,v in spec['input_hashes'].items()),name,'input metadata')
-                check_capture(directory/name,w,row,stage=='identity_qc')
+                path=directory/name
+                check_capture(path,w,row,stage=='identity_qc')
         elif stage=='bases':
             expected.add('basis.pt')
             require(len(rows)==1 and rows[0]['frequency']==r['frequency'] and rows[0]['head']==r['head'],key)
-            check_basis(directory/'basis.pt',rows[0])
+            path=directory/'basis.pt'
+            check_basis(path,rows[0])
         elif stage in ('spectral_anchors','validation_geometry'):
             views=('A','minus_J','minus_column','minus_train')
             cells={(w['uid'],v) for w in ws for v in views}
@@ -288,7 +318,8 @@ def inspect_origin(spec):
                         name=w['uid']+v+'.pt'
                         expected.add(name)
                         level=next(x['level'] for x in rows if x['uid']==w['uid'] and x['view']==v)
-                        for x,shape in zip(load(directory/name),[(N,128),(128,),(128,N)],strict=True):
+                        path=directory/name
+                        for x,shape in zip(load(path),[(N,128),(128,),(128,N)],strict=True):
                             tensor(x,shape,'float64' if level==2 else 'float32')
         else:
             candidates=r['candidate_ids']
@@ -301,7 +332,8 @@ def inspect_origin(spec):
                     require(row['scope']==LAST and all(row[k]==w[k] for k in
                         ('frequency','split','date','sampling_seed','period','day_type')),key,uid,cid)
                 expected.update(uid+ext for ext in ('.pt','.jsonl','.f32'))
-                n=check_context(directory/(uid+'.pt'),uid,candidates,lookup)
+                path=directory/(uid+'.pt')
+                n=check_context(path,uid,candidates,lookup)
                 files[uid+'.jsonl']['rows']=n
                 files[uid+'.f32'].update(rows=n,shape=[n,N,4],dtype='float32')
                 if stage=='discovery' and w['period']=='morning' and w['date']==spec['first_val']:
@@ -309,7 +341,8 @@ def inspect_origin(spec):
                                 'svd_sparse_residual_16_8','shared_uv_16','sample_pattern_pca_4'):
                         name=uid+'_'+cid+'.npz'
                         expected.add(name)
-                        with np.load(directory/name) as z:
+                        path=directory/name
+                        with np.load(path) as z:
                             require(z['permutation'].dtype==np.int64 and
                                     np.array_equal(np.sort(z['permutation']),np.arange(N)),name)
                             for k in ('native','approx','native_sorted','approx_sorted'):
@@ -319,18 +352,7 @@ def inspect_origin(spec):
                     origin_stage=stage,origin_code_hash=r['code_hash'],origin_rules_hash=r['rules_hash'],
                     origin_receipt_hash=digest(r),origin_model_hash=r['model_before'],directory=str(directory),
                     reason='Authenticated r1 outputs under unchanged operator and input contract',
-                    files=files,reuse_kind='rescore' if stage in REPLAY_STAGES else
-                    'scope_qc' if stage=='identity_qc' else 'reference')
+                    files=files,reuse_kind=reuse_kind(stage))
     except (OSError,ValueError,KeyError,RuntimeError,TypeError,EOFError) as exc:
-        return dict(reuse_kind='regenerate',origin_task_id=key,reason=f'{directory}: {exc}')
-
-
-def source_inputs(spec):
-    """Do not admit changed source NPZ as a mere cache miss."""
-    directory=Path(spec['receipt']['directory'])
-    w=spec['windows'][0]
-    root=Path(w['path'])
-    hashes={k:sha(root/filename) for k,filename in [('x','all_sp_c.npz'),('y','all.npz')]}
-    require(hashes==spec['input_hashes'] and hashes['y']==w['source_all_sha'],
-            'changed source data',directory,root,hashes)
-    return hashes
+        return dict(reuse_kind='regenerate' if stage in REPLAY_STAGES else 'blocked',
+                    origin_task_id=key,file=str(path),reason=f'{type(exc).__name__}: {exc}')

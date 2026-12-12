@@ -6,10 +6,10 @@ from pathlib import Path
 from collections import Counter,defaultdict
 from .common import (production_hash,PCP,CE,UV,PC,NM,ALL,LAST,FREQS,controls,require,sha,read,digest,write,HERE,N)
 
-from .protocol import (SCHEMA,VERSIONS,SWAPS,LOCALIZATION,check_cell,matched,shared_ids,
+from .protocol import (R1,IMPLEMENTATION,LEGACY_COUNTS,SCHEMA,VERSIONS,SWAPS,LOCALIZATION,check_cell,matched,shared_ids,
                        references,donor_plan,diagnostic_ids)
 from .artifacts import view, read_rows, contained, inputs_for, capture_ref, legacy_root
-from .lineage import metadata
+from .lineage import metadata, admissible
 
 FORWARD=('train_shared','robust','nmf_diagnostic','discovery','depth','extension','validation_all_seeds',
          'test_all_history','mechanism')
@@ -104,6 +104,31 @@ def verify(root,report,windows,freeze,readonly=False):
     runtime=read(root/'runtime.json')
     require(runtime['plan']==plan and set((*CAPTURE,*FORWARD,'bases','spectral_anchors',
             'test_geometry','validation_geometry','cost'))<=set(plan),'missing stages')
+    lineage=read(report/'lineage.json')
+    require(lineage==read(root/'lineage.json') and lineage['audit_id']==freeze['identity']['audit_id']
+            and lineage['reuse_from']==R1 and lineage['origin_implementation_sha']==IMPLEMENTATION,
+            'lineage mismatch')
+    ws={s:read(report/'manifests'/(s+'.json')) for s in ('train_fit','validation','test','anchors','donor_pairs')}
+    donor_map=donor_plan(ws['validation']+ws['test'],ws['donor_pairs'])
+    origins=metadata(report,ws)
+    admission=read(report/'REUSE_PLAN.json')
+    require(admission.get('source')==R1 and admission.get('status')=='ADMITTED'
+            and not admission.get('blocked_tasks') and not admission.get('blocked_stages'),
+            'r1 admission blocked or incomplete',report/'REUSE_PLAN.json')
+    approved=admission['tasks']
+    reuse=read(report/'REUSE_RECEIPTS.json')
+    legacy={k for k,r in receipts.items() if r['stage'] in LEGACY_COUNTS}
+    require(set(approved)==set(origins)==legacy and set(reuse)==set(receipts),
+            'incomplete lineage',sorted((set(origins)^legacy) | (set(approved)^set(origins)) |
+                                         (set(reuse)^set(receipts))))
+    for key,entry in approved.items():
+        r=receipts[key]
+        require(admissible(key,entry),'invalid r1 admission',key,entry.get('file'),entry.get('reason'))
+        kind=entry['reuse_kind']
+        actual='measured' if kind=='regenerate' else kind
+        origin=None if kind=='regenerate' else entry
+        require(r['reuse_kind']==reuse[key]['reuse_kind']==actual and
+                r.get('origin')==reuse[key]['origin']==origin,'unapproved legacy receipt',key,r['path'])
     paths=defaultdict(dict)
     for key,r in receipts.items():
         require('/' not in r['key'] and r['key'] not in ('.','..') and
@@ -114,15 +139,6 @@ def verify(root,report,windows,freeze,readonly=False):
             'basis inventory')
     count=Counter(r['stage'] for r in receipts.values())
     require(all(count[s]==v['tasks'] for s,v in plan.items()),count)
-    lineage=read(report/'lineage.json')
-    require(lineage==read(root/'lineage.json') and lineage['audit_id']==freeze['identity']['audit_id'],
-            'lineage mismatch')
-    ws={s:read(report/'manifests'/(s+'.json')) for s in ('train_fit','validation','test','anchors','donor_pairs')}
-    donor_map=donor_plan(ws['validation']+ws['test'],ws['donor_pairs'])
-    origins=metadata(report,ws) if lineage['reuse_from'] else {}
-    approved=read(report/'REUSE_PLAN.json')['tasks']
-    reuse=read(report/'REUSE_RECEIPTS.json')
-    require(set(approved)==set(origins) and set(reuse)==set(receipts),'incomplete lineage')
     frozen_hash=digest(freeze)
     require(runtime['freeze_hash']==frozen_hash,'freeze was changed')
     index=[]
@@ -173,26 +189,33 @@ def verify(root,report,windows,freeze,readonly=False):
         if origin:
             spec=origins[key]
             old=spec['receipt']
-            require(spec['ledger_match'] and approved[key]==origin and digest(old)==origin['origin_receipt_hash']
+            if 'input_hashes' in spec:
+                require(deps==spec['input_hashes'],key,'r1 capture inputs changed',spec['windows'][0]['path'])
+            require(spec['ledger_match'],key,'r1 ledger mismatch',legacy_root()/'receipts.json')
+            require(approved[key]==origin and digest(old)==origin['origin_receipt_hash']
                     and old['code_hash']==origin['origin_code_hash'] and old['model_before']==r['model_before']
                     and r['reuse_kind']==origin['reuse_kind'],key,'legacy mismatch')
             original={v['path']:v['sha256'] for v in origin['files'].values()}
+            changed=set(origin['files'])^{p.name for p in Path(old['directory']).iterdir()}
+            require(not changed,key,'r1 file inventory changed',old['directory'],sorted(changed))
+            record=contained(Path(old['path'])/f"receipt-{old['attempt']}.json",old['path'])
+            require(read(record)==old,key,'r1 receipt changed',record)
+            for info in origin['files'].values():
+                require(Path(info['path']).stat().st_size==info['size'] and info['schema']==1,
+                        key,'r1 size or schema mismatch',info['path'])
             require(original==old['output_hashes'] and origin['origin_stage']==stage and
                     origin['origin_rules_hash']==old['rules_hash'] and
-                    origin['origin_implementation_sha']==lineage['origin_implementation_sha'] and
-                    read(contained(Path(old['path'])/f"receipt-{old['attempt']}.json",old['path']))==old and
-                    all(Path(info['path']).stat().st_size==info['size'] and info['schema']==1
-                        for info in origin['files'].values()),key,'unregistered legacy files')
+                    origin['origin_implementation_sha']==lineage['origin_implementation_sha'],
+                    key,'unregistered legacy files',old['directory'])
             outputs.update(original)
             imported['tasks']+=1
         else:
-            require(r['reuse_kind']=='measured' and (key not in approved or
-                    approved[key]['reuse_kind']=='regenerate'),key)
+            require(r['reuse_kind']=='measured',key)
             measured['tasks']+=1
         exchange={}
         for name,h in outputs.items():
             path=Path(name)
-            require(sha(path)==h,'file digest',name)
+            require(path.is_file() and sha(path)==h,'file digest',key,name)
             size=path.stat().st_size
             suffix=path.suffix
             shape=dtype=None

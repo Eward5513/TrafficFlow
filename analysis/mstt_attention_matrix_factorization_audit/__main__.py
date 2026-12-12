@@ -99,11 +99,10 @@ def prepare(a,root,report):
             require(digest(read(path))==digest(obj),'changed identity, use new audit ID',name)
         else:
             write(path,obj)
-    if a.reuse_from:
-        from .lineage import metadata
-        # Validate r1 metadata without loading the r1 tensor caches or starting workers.
-        metadata(report,{('train_fit' if k=='train' else k):read(report/'manifests'/
-                 (('train_fit' if k=='train' else k)+'.json')) for k in windows})
+    from .lineage import metadata
+    # Validate r1 metadata without loading the r1 tensor caches or starting workers.
+    metadata(report,{('train_fit' if k=='train' else k):read(report/'manifests'/
+             (('train_fit' if k=='train' else k)+'.json')) for k in windows})
     if (report/'PLAN.json').exists():
         original=read(report/'PLAN.json')
         require({**original,'resources':plan['resources']}==plan,'plan conflict')
@@ -151,13 +150,13 @@ def main():
         require(saved['audit_id']==a.audit_id and saved['schema']==SCHEMA and
                 saved['root']==str(root) and saved['report']==str(report)
                 and saved['versions']==VERSIONS and saved['migration']==MIGRATION and
-                saved['reuse_from'] in (None,R1) and (a.audit_id!=R2 or saved['reuse_from']==R1),'lineage conflict')
+                saved['reuse_from']==R1 and saved['origin_implementation_sha']==IMPLEMENTATION,'lineage conflict')
         require(not a.reuse_from or a.reuse_from==saved['reuse_from'],'source conflict')
         a.reuse_from=saved['reuse_from']
     else:
         require(not a.resume and not a.report_only and not root.exists() and not report.exists(),
                 'missing lineage or occupied output',root,report)
-        require(a.audit_id!=R2 or a.reuse_from==R1,'default r2 requires --reuse-from',R1)
+        require(a.reuse_from==R1,'r2 requires --reuse-from',R1)
     require(not lineage.exists() or root.is_dir(),'missing r2 root')
     root.mkdir(parents=True,exist_ok=True)
     report.mkdir(parents=True,exist_ok=True)
@@ -175,7 +174,7 @@ def main():
                command=[sys.executable,'-m',__package__,*sys.argv[1:]],start_time=time.time())
     if not lineage.exists():
         write(lineage,dict(schema=SCHEMA,audit_id=a.audit_id,root=root,report=report,versions=VERSIONS,
-              reuse_from=a.reuse_from,origin_implementation_sha=IMPLEMENTATION if a.reuse_from else None,
+              reuse_from=a.reuse_from,origin_implementation_sha=IMPLEMENTATION,
               revision_commit=git('rev-parse','HEAD'),migration=MIGRATION))
     binding=root/'lineage.json'
     if binding.exists():
@@ -204,15 +203,24 @@ def main():
                     print('COMPLETE. Verified existing evidence.',flush=True)
                     return
             execute(a,root,report,start,plan['resources'])
-    except BaseException:
+    except BaseException as exc:
         trace=traceback.format_exc()
         write(root/f"error-{start['pid']}.json",dict(**start,error=trace))
         previous=read(root/'status.json') if (root/'status.json').exists() else {}
-        write(root/'status.json',dict(**start,status='BLOCKED',stage=previous.get('stage','identity'),
-              failed=1,last_heartbeat=time.time(),error=trace[-2000:]))
-        if a.reuse_from and not (report/'REUSE_PLAN.json').exists():
-            write(report/'REUSE_PLAN.json',dict(status='BLOCKED',source=a.reuse_from,error=trace[-2000:]))
-        (report/'BLOCKERS.md').write_text('# BLOCKED\n\n```\n'+trace+'\n```\n')
+        plan_file=report/'REUSE_PLAN.json'
+        if not plan_file.exists():
+            write(plan_file,dict(status='BLOCKED',source=R1,error=trace[-2000:]))
+        blocked=getattr(exc,'blocked_tasks',{})
+        write(root/'status.json',dict(**start,status='BLOCKED',
+              stage='admission' if blocked else previous.get('stage','identity'),
+              failed=len(blocked) or 1,last_heartbeat=time.time(),error=trace[-2000:]))
+        lines=['# BLOCKED','']
+        if blocked:
+            lines+=['r1 上游 512 个分片必须全部通过准入。禁止自动重算上游或继续使用下游缓存。','']
+            for key,item in blocked.items():
+                lines.append(f"- `{key}`　`{item['file']}`　{item['reason']}")
+        lines+=['','```',trace,'```','']
+        (report/'BLOCKERS.md').write_text('\n'.join(lines),encoding='utf8')
         raise
 
 

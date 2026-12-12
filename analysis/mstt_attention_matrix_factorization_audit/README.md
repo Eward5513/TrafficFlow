@@ -21,7 +21,7 @@ python -m analysis.mstt_attention_matrix_factorization_audit \
   --resume --audit-id cpu2-e-attention-matrix-factorization-20261212-r2
 ```
 
-- 默认 ID 是上述 r2。首次必须指定 r1 来源。恢复从两处一致的 `lineage.json` 读取来源，不再传 `--reuse-from`。旧 ID 禁止作为写入目标。另起带 `-r2` 或 `-r2-<后缀>` 的独立 ID 时，省略来源会新算全流程，需另行决定。
+- 默认 ID 是上述 r2。首次必须指定 r1 来源。恢复从两处一致的 `lineage.json` 读取来源，不再传 `--reuse-from`。旧 ID 禁止作为写入目标。自定义 r2 ID 也必须绑定同一 r1 来源。缺少来源、旧版无来源的 lineage 或冲突收据均会阻塞。
 - 可将首次命令中的 `--run` 换为 `--plan`。它创建独立目录和锁，读取 checkpoint、配置、scaler、图、日历、NPZ 元数据和旧证据清单，写 owner、lineage、IDENTITY、RULES、CATALOG、manifests 和 PLAN。不会启动 worker、加载原捕获张量、提取测试样本、拟合或评分。计划后仍需显式启动。PLAN 只列计划，实际分片数取决于验证选择。
 - `--status` 只读 TMP 状态。运行或恢复可加 `--through <阶段>` 在阶段边界停为 INCOMPLETE，例如 `--through discovery`。此时只完成该阶段的分片，后续选择需要恢复。进度只统计正在处理的阶段。
 - `--report-only` 仅在已有完整证据上核验身份、收据、哈希、张量元数据、交换系数及覆盖，重建统计、图表和报告。不会启动计算分片、求解、重选、覆盖 freeze 或补测成本。缺证据会阻塞。`--allow-incomplete` 只能将报告降为 INCOMPLETE，所有硬检查仍须通过。
@@ -36,11 +36,11 @@ python -m analysis.mstt_attention_matrix_factorization_audit \
 
 可用 `--artifact-root` 和 `--report-root` 指定 TMP 与本包 report 下的父目录。同一 ID 必须保持路径绑定。拒绝链接写目标及原目录嵌套。大表可压缩为 CSV.gz，超过压缩上限时由 ARTIFACT_MANIFEST 指向本机 large_tables。逐矩阵明细和所有大张量留在 TMP。保留 r1 约 39.6 GB 及 r2 额外空间。各阶段按缺失矩阵、因子和缓存估算空间并检查余量。
 
-出现 BLOCKED 时先读 `BLOCKERS.md`、TMP 的 `error-*.json`、任务收据及 `REUSE_PLAN.json`。保留原目录和失败尝试。缺文件或损坏时优先恢复相同 SHA256 的原件，排除磁盘和输入问题后使用同一 ID 恢复。任务按独立 attempt 落盘，完成后原子改名并登记哈希，未完成 attempt 不参与选择。I/O 故障最多自动重试两次。数学、身份或 QC 错误直接阻塞。清单、候选、规则、冻结冲突需查明原因，变更协议时另起 ID。不要改写成功标志。完整状态恢复仅核查证据和收据，单项失效按依赖重新进入对应分片。
+出现 BLOCKED 时先读 `BLOCKERS.md`、TMP 的 `error-*.json`、任务收据及 `REUSE_PLAN.json`。保留原目录和失败尝试。缺文件或损坏时优先恢复相同 SHA256 的原件，排除磁盘和输入问题后使用同一 ID 恢复。任务按独立 attempt 落盘，完成后原子改名并登记哈希，未完成 attempt 不参与选择。I/O 故障最多自动重试两次。数学、身份或 QC 错误直接阻塞。清单、候选、规则、冻结冲突需查明原因，变更协议时另起 ID。不要改写成功标志。完整状态恢复和 `--report-only` 均须核对准入计划、原始文件哈希及两套 r2 收据。旧版将上游登记为 regenerate 或 measured 的收据不能用于验收。
 
 ## 旧证据如何进入 r2
 
-`lineage.metadata` 对照 Git 实施提交 `58bf711eb6e9413ca555783b942a1430db174693` 和停点提交 `3403a36a3dafef7e13cb268a3142b39d5c1894e1`。校验原源码、停点清单、归档和本地收据、旧上游链、模型及生产源码、规则迁移、清单和训练范围。首次运行核验每个完成文件的位置、SHA256、大小、内容结构和覆盖，核对原 x/y 来源。以下数量是 r1 登记的准入对象，实际通过数以未来核验为准。
+`lineage.metadata` 对照 Git 实施提交 `58bf711eb6e9413ca555783b942a1430db174693` 和停点提交 `3403a36a3dafef7e13cb268a3142b39d5c1894e1`。校验原源码、停点清单、归档和本地收据、旧上游链、模型及生产源码、规则迁移、清单和训练范围。首次运行和恢复未完成任务时核验每个完成文件的位置、SHA256、大小、内容结构和覆盖，核对原 x/y 来源。以下数量是 r1 登记的准入对象，实际通过数以未来核验为准。
 
 | 阶段 | 分片 | 通过准入后的行为 |
 |---|---:|---|
@@ -54,7 +54,11 @@ python -m analysis.mstt_attention_matrix_factorization_audit \
 | discovery | 16 | 沿用 66 主预算和对照的末步中间量，重评分和重选 |
 | depth 及后续 | 0 | 排除旧 .partial 和旧初筛，按新清单计算缺失位置及其后续阶段 |
 
-`REUSE_PLAN.json` 按任务列出 reference、scope_qc、rescore、regenerate 或阻塞原因。`REUSE_RECEIPTS.json` 与 TMP 收据分别记录原 ID、文件、原版本和消费方哈希。旧文件只经登记的只读视图访问。r2 新行覆盖视图内同名旧行，原文件不变。非 zero 的旧总体 raw/final 四状态 MAE 和 out_proj 相对误差须在 atol 1e-5、rtol 1e-4 内复现。整阶段无法准入或来源冲突时阻塞，局部损坏按分片补算。若基底不可用，同频率依赖其坐标的共享和 discovery 分片需重新生成。已完成 r1 的核验不需要为补证书另跑 PCP。
+**前五阶段的 512 个分片必须全部通过准入。** identity_qc 只能引用原始捕获并补 scope_qc，另四阶段只能 reference。任一分片缺失、损坏或核验失败，整个 r2 在调度前进入 BLOCKED。`REUSE_PLAN.json` 的 blocked_tasks 和 `BLOCKERS.md` 列出任务、文件及原因。应核查原始证据和挂载，禁止用新生成的捕获、基底或谱因子替代旧依赖。r1 报告、缓存和收据始终只读。
+
+**仅后三阶段的 104 个分片允许局部重算。** 上游全部通过后，train_shared、robust、discovery 中通过核验的分片走 rescore，沿用矩阵和 context。仅损坏的分片标为 regenerate，在 r2 目录单独重算并登记为 measured。上游阻塞时，即使计划中有下游 regenerate 项也不会执行。
+
+`REUSE_RECEIPTS.json` 与 TMP 收据分别记录原 ID、文件、原版本和消费方哈希。旧文件只经登记的只读视图访问。r2 新行覆盖视图内同名旧行，原文件不变。非 zero 的旧总体 raw/final 四状态 MAE 和 out_proj 相对误差须在 atol 1e-5、rtol 1e-4 内复现。已完成 r1 的核验不需要为补证书另跑 PCP。
 
 `RUNTIME.json` 区分 measured_in_r2、reused_from_r1 和 total_evidence。每个已求解的矩阵只计一次，同一 context 在不同作用域使用的次数另记。逐窗 `rows.json` 保存原始与投影后四状态、分层、回退和作用域。JSONL 与 FP32 文件逐行对应，后者形状为 [矩阵数,1406,4]，依次记录 A 行绝对误差、AV 行绝对误差、AV 行相对误差、余弦。零向量余弦为 NaN。
 
