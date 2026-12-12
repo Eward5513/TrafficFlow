@@ -242,6 +242,16 @@ def _dense_attention_chunk(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, dr
     return F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p, is_causal=False)
 
 
+def replay_attention(query, key, value):
+    """Differentiable, eval-only query chunks. Never partition the key softmax."""
+    def aggregate(part, keys, values):
+        logits = part @ keys.transpose(-1,-2) / math.sqrt(part.shape[-1])
+        return logits.softmax(-1) @ values
+
+    return torch.cat([activation_checkpoint(aggregate, part, key, value, use_reentrant=False)
+                      for part in query.split(64, dim=2)], dim=2)
+
+
 def global_softmax_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -258,8 +268,8 @@ def global_softmax_attention(
     built here; SDPA picks a fused (memory-efficient / flash) kernel when the
     device and dtype allow.
     """
-    if q.shape != k.shape or q.shape != v.shape or q.ndim != 4:
-        raise ValueError(f"q/k/v must share [M, H, N, d], got {q.shape}, {k.shape}, {v.shape}")
+    if q.shape != k.shape or q.ndim != 4 or v.ndim != 4 or q.shape[:3] != v.shape[:3]:
+        raise ValueError(f"incompatible Q/K/V axes: {q.shape}, {k.shape}, {v.shape}")
     total = int(q.shape[0])
     step = total if not chunk_size else max(1, int(chunk_size))
     checkpointing = use_checkpoint and torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v))
@@ -321,15 +331,45 @@ class GlobalSpatialAttention(nn.Module):
         self.k_norm = nn.RMSNorm(self.head_dim, eps=norm_eps) if use_qk_norm else None
         self.gate = AttentionOutputGate(d_model, self.inner_dim) if use_gated_attention else None
 
+    def project(self, x, overrides=None, ambient=None):
+        batch, steps, nodes, _ = x.shape
+        gates = {}
+        values = {}
+        if hasattr(self, 'factors'):
+            for path, weight in self.dense.items():
+                values[path] = F.linear(x, weight).unflatten(-1, (self.num_heads, self.head_dim))
+            for path, part in self.factors.items():
+                latent, gate = part.encode(x, (overrides or {}).get(path))
+                if gate is not None:
+                    gates[path] = gate
+                if path == 'vo':
+                    values['v'] = latent
+                else:
+                    values[path] = torch.einsum('...hr,hrd->...hd', latent, part.right)
+        else:
+            values.update(zip(('q', 'k', 'v'), self.qkv(x).reshape(batch, steps, nodes, 3, self.num_heads, self.head_dim).unbind(3)))
+        if set(overrides or {}) - set(gates):
+            raise ValueError('override targets an inactive router')
+        for path in ('q', 'k'):
+            if path in (ambient or {}):
+                values[path] = values[path] + torch.einsum('...d,hdf->...hf', x, ambient[path])
+        query, key, value = (values[path].flatten(0, 1).transpose(1, 2) for path in ('q', 'k', 'v'))
+        return dict(x_spatial=x, q_pre_norm=query, k_pre_norm=key, value_latent=value, gates_by_path=gates,
+                    q=query if self.q_norm is None else self.q_norm(query), k=key if self.k_norm is None else self.k_norm(key))
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        from MSTT.model.spatial_lowrank import ACTIVE, VERSION
+
         batch, steps, nodes, width = x.shape
         if nodes != self.num_nodes:
             raise ValueError(f"node axis {nodes} != graph nodes {self.num_nodes}")
-        q, k, v = self.qkv(x).view(batch * steps, nodes, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-        if self.q_norm is not None:
-            q = self.q_norm(q)
-            k = self.k_norm(k)
-        attention = global_softmax_attention(
+        context = ACTIVE.get()
+        observe = context is not None and context[0] is self
+        overrides, ambient, capture = context[1:] if observe else ({}, {}, None)
+        projected = self.project(x, overrides, ambient)
+        q, k, v = (projected[key] for key in ('q', 'k', 'value_latent'))
+        gradient_replay = observe and torch.is_grad_enabled()
+        attention = replay_attention(q, k, v) if gradient_replay else global_softmax_attention(
             q,
             k,
             v,
@@ -337,10 +377,25 @@ class GlobalSpatialAttention(nn.Module):
             chunk_size=self.chunk_size,
             use_checkpoint=self.use_checkpoint,
         )
-        attention = attention.transpose(1, 2).reshape(batch, steps, nodes, self.inner_dim)
-        if self.gate is not None:
-            attention = self.gate(x, attention)
-        return self.out_proj(attention)
+        latent = attention.transpose(1, 2).reshape(batch, steps, nodes, self.num_heads, -1)
+        narrow = 'vo' in getattr(self, 'factors', {})
+        if narrow or observe:
+            writer = self.factors['vo'].right if narrow else self.out_proj.weight.T.reshape(self.num_heads, self.head_dim, width)
+            if self.gate is not None:
+                latent = self.gate(x, latent.flatten(-2)).reshape_as(latent)
+            heads = torch.einsum('...hr,hrd->...hd', latent, writer)
+            if 'vo' in ambient:
+                extra = torch.einsum('...d,hdf->...hf', x, ambient['vo']).flatten(0, 1).transpose(1, 2)
+                correction = replay_attention(q, k, extra) if gradient_replay else global_softmax_attention(q, k, extra, chunk_size=self.chunk_size)
+                heads = heads + correction.transpose(1, 2).reshape_as(heads)
+            output = heads.sum(-2)
+            if observe:
+                capture.update(projected, aggregated_latent=attention, per_head_output_96=heads, spatial_output_96=output,
+                               value_head_dim=v.shape[-1], qk_head_dim=q.shape[-1], modified_paths=list(getattr(self, 'factors', {})),
+                               mechanism_version=VERSION if hasattr(self, 'factors') else 'dense')
+            return output
+        joined = latent.flatten(-2)
+        return self.out_proj(self.gate(x, joined) if self.gate is not None else joined)
 
 
 SPATIAL_ATTENTION: dict[str, Callable[..., nn.Module]] = {

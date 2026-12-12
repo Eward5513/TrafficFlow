@@ -102,6 +102,7 @@ def rate_tag(rate: str | int, *, allowed: tuple[str, ...] | list[str] | None = N
 
 
 MODEL_DEFAULTS: dict[str, Any] = {
+    "spatial_lowrank": None,
     **CLASS_TIME_DEFAULTS,
     "d_model": 64,
     "num_heads": 4,
@@ -174,6 +175,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
 # inside a nested ``model_config``. Fill these in before rebuilding an old
 # model from its resolved_config.json.
 LEGACY_DEFAULTS: dict[str, Any] = {
+    "spatial_lowrank": None,
     **CLASS_TIME_DEFAULTS,
     "attention_order": "TS",
     "attention_layout": "factorized_ts",
@@ -423,7 +425,9 @@ def add_config_arguments(parser: argparse.ArgumentParser) -> None:
         if "_" in key:
             flags.append(f"--{key}")
         kwargs: dict[str, Any] = {"dest": key, "default": argparse.SUPPRESS}
-        if key in _OPTIONAL_INT_KEYS:
+        if key == 'spatial_lowrank':
+            kwargs['type'] = json.loads
+        elif key in _OPTIONAL_INT_KEYS:
             kwargs["type"] = _parse_optional_int
         elif isinstance(value, list):
             kwargs["type"] = int
@@ -839,6 +843,12 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
 
 
 def validate_config(config: Mapping[str, Any]) -> None:
+    if config.get("spatial_lowrank") is not None:
+        from MSTT.model.spatial_lowrank import validate
+
+        validate(config['spatial_lowrank'])
+        if any(config.get(key, 42) != 42 for key in ('seed', 'model_seed', 'train_sampling_seed')):
+            raise ValueError('paired spatial LR72 requires model/train seed 42')
     reject_retired_config(config)
     _validate_road_dow_tod(config)
     _validate_road_tod(config)

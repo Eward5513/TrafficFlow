@@ -451,6 +451,8 @@ def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tens
 
 
 def _logical_module(name: str) -> str:
+    if '.spatial.factors.' in name or '.spatial.dense.' in name:
+        return name.removesuffix('.weight').removesuffix('.bias') if '.router.' not in name else name
     prefixes = (
         "embedding.value_experts.experts.0",
         "embedding.value_experts.experts.1",
@@ -677,8 +679,6 @@ def _temporal_attention(module, hidden: torch.Tensor, roads: list[int]) -> dict[
 
 
 def _spatial_attention(module, hidden: torch.Tensor, roads: list[int], times: tuple[int, ...]) -> dict[str, Any] | None:
-    if not hasattr(module, "qkv"):
-        return None
     if module.__class__.__name__ == "SparseSpatialAttention":
         return {
             "applicable": True,
@@ -691,12 +691,8 @@ def _spatial_attention(module, hidden: torch.Tensor, roads: list[int], times: tu
     use_roads = [int(item) for item in roads if 0 <= int(item) < nodes]
     if not use_times or not use_roads:
         return {"applicable": False, "reason": "spatial probe selection is empty"}
-    projected = module.qkv(hidden)
-    projected = projected.view(steps, nodes, 3, module.num_heads, module.head_dim).permute(2, 0, 3, 1, 4)
-    q, k, _v = projected[:3]
-    if getattr(module, "q_norm", None) is not None:
-        q = module.q_norm(q)
-        k = module.k_norm(k)
+    projected = module.project(hidden)
+    q, k = projected['q'], projected['k']
     time_index = torch.as_tensor(use_times, device=hidden.device, dtype=torch.long)
     road_index = torch.as_tensor(use_roads, device=hidden.device, dtype=torch.long)
     q = q.index_select(0, time_index).index_select(2, road_index)
