@@ -17,7 +17,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
-from MSTT.run_contract import assess_run  # noqa: E402
+from MSTT.run_contract import assess_run, read_object  # noqa: E402
 
 
 def _temp_tasks() -> Path:
@@ -27,11 +27,14 @@ def _temp_tasks() -> Path:
 
 
 def _locate_run(run_dir: Path) -> Path:
-    """Prefer a published run, then the same result still sitting in the temp root."""
+    """Use an explicit temp run directly; resolve official paths to the same result."""
     from data_root import canonical_suffix, output_root, resolve_role_path
 
     raw = Path(run_dir).expanduser()
     temp_tasks = _temp_tasks()
+    resolved = raw.resolve()
+    if resolved.is_relative_to(temp_tasks.resolve()) and resolved.exists():
+        return resolved
     if raw.is_absolute():
         found = canonical_suffix(raw)
         if found is not None and found[0] == "output":
@@ -44,9 +47,6 @@ def _locate_run(run_dir: Path) -> Path:
                     if candidate.exists():
                         return candidate
             return official
-    resolved = raw.resolve()
-    if temp_tasks.exists() and (resolved == temp_tasks.resolve() or temp_tasks.resolve() in resolved.parents):
-        return resolved
     official_root = output_root().resolve()
     if (resolved == official_root or official_root in resolved.parents) and resolved.exists():
         return resolved
@@ -59,6 +59,11 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
 
     run_dir = _locate_run(Path(run_dir))
     verdict = assess_run(run_dir)
+    config = read_object(run_dir / "resolved_config.json")
+    if config.get("use_class_time_embedding"):
+        from MSTT.class_time_data import verify_binding
+
+        verify_binding(config, config["task"], config["penetration"])
     phase = verdict["phase"]
     temp_tasks = _temp_tasks()
     in_temp = temp_tasks.exists() and temp_tasks.resolve() in run_dir.resolve().parents

@@ -145,6 +145,21 @@ def main(argv: list[str] | None = None) -> dict:
     places = mstt_locations(config, args.task, rate_tag(args.penetration), official_base)
     config["official_output_root"] = Path(places["official_base"]).resolve().relative_to(official_root().resolve()).as_posix()
     config["output_root"] = config["official_output_root"]
+    if config.get("use_class_time_embedding"):
+        from MSTT.class_time_data import verify_binding
+        from MSTT.trainer import assert_run_dir_matches
+        from MSTT.run_contract import assess_run
+
+        if args.overwrite:
+            raise SystemExit("ST24 runs are immutable; --overwrite is unavailable")
+        verify_binding(config, args.task, rate_tag(args.penetration))
+        for kind in ("official", "temp"):
+            directory = Path(places[f"{kind}_run"])
+            if directory.exists():
+                assert_run_dir_matches(directory, config, task_spec(args.task))
+            places[f"{kind}_complete"] = assess_run(directory, run_id=places["task_id"], epochs=100)["phase"] == "complete"
+        if Path(places["official_run"]).exists() and not places["official_complete"]:
+            raise SystemExit(f"ST24 canonical directory already exists: {places['official_run']}")
     if places["official_complete"] and not args.overwrite:
         summary = summary_from_disk(Path(places["official_run"]))
     elif places["temp_complete"] and not args.overwrite and (places["smoke"] or args.defer_publish):

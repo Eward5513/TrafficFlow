@@ -97,6 +97,7 @@ def resolve_embedding_dims(
     fusion="add",
     extra_concat_dim=0,
     zero_tail_dim=0,
+    independent_concat_dim=0,
 ):
     """Resolve base/table/backbone widths without changing legacy additive models.
 
@@ -120,7 +121,10 @@ def resolve_embedding_dims(
         raise ValueError(f"fixed zero tail width must be non-negative, got {tail}")
     if tail and (adaptive or extra or fusion != "concat"):
         raise ValueError("a fixed zero tail is only defined for concat fusion with no adaptive or statistics table")
-    output = base + active_table + extra + tail
+    independent = int(independent_concat_dim)
+    if independent < 0 or (independent and (adaptive or extra or tail or fusion != "concat")):
+        raise ValueError("independent trainable tail requires concat without adaptive, statistics or a fixed tail")
+    output = base + active_table + extra + tail + independent
     if base < 1 or table < 1 or output != int(d_model):
         raise ValueError(
             f"embedding base={base}, adaptive={table}, extra={extra}, zero_tail={tail}, fusion={fusion}, "
@@ -369,13 +373,8 @@ class InputEmbedding(nn.Module):
             dow = self.dow_embedding(_check_index(day_of_week, "day_of_week", batch, steps, 7))[:, :, None, :]
         time = None
         if self.time_tables is not None:
-            if day_type is None:
-                raise ValueError(f"time_layout={self.time_layout} requires day_type")
-            kind = day_type if day_type.ndim == 2 else day_type[:, None].expand(batch, steps)
-            time = self.time_tables(
-                _check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day),
-                _check_index(kind, "day_type", batch, steps, 2),
-            )[:, :, None, :]
+            indices = replacement_time_indices(time_of_day, day_type, batch, steps, self.steps_per_day)
+            time = self.time_tables(*indices)[:, :, None, :]
         if self.fusion == "add":
             hidden = value
             for part in (node, tod, dow):
@@ -984,3 +983,12 @@ def _check_index(index: torch.Tensor | None, name: str, batch: int, steps: int, 
     if bool((index < 0).any()) or bool((index >= size).any()):
         raise ValueError(f"{name} outside [0, {size})")
     return index.long()
+
+
+def replacement_time_indices(time_of_day, day_type, batch, steps, steps_per_day):
+    if day_type is not None and day_type.ndim == 1 and day_type.shape[0] == batch:
+        day_type = day_type[:, None].expand(batch, steps)
+    return (
+        _check_index(time_of_day, "time_of_day", batch, steps, steps_per_day),
+        _check_index(day_type, "day_type", batch, steps, 2),
+    )
