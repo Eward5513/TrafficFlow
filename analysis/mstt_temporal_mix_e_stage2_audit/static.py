@@ -119,10 +119,26 @@ def pe_analysis(result, name, x, init):
 
 
 def separation(x, labels):
-    centers = np.stack([x[labels == k].mean(0) for k in range(labels.max()+1)])
-    within = np.square(x - centers[labels]).sum()
-    total = np.square(x - x.mean(0)).sum()
-    return dict(within=within, between=total-within, within_share=ratio(within, total))
+    check(len(x) == len(labels) and np.isfinite(x).all(), "invalid separation inputs")
+    if not len(x):
+        return dict(within=None, between=None, total=None, within_share=None, reason="no_eligible_roads")
+
+    def dispersion(group):
+        # Averaging repeated floating-point rows can otherwise introduce spurious variance.
+        if np.all(group == group[0]):
+            return 0.0
+        return np.square(group - group.mean(0)).sum()
+
+    total = dispersion(x)
+    within = sum(dispersion(x[labels == c]) for c in np.unique(labels))
+    check(np.isfinite(total) and np.isfinite(within), "nonfinite dispersion")
+    if within > total:
+        check(np.isclose(within, total, rtol=1e-12, atol=0), "negative between-class dispersion")
+        within = total
+    reason = None
+    if total == 0:
+        reason = "single_road" if len(x) == 1 else "zero_total_dispersion"
+    return dict(within=within, between=total-within, total=total, within_share=ratio(within, total), reason=reason)
 
 
 def recluster(x, job, labels, out):
@@ -144,8 +160,10 @@ def recluster(x, job, labels, out):
 
 
 def compare(tables, labels, job, out, result, curves, mean, days):
+    check(np.isfinite(curves).all() and (curves >= 0).all(), "invalid training inflow curves")
     norm = curves.mean(1, keepdims=True)
     shape = np.divide(curves, norm, out=np.zeros_like(curves), where=norm > 0)
+    check(np.isfinite(norm).all() and np.isfinite(shape).all(), "nonfinite normalized inflow curves")
     for c in range(job["k"]):
         members = labels == c
         for kind in np.flatnonzero(days):
@@ -179,8 +197,23 @@ def compare(tables, labels, job, out, result, curves, mean, days):
                     records.append(dict(snapshot=name, table=key, reference="st_" + mode, cka=cka(aligned, shared)))
     records.append(dict(snapshot=MAIN, table="nid", reference="diagnostic_consensus",
                         **recluster(tables[MAIN]["nid"], job, labels, out)))
-    for key, x in (("inflow_scale", mean[:, None]), ("inflow_shape", shape.reshape(-1, 1406).T)):
-        records.append(dict(snapshot="train", table=key, reference="fixed_classes", **separation(x, labels)))
+    records.append(dict(snapshot="train", table="inflow_scale", reference="fixed_classes",
+                        **separation(mean[:, None], labels)))
+    for kind in np.flatnonzero(days):
+        active = norm[kind, 0] > 0
+        active_labels = labels[active]
+        eligible = int(active.sum())
+        excluded = int((~active).sum())
+        counts = np.bincount(active_labels, minlength=job["k"])
+        zeros = np.bincount(labels[~active], minlength=job["k"])
+        check(eligible + excluded == len(labels) == 1406 and len(counts) == len(zeros) == job["k"]
+              and counts.sum() == eligible and zeros.sum() == excluded, "inflow shape support mismatch")
+        records.append(dict(snapshot="train", table="inflow_shape", reference="fixed_classes",
+                            day_type=("work", "rest")[kind], eligible_roads=eligible,
+                            excluded_zero_roads=excluded, total_roads=len(labels),
+                            class_eligible_counts=counts.tolist(), class_zero_counts=zeros.tolist(),
+                            nonempty_eligible_classes=int(np.count_nonzero(counts)),
+                            **separation(shape[kind][:, active].T, active_labels)))
 
 
 def analyze(audit, key, out):
@@ -213,6 +246,7 @@ def analyze(audit, key, out):
             result["representation_spectrum"].append(dict(role=role, table=name, **spectrum(flat), **extra))
     summary = dict(parameters=result["parameter_counts"])
     if job["kind"] == "stage2":
+        summary["train_days"] = dict(work=int(days[0]), rest=int(days[1]))
         labels = run.class_time_ids
         snapshots, train, logs = evidence(audit.run(key), out, labels, data, job, tables)
         summary.update(logs)

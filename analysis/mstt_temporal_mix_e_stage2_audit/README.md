@@ -6,7 +6,9 @@
 
 盘点时 GPU3 的 `.bashrc` 激活下列 conda 环境，当前 Python 为该环境的 `bin/python`，可见 Python 3.12、scikit-learn 1.9.1、PyTorch 2.6.0+cu124 的安装目录。当前 shell 未设置四个 TRAFFICFLOW 根。下列路径中，TMP 由已有全机 `trafficflow/control/gpu_uuid_locks` 定位，DATA 为现有 GPU3 输入，OUTPUT 显式指向可读的 CPU2 已发布结果根。工具不会向 OUTPUT 写入文件。CPU2 通过本机挂载访问，参数使用绝对目录。
 
-盘点只见 18 个标准 Stage 2 run 目录和 8 个历史对照目录。CPU2 的 day/raw/k_4 和 day/raw/k_7 当时未见。CPU2 共享输入下也未见该版单频包。示例使用 GPU1 可读挂载中的原版本目录和控制快照。正式执行重新查找全部 28 个来源，目录存在仅是定位线索。若 CPU2 已接收原分类版本，可将 `STAGE2_CLASSES` 改为对应版本目录。控制快照不可用时去掉 `--training-status`。未探测 GPU 编号、UUID、占用、可用显存和写盘空间。示例取物理编号 0、1，按机器授权选择，也可将变量设为两个完整 GPU UUID，用逗号隔开。
+已确认 `day/raw/k_4` 和 `day/raw/k_7` 训练失败。本轮保留 28 个来源身份，不补训或替换。两项归档缺失时，报告与 coverage 单列为 `training_failed / unavailable`。若其余来源均通过核验并完成审计，可覆盖 18 个 Stage 2 和 8 个对照，共 26 个来源、44 个 CPU checkpoint 角色、18 个 GPU 主模型和 558 个条件。day 仅在有结果的候选中按验证流入 MAE 排序。部分报告发布后仍按原 20 模型、48 个角色、620 个条件判定覆盖不足，返回非零退出码。
+
+CPU2 共享输入下未见该版单频包。示例使用 GPU1 可读挂载中的原版本目录和控制快照。正式执行重新查找全部 28 个来源，目录存在仅是定位线索。若 CPU2 已接收原分类版本，可将 `STAGE2_CLASSES` 改为对应版本目录。控制快照不可用时去掉 `--training-status`。未探测 GPU 编号、UUID、占用、可用显存和写盘空间。示例取物理编号 0、1，按机器授权选择，也可将变量设为两个完整 GPU UUID，用逗号隔开。
 
 ```bash
 conda activate /mnt/gpu2Data/tzhang174/env/trafficflow
@@ -56,6 +58,7 @@ python -m "$module" report --audit-id "$id"
 
 - 矩阵由 jobs.json 校验。30min、1h、2h、day 各有 raw K4/5/7 和 row_l2 K4/5。每个模型 CPU 读取验证流入和验证目标损失各自最早最优 checkpoint，同轮按 class_time_errors 中的引用共用预测。E 和 A0 各频率仅重算一次主档案。四状态全有限样本，按日期、起止 slot、seed、节点、原尺度目标逐项对齐。相同样本、相同分母上汇总差等价于配对 MAE 差。WAPE 为百分数。分箱边界只取 seed42 训练集，右闭。目标步速度观测数单列零档并对正数取四分位，计划概率取训练目标步四分位，道路流入取完整训练日均值十分位，同值边界合并。
 - ST 的 uniform、train_product 分解按各自乘积权重计算，后者取类大小比例及全部历史步 q 频率。缺轮时按完整训练窗口重建，明确不保证与丢尾批的训练完全相同。权重、未命中 q 和记录覆盖见 weights.json。PE 距离和中心化谱对应 12 个窗口位置。NID 按原 42–61 聚类种子逐次运行同一 KMeans 与平均链接共识，诊断划分只在缓存。类别曲线使用 shared/sequence_targets_12step/train 的完整 288 槽原尺度流入。
+- `tables/representation_comparison.csv` 中 `inflow_scale` 使用全部 1406 条道路。`inflow_shape` 按官方 arranged_rest 分行，`day_type` 为 work（0）或 rest（1）。仅纳入该日型训练均流大于零的道路，每条道路的 288 槽曲线除以自身均值后等权计算 WSS/TSS。两种日型不合并。无训练日期时不生成该日型的形状行，报告标 NA。空样本、单路或总离散为零时份额留空，原因见 `reason`。仅一个有效类别时，份额即使为 1 也不能判断类间分离。`class_eligible_counts` 和 `class_zero_counts` 按原类号 0 到 K−1 记录有效和零流道路数，含空类。该筛选不影响 NID、预测误差或干预。
 - 每个主模型完整验证重放一次，逐元素 atol=1e-4、rtol=1e-5，逐状态 MAE 绝对差上限 1e-4。从中保留 26/26/26/25/25 个窗口作为 baseline。先固定早晚高峰，再按日期、时段、日型已有配额和 seed 42 哈希打破平局。各频率独立、同频共享。另 30 个条件为五表置零、ST+PE 联合置零、四表分别三次置换、两套分解各六种替换（均值、分别去空间/时间/交互、只留空间/时间并保留均值）。JH 两日型共用小时置换。每项从原参数开始，异常也恢复。全体共 620 个逻辑条件。
 - 最终 checkpoint 事后四状态嵌入梯度诊断从每 seed 再取 4 条，batch 为 1。模型 eval，单状态目标为物理 MAE(final) 加原配置系数乘 MAE(raw)，四状态平均系数 1/4 不乘进单状态范数。使用 autograd.grad 同时取五表，逐窗口六对余弦，零范数或未连接留空。训练过程的首批总梯度与 FFN 探针另列。
 
