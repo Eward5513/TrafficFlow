@@ -315,6 +315,16 @@ def final_status(
     stages["monitoring"] = "ok" if ok else "missing"
     if not ok:
         missing["monitoring"] = detail
+    if config.get("use_class_time_embedding"):
+        from MSTT.class_time_runtime import verify_evidence
+
+        try:
+            verify_evidence(directory, config, meta, result, epochs)
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as exc:
+            missing["class_time_evidence"] = str(exc)
+            stages["class_time"] = "missing"
+        else:
+            stages["class_time"] = "ok"
     if include_acceptance:
         problems = []
         if str(meta.get("status")) != "completed":

@@ -17,6 +17,8 @@ import torch
 from torch import nn
 
 from MSTT.model.adaptive_embedding import AdaptiveEmbedding
+from MSTT.class_time_config import validate_layout
+from MSTT.model.class_time_embedding import ClassTimeEmbedding
 from MSTT.model.embedding import InputEmbedding, resolve_embedding_dims
 from MSTT.model.inflow_statistics_embedding import InflowStatisticsEmbedding
 from MSTT.model.graph import SpatialGraph
@@ -94,6 +96,22 @@ class MSTTConfig:
     fixed_zero_tail_dim: int = 0
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
+    use_class_time_embedding: bool = False
+    class_time_class_count: int = 0
+    class_time_dim: int = 24
+    window_position_dim: int = 8
+    class_time_version: str = ""
+    class_time_frequency: str = ""
+    class_time_preprocess: str = ""
+    class_time_manifest_sha256: str = ""
+    class_time_ids_sha256: str = ""
+    class_time_ids_array_sha256: str = ""
+    class_time_source_run_id: str = ""
+    class_time_source_checkpoint_sha256: str = ""
+    class_time_source_nid_sha256: str = ""
+    class_time_config_sha256: str = ""
+    class_time_init_seed: int = 42
+    window_position_init_seed: int = 43
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -116,6 +134,7 @@ class MSTT(nn.Module):
         target_std=None,
         inflow_statistics: Mapping[str, Any] | None = None,
         road_class_ids=None,
+        class_time_ids=None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -139,10 +158,14 @@ class MSTT(nn.Module):
         statistics_dim = 0
         if config.use_inflow_statistics_embedding:
             statistics_dim = int(config.daily_statistics_embedding_dim) + int(config.hourly_statistics_embedding_dim)
+        independent_dim = validate_layout(config.to_dict())
+        if independent_dim and (config.in_channels, config.out_channels) != (6, 4):
+            raise ValueError("ST24 + PE8 requires six inputs and four outputs")
         base_dim, adaptive_dim = resolve_embedding_dims(
             config.d_model, config.base_embedding_dim, config.adaptive_embedding_dim,
             adaptive=config.use_adaptive_embedding, fusion=config.adaptive_embedding_fusion,
             extra_concat_dim=statistics_dim, zero_tail_dim=config.fixed_zero_tail_dim,
+            independent_concat_dim=independent_dim,
         )
         if config.num_layers != 1:
             raise ValueError("MSTT has exactly one block")
@@ -215,6 +238,7 @@ class MSTT(nn.Module):
             if config.use_adaptive_embedding
             else None
         )
+        self.class_time = ClassTimeEmbedding(config, class_time_ids) if independent_dim else None
         self.inflow_statistics = self._build_inflow_statistics(config, inflow_statistics)
         self.projection = None
         if config.conservation_mode == "projected":
@@ -387,6 +411,8 @@ class MSTT(nn.Module):
         hidden = self.embedding(values, time_of_day, day_of_week, day_type=day_type)
         if self.adaptive is not None:
             hidden = self.adaptive(hidden, time_of_day, day_of_week)
+        if self.class_time is not None:
+            hidden = self.class_time(hidden, time_of_day, day_type)
         if self.inflow_statistics is not None:
             if time_of_day is None:
                 raise ValueError("inflow statistics embedding requires time_of_day")
@@ -653,6 +679,16 @@ class MSTT(nn.Module):
         else:
             order = ["value", axis]
             widths = {name: int(embedding.widths[name]) for name in order}
+        class_time_report = {}
+        if self.class_time is not None:
+            order = ["value", "node", "tod", "joint_hour", "class_time", "window_position"]
+            widths = dict(zip(order, (32, 16, 8, 8, 24, 8)))
+            class_time_report["class_time"] = {
+                **self.class_time.summary(),
+                "identity": {key: value for key, value in self.config.to_dict().items()
+                             if key.startswith("class_time_")},
+                "slices": dict(zip(order, ([0, 32], [32, 48], [48, 56], [56, 64], [64, 88], [88, 96]))),
+            }
         if adaptive_on:
             order.append("adaptive")
             widths["adaptive"] = int(self.adaptive.d_model)
@@ -680,6 +716,7 @@ class MSTT(nn.Module):
             "base_output_dim": embedding.d_model,
             "concat_order": order,
             "concat_widths": widths,
+            **class_time_report,
             "adaptive": {
                 "enabled": adaptive_on,
                 "status": "enabled" if adaptive_on else "disabled",

@@ -52,13 +52,10 @@ def prepare_matrix(table: np.ndarray, preprocess: str) -> tuple[np.ndarray, dict
     return transformed, info
 
 
-def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
-    """Cluster one source, frequency, preprocess, and K. Safe to run in a forked worker."""
-    destination = Path(spec["destination"])
-    destination.mkdir(parents=True, exist_ok=True)
+def shard_fingerprint(spec: dict[str, Any]) -> str:
     import sklearn
 
-    fingerprint = canonical_sha({
+    return canonical_sha({
         **{key: spec[key] for key in (
             "source", "frequency", "preprocess", "k", "nid_sha256", "checkpoint_sha256", "seeds", "role",
         )},
@@ -66,6 +63,13 @@ def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
         "implementation": "kmeans-plus-plus-n-init-1-euclidean-v2",
         "sklearn": sklearn.__version__,
     })
+
+
+def cluster_shard(spec: dict[str, Any]) -> dict[str, Any]:
+    """Cluster one source, frequency, preprocess, and K. Safe to run in a forked worker."""
+    destination = Path(spec["destination"])
+    destination.mkdir(parents=True, exist_ok=True)
+    fingerprint = shard_fingerprint(spec)
     marker = destination / "done.json"
     if not spec.get("rerun") and done_matches(marker, fingerprint):
         try:

@@ -148,14 +148,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def query_gpus() -> dict[int, dict]:
+def query_gpus(*, timeout=None) -> dict[int, dict]:
     listed = subprocess.run(
         ["nvidia-smi", "--query-gpu=index,uuid,memory.used,memory.total", "--format=csv,noheader"],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, timeout=timeout,
     )
     apps = subprocess.run(
         ["nvidia-smi", "--query-compute-apps=gpu_uuid,pid", "--format=csv,noheader"],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, timeout=timeout,
     )
     cards: dict[int, dict] = {}
     by_uuid = {}

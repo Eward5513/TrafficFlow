@@ -104,8 +104,10 @@ def attach(dataset, split: str):
 def day_type_from_batch(batch, steps: int) -> torch.Tensor | None:
     if "day_type" not in batch:
         return None
-    value = batch["day_type"].long().reshape(-1)
-    return value[:, None].expand(-1, int(steps)).contiguous()
+    value = batch["day_type"]
+    if value.ndim == 1:
+        return value[:, None].expand(-1, int(steps)).contiguous()
+    return value
 
 
 def digest_of_labels(dataset) -> str:
