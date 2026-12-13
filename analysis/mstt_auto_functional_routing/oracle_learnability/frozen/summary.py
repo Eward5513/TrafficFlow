@@ -1,9 +1,8 @@
-"""Combined report. Only validation locks nominate deployments. Legacy evidence is an appendix."""
+"""Independent primary package and combined report. Only validation locks nominate deployments."""
 from collections import Counter, defaultdict
 from pathlib import Path
 import shutil
 import time
-from uuid import uuid4
 
 import numpy as np
 
@@ -161,7 +160,7 @@ def legacy_findings(out, lines):
               "若代价敏感探针改善而普通分类没有兑现收益，监督目标与可见输入都值得复核。", ""]
 
 
-def narrative(out, slots, metrics, details, locks, passed):
+def narrative(out, slots, metrics, details, locks, passed, combined):
     counts = Counter(r["status"] for r in slots)
     lines = ["# 冻结专家的赢家能否从 mean96 识别，识别后能否降低流入误差？", "",
              f"24 条预设轨迹中，正常拟合 {counts['trained']}，训练整侧单类 {counts['degenerate_target']}，"
@@ -255,12 +254,16 @@ def narrative(out, slots, metrics, details, locks, passed):
               "同输入同容量的离线改善支持复核原联合训练流程，无法分离动态标签和独立优化的作用。"
               "原测试集曾被查看，单模型种子、同一物理日内五采样配对，只能作探索性后验判断。"
               "负结果局限于这些权重、mean96、三类算法、生产标签和当前预算，不能外推到完整时间表征或任意分类器。", ""]
-    legacy_findings(out, lines)
+    if combined:
+        legacy_findings(out, lines)
+    else:
+        lines += ["## 主实验交付范围", "", "本包独立核对冻结分类实验。旧 LODO 的状态与结论见附录和综合报告。"]
     return "\n".join(lines)
 
 
 def report(req, out, usage):
     upstream = req["upstream"]
+    combined = req["stage"] == "report"
     tables = defaultdict(list)
     datasets, locks, decisions = {}, {}, {}
     errors = [f"{k} {v}" for k, v in req["blocked"].items()]
@@ -269,10 +272,12 @@ def report(req, out, usage):
     observed, targets = defaultdict(set), defaultdict(set)
     for stage, entries in upstream.items():
         for key, r in entries.items():
-            resources.append({k: v for k, v in r.items() if k not in ("product", "fit_view")})
+            resources.append({k: v for k, v in r.items() if k not in ("product", "fit_view", "train_inputs", "first_day")})
     for key in KEYS:
         if key in upstream["extract"]:
             r = upstream["extract"][key]
+            first = read(checked(r["first_day"]))
+            tables["first_validation_day"].append(dict(key=key, **{k: v for k, v in first.items() if k != "qc"}))
             ds = validate_manifest(checked(r["product"]))
             source = ds["source"]
             require(ds["schema"]["feature"] == ["mean96"] and ds["nodes"] == req["inventory"]["source"]["nodes"]
@@ -293,11 +298,17 @@ def report(req, out, usage):
             datasets[key] = dict(manifest=r["product"], content=ds)
         else:
             errors.append(f"{key} 未完成冻结提取")
+            replay = Path(req["session"])/"extract"/key/"replay_failure.json"
+            if replay.is_file():
+                write(out/"failures"/key/replay.name, read(replay))
         if key in upstream["fit"]:
             r = upstream["fit"][key]
             lock = read(checked(r["product"]))
-            validate_lock(lock, datasets[key]["content"], req["plan"])
-            locks[key] = lock
+            try:
+                validate_lock(lock, datasets[key]["content"], req["plan"])
+                locks[key] = lock
+            except (KeyError, ValueError, TypeError, IndexError, OSError) as exc:
+                errors.append(f"{key} 选择锁 QC 失败 {exc}")
         for method in METHODS:
             slot = locks.get(key, {}).get("methods", {}).get(method, dict(status="blocked"))
             if slot["status"] == "blocked":
@@ -313,16 +324,32 @@ def report(req, out, usage):
                         tables["classifier_history"].append(dict(key=key, method=method, split=side, step=entry["step"],
                                                                  **entry[side], stale=entry["stale"],
                                                                  anchors=entry["anchors"], best=entry["best_steps"]))
-        if key in upstream["evaluate"]:
-            folder = checked(upstream["evaluate"][key]["product"]).parent
-            decisions[key] = inspect_scores(folder, locks[key], datasets[key]["content"], tables)
+        if key in upstream["evaluate"] and key in locks:
+            try:
+                folder = checked(upstream["evaluate"][key]["product"]).parent
+                scores = defaultdict(list)
+                decisions[key] = inspect_scores(folder, locks[key], datasets[key]["content"], scores)
+                for table_name, rows in scores.items():
+                    tables[table_name].extend(rows)
+            except (KeyError, ValueError, TypeError, IndexError, OSError) as exc:
+                errors.append(f"{key} 评分 QC 失败 {exc}")
         else:
             errors.append(f"{key} 缺少固定评分")
     if any(len(v) != 1 for v in [*targets.values(), *observed.values()]):
         errors.append("跨模型目标或同频观测不对齐")
     if len(datasets) == 8:
         require(len(targets) == 29 and len(observed) == 4*65 and len(tables["replay_qc"]) == 8*45, "identity coverage")
-    appendix(out, upstream["audit"], errors)
+    checks = ["strict checkpoint and pre-hook", "train SHA before first validation day",
+              "GPU route replay and CPU deployment", "production near-tie and exact labels", "mean96 only",
+              "train42 fit scope", "validation-only locks", "daily/pooled regret"]
+    if combined:
+        main = checked(upstream["main"]["main"]["product"]).parent
+        require(read(main/"QC.json")["passed"], "missing independent primary QC")
+        primary_inputs = read(main/"input_manifest.json")["upstream"]
+        require(all(primary_inputs[k] == upstream[k] for k in ("extract", "fit", "evaluate")),
+                "combined inputs differ from primary package")
+        appendix(out, upstream["audit"], errors)
+        checks += ["primary package", "legacy appendix"]
     counts = Counter(row["status"] for row in slots)
     require(len(slots) == 24, "slot count")
     passed = not errors and len(datasets) == len(locks) == len(decisions) == 8
@@ -337,10 +364,10 @@ def report(req, out, usage):
     write(out/"decision_manifest.json", decisions)
     write(out/"BLOCKERS.md", "# 阻塞项\n\n"+("\n".join("- "+e for e in errors) or "无"))
     write(out/"REPORT.md", narrative(out, slots, tables.get("classifier_metrics", []),
-                                     tables.get("metrics_by_day_seed", []), locks, passed))
+                                     tables.get("metrics_by_day_seed", []), locks, passed, combined))
     shutil.copyfile(Path(__file__).resolve().parents[1]/"README.md", out/"README.md")
     resources.extend(dict(stage=k, **v) for k, v in req["times"].items())
-    resources.append(dict(stage="report", session_seconds=time.time()-req["start"], **usage()))
+    resources.append(dict(stage=req["stage"], session_seconds=time.time()-req["start"], **usage()))
     for name, rows in tables.items():
         file = out/(name+".csv")
         table(file, rows)
@@ -350,8 +377,7 @@ def report(req, out, usage):
           evaluated=len(decisions), budget_limits=sum(s["stop"] == "budget_limit" for s in slots),
           no_balanced_selection=[s["key"]+"/"+s["method"] for s in slots if not s["balanced_selectable"]],
           observations=len(observed), dates=len(targets), tables={name: len(rows) for name, rows in tables.items()},
-          checks=["strict checkpoint and pre-hook", "production near-tie and exact labels", "mean96 only",
-                  "train42 fit scope", "validation-only locks", "daily/pooled regret", "legacy appendix"]))
+          scope=req["key"], generation=req["generation"], checks=checks))
     files = [dict(path=str(p.relative_to(out)), bytes=p.stat().st_size, sha256=sha(p))
              for p in sorted(out.rglob("*")) if p.is_file()]
-    write(out/"artifact_manifest.json", dict(generation=uuid4().hex, signature=req["signature"], files=files))
+    write(out/"artifact_manifest.json", dict(generation=req["generation"], signature=req["signature"], files=files))

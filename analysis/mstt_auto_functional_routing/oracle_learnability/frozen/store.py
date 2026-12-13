@@ -6,7 +6,7 @@ import resource
 import time
 from uuid import uuid4
 
-from ..protocol import FREQ, SEEDS, SIZE, W, read, require, sha, write
+from ..protocol import FREQ, SEEDS, SIZE, W, digest, read, require, sha, write
 
 PROTOCOL = "frozen_train_router_v2"
 LEGACY = "legacy_validation_lodo_v1"
@@ -14,6 +14,59 @@ BATCH = "timee_afr_v2_frozen_router_cpu2"
 KEYS = [g+"_"+f for g in "CE" for f in FREQ]
 METHODS = ["linear96", "mlp96", "hgb96"]
 SIDES = ("train", "validation", "test")
+
+
+class IdentityError(RuntimeError):
+    """A conflicting identity is not recoverable cache damage."""
+
+
+def same_identity(record, expected):
+    for key, value in expected.items():
+        if key in record and record[key] != value:
+            raise IdentityError(f"conflicting {key} in {expected}")
+        require(key in record, f"missing {key}")
+
+
+def seal(path, record):
+    write(path, dict(record, receipt_sha=digest(record)))
+
+
+def unseal(path, expected):
+    record = read(path)
+    require(isinstance(record, dict), path)
+    same_identity(record, expected)
+    checksum = record.pop("receipt_sha", None)
+    require(checksum == digest(record), f"corrupt receipt {path}")
+    return record
+
+
+def quarantine(path, attempt, error):
+    """Move only our own broken index. The referenced generation remains untouched."""
+    batch = next(p.parent for p in attempt.parents if p.name == "operations")
+    require(path.suffix == ".json" and any(path.is_relative_to(batch/area)
+            for area in ("state", "features", "classifiers")), "outside generated indexes")
+    require(path.resolve() == path and attempt.resolve() == attempt, "symlink in recovery path")
+    dest = attempt/"failed"/uuid4().hex
+    dest.mkdir(parents=True)
+    write(dest/"reason.json", dict(path=str(path), error=repr(error), time=time.time()))
+    if path.exists():
+        require(path.is_file() and not path.is_symlink(), path)
+        path.rename(dest/path.name)
+    print("quarantined", path, dest, repr(error), flush=True)
+
+
+def check_index(path, expected, identity, repair):
+    """A sealed parent manifest can restore a missing index for an intact data file."""
+    try:
+        saved = unseal(path, identity)
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+        if repair is None:
+            raise
+        quarantine(path, repair, exc)
+        seal(path, expected)
+    else:
+        if saved != expected:
+            raise IdentityError(f"conflicting signed generation at {path}")
 
 
 def layout(job):
@@ -82,7 +135,6 @@ def stopped(req):
 
 
 def validate_manifest(path):
-    from ..protocol import digest
     data = read(path)
     require(data["sha256"] == digest(data["dataset"]), "dataset manifest identity")
     return data["dataset"]

@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from uuid import uuid4
 
 from data_root import code_root, data_root, output_root, tmp_root
@@ -16,11 +17,13 @@ from .evidence import catalog, check, dependencies
 from .frozen.inventory import SCHEMA, stamp
 from .frozen.plan import classifier_plan
 from .frozen.runtime import GIB, code, space, verified, versions, worker
-from .frozen.store import BATCH, KEYS, LEGACY, PROTOCOL, checked, ref
-from .protocol import SIZE, SOURCE, digest, paths, read, records, require, write
+from .frozen.store import (BATCH, KEYS, LEGACY, PROTOCOL, IdentityError, checked, quarantine, ref,
+                           same_identity, seal, unseal)
+from .protocol import SIZE, SOURCE, W, digest, paths, read, records, require, write
 
-STAGES = ("extract", "fit", "evaluate", "audit", "report")
-AREAS = dict(extract="features", fit="classifiers", evaluate="evaluation", report="reports")
+STAGES = ("extract", "fit", "evaluate", "main", "audit", "report")
+AREAS = dict(extract="features", fit="classifiers", evaluate="evaluation", main="reports", report="reports")
+PACKAGES = {"main": "main", "report": "combined"}
 
 
 def identity(proc):
@@ -55,12 +58,22 @@ class Batch:
         require(self.cpus, "no CPU capacity")
         os.sched_setaffinity(0, self.cpus)
         self.plan = classifier_plan()
+        self.schema = dict(SCHEMA, forward_batch=args.forward_batch)
+        self.packages = {k: {"status": "pending"} for k in ("main", "audit", "combined")}
         self.versions = versions()
         self.ready, self.errors, self.times, self.active = {}, {}, {}, {}
         self.stage, self.last = "inventory", 0
         self.heartbeat("reading source inventory")
         self.info, self.items = catalog()
-        self.legacy_inputs = {k: dependencies(item, True) for k, item in self.items.items()}
+        contract = dict(protocol=PROTOCOL, source=self.info["archive_sha"], batch=args.batch_id,
+                        plan_sha=digest(self.plan), schema_sha=digest(SCHEMA))
+        contract_file = root/"protocol.json"
+        if contract_file.exists():
+            unseal(contract_file, contract)
+        else:
+            require(not (root/"state"/"extract").exists(), "missing batch protocol lock")
+            seal(contract_file, contract)
+        self.contract = ref(contract_file)
         refdir = Path(self.info["archive"])
         file = refdir/"metrics_by_date.csv"
         check(file, next(r for r in read(refdir/"artifact_manifest.json")["files"] if r["path"] == file.name))
@@ -89,7 +102,7 @@ class Batch:
                               source=self.info, resource=self.hw, storage=self.storage, cli=vars(args),
                               daily_metrics=self.daily_ref, stamps=self.stamps, versions=self.versions, code=self.sources)
         write(self.session/"input_manifest.json", self.inventory)
-        write(self.session/"classifier_plan.json", dict(**self.plan, extraction=SCHEMA, keys=KEYS,
+        write(self.session/"classifier_plan.json", dict(**self.plan, extraction=self.schema, keys=KEYS,
                                                        versions=self.versions, source=SOURCE))
         self.plan_file = ref(self.session/"classifier_plan.json")
 
@@ -117,16 +130,17 @@ class Batch:
                     details["workers"] = [dict(**identity(child), **usage(child)) for child in p.children()]
                 duration = now-details["created"]
                 state = details.get("progress", {})
-                if state.get("windows", 0) > state.get("initial", 0):
-                    done = state["windows"]-state.get("initial", 0)
-                    details["eta_seconds"] = duration*(state["total_windows"]-state["windows"])/done
+                if state.get("windows_per_second", 0) > 0:
+                    remaining = state["total_windows"]-state["windows"]-state["current_windows"]
+                    details["eta_seconds"] = remaining/state["windows_per_second"]
                 if state.get("completed", 0) and state.get("total"):
                     details["eta_seconds"] = duration*(state["total"]-state["completed"])/state["completed"]
-            except (psutil.Error, FileNotFoundError):
+            except (psutil.Error, FileNotFoundError, ValueError):
                 pass
             tasks[name] = details
         sample = dict(**self.owner, time=now, started=self.start, stage=self.stage, reason=reason,
-                      session=str(self.session), controller=usage(self.process), active=tasks, blocked=self.errors,
+                      session=str(self.session), controller=usage(self.process), active=tasks,
+                      blocked=self.errors, packages=self.packages,
                       completed={s: list(d) for s, d in self.ready.items()}, times=self.times,
                       report=self.ready.get("report", {}).get("combined", {}).get("product"))
         write(self.root/"status.json", sample)
@@ -149,7 +163,16 @@ class Batch:
         s = self.stage
         req = dict(key=key, stage=s, code=self.sources[s], protocol=PROTOCOL)
         if s == "extract":
-            req.update(item=self.items[key], info=self.info, schema=SCHEMA, stamp=self.stamps[key],
+            source_lock = self.root/"features"/key/"source.json"
+            try:
+                if source_lock.exists():
+                    unseal(source_lock, dict(key=key, stamp=self.stamps[key], job=digest(self.items[key]["job"])))
+                else:
+                    require(not (self.root/"state"/s/key).exists(), "missing frozen source lock")
+            except (IdentityError, OSError, ValueError, TypeError, KeyError) as exc:
+                self.errors[s+"/"+key] = f"source lock {exc}"
+                return None
+            req.update(item=self.items[key], info=self.info, schema=self.schema, stamp=self.stamps[key],
                        environment={k: self.versions[k] for k in ("torch", "numpy", "python")})
         elif s in ("fit", "evaluate"):
             ds = self.ready["extract"].get(key)
@@ -158,7 +181,8 @@ class Batch:
                 return None
             req.update(plan=self.plan, environment=self.versions)
             if s == "fit":
-                req.update(fit_view=ds["fit_view"], dataset_sha=read(ds["fit_view"]["path"])["dataset_sha"])
+                req.update(fit_view_sha=ds["fit_view"]["sha256"],
+                           dataset_sha=read(checked(ds["fit_view"]))["dataset_sha"])
             else:
                 selection = self.ready["fit"].get(key)
                 if not selection:
@@ -168,10 +192,12 @@ class Batch:
         else:
             req.update(plan=self.plan, upstream=self.ready.copy(), blocked=self.errors.copy(),
                        inputs=self.stamps, archive_sha=self.info["archive_sha"])
-            req["upstream"].pop("report", None)
+            req["upstream"].pop(s)
         req["signature"] = digest(req)
         req.update(versions=self.versions, stop=str(self.stop))
-        if s == "report":
+        if s == "fit":
+            req["fit_view"] = ds["fit_view"]
+        if s in PACKAGES:
             req.update(inventory=self.inventory, session=str(self.session), times=self.times, start=self.start,
                        checkpoint_inventory={k: self.items[k]["identity"] for k in KEYS})
         return req
@@ -183,14 +209,15 @@ class Batch:
         path = self.state(req)
         if not path.exists():
             return False
-        result = read(path)
-        require(result["signature"] == req["signature"] and result["key"] == req["key"]
-                and result["stage"] == self.stage, path)
+        result = unseal(path, {k: req[k] for k in ("signature", "key", "stage")})
+        if self.stage == "fit":
+            same_identity(result, dict(dataset_sha=req["dataset_sha"], plan_sha=digest(req["plan"])))
         if result["status"] != "complete":
             if self.selected:
                 return False
             self.errors[self.stage+"/"+req["key"]] = "incomplete prerequisite"
-        verified(result, lambda: self.heartbeat("verifying "+req["key"], force=False))
+        repair = self.session/self.stage/req["key"] if self.selected else None
+        verified(result, lambda: self.heartbeat("verifying "+req["key"], force=False), repair)
         self.ready[self.stage][req["key"]] = result
         print("verified", self.stage, req["key"], flush=True)
         return True
@@ -200,7 +227,8 @@ class Batch:
         key = req["key"]
         attempt = self.session/self.stage/key
         folder = self.root/AREAS[self.stage]/key/req["signature"]
-        if self.stage in ("report", "evaluate"):
+        req["generation"] = self.session.name
+        if self.stage in PACKAGES or self.stage == "evaluate":
             folder = folder/self.session.name
         used = {c for work in self.active.values() for c in work["affinity"]}
         affinity = [c for c in self.cpus if c not in used][:threads]
@@ -222,13 +250,17 @@ class Batch:
             if proc.poll() is None:
                 continue
             receipt = attempt/"receipt.json"
-            r = read(receipt) if receipt.is_file() else dict(status="blocked", error=f"exit {proc.returncode}")
+            try:
+                r = unseal(receipt, {k: work["req"][k] for k in ("key", "stage", "signature", "generation")})
+                require("status" in r, receipt)
+            except (FileNotFoundError, ValueError, TypeError, KeyError, IdentityError) as exc:
+                r = dict(status="blocked", error=f"exit {proc.returncode} invalid receipt {exc}")
             if proc.returncode and r["status"] in ("complete", "partial"):
                 r = dict(status="blocked", error=f"abnormal exit {proc.returncode} after receipt")
             if proc.returncode == 0 and r["status"] in ("complete", "partial"):
                 require(r["signature"] == work["req"]["signature"], "worker signature")
                 self.ready[self.stage][key] = r
-                write(self.state(work["req"]), r)
+                seal(self.state(work["req"]), r)
             if r["status"] not in ("complete", "stopped"):
                 self.errors[self.stage+"/"+key] = f"{r.get('error', r['status'])} ({attempt})"
             print(self.stage, key, r["status"], flush=True)
@@ -236,10 +268,10 @@ class Batch:
 
     def schedule(self):
         count, threads, cap = self.budget()
-        if self.stage == "report":
+        if self.stage in PACKAGES:
             count, threads = 1, min(threads, 12)
         self.times[self.stage].update(workers=count, threads=threads, worker_memory=cap)
-        pending = ["combined"] if self.stage == "report" else KEYS.copy()
+        pending = [PACKAGES[self.stage]] if self.stage in PACKAGES else KEYS.copy()
         while pending or self.active:
             self.poll()
             while pending and len(self.active) < count and not self.stop.exists():
@@ -250,9 +282,14 @@ class Batch:
                 try:
                     if self.reuse(req):
                         continue
-                except (ValueError, KeyError, OSError) as exc:
-                    self.errors[self.stage+"/"+key] = f"receipt verification {exc}"
+                except (IdentityError, PermissionError) as exc:
+                    self.errors[self.stage+"/"+key] = f"receipt identity or access {exc}"
                     continue
+                except (ValueError, KeyError, FileNotFoundError, TypeError, IndexError) as exc:
+                    if not self.selected:
+                        self.errors[self.stage+"/"+key] = f"invalid prerequisite {exc}"
+                        continue
+                    quarantine(self.state(req), self.session/self.stage/key, exc)
                 if not self.selected:
                     self.errors[self.stage+"/"+key] = "missing or obsolete prerequisite receipt"
                     continue
@@ -271,19 +308,25 @@ class Batch:
         deps = self.legacy_inputs
         signature = digest([deps, self.sources["audit"], self.info["archive_sha"], legacy.versions()])
         pointer = self.root/"state"/"audit"/(signature+".json")
+        if pointer.exists():
+            try:
+                result = unseal(pointer, dict(signature=signature, stage="audit", key="legacy"))
+                verified(result, lambda: self.heartbeat("verifying appendix", force=False))
+            except (FileNotFoundError, ValueError, TypeError, KeyError) as exc:
+                if not self.selected:
+                    raise
+                quarantine(pointer, self.session/"audit", exc)
+            else:
+                if not self.selected or result["status"] == "complete":
+                    self.ready["audit"]["legacy"] = result
+                    if result["status"] != "complete":
+                        self.errors["audit"] = result["status"]
+                    return
         if not self.selected:
-            if not pointer.exists():
-                self.errors["audit"] = "run --stage audit first"
-                return
-            result = read(pointer)
-            require(result["signature"] == signature and result["stage"] == "audit", pointer)
-            verified(result, lambda: self.heartbeat("verifying appendix", force=False))
-            self.ready["audit"]["legacy"] = result
-            if result["status"] != "complete":
-                self.errors["audit"] = result["status"]
+            self.errors["audit"] = "run --stage audit first"
             return
         attempt = self.session/"audit"
-        attempt.mkdir()
+        attempt.mkdir(exist_ok=True)
         cmd = [sys.executable, "-B", "-u", "-m", legacy.__name__, "--stage", "all", "--resume",
                "--batch-id", child, "--defer-delivery", "--parent-stop", str(self.stop),
                "--parent-lock", str(self.lock), "--cpu-limit", str(len(self.cpus)),
@@ -307,11 +350,13 @@ class Batch:
                       else "partial", product=ref(Path(status["report"])/"artifact_manifest.json"))
         verified(result, lambda: self.heartbeat("verifying appendix", force=False))
         self.ready["audit"]["legacy"] = result
-        write(pointer, result)
+        seal(attempt/"receipt.json", result)
+        seal(pointer, result)
         if proc.returncode:
             self.errors["audit"] = str(status["blocked"])
 
     def unchanged(self):
+        checked(self.contract)
         checked(self.plan_file)
         require(versions() == self.versions, "environment changed")
         if self.stage != "fit":
@@ -325,10 +370,41 @@ class Batch:
             require(self.legacy_inputs == {k: dependencies(item, True) for k, item in self.items.items()},
                     "appendix inputs changed")
 
+    def publish(self, stage):
+        name = PACKAGES[stage]
+        result = self.ready[stage].get(name)
+        if not result:
+            self.errors[stage] = "missing package"
+            self.packages[name] = dict(status="blocked", session=str(self.session))
+            write(self.root/("status_"+name+".json"), self.packages[name])
+            return False
+        folder = checked(result["product"]).parent
+        passed = read(folder/"QC.json")["passed"] and not self.errors
+        status = dict(status="passed" if passed else "partial", generation=result["generation"],
+                      raw=str(folder), product=result["product"], session=str(self.session))
+        self.packages[name] = status
+        write(self.root/("status_"+name+".json"), status)
+        if passed:
+            destination = self.archive/name/result["generation"]
+            require(destination.resolve() == destination, "archive symlink")
+            self.heartbeat("archiving "+name)
+            deliver(folder, destination)
+            status["archive"] = str(destination)
+            self.unchanged()
+        else:
+            self.errors[stage] = str(folder/"BLOCKERS.md")
+        write(self.session/(name+".json"), status)
+        write(self.root/("status_"+name+".json"), status)
+        return passed
+
     def run(self):
         for stage in STAGES:
             self.stage = stage
-            self.selected = self.args.stage in ("all", stage)
+            self.selected = (self.args.stage in ("all", stage) or
+                             (self.args.stage == "main" and stage in ("extract", "fit", "evaluate")) or
+                             (stage == "main" and self.args.stage in ("evaluate", "report")))
+            if stage == "audit":
+                self.legacy_inputs = {k: dependencies(item, True) for k, item in self.items.items()}
             self.ready[stage] = {}
             self.times[stage] = dict(start=time.time(), selected=self.selected)
             self.heartbeat("checking prerequisites")
@@ -339,7 +415,19 @@ class Batch:
                     checked(r["product"])
             if stage == "audit":
                 if not self.stop.exists():
-                    self.audit()
+                    try:
+                        self.audit()
+                    except (OSError, ValueError, KeyError, TypeError, IdentityError) as exc:
+                        traceback.print_exc()
+                        self.errors["audit"] = repr(exc)
+                    legacy_result = self.ready["audit"].get("legacy", {})
+                    status = dict(status="stopped" if self.stop.exists() else legacy_result.get("status", "blocked"),
+                                  product=legacy_result.get("product"),
+                                  error=self.errors.get("audit"), main=self.packages["main"]["generation"],
+                                  session=str(self.session))
+                    self.packages["audit"] = status
+                    write(self.session/"audit.json", status)
+                    write(self.root/"status_audit.json", status)
             else:
                 self.schedule()
             self.unchanged()
@@ -355,17 +443,12 @@ class Batch:
                 checked(self.barrier)
                 for r in self.ready["fit"].values():
                     checked(r["product"])
-            if stage == self.args.stage:
+            if stage in PACKAGES and not self.publish(stage):
+                if stage == "main":
+                    self.packages["audit"] = self.packages["combined"] = dict(status="skipped", reason="main QC")
                 break
-        if "combined" in self.ready.get("report", {}):
-            product = self.ready["report"]["combined"]["product"]
-            folder = checked(product).parent
-            self.heartbeat("checking archive")
-            if read(folder/"QC.json")["passed"]:
-                deliver(folder, self.archive)
-                self.unchanged()
-            else:
-                self.errors["QC"] = str(folder/"BLOCKERS.md")
+            if stage == ("main" if self.args.stage == "evaluate" else self.args.stage):
+                break
         self.heartbeat("blocked" if self.errors else "complete")
         return 2 if self.errors else 0
 
@@ -376,6 +459,7 @@ def main():
     parser.add_argument("--batch-id", default=BATCH)
     parser.add_argument("--source-batch", choices=[SOURCE], default=SOURCE)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--forward-batch", type=int, default=SCHEMA["forward_batch"], choices=range(1, W+1), metavar="N")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     for name, maximum in (("workers", 8), ("threads", 15), ("cpu-limit", 120), ("memory-gib", 384), ("worker-gib", 48)):
         parser.add_argument("--"+name, type=int, default=maximum, choices=range(1, maximum+1), metavar="N")

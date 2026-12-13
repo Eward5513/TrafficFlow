@@ -3,15 +3,28 @@ from pathlib import Path
 
 from data_root import code_root, xuancheng26_training_3s_root
 from ..evidence import dependencies, history_dir
-from ..protocol import digest, require, sha
+from ..protocol import SIZE, digest, require, sha
 from .store import layout
 
 SCHEMA = dict(feature=["mean96"], axes="date shard, flattened [target_slot=11..287,node], channel",
+              first_block="validation seed42 first manifest day", replay="GPU, CPU on GPU route, CPU deployment",
               width=96, dtype="float32", forward_batch=4, point_atol=5e-4, point_rtol=2e-5,
               metric_atol=1e-5, metric_rtol=1e-5, tie="1e-6*(1+max(abs(loss))) inclusive -> fixed",
               near_flip="either near or distance to decision boundary <= measured perturbation + tie tolerance",
               route_flip="logit margin <= sum of measured logit perturbations + 1e-6",
               checkpoint="best_checkpoint.pt", selection="mean validation inflow MAE seeds 42..46")
+
+SHARD = {name: [[SIZE, *shape], dtype] for dtype, fields in (
+    ("float32", dict(mean96=[96], x=[3], y=[4], loss=[2], logits=[2], raw=[2, 4], final=[2, 4])),
+    ("float64", dict(error=[2], delta=[])),
+    ("uint8", dict(fixed=[], route=[], production=[], exact=[], inflow=[])),
+    ("bool", dict(task_near=[], task_tie=[], inflow_near=[], inflow_tie=[])),
+) for name, shape in fields.items()}
+
+
+def file_stamp(path):
+    s = path.stat()
+    return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
 
 def input_paths(job):
@@ -45,8 +58,7 @@ def stamp(item):
     files = {}
     for p in input_paths(item["job"]):
         try:
-            s = p.stat()
-            files[str(p)] = [s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+            files[str(p)] = file_stamp(p)
         except OSError as exc:
             files[str(p)] = str(exc)
     return digest([dependencies(item, False), files])

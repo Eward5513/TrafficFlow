@@ -1,11 +1,14 @@
 """One CPU forward per road window. The classifier input is a router pre-hook, never a branch output."""
 from datetime import datetime
 import hashlib
+import time
+from zipfile import BadZipFile
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import numpy as np
+import psutil
 import torch
 
 from data_root import xuancheng26_training_3s_root
@@ -22,8 +25,9 @@ from reimplementation.common.utils.checkpoint import load_checkpoint
 from ..evidence import history_dir, verify
 from ..protocol import CHANNELS, N, SEEDS, SIZE, STATES, W, digest, read, require, sha, write
 from ..samples import array_sha, evaluate, near, read_seed, replay, winner
-from .inventory import SCHEMA, day_dir, input_paths
-from .store import PROTOCOL, arrays, checked, layout, progress, ref, stopped, tag
+from .inventory import SCHEMA, SHARD, day_dir, file_stamp, input_paths, stamp
+from .store import (PROTOCOL, arrays, checked, layout, progress, quarantine, ref, same_identity,
+                    seal, stopped, tag, unseal)
 
 METRICS = {"raw_mae": "raw_mae", "overall_mae": "final_mae", "objective": "objective",
            **{k+"_mae": "final_"+k+"_mae" for k in STATES}}
@@ -122,14 +126,13 @@ def windows(ctx, job, block, info):
 
 
 @torch.inference_mode()
-def forward(ctx, batch, y, observed, update):
+def forward(ctx, batch, y, observed, update, step):
     model = ctx.model
     captured, normalized = [], []
     layer = model.blocks[0].ffn_norm if ctx.cfg["functional_routing"] == "ffn_competition" else model.head.norm
     pre = model.router.register_forward_pre_hook(lambda module, args: captured.append(args[0].detach()))
     check = layer.register_forward_hook(lambda module, args, output: normalized.append(output.mean(1)))
     chunks = []
-    step = SCHEMA["forward_batch"]
     try:
         for i in range(0, W, step):
             inputs = {k: v[i:i+step] for k, v in batch.items()}
@@ -150,7 +153,7 @@ def forward(ctx, batch, y, observed, update):
             for name in ("raw", "final"):
                 fields[name] = torch.stack([ctx.criterion.denormalize(v[name+"_pred"]) for v in pair.outputs], 2)
             chunks.append({k: v.numpy().reshape(n*N, *v.shape[2:]) for k, v in fields.items()})
-            if (i+n) % 16 == 0 or i+n == W:
+            if i//16 != (i+n)//16 or i+n == W:
                 update(i+n)
     finally:
         pre.remove()
@@ -168,8 +171,14 @@ def forward(ctx, batch, y, observed, update):
 
 
 def compare(x, old, historical):
-    require(all(np.array_equal(x[k], old[k]) for k in ("y", "x", "fixed")), "observations, targets or fixed bits")
     result, issues = {}, []
+    for field in ("y", "x", "fixed"):
+        count = int(np.count_nonzero(x[field] != old[field]))
+        result[field+"_mismatches"] = count
+        if count:
+            issues.append(field+" identity")
+    if issues:
+        return dict(result, issues=issues)
     for field in ("final", "raw", "loss", "logits"):
         diff = np.abs(x[field].astype(float)-old[field])
         result[field+"_max"] = float(diff.max())
@@ -192,13 +201,30 @@ def compare(x, old, historical):
                   exact_flips=int((x["exact"] != exact).sum()), near_mask_changes=int((x["task_near"] != ties).sum()))
     if (flips & (margin > allowed)).any() or (changes & ~ambiguous).any():
         issues.append("discrete boundary")
-    for label, block in (("gpu", old), ("cpu", x)):
-        metrics = evaluate(block, block["route"])
+    # Never replace the deployed decision with the historical route to pass QC.
+    for label, block, route in (("gpu", old, old["route"]), ("cpu_same_route", x, old["route"]),
+                                ("cpu", x, x["route"])):
+        metrics = evaluate(block, route)
         for field, column in METRICS.items():
             value = float(metrics[field])
             result[label+"_"+field] = value
+            result[label+"_"+field+"_historical_diff"] = value-float(historical[column])
             if not np.isclose(value, float(historical[column]), atol=SCHEMA["metric_atol"], rtol=SCHEMA["metric_rtol"]):
                 issues.append(label+"_"+field)
+    for label, block in (("cpu", x), ("gpu", old)):
+        err = np.abs(block["final"][:, :, 0].astype(float)-block["y"][:, :1])
+        change = (err[:, 1]-err[:, 0])*(x["route"].astype(float)-old["route"])
+        for name, values in (("force0", err[:, 0]), ("force1", err[:, 1]), ("oracle", err.min(1)),
+                             ("fixed_bit", err[np.arange(SIZE), block["fixed"]])):
+            result[f"{label}_{name}_mae"] = float(values.mean())
+        result[label+"_flip_cost_mae"] = float(change.mean())
+        result[label+"_flip_abs_cost_sum"] = float(np.abs(change).sum())
+        result[label+"_flip_abs_cost_max"] = float(np.abs(change).max())
+    result.update(deployment_mae_diff=result["cpu_inflow_mae"]-result["gpu_inflow_mae"],
+                  same_route_mae_diff=result["cpu_same_route_inflow_mae"]-result["gpu_inflow_mae"],
+                  cpu_max_flipped_margin=float(np.abs(np.diff(x["logits"][flips].astype(float), axis=1)).max(initial=0)))
+    require(np.isclose(result["deployment_mae_diff"], result["same_route_mae_diff"]+result["cpu_flip_cost_mae"],
+                       rtol=1e-10, atol=1e-10), "deployment difference decomposition")
     return dict(result, issues=issues)
 
 
@@ -209,17 +235,99 @@ def compare_seeds(ready, item, attempt):
         days = [b for b in ready if b["split"] == split and b["seed"] == seed]
         require(len(days)*SIZE == int(row["support"]), "seed support")
         issues, values = [], {}
-        for field, column in METRICS.items():
-            # Every complete day has the same number of roads and slots.
-            value = float(np.mean([b["qc"]["cpu_"+field] for b in days]))
-            values[field] = value
-            values[field+"_diff"] = value-float(row[column])
-            if not np.isclose(value, float(row[column]), atol=SCHEMA["metric_atol"], rtol=SCHEMA["metric_rtol"]):
-                issues.append(field)
+        for key in days[0]["qc"]:
+            if key.endswith(("_mae", "_mae_diff")):
+                values[key] = float(np.mean([b["qc"][key] for b in days]))
+        values["route_flips"] = sum(b["qc"]["route_flips"] for b in days)
+        for label in ("gpu", "cpu_same_route", "cpu"):
+            for field, column in METRICS.items():
+                key = label+"_"+field
+                value = float(np.mean([b["qc"][key] for b in days]))
+                values[key] = value
+                values[key+"_diff"] = value-float(row[column])
+                if not np.isclose(value, float(row[column]), atol=SCHEMA["metric_atol"], rtol=SCHEMA["metric_rtol"]):
+                    issues.append(key)
         rows.append(dict(split=split, seed=seed, issues=issues, **values))
+    for label in ("gpu", "cpu"):
+        # Diagnostic fixed experts are calibrated independently, on validation only.
+        fixed = min((0, 1), key=lambda k: sum(r[f"{label}_force{k}_mae"] for r in rows
+                                              if r["split"] == "validation"))
+        for r in rows:
+            r[label+"_fixed_id"] = fixed
+            r[label+"_fixed_mae"] = r[f"{label}_force{fixed}_mae"]
     write(attempt/"seed_replay.json", rows)
     require(len(rows) == 10 and not any(r["issues"] for r in rows), "seed replay")
     return rows
+
+
+def source_files(job, block):
+    directory = day_dir(job, block)
+    result = {}
+    for name in ("all_sp_c.npz", "all.npz", "day_identity.json"):
+        path = directory/name
+        before = file_stamp(path)
+        result[name] = dict(ref(path), stamp=before)
+        require(file_stamp(path) == before, f"source changed during hashing {path}")
+    return result
+
+
+def check_inputs(job, block, files):
+    directory = day_dir(job, block)
+    require(set(files) == {"all_sp_c.npz", "all.npz", "day_identity.json"}, "source inventory")
+    for name, item in files.items():
+        path = directory/name
+        require(path.is_file(), f"missing source {path}")
+        same_identity(item, dict(path=str(path), stamp=file_stamp(path)))
+
+
+def verify_train(req, job, index, expected):
+    entries = {}
+    for b in index:
+        if b["split"] != "train":
+            continue
+        if stopped(req):
+            raise InterruptedError("STOP")
+        progress(req, phase="train_sha", **b, hashed_days=len(entries), completed_days=0, windows=0)
+        entries[tag(b)] = source_files(job, b)
+    h = hashlib.sha256()
+    for kind in ("all_sp_c", "all"):
+        for b in index:
+            if b["split"] == "train":
+                h.update(f"{kind}/{b['date']}:".encode())
+                h.update(entries[tag(b)][kind+".npz"]["sha256"].encode())
+    write(Path(req["attempt"])/"train_inputs.json", dict(checkpoint_sha=expected, computed_sha=h.hexdigest(),
+                                                         files=entries))
+    require(h.hexdigest() == expected, "train window hash differs from historical checkpoint")
+    require(stamp(req["item"]) == req["stamp"], "source changed before first forward")
+    return entries
+
+
+def cached(req, folder, job, block, train):
+    marker = folder/(tag(block)+".json")
+    if not marker.exists():
+        return None
+    try:
+        saved = unseal(marker, dict(signature=req["signature"], **block))
+        if block["split"] == "train":
+            same_identity(saved, dict(inputs=train[tag(block)]))
+        else:
+            require(saved["qc"]["issues"] == [], "unverified replay")
+        require(saved["daytype"] == req["info"]["daytypes"][block["date"]], marker)
+        path = checked(saved["file"])
+        require(path == folder/(tag(block)+"_"+saved["generation"]+".npz") and
+                saved["file"]["arrays"] == SHARD, marker)
+        with np.load(path, allow_pickle=False) as z:
+            require(set(z.files) == set(SHARD), marker)
+            for name, schema in SHARD.items():
+                a = z[name]
+                require([list(a.shape), str(a.dtype)] == schema, f"{marker} {name}")
+                if name in ("x", "y"):
+                    require(array_sha(a) == saved["observed_sha" if name == "x" else "target_sha"], marker)
+    except (FileNotFoundError, KeyError, ValueError, TypeError, BadZipFile, EOFError) as exc:
+        quarantine(marker, Path(req["attempt"]), exc)
+        return None
+    check_inputs(job, block, saved["inputs"])
+    return saved
 
 
 def extract(req, folder):
@@ -229,65 +337,89 @@ def extract(req, folder):
     ctx = restore(source, info)
     require(job["name"] == {"C": "ffn_competition", "E": "head_competition"}[job["group"]], job["key"])
     index = list(layout(job))
-    total = len(index)*W
-    initial = sum((folder/(tag(b)+".json")).exists() for b in index)*W
-    ready = []
+    train = verify_train(req, job, index, ctx.train_sha)
+    source_lock = folder.parent/"source.json"
+    identity = dict(key=req["key"], stamp=req["stamp"], train_sha=ctx.train_sha, job=digest(job))
+    if source_lock.exists():
+        unseal(source_lock, identity)
+    else:
+        require(all(p.is_file() for p in input_paths(job)), "incomplete source windows")
+        seal(source_lock, identity)
+    gate = next(b for b in index if b["split"] == "validation" and b["seed"] == 42)
+    order = [gate]+[b for b in index if b != gate]
+    attempt = Path(req["attempt"])
+    process = psutil.Process()
+    completed = {}
     old_key = None
-    for block in index:
+    started = time.monotonic()
+    forwarded = 0
+    for block in order:
         if stopped(req):
             raise InterruptedError("STOP")
-        marker = folder/(tag(block)+".json")
-        if marker.exists():
-            saved = read(marker)
-            require(saved["signature"] == req["signature"] and all(saved[k] == v for k, v in block.items()), marker)
-            checked(saved["file"])
-            ready.append(saved)
-            continue
-        def update(done):
-            progress(req, **block, windows=len(ready)*W+done, total_windows=total, initial=initial)
-        update(0)
-        split, seed = block["split"], block["seed"]
-        if split != "train" and old_key != (split, seed):
-            parts = [p for p in source["artifacts"] if p["split"] == split and p["seed"] == seed]
-            days = job["samples"][split]["dates"]
-            old = read_seed(Path(item["audit"]), parts, days, info, job["group"])
-            replay(old, item, split, seed, days)
-            old_key = split, seed
-        batch, y, observed = windows(ctx, job, block, info)
-        x = forward(ctx, batch, y, observed, update)
-        qc = {}
-        if split != "train":
-            sl = slice(block["first"]*N, block["end"]*N)
-            record, = [r for r in item["daily"] if r["date"] == block["date"] and int(r["seed"]) == seed]
-            qc = compare(x, {k: v[sl] for k, v in old.items()}, record)
-            if qc["issues"]:
-                write(Path(req["attempt"])/"replay_failure.json", dict(**block, qc=qc))
-                raise ValueError(f"{tag(block)} replay {qc}")
-        directory = day_dir(job, block)
-        inputs = {k: ref(directory/k) for k in ("all_sp_c.npz", "all.npz", "day_identity.json")}
-        dest = folder/(tag(block)+"_"+uuid4().hex+".npz")
-        saved = dict(**block, signature=req["signature"], file=arrays(dest, x), inputs=inputs, qc=qc,
-                     target_sha=array_sha(x["y"]), observed_sha=array_sha(x["x"]),
-                     daytype=info["daytypes"][block["date"]])
-        write(marker, saved)
-        ready.append(saved)
-        del x, batch, y, observed
-    h = hashlib.sha256()
-    for kind in ("all_sp_c", "all"):
-        for b in ready:
-            if b["split"] == "train":
-                h.update(f"{kind}/{b['date']}:".encode())
-                h.update(b["inputs"][kind+".npz"]["sha256"].encode())
-    require(h.hexdigest() == ctx.train_sha, "train window hash")
+        name = tag(block)
+        phase = "first_validation_day" if block == gate else "extract"
+
+        def update(done=0):
+            elapsed = time.monotonic()-started
+            values = dict(**block, phase=phase, completed_days=len(completed), total_days=len(index),
+                          windows=len(completed)*W, total_windows=len(index)*W, current_windows=done,
+                          forward_batch=req["schema"]["forward_batch"], elapsed_seconds=elapsed,
+                          windows_per_second=(forwarded+done)/elapsed, rss=process.memory_info().rss,
+                          threads=process.num_threads())
+            progress(req, **values)
+            return values
+
+        update()
+        saved = cached(req, folder, job, block, train)
+        if saved is None:
+            split, seed = block["split"], block["seed"]
+            if split != "train" and old_key != (split, seed):
+                parts = [p for p in source["artifacts"] if p["split"] == split and p["seed"] == seed]
+                days = job["samples"][split]["dates"]
+                old = read_seed(Path(item["audit"]), parts, days, info, job["group"])
+                replay(old, item, split, seed, days)
+                old_key = split, seed
+            inputs = train[name] if split == "train" else source_files(job, block)
+            check_inputs(job, block, inputs)
+            batch, y, observed = windows(ctx, job, block, info)
+            check_inputs(job, block, inputs)
+            x = forward(ctx, batch, y, observed, update, req["schema"]["forward_batch"])
+            qc = {}
+            if split != "train":
+                sl = slice(block["first"]*N, block["end"]*N)
+                record, = [r for r in item["daily"] if r["date"] == block["date"] and int(r["seed"]) == seed]
+                qc = compare(x, {k: v[sl] for k, v in old.items()}, record)
+                if qc["issues"]:
+                    write(attempt/"replay_failure.json", dict(**update(W), qc=qc))
+                    raise ValueError(f"{name} replay {qc['issues']}, see {attempt}/replay_failure.json")
+            generation = uuid4().hex
+            dest = folder/(name+"_"+generation+".npz")
+            check_inputs(job, block, inputs)
+            saved = dict(**block, signature=req["signature"], generation=generation, file=arrays(dest, x),
+                         inputs=inputs, qc=qc, target_sha=array_sha(x["y"]), observed_sha=array_sha(x["x"]),
+                         daytype=info["daytypes"][block["date"]])
+            require(saved["file"]["arrays"] == SHARD, "feature shard schema")
+            check_inputs(job, block, inputs)
+            seal(folder/(name+".json"), saved)
+            forwarded += W
+            del x, batch, y, observed
+        completed[name] = saved
+        performance = update()
+        if block == gate:
+            write(attempt/"first_validation_day.json", dict(**performance, reused=not forwarded, qc=saved["qc"]))
+            print("first validation day passed", performance, flush=True)
+    ready = [completed[tag(b)] for b in index]
     for day in {b["date"] for b in ready}:
         require(len({b["target_sha"] for b in ready if b["date"] == day}) == 1, day)
     require(parameter_digest(ctx.model.named_parameters()) == source["frozen_sha"] and
             all(p.grad is None and not p.requires_grad for p in ctx.model.parameters()), "model changed")
-    require(verify(item, info) == source, "source changed")
+    require(verify(item, info) == source and stamp(item) == req["stamp"], "source changed")
     dataset = dict(protocol=PROTOCOL, key=req["key"], source=source, nodes=info["nodes"], states=STATES,
-                   signature=req["signature"], schema=SCHEMA, train_sha=ctx.train_sha, blocks=ready,
-                   seed_replay=compare_seeds(ready, item, Path(req["attempt"])),
+                   signature=req["signature"], schema=req["schema"], train_sha=ctx.train_sha, blocks=ready,
+                   first_block=tag(gate), seed_replay=compare_seeds(ready, item, attempt),
                    capture="ffn_norm(s)" if job["group"] == "C" else "head.norm(h)")
     train_view = dict(signature=req["signature"], blocks=[b for b in ready if b["split"] != "test"])
-    write(folder/"fit_view.json", dict(dataset_sha=digest(dataset), **train_view))
-    write(folder/"dataset_manifest.json", dict(dataset=dataset, sha256=digest(dataset)))
+    generation = folder/"generations"/req["generation"]
+    write(generation/"fit_view.json", dict(dataset_sha=digest(dataset), **train_view))
+    write(generation/"dataset_manifest.json", dict(dataset=dataset, sha256=digest(dataset)))
+    return generation
