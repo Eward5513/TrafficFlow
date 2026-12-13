@@ -94,6 +94,7 @@ class MSTTConfig:
     fixed_zero_tail_dim: int = 0
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
+    spatial_proxy_num: int | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -594,6 +595,16 @@ class MSTT(nn.Module):
     def spatial_summary(self) -> dict[str, Any]:
         """Which attention mixes roads, and what restricts its keys."""
         name = self.config.spatial_attention
+        if name == "spa":
+            spatial = self.blocks[0].spatial
+            return {
+                "type": name, "branch_count": 1, "graph_mask": False,
+                "spatial_proxy_num": self.config.spatial_proxy_num, "query_source": "last_broadcast",
+                "keys_per_stage": [self.config.num_nodes, self.config.spatial_proxy_num],
+                "parameters": {k: sum(p.numel() for p in v.parameters()) for k, v in spatial.named_children()},
+                "edge_type_bias": "not_applicable", "spatial_direction": "not_applicable",
+                "chunk_size": spatial.chunk_size, "checkpoint": spatial.use_checkpoint,
+            }
         if name == "global":
             return {
                 "type": "global",

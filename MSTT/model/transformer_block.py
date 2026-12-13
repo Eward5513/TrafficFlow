@@ -35,7 +35,10 @@ class MSTTBlock(nn.Module):
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         hidden = hidden + self.dropout(self.temporal(self.temporal_norm(hidden)))
-        hidden = hidden + self.dropout(self.spatial(self.spatial_norm(hidden)))
+        return self.finish_spatial(hidden, self.spatial(self.spatial_norm(hidden)))
+
+    def finish_spatial(self, hidden: torch.Tensor, update: torch.Tensor) -> torch.Tensor:
+        hidden = hidden + self.dropout(update)
         hidden = hidden + self.dropout(self.ffn(self.ffn_norm(hidden)))
         return hidden
 
@@ -59,6 +62,7 @@ def build_factorized_block(config, graph) -> MSTTBlock:
         ),
         spatial=build_spatial_attention(
             config.spatial_attention,
+            **({"proxy_num": config.spatial_proxy_num} if config.spatial_attention == "spa" else {}),
             d_model=config.d_model,
             num_heads=spatial_heads,
             graph=graph,

@@ -17,6 +17,8 @@ import json
 import os
 import shutil
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable
 
@@ -114,9 +116,42 @@ def gpu_lock_dir() -> Path:
     return _contained(path, control_dir(), what="GPU lock directory")
 
 
+_bulk = ContextVar("bulk_workspace", default=None)
+
+
+@contextmanager
+def bulk_workspace(task_id: str, root: Path):
+    """Scope one task and its shared mapped cache to a caller-verified scratch root.
+
+    Never redirect control files, UUID locks or a different task's publication.
+    """
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir() or root in (code_root(), output_root(), data_root()):
+        raise PathLayoutError(f"expected a dedicated scratch directory: {root}")
+    if code_root() in root.parents or any((root / p).resolve() != root / p for p in ("trafficflow/tasks", "cache")):
+        raise PathLayoutError(f"unsafe scratch directory: {root}")
+    token = _bulk.set((validate_task_id(task_id), root))
+    try:
+        yield
+    finally:
+        _bulk.reset(token)
+
+
+def bulk_cache_root() -> Path | None:
+    scope = _bulk.get()
+    return scope[1] / "cache" if scope else None
+
+
+def _tasks_root(task_id: str) -> Path:
+    scope = _bulk.get()
+    base = scope[1] if scope and scope[0] == task_id else tmp_root()
+    return base / "trafficflow" / "tasks"
+
+
 def task_dir(task_id: str) -> Path:
-    work = tmp_root() / "trafficflow" / "tasks" / validate_task_id(task_id)
-    return _contained(work, tmp_root() / "trafficflow" / "tasks", what="task directory")
+    name = validate_task_id(task_id)
+    root = _tasks_root(name)
+    return _contained(root / name, root, what="task directory")
 
 
 def task_cache_dir(task_id: str) -> Path:
@@ -236,7 +271,7 @@ def cleanup_task(task_id: str) -> None:
     work = task_dir(task_id)
     if not work.exists():
         return
-    resolved = _contained(work, tmp_root() / "trafficflow" / "tasks", what="task cleanup")
+    resolved = _contained(work, _tasks_root(validate_task_id(task_id)), what="task cleanup")
     if resolved.name != validate_task_id(task_id):
         raise PathLayoutError(f"refusing to clean a directory that is not task {task_id}: {resolved}")
     control = (tmp_root() / "trafficflow" / "control").resolve()

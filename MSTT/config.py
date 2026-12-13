@@ -118,6 +118,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "rope_base": 10000.0,
     "use_gated_attention": False,
     "spatial_attention": "sparse",
+    "spatial_proxy_num": None,
     "spatial_direction": "bidirectional",
     "use_edge_type_bias": True,
     "spatial_chunk_size": 64,
@@ -377,7 +378,7 @@ def _parse_optional_int(text: str) -> int | None:
     return None if str(text).lower() in {"none", "null", ""} else int(text)
 
 
-_OPTIONAL_INT_KEYS = {"ffn_hidden_dim", "max_train_batches", "max_eval_batches", "early_stop_patience",
+_OPTIONAL_INT_KEYS = {"spatial_proxy_num", "ffn_hidden_dim", "max_train_batches", "max_eval_batches", "early_stop_patience",
                       "base_embedding_dim", "adaptive_embedding_dim",
                       "temporal_num_heads", "spatial_num_heads", "attention_head_dim"}
 _CHOICES = {
@@ -389,7 +390,7 @@ _CHOICES = {
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
-    "spatial_attention": ("sparse", "global"),
+    "spatial_attention": ("sparse", "global", "spa"),
     "spatial_direction": ("forward", "backward", "bidirectional"),
     "head_type": ("flatten",),
     "embedding_fusion": ("add", "concat"),
@@ -805,8 +806,23 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
         raise ValueError("a replacement time layout needs concat fusion and base-scope dropout")
 
 
+def _validate_proxy(config: Mapping[str, Any]) -> None:
+    count = config.get("spatial_proxy_num")
+    if config.get("spatial_attention") != "spa":
+        if count is not None:
+            raise ValueError("spatial_proxy_num only applies to spa")
+        return
+    if type(count) is not int or count != 8:
+        raise ValueError("spa requires explicit spatial_proxy_num=8")
+    if config.get("use_qk_norm") is not True or config.get("use_gated_attention") or config.get("use_edge_type_bias"):
+        raise ValueError("spa requires QK-Norm and ungated, unmasked attention without edge bias")
+    if config.get("tsf_mode", "shared") != "shared" or config.get("road_class_routing_enabled") or config.get("tsf_io_gate"):
+        raise ValueError("spa requires the shared TSF block without routing or IO gate")
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
+    _validate_proxy(config)
     _validate_road_dow_tod(config)
     _validate_road_tod(config)
     _validate_zero_tail(config)
@@ -843,8 +859,6 @@ def validate_config(config: Mapping[str, Any]) -> None:
             raise ValueError("soft/projected selects mean_validation_mae")
         if config["embedding_fusion"] != "concat" or int(config["input_window"]) != 12:
             raise ValueError("soft/projected requires concat embeddings and a 12-step window")
-        if config["spatial_attention"] not in ("sparse", "global"):
-            raise ValueError("soft/projected spatial attention must be sparse or global")
         if config["use_adaptive_embedding"] and config.get("adaptive_embedding_fusion") != "concat":
             raise ValueError("soft/projected adaptive embedding must be concatenated, not added")
     horizon = int(config.get("forecast_horizon") or 0)
@@ -1139,6 +1153,13 @@ def model_config_from_saved(saved: Mapping[str, Any]) -> dict[str, Any]:
             model.setdefault(key, value)
     if model.get("ffn_hidden_dim") is None and model.get("d_model") is not None:
         model["ffn_hidden_dim"] = resolve_ffn_hidden_dim(int(model["d_model"]), None)
+    if model.get("spatial_attention") != "spa":
+        model.setdefault("spatial_proxy_num", None)
+    else:
+        _validate_proxy(saved)
+        if isinstance(raw_model, Mapping):
+            _validate_proxy(raw_model)
+    _validate_proxy(model)
     missing = [key for key in sorted(names) if key not in model]
     if missing:
         raise ValueError(
