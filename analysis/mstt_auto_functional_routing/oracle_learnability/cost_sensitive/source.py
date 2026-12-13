@@ -1,4 +1,5 @@
 """Read-only provenance. Only the evaluation worker opens v2 test arrays."""
+import json
 from pathlib import Path
 import subprocess
 
@@ -36,7 +37,8 @@ def inventory():
             and not read(folder/"QC.json")["passed"], "historical partial status")
     main = unseal(folder/"source_evidence/main/receipt.json", dict(signature=SIGNATURE, generation=GEN))
     require(main["product"] == status["product"], "historical report receipt")
-    info, items = catalog()
+    # In-process resume must see the same JSON types as workers reading request.json.
+    info, items = json.loads(json.dumps(catalog(), ensure_ascii=False, allow_nan=False))
     inp = read(folder/"input_manifest.json")
     require(inp["commit"] == RUN and inp["batch"] == OLD and digest(inp["source"]) == digest(info),
             "original CPU/GPU sources")
