@@ -105,7 +105,7 @@ def interval_plot(out):
     write(out/"inflow_spread.svg", "\n".join(svg+["</svg>"]))
 
 
-def narrative(out, passed, selections, info):
+def narrative(out, passed, selections, info, folds):
     lines = ["# 两个候选的条件损失差能否由输入识别？", ""]
     if not passed:
         lines += ["**证据不全或 QC 未通过。以下仅列可核查的子集，不能给出全量科学结论或据此追加训练。**", ""]
@@ -169,20 +169,26 @@ def narrative(out, passed, selections, info):
             ("F2_P2", "F2_P1"), ("F2_P3", "F2_P2"), ("F2_P4", "F2_P3"), ("F2_P4HL", "F2_P4"),
             ("F2_P4", "F1_P4"), ("F2logits_P4", "F2_P4"), ("F3_P4", "F2_P4")))+"。", ""]
         gaps = [r for r in subset("probe_regret_bins") if r["dimension"] == "gap"]
-        for split in DAYS:
-            def top(method):
-                cells = [r for r in gaps if r["split"] == split and r["method"] == method and
-                         int(r["value"]) == 3]
-                if not cells:
-                    return "NA"
-                return "/".join(fmt(np.average([float(r[k]) for r in cells],
-                                               weights=[int(r["support"]) for r in cells]))
+        for fold in folds[key]:
+            edges = fold["bins"]["gap"]
+            top = len(edges)
+            cells = [r for r in gaps if r["fold"] == fold["id"] and int(r["value"]) == top]
+            label = f"{fold['id']} 最高 gap 箱 {top}，区间 ({edges[-1]}, +∞)"
+            support = sum(int(r["support"]) for r in cells if r["method"] == chosen)
+            if not support:
+                lines.append(f"- {label}，该箱支持为 0。")
+                continue
+            def high_gap(method):
+                group = [r for r in cells if r["method"] == method]
+                weights = [int(r["support"]) for r in group]
+                require(sum(weights) == support, "high-gap support")
+                return "/".join(fmt(np.average([float(r[k]) for r in group], weights=weights))
                                 for k in ("accuracy", "regret"))
-            lines.append(f"{split} 高 gap 第四箱准确率 / 后悔值为 {top(chosen)}，固定为 {top('fixed')}。")
+            lines.append(f"- {label}，支持 {support} 行，准确率 / 后悔值为 {high_gap(chosen)}，"
+                         f"固定为 {high_gap('fixed')}。")
         lines.append("")
     if passed:
-        decision = ("多个频率同时优于 Base，建议在 GPU 空闲后补完整 train frozen replay、真正训练集拟合、"
-                    "独立模型种子与新评估协议。" if len(strong) >= 2 else
+        decision = ("多个频率同时优于 Base，建议以独立模型种子与新评估协议复核。" if len(strong) >= 2 else
                     "暂缓大规模联合训练。先复核输入信息、监督口径和日间迁移。")
         lines[2:2] = [f"按留日误差预选的方案有 {len(wins)}/8 在留日和测试均胜过固定专家"
                      f"（{'、'.join(wins) or '无'}），其中同时超过 Base 的频率数为 {len(strong)}。"
@@ -304,7 +310,7 @@ def report(request, out, usage):
     passed = not errors and not blocked
     write(out/"BLOCKERS.md", "# 阻塞与可选缺项\n\n" + ("\n".join(
         "- "+s for s in [*(f"{k} {v}" for k, v in blocked.items()), *errors, *notes]) or "无"))
-    write(out/"REPORT.md", narrative(out, passed, selections, info))
+    write(out/"REPORT.md", narrative(out, passed, selections, info, folds))
     shutil.copyfile(Path(__file__).with_name("README.md"), out/"README.md")
     resources = [{k: v for k, v in r.items() if k not in ("files", "cached")}
                  for r in [*tasks.values(), *request["failed"].values()]]
