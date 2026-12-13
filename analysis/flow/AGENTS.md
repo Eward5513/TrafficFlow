@@ -50,6 +50,10 @@ file as an experiment fixture.
 
 ## Implementation and validation
 
+Run the checks below only when the user explicitly authorizes that execution.
+They do not override the repository rule that implementation work does not
+launch project programs or fixtures.
+
 - Put reusable counting/metric logic in pure functions; keep file discovery,
   multiprocessing, and writing at the entry-point boundary.
 - Do not duplicate estimator math in plotting scripts. Plots should consume the

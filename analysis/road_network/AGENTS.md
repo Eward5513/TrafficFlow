@@ -41,6 +41,10 @@ every downstream result. Follow the repository-root instructions as well.
 
 ## Validation
 
+Run these checks only when the user explicitly authorizes that execution. They
+do not override the repository rule that implementation work does not launch
+project programs or validation scripts.
+
 - For XML-only edits, parse every changed file and verify referenced IDs against
   `net_tls.net.xml`.
 - For topology changes, run `netconvert`/SUMO validation when available, then
