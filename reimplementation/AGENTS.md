@@ -29,7 +29,11 @@ Rules:
   `evaluation_sampling_seeds` are written into the resolved config.
   A new `run_id` does not overwrite an existing run. The non-3s
   `xuancheng26/training_data/` and `training_results/` trees have been removed.
-  Never write artifacts under `CODE_ROOT`. See `data_root.py`.
+  Never write training datasets, checkpoints, NPZ windows, or training logs
+  under `CODE_ROOT`. Final audit deliverables follow the root artifact policy.
+  See `data_root.py`.
+- Example commands in the model `AGENTS.md` files document how a run is started.
+  They do not authorize executing those programs during implementation-only work.
 - Default `model_seed` is `42`. IDs stay strings. Paths are relative to the
   repository root or the data-disk root resolved by `data_root.py`.
 - Common code may be reused; do not flatten model differences into one Trainer class.

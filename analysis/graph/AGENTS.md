@@ -69,7 +69,12 @@ lane records for a later M-graph.
 
 ## Validation
 
-`python3 analysis/graph/build_r_graph.py --help` is a safe interface check.
+Run these checks only when the user explicitly authorizes that execution. They
+do not override the repository rule that implementation work does not launch
+project programs, `--help`, or fixtures.
+
+`python3 analysis/graph/build_r_graph.py --help` is a safe interface check when
+that check has been authorized.
 A default run parses the real net file and writes `r_graph/`; it does not
 launch SUMO. The script first runs a tiny in-memory fixture (`--skip-synthetic`
 disables it). After a real run, `r_graph_validation.json` must report
