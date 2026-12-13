@@ -14,13 +14,17 @@ from .metrics import METRICS, output_rows
 from .prepare import PERIODS
 
 
-def group_tables(audit, key, split, base, controls, out, *, package=None, role=MAIN):
-    labels = list(rows(audit.run(key) / "class_time_package/road_class_mapping.csv"))
+def group_tables(audit, key, split, base, controls, out, *, package=None, role=MAIN, prefix=""):
+    label_root = audit.packages / package if getattr(audit, "dual", False) else audit.run(key) / "class_time_package"
+    labels = list(rows(label_root / "road_class_mapping.csv"))
     size = audit.sources[key]["k"]
     worst = {}
     fields = ("road", "class", "hour_class", "day_class", "hour", "day_type", "period", "inflow", "count", "schedule")
+    if getattr(audit, "dual", False):
+        fields += ("slot", "target")
     for field in fields + (("joint_class",) if package else ()):
         name = (package or key) + ":" + field if "class" in field else field
+        name = prefix + name
         values = base[name]
         refs = {ref: other[name] for ref, other in controls.items() if name in other.files}
         for ref, v in refs.items():
@@ -55,13 +59,14 @@ def group_tables(audit, key, split, base, controls, out, *, package=None, role=M
                 if record["state"] == "inflow" and record["sampling_seed"] == "mean":
                     for ref in refs:
                         delta = record["delta_" + ref + "_mae"]
-                        pair = (field, ref)
+                        pair = (field, ref, delta < 0) if getattr(audit, "dual", False) and delta is not None else (field, ref)
                         if delta is not None and (pair not in worst or abs(delta) > abs(worst[pair]["delta"])):
                             worst[pair] = dict(key=key, split=split, grouping=field, reference=ref,
                                                group=i, delta=delta, support=record["seeds_supported"],
                                                road_id=record.get("road_id"), class_id=record.get("class_id"),
                                                hour=record.get("hour"))
-        check(dest.stat().st_size < 90*1024**2, dest)
+        if not getattr(audit, "dual", False):
+            check(dest.stat().st_size < 90*1024**2, dest)
     return list(worst.values())
 
 

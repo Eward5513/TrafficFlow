@@ -53,7 +53,8 @@ def open_data(audit, freq, split, seed):
     path = audit.prep(freq) / f"mapped/{split}_{seed}.json"
     manifest = read(path)
     check(manifest["data_root"] == str(audit.window(freq, seed)) and manifest["split"] == split, path)
-    return attach(mapped_windows.MappedStateWindows(path.parent / manifest["fingerprint"], manifest), split)
+    root = mapped_windows.cache_root() if getattr(audit, "dual", False) else path.parent
+    return attach(mapped_windows.MappedStateWindows(root / manifest["fingerprint"], manifest), split)
 
 
 def train_traffic(audit, days, calendar, roads):
@@ -144,7 +145,7 @@ def catalog(audit, freq, identity):
             continue
         try:
             check(not audit.config["errors"].get(key), audit.config["errors"].get(key))
-            directory = audit.input / INPUT_REL
+            directory = getattr(audit, "packages", audit.input / INPUT_REL)
             manifest, _, _, value = load_package(
                 directory / key, frequency=freq, preprocess=job["preprocess"], k=job["k"],
                 manifest_sha=audit.package_index()[key]["manifest_sha256"])
@@ -207,6 +208,10 @@ def prepare(audit, freq, out):
     # Only this serial preparation subprocess builds the repository's mapped cache.
     # Its default location belongs to the training scheduler and must stay untouched.
     mapped = out / "mapped"
+    dual = getattr(audit, "dual", False)
+    if dual:
+        check(not audit.config["errors"].get(freq), audit.config["errors"].get(freq))
+        mapped.mkdir(exist_ok=True)
     for seed, quota in zip(SEEDS, QUOTAS):
         window = audit.window(freq, seed)
         for key in ("split_manifest", "node_mapping", "state_normalization"):
@@ -215,7 +220,7 @@ def prepare(audit, freq, out):
         for split in (("train", *SPLITS) if seed == 42 else SPLITS):
             data = mapped_windows.open_mapped_split(
                 window, RATE, split, input_type="all_sp_c", target_type="all", n_his=12, num_nodes=1406,
-                output_steps=1, expected_count=package["sample_counts"][split], cache_directory=mapped)
+                output_steps=1, expected_count=package["sample_counts"][split], cache_directory=None if dual else mapped)
             write(mapped / f"{split}_{seed}.json", data.manifest)
             dated = attach(data, split)
             day_hash = digest_of_labels(dated)
@@ -231,6 +236,8 @@ def prepare(audit, freq, out):
                                   inflow=np.unique(np.quantile(means, np.arange(1, 10) / 10)).tolist(),
                                   schedule=np.unique(np.quantile([r["schedule_p"] for r in records],
                                                                  [.25, .5, .75])).tolist())
+            if dual and split == "train":
+                thresholds["target"] = np.unique(np.quantile(data.y_raw[:, 0, :, 0], [.25, .5, .75, .9])).tolist()
             if split == "validation":
                 picked = select(records, quota, "validation")
                 probes.extend(picked)
@@ -263,5 +270,13 @@ def prepare(audit, freq, out):
                    files={name: sha(out / name) for name in ("index.csv", "windows.csv", "gradient_windows.csv",
                                                            "permutations.json")})
     details.update(reused)
+    if dual:
+        check(details.get("prior_probes"), details.get("pairing_error"))
+        pool = index
+        for name, size in (("test_windows", QUOTAS), ("test_gradient_windows", [4]*5)):
+            pool = [r for seed, n in zip(SEEDS, size) for r in select(
+                [x for x in pool if x["split"] == "test" and x["sampling_seed"] == seed], n, name)]
+            csv_table(out / (name+".csv"), pool)
+            details["files"][name+".csv"] = sha(out / (name+".csv"))
     write(out / "data.json", details)
     return details

@@ -14,6 +14,11 @@ research baseline.
 For the four GPU3 runs with NID32, ST24, PE8 and a 112-wide backbone, see
 [training, publication, paired audit and recovery](../analysis/mstt_temporal_mix_e_stage2_w112_audit/README.md).
 
+The [GPU4 representation study](../analysis/mstt_temporal_mix_e_rep_audit/README.md)
+uses those same four experiment IDs alongside four D96 runs initialized with
+frozen Adaptive0 node and calendar embeddings. Use its single batch launcher
+for both arms. Never dispatch the overlapping D112 jobs from both queues.
+
 ## Layout
 
 ```text

@@ -27,7 +27,9 @@ def execute(audit, stage, key, fingerprint, references=None):
     torch.set_num_threads(int(os.environ["MSTT_NUM_THREADS"]))
     torch.set_num_interop_threads(1)
     try:
-        if stage == "prepare":
+        if stage == "gpu" and getattr(audit, "dual", False):
+            from analysis.mstt_temporal_mix_e_rep_audit.functional import replay as action
+        elif stage == "prepare":
             from .prepare import prepare as action
         elif stage == "static":
             from .static import analyze as action
@@ -45,6 +47,9 @@ def execute(audit, stage, key, fingerprint, references=None):
         files = inventory(out)
         check(files, "no shard outputs")
         state.update(status="done", files=files, summary=details, output_sha256=digest(files))
+        if getattr(audit, "dual", False):
+            state.update(schema=1, summary_sha256=digest(details),
+                         torch_threads=torch.get_num_threads(), interop=torch.get_num_interop_threads())
     except Exception as exc:
         traceback.print_exc()
         state.update(status="failed", reason=f"{type(exc).__name__}: {exc}")

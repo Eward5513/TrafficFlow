@@ -114,9 +114,20 @@ def gpu_lock_dir() -> Path:
     return _contained(path, control_dir(), what="GPU lock directory")
 
 
+def tasks_root() -> Path:
+    """Optional bulk storage only. Control and GPU locks always use tmp_root()."""
+    raw = os.environ.get("TRAFFICFLOW_BULK_ROOT")
+    if raw is None:
+        return tmp_root() / "trafficflow" / "tasks"
+    base = Path(raw)
+    if not base.is_absolute() or not base.is_dir() or base.resolve().is_relative_to(code_root()):
+        raise PathLayoutError(f"invalid bulk root {raw}")
+    return _contained(base / "trafficflow/tasks", base, what="bulk tasks")
+
+
 def task_dir(task_id: str) -> Path:
-    work = tmp_root() / "trafficflow" / "tasks" / validate_task_id(task_id)
-    return _contained(work, tmp_root() / "trafficflow" / "tasks", what="task directory")
+    base = tasks_root()
+    return _contained(base / validate_task_id(task_id), base, what="task directory")
 
 
 def task_cache_dir(task_id: str) -> Path:
@@ -132,7 +143,7 @@ def begin_task(task_id: str) -> Path:
     cache = task_cache_dir(task_id)
     for key in ("TMPDIR", "TEMP", "TMP"):
         os.environ[key] = str(cache)
-    tempfile.tempdir = None
+    tempfile.tempdir = str(cache) if os.environ.get("TRAFFICFLOW_BULK_ROOT") else None
     return work
 
 
@@ -202,8 +213,12 @@ def _same_tree(left: Path, right: Path) -> bool:
         target = right_files[name]
         if source.stat().st_size != target.stat().st_size:
             return False
-        if source.read_bytes() != target.read_bytes():
-            return False
+        with source.open("rb") as a, target.open("rb") as b:
+            while chunk := a.read(2**20):
+                if b.read(len(chunk)) != chunk:
+                    return False
+            if b.read(1):
+                return False
     return True
 
 
@@ -236,7 +251,7 @@ def cleanup_task(task_id: str) -> None:
     work = task_dir(task_id)
     if not work.exists():
         return
-    resolved = _contained(work, tmp_root() / "trafficflow" / "tasks", what="task cleanup")
+    resolved = _contained(work, tasks_root(), what="task cleanup")
     if resolved.name != validate_task_id(task_id):
         raise PathLayoutError(f"refusing to clean a directory that is not task {task_id}: {resolved}")
     control = (tmp_root() / "trafficflow" / "control").resolve()

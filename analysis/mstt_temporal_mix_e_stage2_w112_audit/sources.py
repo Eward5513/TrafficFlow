@@ -292,6 +292,12 @@ def freeze(study, args, jobs, sources, packages, old, identity, resources):
                 prior_transfer_sha256=old["transfer_sha256"],
                 transfer_sha256=sha(study.control / "transfer_manifest.json"),
                 fingerprint=digest([identity, old["transfer_sha256"]]))
+    if getattr(study, "dual", False):
+        from analysis.mstt_temporal_mix_e_rep_audit.functional import conditions
+        plan["protocol"] = dict(PROTOCOL, roles=[MAIN, LOSS], splits=["validation", "test"],
+                                conditions={k: conditions(item) for k, item in sources.items()},
+                                test_selection=["test_windows", "test_gradient_windows"],
+                                geometry_weights=["uniform", "train_product", "validation_product"])
     pairs = study.control / "pairs" / (digest(sources) + ".json")
     if pairs.exists():
         require(read(pairs), sources, "immutable pairs")

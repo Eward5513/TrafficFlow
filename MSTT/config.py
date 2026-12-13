@@ -279,6 +279,7 @@ DATA_DEFAULTS: dict[str, Any] = {
     "inflow_statistics_sha256": "",
     "road_class_path": "",
     "class_time_manifest_path": "",
+    "class_time_parent": None,
     "forecast_horizon": 0,
     "forecast_sample_protocol": "",
     "forecast_input_source": "",
@@ -848,6 +849,8 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_road_tod(config)
     _validate_zero_tail(config)
     independent_dim = validate_class_time_layout({**MODEL_DEFAULTS, **config})
+    if config.get("class_time_parent") is not None and not independent_dim:
+        raise ValueError("class_time_parent requires ST24 + PE8")
     _validate_time_layout(config)
     if independent_dim:
         from MSTT.class_time_data import validate_binding_config

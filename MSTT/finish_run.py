@@ -21,9 +21,9 @@ from MSTT.run_contract import assess_run, read_object  # noqa: E402
 
 
 def _temp_tasks() -> Path:
-    from data_root import tmp_root
+    from task_runtime import tasks_root
 
-    return tmp_root() / "trafficflow" / "tasks"
+    return tasks_root()
 
 
 def _locate_run(run_dir: Path) -> Path:

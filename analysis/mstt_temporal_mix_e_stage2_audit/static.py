@@ -187,6 +187,9 @@ def compare(tables, labels, job, out, result, curves, mean, days, references):
                             **separation(arr["nid"], labels)))
     for name, arr in tables.items():
         for ref, base in refs.items():
+            if name != MAIN and job.get("fixed_labels_only"):
+                with np.load(references[ref] / f"{name}.npz") as src:
+                    base = dict(src)
             for key in base:
                 x, y = arr[key], base[key]
                 records.append(dict(snapshot=name, table=key, reference=ref,
@@ -199,8 +202,9 @@ def compare(tables, labels, job, out, result, curves, mean, days, references):
                                      ("nid", arr["nid"])):
                     shared = comp["space"][labels, 0] if key == "nid" else t
                     records.append(dict(snapshot=name, table=key, reference="st_" + mode, cka=cka(aligned, shared)))
-    records.append(dict(snapshot=MAIN, table="nid", reference="diagnostic_consensus",
-                        **recluster(tables[MAIN]["nid"], job, labels, out)))
+    if not job.get("fixed_labels_only"):
+        records.append(dict(snapshot=MAIN, table="nid", reference="diagnostic_consensus",
+                            **recluster(tables[MAIN]["nid"], job, labels, out)))
     records.append(dict(snapshot="train", table="inflow_scale", reference="fixed_classes",
                         **separation(mean[:, None], labels)))
     for kind in np.flatnonzero(days):
@@ -225,10 +229,19 @@ def analyze(audit, key, out, references):
     data = read(audit.prep(job["frequency"]) / "data.json")
     result = defaultdict(list)
     tables = {}
+    state_hashes = {}
     with np.load(audit.cache / "traffic.npz") as traffic:
         mean, curves, days = (traffic[k] for k in ("mean", "curves", "days"))
     for role in roles(job):
         run, model, parameters, counts = restore(audit, key, role, "cpu")
+        if getattr(audit, "dual", False):
+            from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import array_sha256
+            from .common import digest
+            state_hashes[role] = digest({n: array_sha256(t.detach().cpu().numpy())
+                                         for n, t in model.state_dict().items()})
+            counts["state_sha256"] = state_hashes[role]
+            if role == LOSS and read(audit.run(key)/"checkpoint_comparison.json")["same_epoch"]:
+                require(state_hashes[role], state_hashes[MAIN], "same-epoch state equality")
         result["parameter_counts"].append(counts)
         arrays = {k: v.detach().numpy().astype(float) for k, v in parameters.items()}
         np.savez(out / f"{role}.npz", **arrays)
@@ -285,6 +298,9 @@ def analyze(audit, key, out, references):
                 require(init.shape, final.shape, name)
                 delta = final - init
                 row.update(displacement=np.linalg.norm(delta), displacement_rms=np.sqrt(np.mean(delta**2)))
+    if getattr(audit, "dual", False):
+        from analysis.mstt_temporal_mix_e_rep_audit.geometry import extend
+        extend(audit, key, out, result, initial, tables, run.class_time_ids)
     for name, records in result.items():
         csv_table(out / f"{name}.csv", records)
     return summary

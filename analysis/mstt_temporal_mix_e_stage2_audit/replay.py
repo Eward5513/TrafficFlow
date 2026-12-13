@@ -87,35 +87,41 @@ def predict(run, model, data, ids):
                      for k in ("final_pred", "raw_pred")])
 
 
-def baseline(audit, key, run, model, datasets, size, probes, out):
+def baseline(audit, key, run, model, datasets, size, probes, out, *, split="validation", role=MAIN):
     directory = audit.shard("prediction", key)
-    official = read(audit.run(key) / "validation_sampling_metrics.json")["per_seed"]
+    if getattr(audit, "dual", False):
+        directory = directory / role / split
+    root = audit.run(key) if role == MAIN else audit.run(key) / "by_loss"
+    official = read(root / f"{split}_sampling_metrics.json")["per_seed"]
     captured, qc = {}, []
     passed = True
     for seed, data in datasets.items():
         wanted = {int(r["sample_index"]) for r in probes if int(r["sampling_seed"]) == seed}
+        fields = ["pred_raw", "raw_pred_physical"]
+        if getattr(audit, "dual", False) and not (directory / f"seed_{seed}/raw_pred_physical.npy").exists():
+            fields.pop()
         saved = [np.load(directory / f"seed_{seed}/{field}.npy", mmap_mode="r").reshape(len(data), 1406, 4)
-                 for field in ("pred_raw", "raw_pred_physical")]
-        totals = np.zeros((2, 4, 5))
+                 for field in fields]
+        totals = np.zeros((len(saved), 4, 5))
         expected = np.zeros_like(totals)
-        maxima = np.zeros((2, 4))
-        failed = np.zeros((2, 4), dtype=int)
+        maxima = np.zeros((len(saved), 4))
+        failed = np.zeros((len(saved), 4), dtype=int)
         for i in range(0, len(data), size):
             ids = range(i, min(len(data), i+size))
             pred = predict(run, model, data, ids)
             sl = slice(i, i+size)
             # Both physical predictions have the same [batch, node, state] target.
-            truth = np.broadcast_to(data.y_raw[sl, 0], pred.shape)
+            truth = np.broadcast_to(data.y_raw[sl, 0], pred[:len(saved)].shape)
             archived = np.stack([x[sl] for x in saved])
-            delta = abs(pred - archived)
+            delta = abs(pred[:len(saved)] - archived)
             maxima = np.maximum(maxima, delta.max((1, 2)))
             failed += (delta > PROTOCOL["atol"] + PROTOCOL["rtol"]*abs(archived)).sum((1, 2))
-            totals += moments(pred, truth).sum((1, 2))
+            totals += moments(pred[:len(saved)], truth).sum((1, 2))
             expected += moments(archived, truth).sum((1, 2))
             for n in ids:
                 if n in wanted:
                     captured[seed, n] = pred[:, n-i].copy()
-        for k, variant in enumerate(("final", "raw")):
+        for k, variant in enumerate(("final", "raw")[:len(saved)]):
             for j, state in enumerate(STATES):
                 actual = metrics(totals[k, j])
                 target = metrics(expected[k, j])
@@ -123,7 +129,7 @@ def baseline(audit, key, run, model, datasets, size, probes, out):
                 ok = (failed[k, j] == 0 and abs(actual[0]-target[0]) <= PROTOCOL["mae_atol"]
                       and (reported is None or abs(actual[0]-reported) <= PROTOCOL["mae_atol"]))
                 passed &= bool(ok)
-                qc.append(dict(scope="full_validation", sampling_seed=seed, variant=variant, state=state,
+                qc.append(dict(scope="full_"+split, sampling_seed=seed, variant=variant, state=state,
                                windows=len(data), max_abs=maxima[k, j], failures=failed[k, j], passed=ok,
                                archive_mae=target[0], reported_mae=reported,
                                delta_mae=actual[0]-target[0], **numbers(actual)))
@@ -143,7 +149,9 @@ def forward_probes(run, model, datasets, size, probes):
 
 def summarize(pred, truth, probes, labels):
     dates = sorted({r["date"] for r in probes})
-    groups = {"all": ["all"], "date": dates, "period": PERIODS, "class": range(int(labels.max())+1)}
+    groups = {"all": ["all"], "date": dates, "period": PERIODS}
+    if labels is not None:
+        groups["class"] = range(int(labels.max())+1)
     for variant, value in zip(("final", "raw"), pred):
         m = moments(value, truth)
         for field, names in groups.items():
@@ -161,7 +169,7 @@ def summarize(pred, truth, probes, labels):
             yield (variant, field), names, np.array(by_seed)
 
 
-def gradients(run, model, tables, datasets, records, out):
+def gradients(run, model, tables, datasets, records, out, *, diagnostic=False):
     coeff = run.config["projection_raw_loss_weight"]
     windows = []
     pairs = defaultdict(list)
@@ -175,8 +183,12 @@ def gradients(run, model, tables, datasets, records, out):
         objective = losses[0] + coeff * losses[1]
         grads = [torch.autograd.grad(objective[j], tuple(tables.values()), retain_graph=j < 3, allow_unused=True)
                  for j in range(4)]
-        for name, group in zip(tables, zip(*grads)):
+        grouped = list(zip(tables, zip(*grads)))
+        for name, group in grouped:
             row = dict(sampling_seed=seed, sample_index=i, date=record["date"], table=name, raw_weight=coeff)
+            if diagnostic:
+                check(all(g is not None for g in group), f"disconnected diagnostic gradient {name}")
+                row.update(kind="diagnostic_gradient", period=record["period"])
             vectors = {}
             for state, g in zip(STATES, group):
                 row[state+"_disconnected"] = g is None
@@ -191,6 +203,9 @@ def gradients(run, model, tables, datasets, records, out):
                 row[state+"_zero"] = norm == 0
                 row[state+"_norm"] = norm
                 row[state+"_rms"] = None if norm is None else norm / np.sqrt(tables[name].numel())
+                if diagnostic and name.endswith(".qkv.weight"):
+                    for part, tensor in zip("qkv", g.chunk(3, dim=0)):
+                        row[f"{state}_{part}_l2"] = float(tensor.norm())
             valid = []
             for a, b in combinations(STATES, 2):
                 cos = float(vectors[a] @ vectors[b]) if a in vectors and b in vectors else None

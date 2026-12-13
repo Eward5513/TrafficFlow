@@ -125,6 +125,10 @@ def valid(audit, stage, key, fingerprint):
         state = read(folder / "done.json")
         if state["fingerprint"] != fingerprint or state["status"] != "done" or state["files"] != inventory(folder):
             return None
+        if getattr(audit, "dual", False):
+            if (state["schema"] != 1 or state["output_sha256"] != digest(state["files"])
+                    or state["summary_sha256"] != digest(state["summary"])):
+                return None
         if stage == "prepare":
             from .common import SEEDS, SPLITS
             if sha(audit.cache / "traffic.npz") != state["summary"]["traffic_sha256"]:
@@ -133,11 +137,15 @@ def valid(audit, stage, key, fingerprint):
                 for split in (("train", *SPLITS) if seed == 42 else SPLITS):
                     file = folder / f"mapped/{split}_{seed}.json"
                     manifest = read(file)
+                    if getattr(audit, "dual", False):
+                        from MSTT.data.mapped_windows import cache_intact
+                        if not cache_intact(manifest):
+                            return None
                     for field in ("x", "x_raw", "y", "y_raw", "day_index", "window_start_slot", "target_slot"):
                         if not (Path(manifest["directory"]) / f"{field}.npy").is_file():
                             return None
         return state
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 

@@ -460,6 +460,8 @@ class MSTT(nn.Module):
         return self.io_gate(embedded, block_output)
 
     def parameter_count(self) -> int:
+        if self.class_time is not None:
+            return sum(p.numel() for p in self.parameters())
         return int(sum(param.numel() for param in self.parameters() if param.requires_grad))
 
     def architecture_summary(self) -> dict[str, Any]:

@@ -83,8 +83,10 @@ def csv_table(path, records):
         writer = csv.DictWriter(stream, fields)
         writer.writeheader()
         for record in records:
-            writer.writerow({k: encode(v) if isinstance(v, (list, tuple, dict)) else v for k, v in record.items()})
-    check(path.stat().st_size < 90 * 1024**2, f"oversize table {path}")
+            writer.writerow({k: encode(v) if isinstance(v, (list, tuple, dict)) or getattr(v, "ndim", 0) else v
+                             for k, v in record.items()})
+    if not os.environ.get("MSTT_REP_CACHE"):
+        check(path.stat().st_size < 90 * 1024**2, f"oversize table {path}")
 
 
 def package_key(job):

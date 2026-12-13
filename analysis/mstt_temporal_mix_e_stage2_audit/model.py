@@ -83,9 +83,11 @@ def restore(audit, key, role, device):
     for name, table in tables.items():
         require(tuple(table.shape), shapes[name], name)
         check(bool(torch.isfinite(table).all()), name)
-    if not stage:
+    if not stage and role == MAIN:
         require(array_sha256(tables["nid"].detach().cpu().numpy()), job["anchor"]["nid_sha256"], "NID")
         require(epoch, job["anchor"]["epoch"], "historical epoch")
+    elif not stage:
+        require(array_sha256(tables["nid"].detach().cpu().numpy()), job["anchor"]["loss_nid_sha256"], "loss NID")
     counts = dict(total=sum(p.numel() for p in params.values()),
                   embedding=sum(p.numel() for n, p in params.items()
                                 if n.startswith(("embedding.", "adaptive.", "class_time."))),
@@ -93,6 +95,10 @@ def restore(audit, key, role, device):
                   **{n: p.numel() for n, p in tables.items()})
     require(counts["total"], meta["parameter_count"], "parameter count")
     require(counts["total"], payload["model_parameter_count"], "checkpoint parameter count")
+    if getattr(audit, "dual", False):
+        counts["trainable"] = sum(p.numel() for p in params.values() if p.requires_grad)
+        counts["frozen"] = counts["total"] - counts["trainable"]
+        require(counts["frozen"], 25184 if job.get("policy") else 0, "restored frozen count")
     require(counts["adaptive"], 539904 if job["kind"] == "e" else 0, "Adaptive parameters")
     return run, model, tables, dict(role=role, epoch=epoch, selection_field=field,
                                     validation_value=history[epoch][field], **counts)
