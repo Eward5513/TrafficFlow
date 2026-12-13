@@ -50,7 +50,8 @@ def resources():
 
 def code():
     folder = Path(__file__).resolve().parent
-    files = [*sorted(folder.glob("*.py")), folder/"README.md", code_root()/"data_root.py"]
+    files = [p for p in sorted(folder.glob("*.py")) if p.name != "frozen_run.py"]
+    files.extend([folder/"README.md", code_root()/"data_root.py"])
     return {str(p.relative_to(code_root())): sha(p) for p in files}
 
 
@@ -190,6 +191,10 @@ def controller(args, root, scratch, archive, lock):
     stamps = {k: dependencies(item, common["history"]) for k, item in items.items()}
     active, assigned = {}, {}
     status = root/"status.json"
+    locks = (lock,) if args.parent_lock is None else (lock, args.parent_lock)
+
+    def stopping():
+        return (root/"STOP").exists() or bool(args.parent_stop and Path(args.parent_stop).exists())
 
     def update(state):
         write(status, dict(session=str(run), pid=os.getpid(), started=start, updated=time.time(), stage=stage,
@@ -218,7 +223,7 @@ def controller(args, root, scratch, archive, lock):
                             src["identity"]["files"]["best_checkpoint.pt"], key)
         pending = list(jobs(stage, items, ready))
         while pending or active:
-            stop = (root/"STOP").exists()
+            stop = stopping()
             while pending and len(active) < workers and not stop:
                 key, deps = pending.pop(0)
                 if stage == "probe" and "describe" not in deps:
@@ -250,13 +255,13 @@ def controller(args, root, scratch, archive, lock):
                 write(attempt/"request.json", request)
                 env = dict(os.environ, **{k: str(threads) for k in THREADS}, CUDA_VISIBLE_DEVICES="",
                            OMP_MAX_ACTIVE_LEVELS="1", MKL_DYNAMIC="FALSE", OMP_DYNAMIC="FALSE")
-                if (root/"STOP").exists():
+                if stopping():
                     stop = True
                     break
                 with (attempt/"worker.log").open("xb") as log:
                     proc = subprocess.Popen([sys.executable, "-B", "-u", "-m", __spec__.name,
                                              "--worker", str(attempt/"request.json")],
-                                            env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=(lock,))
+                                            env=env, stdout=log, stderr=subprocess.STDOUT, pass_fds=locks)
                 active[key] = proc, attempt
                 print(f"started {key} {proc.pid}", flush=True)
             for key, (proc, attempt) in list(active.items()):
@@ -286,7 +291,8 @@ def controller(args, root, scratch, archive, lock):
         from .delivery import deliver
         folder = Path(ready["report"]["out"])
         if read(folder/"QC.json")["passed"]:
-            deliver(folder, archive)
+            if not args.defer_delivery:
+                deliver(folder, archive)
         else:
             blocked["QC"] = str(folder/"BLOCKERS.md")
     update("blocked" if blocked else "complete")
@@ -301,6 +307,9 @@ def main():
     parser.add_argument("--source-batch", choices=[SOURCE], default=SOURCE)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--no-history", action="store_true")
+    parser.add_argument("--defer-delivery", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--parent-lock", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--parent-stop", help=argparse.SUPPRESS)
     for stage, (workers, threads) in LIMITS.items():
         parser.add_argument(f"--{stage}-workers", type=int, default=workers, choices=range(1, workers+1))
         parser.add_argument(f"--{stage}-threads", type=int, default=threads, choices=range(1, threads+1))

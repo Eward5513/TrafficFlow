@@ -1,4 +1,103 @@
-# CPU2 冻结 AFR 候选审计
+# CPU2 冻结专家、独立路由分类与 AFR 补充审计
+
+主入口为 `frozen_run`，协议为 `frozen_train_router_v2`。完整批次依次盘点并固定方案、执行 CPU 冻结前向、训练独立分类器、回放固定候选、运行旧留日审计、汇总 QC 并归档。下文命令供获准正式执行时使用。本文不提供实测结果。
+
+## 在 CPU2 启动主实验
+
+使用交互式 Bash 加载本机环境。非交互式 Bash 可能在 .bashrc 中提前返回。该机默认代码根指向其它工作树，必须在当前会话重设。当前核对到的解释器为 `/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python`。数据和输出根均为 `/data/tzhang174/TrafficFlow`，临时根为 `/data/tzhang174/trafficflow-local/tmp`。先在正确的 `exp/mstt-functional-routing` 工作树设置变量，查询或恢复时也用这段。
+
+```bash
+source "$HOME/.bashrc"
+cd /mnt/gpu2Data/tzhang174/TrafficFlow-worktrees/mstt-functional-routing
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)" CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1
+unset MSTT_AFR_DIRECT
+PY=/mnt/gpu2Data/tzhang174/env/trafficflow/bin/python
+B=timee_afr_v2_frozen_router_cpu2
+O="$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/$B"
+T="$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/$B"
+G="$TRAFFICFLOW_CODE_ROOT/analysis/mstt_auto_functional_routing/report/cpu2/$B"
+AFR=("$PY" -B -u -m analysis.mstt_auto_functional_routing.oracle_learnability.frozen_run
+  --source-batch timee_afr_v1_gpu4 --batch-id "$B" --workers 8 --threads 15
+  --cpu-limit 120 --memory-gib 384 --worker-gib 48)
+git status --short --branch
+printf '%s\n' "$PY" "$TRAFFICFLOW_CODE_ROOT" "$TRAFFICFLOW_DATA_ROOT" "$O" "$T" "$G"
+```
+
+完整流水线的前台命令为 `"${AFR[@]}" --stage all`。长时间运行可改用以下后台命令，只启动一次。
+
+```bash
+mkdir -p "$T"
+LOG="$T/launch-$(date -u +%Y%m%dT%H%M%SZ).log"
+nohup setsid "${AFR[@]}" --stage all </dev/null >>"$LOG" 2>&1 &
+printf 'launcher=%s log=%s\n' "$!" "$LOG"
+```
+
+查询控制器、原始报告位置和日志。setsid 可能另起进程。以 status.json 的 pid、created 和 start_ticks 为准，核对 ps 和 /proc 的第 22 字段，间隔约 20 秒观察 time 和 heartbeat 更新。退出后留存的状态文件不能单独证明进程存活。旧审计另有独立的 status.json。
+
+```bash
+cat "$O/status.json" "$O/heartbeat"
+PID=$(awk '/^  "pid":/ {gsub(/,/, "", $2); print $2; exit}' "$O/status.json")
+ps -p "$PID" -o pid,lstart,etime,nlwp,rss,time,cmd
+awk '{print $22}' "/proc/$PID/stat"
+tail -n 30 "$T"/launch-*.log
+find "$O/operations" -name worker.log -printf '%T@ %p\n' | sort -nr | head
+cat "${O}_legacy_lodo/status.json"
+```
+
+用 `touch "$O/STOP"` 停止派发。活动前向完成当日，分类器完成当前 epoch 或增树段，评估在日边界退出，正在汇总的任务和旧审计已派发任务排空。等 reason 为 stopped 且进程退出后再恢复。异常退出没有 STOP 时直接恢复。锁由控制器与多层子进程共同持有，仍在排空时重新启动会遇到锁冲突。
+
+```bash
+if [ -f "$O/STOP" ]; then mv "$O/STOP" "$O/STOP.$(date -u +%s)"; fi
+LOG="$T/launch-$(date -u +%Y%m%dT%H%M%SZ).log"
+nohup setsid "${AFR[@]}" --stage all --resume </dev/null >>"$LOG" 2>&1 &
+```
+
+单阶段补跑时从下列命令选一条。入口会按顺序校验前置收据，只补指定阶段。缺失的依赖记为 blocked，需补齐对应阶段或用 all 恢复。首次从空目录只提取可省去 --resume。旧子批次名称为 `timee_afr_v2_frozen_router_cpu2_legacy_lodo`，由主入口自动调用。
+
+```bash
+"${AFR[@]}" --stage extract --resume
+"${AFR[@]}" --stage fit --resume
+"${AFR[@]}" --stage evaluate --resume
+"${AFR[@]}" --stage audit --resume
+"${AFR[@]}" --stage report --resume
+```
+
+## 主实验数据与身份
+
+- 来源为提交 `171b2828ff62a4937af7378e52852ba6f42be7a9` 的 AFR 清单。原 job 原样哈希，核对 canonical relative 和 run_id 后在 CPU2 解析路径。C 为共享 128 加两个 24 维 FFN 分支，E 为共享 FFN176 加独立预测头。各在 30min、1h、2h、day 的 variable 数据上保留 seed 42 的 best_checkpoint.pt，按五个验证采样的平均流入 MAE 选定。核对配置、训练历史、选中轮次、原件 SHA 和冻结参数摘要。训练完成后选定并冻结的专家快照可能早于末轮。无需恢复清理掉的 last，也不切换至 best-by-loss。
+- 各权重按原清单和 split_manifest 分别处理 train42 的 20 日、validation42–46 每采样 4 日、test42–46 每采样 5 日。每个对象 65 个日块，三侧各 7,789,240、7,789,240、9,736,550 行。日内索引为 (目标 slot−11)×1406+原节点位置，目标 slot 为 11 至 287。以日期、目标 slot、字符串道路 ID 配对物理目标，另记 split 和 sampling seed。20 个训练日无需连续。完整保留零流量与所有道路。五采样共享日期和目标。
+- 仅构建 CPU 模型，严格载入归档权重，eval、冻结参数、inference_mode。按 4 窗口前向，每个窗口只算一次，三方法复用。只读 hook 直接取 router 输入，并对照 C 的 ffn_norm 或 E 的 head.norm 沿时间轴取均值。仅 mean96 float32 可进分类器。日块的 x 是末步观测流入、速度、计数。y、raw、final 遵循共享状态顺序。其余列包括原 logits、route、fixed、两支 loss、流入 error、delta、production、exact、inflow、task 与 inflow 的 tie 和 near。键、标签、候选和观测字段不拼接为分类输入。
+- production 复用原 float32 四量 final MAE 加 0.5 倍 raw MAE，绝对损失差 ≤ 1e−6×(1+两损失绝对值最大值) 则取 fixed bit。exact 为精确最小任务损失，inflow 为 float64 物理流入绝对误差最小，精确平局都取 fixed。两类 near 分别用自身损失或误差按同一相对公式计算。原 LODO 的 P1 仍拟合 exact。
+- 验证、测试与原候选逐日逐采样对齐。目标、末步观测、固定 bit 完全相等。raw、final、loss、logits 逐值上限为 5e−4 + 2e−5×原值绝对值。分日和分采样的各状态 final MAE、整体 final/raw MAE 与 objective 均用 atol=rtol=1e−5，历史路由干预重放沿用原容差。仅允许原 logit 间距不超过两项实测扰动绝对值之和加 1e−6 的路由翻转。生产标签变化须有一侧 near，或原间距不超过两项扰动绝对值之和加原 near 阈值。分别记录最大差、越界数、路由翻转、赢家翻转、near 状态变化。超限保留失败证据，阻塞该对象。
+
+## 独立分类和固定评分
+
+先写 classifier_plan.json。每个对象依次独立初始化 linear96、mlp96、hgb96，共 24 个槽。只用全量 train42 无权 CE，seed 42，原始 mean96 不变换。拟合进程只获得 train/validation 分片视图。test 在提取阶段封存，模型与对照锁定后才能评分。
+
+|方法|固定配置|完整评分和早停|
+|---|---|---|
+|linear96、mlp96|Linear(96,2) 或 96→16→SiLU→2，float32，Adam lr=.001、weight_decay=.0001，batch 16384|每 epoch 按种子打乱日块和块内行，每行一次，保留尾批。10 至 50 epochs，耐心 8|
+|hgb96|sklearn HistGradientBoostingClassifier，log_loss，学习率 .1，深度 4，15 叶，每叶至少 500，128 箱，L2=1，无类别权重和类别特征，random_state=42|warm_start，同序全量矩阵每次增加 5 棵树，关闭内部早停和验证切分。20 至 50 棵，耐心 3 次检查|
+
+每个检查点以固定参数重评完整训练和验证。验证 BA 和流入 MAE 各维护一个实质改善锚点，累计严格超过 .0001 和 .00001 才分别清零耐心。所有可定义指标均耗尽耐心才早停。实际最优值每次严格改善即独立序列化，并列保留最早。budget_limit 表示达到预算上限。每个采样支持相同，全验证 MAE 等价于五采样等权平均。两快照共用轨迹。按 BA 选分类证据，按流入 MAE 选部署证据，预选方法只比较后者，平局依次取 linear96、mlp96、hgb96。
+
+train 整侧单类记 degenerate_target，常数决策单列，不计二类拟合。仅验证单类时按 MAE 选择，BA 不可选。决策按概率 argmax，平局取 0。类别缺失时 BA、AUC 留空，CE 取真类概率的负对数，概率下限为 float64 最小正正规数。无概率的硬规则不报 CE。AUC 对 production 全体及日采样块计算。分类表包含三种赢家各自的 all、排除精确平局、排除 near 三套混淆矩阵。
+
+多数类取 train，固定专家、按 .05 网格取专家 1 权重的四状态共用凸组合、流入 gap 上四分位均取完整 validation。高 gap 严格超过该边界。另列均值、原路由和两种事后 Oracle。B/D 随机对照与 Base 仅引用同日同采样历史验证与测试指标，train 留空。误差差值均为当前减对照。硬路由逐行检查流入误差等于最小误差加 abs(e1−e0)×错选流入赢家指示量。兑现率为 (固定−当前)/(固定−流入 Oracle)，空间 ≤ 1e−10 留空，不截断。pooled 使用总混淆矩阵、总平方误差、总绝对误差和总目标绝对值，WAPE 为百分数。day_macro 为先合并同日采样再跨日平均。按日配对解释，不能把道路行当独立实验。原 test 已查看，仅作后验探索。结论限于本批快照、mean96、标签和预算。
+
+## 资源、恢复与交付
+
+- 新阶段最多 8 个模型 worker，每个 15 个算子线程，Torch inter-op 1，无 DataLoader 子进程和嵌套并行。控制器与 worker 共用最多 120 个逻辑 CPU，worker 之间 affinity 不重叠。旧子协议按下文四阶段串接。根据 affinity、cgroup v2 祖先额度和可用 RAM 下调。保留有效总内存 20% 与 64 GiB 的较大者，同时最多使用可用量一半。默认总预算 384 GiB，预留控制器 1 GiB，单新 worker 上限 48 GiB，默认实际分配 47.875 GiB。在进度保存及收据处检查峰值 RSS，属于分配与采样检查，无内核硬隔离。旧协议的 RLIMIT_AS 仅限旧子进程。HGB 的 train 矩阵约 2.99 GB，另需验证矩阵、float64 副本、分箱与工作缓冲。
+- 启动按清单估算。八对象共 202,520,240 行，mean96 约 77.77 GB、监督与候选约 28.56 GB、六份快照决策上限约 20.66 GB、旧临时缓存约 45.43 GB。另预留输出 32 GiB、临时 16 GiB、工作树 16 GiB，按文件系统合并后增加 20% 余量。输出和临时同盘约需 250.3 GiB，工作树约需 19.2 GiB。重启也按完整预算检查。CPU2 无需同盘再备份。
+- O/operations 每次尝试保存独立清单、方案、选择锁、请求、进度、日志、收据和 resources.jsonl。状态记录 PID、启动身份、线程、RSS、CPU 时间、IO 和等待原因。ETA 按已完成工作估算，训练按当前方法距上限估算。O/state 只索引带签名收据。提取签名包含原件身份、数据与模型代码和 schema，按日期原子保存并复核 SHA。拟合绑定数据集、实现、版本和方案，从最近完整 epoch 或增树段恢复模型、优化器或树、随机状态、曲线、锚点和耐心。评估绑定选择锁和指标实现。旧审计与汇总报告单独签名。仅改分类器可复用特征，仅改汇总可复用训练。无效收据保留排查，不自动覆盖已有成功代次。
+- O/features、classifiers、evaluation 保存原始 NPZ、训练状态、快照和逐样本概率与路由。O/reports 保留综合报告原件。退出 0 表示所选步骤完成，2 表示存在缺口，3 表示排空，启动与全局身份异常另行非零退出。只在完整 QC 通过后交付 G。已有 G 只接受同代校验，存在其它代次时保留原件并阻塞交付。
+- G 包含 REPORT.md、QC.json、BLOCKERS.md、运行说明、输入和 checkpoint 清单、数据与决策分片 SHA、分类计划和选择锁、训练曲线、快照与停止表、重放 QC、classifier_metrics、metrics_by_day_seed、confusion_matrices、route_regret、resources 和完整 legacy_validation_lodo_v1 附录。附录采用原始历史候选与独立日期限制，不参与主实验选择。分片与独立产物提交方法见文末。程序不提交 Git。
+
+---
+
+# 旧独立子协议 legacy_validation_lodo_v1
+
+以下限制和独立启动命令仅适用于旧验证四日 LODO。主批次会在固定评分后自动运行该子协议，无需另启。
 
 核心问题是合法输入能否预测**有价值的条件损失差**。若两个专家仅覆盖同一目标分布的高低残差，事后 Oracle 仍能很强。这里不更新模型或原路由器，不调用 MSTT、Torch、CUDA、GPU4 的调度和恢复代码，不回放主干。统计拟合与评分只在正式启动后发生。
 
