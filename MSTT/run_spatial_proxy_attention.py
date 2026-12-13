@@ -23,7 +23,7 @@ from analysis.mstt_spatial_proxy_attention_audit.protocol import (
 from data_root import code_root, data_root, new_run_id, output_root, tmp_root
 from task_runtime import bulk_workspace, gpu_lock_dir, scheduler_dir, validate_task_id
 
-BRANCH = "exp/mstt-spatial-proxy-attention"
+BRANCH = "exp/mstt-attention-lowrank"
 STAGES = ("train", "archive", "capture", "intervene", "aggregate")
 GPU = {"train", "capture", "intervene"}
 GB = 10**9
@@ -42,7 +42,12 @@ def mounted(path, role):
     host, sep, exported = spec["source"].partition(":")
     host = host.split("@")[-1]
     require(sep and exported.startswith("/"), f"unknown mount {spec}")
-    if host.split(".")[0].lower() != "cpu2":
+    # Some GPU4 hosts mount CPU2 by address without a DNS alias. Pin the
+    # verified export and mount point together, including in every worker.
+    if os.environ.get("SPA8_CPU2_SOURCE"):
+        require(spec["source"] == os.environ["SPA8_CPU2_SOURCE"] and
+                spec["target"] == os.environ["SPA8_CPU2_MOUNT"], f"CPU2 mount changed: {spec}")
+    elif host.split(".")[0].lower() != "cpu2":
         require(socket.gethostbyname(host) == socket.gethostbyname("cpu2"), f"unverified CPU2 server {host}")
     remote = Path(exported) / path.relative_to(spec["target"])
     require(remote == Path(os.environ[f"SPA8_CPU2_{role}"]), f"unexpected CPU2 {role} {remote}")
@@ -320,7 +325,11 @@ def heartbeat(info, root):
         work = root / "trafficflow/tasks" / info["job"]["run_id"]
         for last in work.glob("xuancheng26/training_results_3s/datasets/*/*/MSTT/*/*/*/*/*/last_checkpoint.pt"):
             history = last.parent / "training_history.json"
-            info.update(last=str(last), modified=last.stat().st_mtime)
+            try:
+                modified = last.stat().st_mtime
+            except FileNotFoundError:  # trainer removes last during finalization
+                continue
+            info.update(last=str(last), modified=modified)
             if history.exists():
                 rows = read(history)
                 if rows:
