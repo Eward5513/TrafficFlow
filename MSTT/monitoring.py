@@ -1617,6 +1617,11 @@ class RunMonitor:
             "head": any(name.startswith("head") for name in present),
             "projection": any(name.startswith("projection") for name in present),
         }
+        if config.get("use_class_time_embedding"):
+            params = dict(self.model.named_parameters())
+            for name in ("embedding.time_tables.tod", "embedding.time_tables.jointhour",
+                         "class_time.st_table", "class_time.pe_table"):
+                catalog[name] = name in params
         payload = {
             "run_id": self._run_id(),
             "code_version": CODE_VERSION,
@@ -3292,7 +3297,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
     run.assert_class_time_checkpoint(checkpoint, role="best_by_inflow")
-    model.load_state_dict(checkpoint["model_state_dict"])
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     monitor = RunMonitor(run, model, train_data_sha256=checkpoint.get("data_file_sha256"))
     monitor.level = max(monitor.level, 4)
     manifest_path = run_dir / "monitoring" / "manifest.json"

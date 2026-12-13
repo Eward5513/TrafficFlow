@@ -3,7 +3,7 @@ import os
 import sys
 import traceback
 
-from .common import Audit, check, digest, read, sha, write
+from .common import Audit, check, controls, digest, read, sha, write
 
 
 def inventory(root):
@@ -12,9 +12,7 @@ def inventory(root):
             and ("mapped" not in p.relative_to(root).parts or p.suffix == ".json")}
 
 
-def main():
-    name, stage, key, fingerprint = sys.argv[1:]
-    audit = Audit(name).load()
+def execute(audit, stage, key, fingerprint, references=None):
     out = audit.shard(stage, key)
     out.mkdir(parents=True, exist_ok=True)
     status = audit.status(stage, key)
@@ -22,6 +20,7 @@ def main():
     (out / "done.json").unlink(missing_ok=True)
     (out / "progress.json").unlink(missing_ok=True)
     state = dict(stage=stage, key=key, fingerprint=fingerprint, pid=os.getpid(),
+                 operator_threads=int(os.environ["MSTT_NUM_THREADS"]),
                  gpu=os.environ.get("CUDA_VISIBLE_DEVICES"), status="running")
     write(status, state)
     import torch
@@ -38,7 +37,11 @@ def main():
             from .replay import replay as action
         else:
             raise ValueError(stage)
-        details = action(audit, key, out)
+        if stage == "static":
+            refs = controls(audit.sources[key]) if references is None else references
+            details = action(audit, key, out, {r: audit.shard("static", k) for r, k in refs.items()})
+        else:
+            details = action(audit, key, out)
         files = inventory(out)
         check(files, "no shard outputs")
         state.update(status="done", files=files, summary=details, output_sha256=digest(files))
@@ -58,4 +61,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(execute(Audit(sys.argv[1]).load(), *sys.argv[2:]))

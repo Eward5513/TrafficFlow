@@ -7,7 +7,7 @@ import fcntl
 from pathlib import Path
 import sys
 
-from MSTT.class_time_data import CODE, canonical_parent, install_package, jobs, require
+from MSTT.class_time_data import CODE, canonical_parent, install_package, jobs, require, wide_jobs
 from MSTT.run_contract import assess_run, read_object
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import atomic_json, file_sha256, safe_id
 
@@ -61,7 +61,7 @@ def main(argv=None):
     parser.add_argument("--target-root", type=Path)
     parser.add_argument("--status-file", type=Path)
     args = parser.parse_args(argv)
-    matrix = {entry["key"]: entry for entry in jobs()}
+    matrix = {entry["key"]: entry for entry in (wide_jobs() if args.job.endswith("/width112") else jobs())}
     if args.job not in matrix:
         parser.error(f"unknown job {args.job}")
     job, run_id = matrix[args.job], safe_id(args.run_id)

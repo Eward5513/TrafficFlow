@@ -87,6 +87,18 @@ def csv_table(path, records):
     check(path.stat().st_size < 90 * 1024**2, f"oversize table {path}")
 
 
+def package_key(job):
+    return job.get("package_key", job["key"] if job["kind"] == "stage2" else None)
+
+
+def roles(job):
+    return tuple(job.get("roles", (MAIN, LOSS) if job["kind"] == "stage2" else (MAIN,)))
+
+
+def controls(job):
+    return job.get("control_source_ids", {k: job["frequency"] + "/" + k for k in ("e", "adaptive0")})
+
+
 class Audit:
     def __init__(self, name):
         self.name = validate_task_id(name)
@@ -110,6 +122,12 @@ class Audit:
 
     def run(self, key):
         return self.source / self.sources[key]["relative"]
+
+    def package_index(self):
+        from MSTT.class_time_data import INPUT_REL, VERSION, require
+        index = read(self.input / INPUT_REL / "manifest.json")
+        require((index["version"], index["expected"], index["ready"]), (VERSION, 20, 20), "package index")
+        return index["packages"]
 
     def shard(self, stage, key):
         return self.cache / stage / key

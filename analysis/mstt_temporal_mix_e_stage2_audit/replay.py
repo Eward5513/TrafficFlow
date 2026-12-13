@@ -228,6 +228,12 @@ def replay(audit, key, out):
     run, model, tables, _ = restore(audit, key, MAIN, "cuda:0")
     datasets = {s: open_data(audit, freq, "validation", s) for s in SEEDS}
     original = {k: p.detach().clone() for k, p in tables.items()}
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import array_sha256
+
+    def weights():
+        return digest({k: array_sha256(p.detach().cpu().numpy()) for k, p in model.named_parameters()})
+
+    before = weights()
     truth = np.stack([datasets[int(r["sampling_seed"])].y_raw[int(r["sample_index"]), 0] for r in probes])
     write(progress, dict(step="full_validation"))
     initial = baseline(audit, key, run, model, datasets, size, probes, out)
@@ -237,9 +243,11 @@ def replay(audit, key, out):
         write(progress, dict(step=name, completed=complete))
         changes = {} if name == "baseline" else replacements(name, original, maps, parts)
         distances = {k: float((v-original[k]).norm()) for k, v in changes.items()}
-        with swapped(tables, original, changes):
-            pred = initial if not changes else forward_probes(run, model, datasets, size, probes)
-        check(all(torch.equal(tables[k], original[k]) for k in changes), f"restore after {name}")
+        try:
+            with swapped(tables, original, changes):
+                pred = initial if not changes else forward_probes(run, model, datasets, size, probes)
+        finally:
+            check(weights() == before, f"parameter hash after {name}")
         for (variant, field), names, sums in summarize(pred, truth, probes, run.class_time_ids):
             if not changes:
                 reference[variant, field] = sums
@@ -257,6 +265,7 @@ def replay(audit, key, out):
     write(progress, dict(step="gradients", completed=complete))
     with torch.enable_grad():
         gradients(run, model, tables, datasets, grad, out)
-    return dict(conditions=complete, probe_windows=len(probes), gradient_windows=len(grad),
+    check(weights() == before, "post-gradient weight hash")
+    return dict(conditions=complete, probe_windows=len(probes), gradient_windows=len(grad), weights_sha256=before,
                 full_validation={str(seed): len(data) for seed, data in datasets.items()},
                 raw_weight=run.config["projection_raw_loss_weight"], gpu=torch.cuda.get_device_name(0))

@@ -17,7 +17,7 @@ import torch
 from torch import nn
 
 from MSTT.model.adaptive_embedding import AdaptiveEmbedding
-from MSTT.class_time_config import validate_layout
+from MSTT.class_time_config import channels, validate_layout
 from MSTT.model.class_time_embedding import ClassTimeEmbedding
 from MSTT.model.embedding import InputEmbedding, resolve_embedding_dims
 from MSTT.model.inflow_statistics_embedding import InflowStatisticsEmbedding
@@ -681,13 +681,13 @@ class MSTT(nn.Module):
             widths = {name: int(embedding.widths[name]) for name in order}
         class_time_report = {}
         if self.class_time is not None:
-            order = ["value", "node", "tod", "joint_hour", "class_time", "window_position"]
-            widths = dict(zip(order, (32, 16, 8, 8, 24, 8)))
+            widths, slices = channels(self.config.to_dict())
+            order = list(widths)
             class_time_report["class_time"] = {
                 **self.class_time.summary(),
                 "identity": {key: value for key, value in self.config.to_dict().items()
                              if key.startswith("class_time_")},
-                "slices": dict(zip(order, ([0, 32], [32, 48], [48, 56], [56, 64], [64, 88], [88, 96]))),
+                "slices": slices,
             }
         if adaptive_on:
             order.append("adaptive")

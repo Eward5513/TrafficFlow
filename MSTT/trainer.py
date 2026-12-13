@@ -1328,7 +1328,7 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
         "time_layout": str(run.config.get("time_layout") or ""),
         "tables": rows,
         "concat_widths": summary.get("concat_widths"),
-        "time_slice": [48, 64],
+        "time_slice": [summary["base_output_dim"] - 16, summary["base_output_dim"]],
         "slot_index_max": 287,
         "day_type_index_max": 1,
         "data_file_sha256": data_sha,
@@ -1569,7 +1569,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
             run.assert_class_time_checkpoint(
                 checkpoint, role="best_by_inflow" if role == "inflow" else "best_by_loss",
             )
-            model.load_state_dict(checkpoint["model_state_dict"])
+            model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
             if role == "inflow" and applicable:
@@ -1708,6 +1708,10 @@ def train_task(
     run_dir = run.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg = run.config
+    if run.class_time_ids is not None:
+        from MSTT.class_time_data import snapshot_binding
+
+        snapshot_binding(cfg, run.class_time_package, run_dir)
     normalization_record = run.input_normalization.record()
     if run.input_normalization.mode != ZSCORE_MODE:
         normalization_record["model_input_distribution"] = {
@@ -1863,19 +1867,13 @@ def train_task(
     run.class_time_evidence = None
     class_time_metadata = {}
     if run.class_time_ids is not None:
-        from MSTT.class_time_data import SNAPSHOT, binding_fields, install_package, load_package
+        from MSTT.class_time_data import binding_fields
         from MSTT.class_time_runtime import TrainingEvidence
 
-        def snapshot_digest(directory):
-            return load_package(
-                directory, frequency=cfg["class_time_frequency"], preprocess=cfg["class_time_preprocess"],
-                k=cfg["class_time_class_count"], manifest_sha=cfg["class_time_manifest_sha256"],
-            )[3]
-
-        install_package(run.class_time_package, run_dir / SNAPSHOT, snapshot_digest)
         class_time_metadata["class_time_binding"] = binding_fields(
             run.class_time_manifest, cfg["class_time_manifest_sha256"],
         ) | {key: saved_config[key] for key in ("class_time_manifest_path", "class_time_config_sha256")}
+        class_time_metadata["operator_threads"] = torch.get_num_threads()
         run.class_time_evidence = TrainingEvidence(run, model, optimizer, start_epoch)
     atomic_write_json(run_dir / "resolved_config.json", saved_config)
     _write_reference_config_diff(run_dir, saved_config)
@@ -2166,7 +2164,7 @@ def train_task(
         inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
         run.capture_sha = inflow_sha
         run.inflow_capture_sha = inflow_sha
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
         if inflow_applicable:
             _check_reloaded_metric(
@@ -2190,7 +2188,7 @@ def train_task(
         else:
             run.capture_role = "by_loss"
             run.capture_sha = _file_sha256(run_dir / BEST_BY_LOSS_FILE)
-            model.load_state_dict(loss_ckpt["model_state_dict"])
+            model.load_state_dict(loss_ckpt["model_state_dict"], strict=True)
             loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
             _check_reloaded_metric(
                 "objective_loss", float(loss_val_metrics["objective_loss"]),
@@ -2209,7 +2207,7 @@ def train_task(
             output_dir=loss_dir, seed_archives=not same_epoch,
         )
         # Root predictions and the monitor stay on the inflow checkpoint.
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         if staged_active(model):
             staged_identity.verify_final(run, model, run_dir)
         if joint_active(model):

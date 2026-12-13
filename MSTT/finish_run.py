@@ -61,9 +61,11 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     verdict = assess_run(run_dir)
     config = read_object(run_dir / "resolved_config.json")
     if config.get("use_class_time_embedding"):
-        from MSTT.class_time_data import verify_binding
+        from MSTT.class_time_data import snapshot_binding, verify_binding
 
-        verify_binding(config, config["task"], config["penetration"])
+        _, _, source = verify_binding(config, config["task"], config["penetration"])
+        if verdict["phase"] == "finish" and _temp_tasks().resolve() in run_dir.resolve().parents:
+            snapshot_binding(config, source, run_dir)
     phase = verdict["phase"]
     temp_tasks = _temp_tasks()
     in_temp = temp_tasks.exists() and temp_tasks.resolve() in run_dir.resolve().parents
@@ -93,6 +95,9 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from MSTT.utils.threads import apply_thread_cap
+
+    apply_thread_cap()
     parser = argparse.ArgumentParser(description="Complete the missing final artifacts of a stopped MSTT run.")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--device", default=None, help="device for any missing evaluation or replay")

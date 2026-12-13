@@ -15,6 +15,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import (
 )
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.delivery import CANDIDATE_FILES, _labels, mapping_roads
 from data_root import resolve_role_path, resolve_xuancheng_dataset, sampling_window_root
+from MSTT.class_time_config import stage_widths
 
 
 SCOPE = "single_frequency_stage2"
@@ -53,8 +54,31 @@ def candidate_key(frequency, preprocess, k):
     return f"{frequency}/{preprocess}/k_{k}"
 
 
-def experiment_id(preprocess, k):
+W112 = {
+    "30min": ("raw", 5, "20261212T092210_083e0eb4"),
+    "1h": ("raw", 4, "20261212T092211_0a38136a"),
+    "2h": ("row_l2", 4, "20261212T092212_f8052d00"),
+    "day": ("row_l2", 4, "20261212T092212_88c14baa"),
+}
+
+
+def experiment_id(preprocess, k, width=96):
+    if width == 112:
+        return f"state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_{preprocess}_k{k}"
     return f"state_aux_gate_tod8_jointhour8_st24_pe8_single_{preprocess}_k{k}"
+
+
+def wide_jobs():
+    path = CODE / "MSTT/configs/temporal_mix_e_stage2_w112/jobs.json"
+    matrix = read_json(path)
+    require(matrix, dict(reference_config_path=CONFIG_PATH, task=TASK, observation_key=RATE,
+                         evaluation_sampling_seeds=list(EVAL_SEEDS), jobs=[
+        dict(frequency=f, dataset_id=DATASETS[f], preprocess=p, k=k, d_model=112,
+             experiment_id=experiment_id(p, k, 112), package_key=candidate_key(f, p, k),
+             paired_run_id=run, model_seed=42, train_sampling_seed=42)
+        for f, (p, k, run) in W112.items()
+    ]), path)
+    return [dict(j, key=j["frequency"] + "/width112") for j in matrix["jobs"]]
 
 
 def jobs():
@@ -82,9 +106,11 @@ def reference_values():
     return reference
 
 
-def expected_values(frequency, preprocess, k):
-    return {**reference_values(),
-            "experiment_id": experiment_id(preprocess, k), "dataset_id": DATASETS[frequency],
+def expected_values(frequency, preprocess, k, width=96):
+    if width == 112:
+        require((preprocess, k), W112[frequency][:2], "fixed W112 classification")
+    return {**reference_values(), **stage_widths(width),
+            "experiment_id": experiment_id(preprocess, k, width), "dataset_id": DATASETS[frequency],
             "use_class_time_embedding": True, "use_adaptive_embedding": False, "adaptive_embedding_dim": None,
             "class_time_class_count": k, "class_time_frequency": frequency, "class_time_preprocess": preprocess,
             "class_time_version": VERSION, "forecast_horizon": 0}
@@ -108,7 +134,7 @@ def is_binding_field(key):
 
 def config_identity(config):
     expected = expected_values(config["class_time_frequency"], config["class_time_preprocess"],
-                               config["class_time_class_count"])
+                               config["class_time_class_count"], config["d_model"])
     # Binding fields are populated from the immutable data package.
     keys = {key for key in expected if not is_binding_field(key)}
     return canonical_sha({
@@ -123,7 +149,7 @@ def validate_binding_config(config, *, portable=False):
     frequency, preprocess, k = (config[key] for key in (
         "class_time_frequency", "class_time_preprocess", "class_time_class_count"))
     key = candidate_key(frequency, preprocess, k)
-    expected = expected_values(frequency, preprocess, k)
+    expected = expected_values(frequency, preprocess, k, config["d_model"])
     for field, value in expected.items():
         if is_binding_field(field):
             continue
@@ -248,6 +274,16 @@ def verify_binding(config, task, rate, graph_info=None, *, package_dir=None):
         for field, value in local.items():
             require(manifest[field], value, f"{frequency} {field}")
     return manifest, labels, directory
+
+
+def snapshot_binding(config, source, run_dir):
+    def verify(directory):
+        return load_package(
+            directory, frequency=config["class_time_frequency"], preprocess=config["class_time_preprocess"],
+            k=config["class_time_class_count"], manifest_sha=config["class_time_manifest_sha256"],
+        )[3]
+
+    install_package(source, run_dir / SNAPSHOT, verify)
 
 
 def canonical_parent(root, job, experiment=None):

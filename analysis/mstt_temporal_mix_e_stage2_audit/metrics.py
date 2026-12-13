@@ -10,7 +10,7 @@ import numpy as np
 
 from MSTT.class_time_data import INPUT_REL, require
 
-from .common import MAIN, LOSS, SEEDS, SPLITS, STATES, check, read, rows
+from .common import MAIN, LOSS, SEEDS, SPLITS, STATES, check, package_key, read, roles, rows
 from .prepare import PERIODS, open_data
 
 SUMS = ("absolute_error_sum", "squared_error_sum", "signed_error_sum", "target_abs_sum", "count")
@@ -78,7 +78,7 @@ def archive(audit, key, role, split, seed, data, save_validation):
             require(identity[field], value, f"{file} {field}")
         grade = "bound_sidecar"
     else:
-        check(job["kind"] != "stage2" and not job["chunked"], sidecar)
+        check(not package_key(job) and not job["chunked"], sidecar)
         grade = "legacy_without_sidecar"
     with np.load(file) as src:
         for field in ("day_index", "target_slot", "window_start_slot", "sample_index"):
@@ -137,6 +137,10 @@ def grouped(pred, data, records, thresholds, road_bins, labels):
         result[key + ":class"] = values.sum(0)
         group(key + ":hour_class", values, hour, 24)
         group(key + ":day_class", values, day, 2)
+        # q is the target step's official rest/work hour. Export class-major 48*c+q.
+        joint = np.zeros((48, *values.shape[1:]))
+        np.add.at(joint, day*24 + hour, values)
+        result[key + ":joint_class"] = joint.swapaxes(0, 1).reshape(-1, 4, 5)
     return result
 
 
@@ -145,7 +149,8 @@ def score(audit, key, out):
     freq = job["frequency"]
     prep = audit.prep(freq)
     path = audit.run(key)
-    stage = job["kind"] == "stage2"
+    package = package_key(job)
+    dual = LOSS in roles(job)
     details = read(prep / "data.json")
     thresholds = details["thresholds"]
     index = defaultdict(list)
@@ -154,18 +159,18 @@ def score(audit, key, out):
     with np.load(audit.cache / "traffic.npz") as traffic:
         bins = np.searchsorted(thresholds["inflow"], traffic["mean"])
     labels = {}
-    for candidate, other in audit.sources.items():
-        if other["frequency"] != freq or other["kind"] != "stage2" or (stage and candidate != key):
+    for candidate, status in details["packages"].items():
+        if package and package != candidate:
             continue
-        if details["packages"][candidate]["status"] == "verified_input":
+        if status["status"] == "verified_input":
             labels[candidate] = np.load(audit.input / INPUT_REL / candidate / "road_class_ids.npy")
     qc = []
-    if stage:
+    if dual:
         errors = read(path / "class_time_errors.json")["roles"]
         same = read(path / "checkpoint_comparison.json")["same_epoch"]
         require(errors[LOSS].get("same_predictions_as"), MAIN if same else None, "prediction reference")
     for split in SPLITS:
-        for role in (MAIN, LOSS) if stage else (MAIN,):
+        for role in roles(job):
             base = path if role == MAIN else path / "by_loss"
             official = read(base / f"{split}_sampling_metrics.json")
             require(official["sampling_seeds"], list(SEEDS), "metric seeds")
@@ -173,16 +178,18 @@ def score(audit, key, out):
             result = defaultdict(list)
             for pos, seed in enumerate(SEEDS):
                 if role == LOSS and same:
-                    result["all"].append(main[pos])
+                    for name, groups in main.items():
+                        result[name].append(groups[pos])
                     grade = "same_predictions_as:" + MAIN
                 else:
                     data = open_data(audit, freq, split, seed)
-                    keep = out / f"seed_{seed}" if stage and split == "validation" and role == MAIN else None
+                    gpu = job.get("gpu_audit", job["kind"] == "stage2")
+                    keep = out / f"seed_{seed}" if gpu and split == "validation" and role == MAIN else None
                     with archive(audit, key, role, split, seed, data, keep) as (src, grade):
-                        if role == MAIN:
+                        if role == MAIN or job.get("source_id"):
                             groups = grouped(src, data, index[split, seed], thresholds, bins, labels)
-                            if stage:
-                                for record, sums in zip(errors[role][split]["per_seed"][str(seed)], groups[key+":class"]):
+                            if package:
+                                for record, sums in zip(errors[role][split]["per_seed"][str(seed)], groups[package+":class"]):
                                     check(np.allclose(sums[:, 0], [record["absolute_error_sum"][s] for s in STATES],
                                                       rtol=1e-6), "class absolute sums")
                                     check(np.all(sums[:, 4] == record["count_per_channel"]), "class support")
@@ -197,7 +204,7 @@ def score(audit, key, out):
                             result["all"].append(total)
                 qc.append(dict(split=split, role=role, seed=seed, windows=len(index[split, seed]), evidence=grade))
             if role == MAIN:
-                main = result["all"]
+                main = result
             for label, _, values in aggregate(np.stack(result["all"])):
                 if label == "pooled":
                     continue

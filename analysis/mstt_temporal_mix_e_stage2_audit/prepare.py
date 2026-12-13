@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 
-from MSTT.class_time_data import DATASETS, INPUT_REL, PHYSICAL, RATE, VERSION, load_package, require
+from MSTT.class_time_data import DATASETS, INPUT_REL, PHYSICAL, RATE, load_package, require
 from MSTT.data import mapped_windows
 from MSTT.data.dataset import train_data_sha256, validate_state_package
 from MSTT.config import task_spec
@@ -13,7 +13,7 @@ from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels, load_c
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import canonical_sha, text_sha256
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.delivery import mapping_roads
 
-from .common import DATA, PERMUTE, QUOTAS, SEEDS, SPLITS, STATES, check, csv_table, digest, read, sha, write
+from .common import DATA, PERMUTE, QUOTAS, SEEDS, SPLITS, STATES, check, csv_table, digest, package_key, read, sha, write
 
 PERIODS = ("00-06", "06-10", "10-16", "16-20", "20-24")
 
@@ -138,17 +138,16 @@ def fixed_permutations(path):
 def catalog(audit, freq, identity):
     """A verified external input can exist even if its trained run is absent."""
     packages = {}
-    for key, job in audit.sources.items():
-        if job["kind"] != "stage2" or job["frequency"] != freq:
+    for job in audit.sources.values():
+        key = package_key(job)
+        if not key or key in packages or job["frequency"] != freq:
             continue
         try:
             check(not audit.config["errors"].get(key), audit.config["errors"].get(key))
             directory = audit.input / INPUT_REL
-            batch = read(directory / "manifest.json")
-            require(batch["version"], VERSION, "class version")
             manifest, _, _, value = load_package(
                 directory / key, frequency=freq, preprocess=job["preprocess"], k=job["k"],
-                manifest_sha=batch["packages"][key]["manifest_sha256"])
+                manifest_sha=audit.package_index()[key]["manifest_sha256"])
             for field in ("node_order_sha256", "node_mapping_sha256", "split_manifest_sha256",
                           "calendar_sha256", "graph_sha256", "dataset_manifest_sha256", "schedule_sha256"):
                 require(manifest[field], identity[field], field)
@@ -208,7 +207,6 @@ def prepare(audit, freq, out):
     # Only this serial preparation subprocess builds the repository's mapped cache.
     # Its default location belongs to the training scheduler and must stay untouched.
     mapped = out / "mapped"
-    mapped_windows.cache_root = lambda: mapped
     for seed, quota in zip(SEEDS, QUOTAS):
         window = audit.window(freq, seed)
         for key in ("split_manifest", "node_mapping", "state_normalization"):
@@ -217,7 +215,7 @@ def prepare(audit, freq, out):
         for split in (("train", *SPLITS) if seed == 42 else SPLITS):
             data = mapped_windows.open_mapped_split(
                 window, RATE, split, input_type="all_sp_c", target_type="all", n_his=12, num_nodes=1406,
-                output_steps=1, expected_count=package["sample_counts"][split])
+                output_steps=1, expected_count=package["sample_counts"][split], cache_directory=mapped)
             write(mapped / f"{split}_{seed}.json", data.manifest)
             dated = attach(data, split)
             day_hash = digest_of_labels(dated)
@@ -244,9 +242,26 @@ def prepare(audit, freq, out):
     for name, entries in (("index", index), ("windows", probes), ("gradient_windows", gradients)):
         csv_table(out / f"{name}.csv", entries)
     fixed_permutations(out / "permutations.json")
+    reused = {}
+    if hasattr(audit, "prior"):
+        import shutil
+
+        prior = audit.prior.report / "probes" / freq
+        try:
+            old = read(prior / "data.json")
+            require(digest(old["identity"]), digest(identity), "prior data identity")
+            for name in ("index.csv", "windows.csv", "gradient_windows.csv", "permutations.json"):
+                require(sha(prior / name), old["files"][name], name)
+                require(sha(out / name), old["files"][name], f"regenerated order {name}")
+            for name in ("windows.csv", "gradient_windows.csv", "permutations.json"):
+                shutil.copyfile(prior / name, out / name)
+            reused = dict(prior_probes=True)
+        except (OSError, KeyError, ValueError) as exc:
+            reused = dict(prior_probes=False, pairing_error=str(exc))
     details = dict(identity=identity, thresholds=thresholds, hour_hits=hits, support=support,
                    traffic_sha256=sha(audit.cache / "traffic.npz"), packages=catalog(audit, freq, identity),
                    files={name: sha(out / name) for name in ("index.csv", "windows.csv", "gradient_windows.csv",
                                                            "permutations.json")})
+    details.update(reused)
     write(out / "data.json", details)
     return details
