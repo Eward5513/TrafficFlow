@@ -1,0 +1,210 @@
+{
+  "protocol": "afr_independent_full_representation_v4",
+  "batch": "timee_afr_v4_independent_full_representation_gpu4",
+  "keys": [
+    "C_30min",
+    "C_1h",
+    "C_2h",
+    "C_day",
+    "E_30min",
+    "E_1h",
+    "E_2h",
+    "E_day"
+  ],
+  "priority": [
+    "FULL_I_CE",
+    "FULL_I_GAP_CE"
+  ],
+  "slots": [
+    [
+      "C_30min",
+      "FULL_I_CE"
+    ],
+    [
+      "C_30min",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "C_1h",
+      "FULL_I_CE"
+    ],
+    [
+      "C_1h",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "C_2h",
+      "FULL_I_CE"
+    ],
+    [
+      "C_2h",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "C_day",
+      "FULL_I_CE"
+    ],
+    [
+      "C_day",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "E_30min",
+      "FULL_I_CE"
+    ],
+    [
+      "E_30min",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "E_1h",
+      "FULL_I_CE"
+    ],
+    [
+      "E_1h",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "E_2h",
+      "FULL_I_CE"
+    ],
+    [
+      "E_2h",
+      "FULL_I_GAP_CE"
+    ],
+    [
+      "E_day",
+      "FULL_I_CE"
+    ],
+    [
+      "E_day",
+      "FULL_I_GAP_CE"
+    ]
+  ],
+  "references": {
+    "C_30min": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "B_30min"
+    },
+    "C_1h": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "B_1h"
+    },
+    "C_2h": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "B_2h"
+    },
+    "C_day": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "B_day"
+    },
+    "E_30min": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "D_30min"
+    },
+    "E_1h": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "D_1h"
+    },
+    "E_2h": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "D_2h"
+    },
+    "E_day": {
+      "mean96": [
+        "I_CE",
+        "I_GAP_CE",
+        "P_CE"
+      ],
+      "Base": "TimeE",
+      "random": "D_day"
+    }
+  },
+  "historical_commit": "4a51969aeed933d60da37bd8f7fff3d896772106",
+  "historical_generation": "cc17d47e17494db88a9c3276e75e801b",
+  "model_seed": 42,
+  "shuffle_seed": 42,
+  "train_seed": 42,
+  "scoring_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "channels": [
+    "inflow",
+    "outflow",
+    "accumulation_start",
+    "accumulation_end",
+    "average_speed_raw",
+    "speed_observation_count"
+  ],
+  "identity": "dataset/split/seed/date/target_slot/edge_id; window-major node-minor",
+  "input": "standardized [12,6], global node_index, actual TOD, arranged_rest",
+  "representation": "gated Value32 | NID16 | TOD8 | JointHour8 | relative Adaptive32",
+  "initialization": "fresh CPU defaults, joint optimization, identity gate",
+  "embedding_dropout_scope": "base",
+  "embedding_dropout": 0.1,
+  "head_dropout": 0,
+  "head": "time-major flatten -> Linear(1152,16) -> SiLU -> Linear(16,2)",
+  "targets": {
+    "FULL_I_CE": "inflow CE",
+    "FULL_I_GAP_CE": "inflow CE * FP32(gap/train42_mean)"
+  },
+  "precision": "FP32, no AMP/TF32/compile; FP64 inflow errors, normalization and aggregation",
+  "deployment": "argmax logits, ties to zero; select method only by validation inflow MAE",
+  "selection": {
+    "best_inflow_mae": "validation inflow MAE",
+    "best_balanced_accuracy": "validation production BA"
+  },
+  "min_delta": {
+    "balanced_accuracy": 0.0001,
+    "inflow_mae": 1e-05
+  },
+  "maximum": 50,
+  "neural": {
+    "batch_size": 16384,
+    "optimizer": "Adam",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "minimum": 10,
+    "patience": 8
+  },
+  "threshold": "validation p1 > t, tied groups, default by logits"
+}
