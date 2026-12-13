@@ -53,6 +53,9 @@ filled in at import.
 - `TRAFFICFLOW_TMP_ROOT` — local task directories
   (`trafficflow/tasks/<task-id>/`) and scheduler control
   (`trafficflow/control/`, including the shared `gpu_uuid_locks`).
+  On GPU4, bulk task artifacts do not use that machine's local temporary or
+  data directories. They use the mounted CPU2 location in the GPU4 storage
+  policy. Existing scheduler locks stay where they are.
 
 A training task writes its canonical result under the temp directory, and
 `task_runtime.py` publishes that one result onto the output root after the
@@ -134,6 +137,62 @@ plots, logs, and `state_*.xml.gz` files are usually data or generated artifacts.
 - Use the training publication and completion semantics in `task_runtime.py`.
   Do not invent a second official result tree.
 
+#### GPU4 storage and I/O policy
+
+These rules apply only on GPU4, and only to execution the user has explicitly
+authorized. They do not change the rules for any other machine, and they do
+not authorize running project programs, copying datasets, changing shell
+configuration, modifying schedulers, or starting jobs during
+implementation-only work.
+
+- GPU4 has limited free local disk space and approximately 1.3 TB of system
+  RAM. When running a task on GPU4, do not store bulk input copies, training
+  checkpoints, predictions, monitoring data, audit intermediates, temporary
+  datasets, or other large task artifacts in GPU4's local temporary or data
+  directories. Use CPU2 storage mounted on GPU4 instead. Small existing
+  machine-local scheduler control, lock, and status files may remain local
+  when required for coordination. Do not move or break the existing shared GPU
+  lock mechanism.
+- Inspect GPU4's `~/.bashrc`, the configured TrafficFlow roots, the actual
+  mount, and the repository's existing path conventions before planning or
+  running an authorized task. Resolve the mounted CPU2 output and scratch
+  locations from the real configuration. Do not guess mount paths, hard-code
+  them into shared code, or silently fall back to GPU4's local disk. If the
+  required mount is unavailable or cannot be verified, report the blocker and
+  stop the affected execution.
+- Place large staging and scratch artifacts in the appropriate CPU2-backed
+  temporary area, separate from the canonical result directory. Publish
+  training runs with the existing `task_runtime.py` completion and publication
+  semantics, and keep the canonical relative output path. If the official
+  published result is already on CPU2's canonical storage through the mount,
+  verify that location and completeness. No second physical copy is required.
+  Do not bypass publication checks or create a duplicate result tree.
+- Use GPU4's available system memory to reduce repeated reads and small random
+  I/O against the mounted disk. When beneficial, preload frequently reused
+  datasets, arrays, lookup tables, or audit inputs, and reuse shared read-only
+  caches across workers where practical. Use bounded, chunked caching or
+  streaming when a full preload is inappropriate. Size the cache against
+  actual available RAM and the combined memory demand of all concurrent jobs,
+  not the nominal 1.3 TB capacity. Reserve memory for training, GPU host
+  buffers, other users, and the operating system. Avoid redundant per-process
+  copies, swapping, and OOM failures. Do not assume all memory is available,
+  and do not use an unbounded tmpfs as a substitute for disk.
+- Buffer high-volume, noncritical output in memory where appropriate, and
+  write it to the mounted CPU2 disk in batches or sequential chunks rather
+  than issuing frequent small writes. Bound the buffer size and flush
+  periodically, at stage boundaries, and before reporting completion. Keep
+  checkpoints, essential logs, manifests, progress records, and
+  recovery-critical artifacts durable at the required cadence. Preserve the
+  existing monitoring, resume, checkpoint, and completion semantics. Do not
+  defer the only copy of an essential artifact until the entire task ends, and
+  do not sacrifice result completeness to reduce I/O.
+- Final audit deliverables still go in the executing Git checkout, under the
+  established audit directory, and are committed separately from code, with
+  the existing large-file splitting rules. Keep bulk audit scratch data and
+  oversized unsplit originals on CPU2-backed storage, not in local scratch or
+  the Git tree. Check available checkout space before authorized final
+  delivery. Report a blocker rather than silently omitting required results.
+
 ### Default execution scope
 
 Unless the user explicitly requests otherwise for the current task:
@@ -198,13 +257,18 @@ data transfer during implementation-only work.
   a failed copy.
 - CPU2 is the central archive for original training results. GitHub is not.
   This rule covers the original training outputs. It does not require copying
-  unchanged shared input datasets again for every run.
+  unchanged shared input datasets again for every run. On GPU4, bulk scratch
+  follows the GPU4 storage policy. If publication already places the canonical
+  result on CPU2 through the mount, verify it and do not make a second copy.
+  The relative output path and the completion check stay the same.
 
 ### Audit results in the Git checkout
 
 - Read the required training artifacts from their canonical location or the
   CPU2 archive. If a local working copy is necessary, use the configured
-  temporary or data root, not the Git checkout.
+  temporary or data root, not the Git checkout. On GPU4, that working copy and
+  other bulk audit scratch use the mounted CPU2 temporary area, not GPU4's
+  local disk. Final deliverables still go into the Git checkout.
 - Write final audit deliverables in the executing machine's actual Git checkout,
   following that audit's existing directory structure. That is normally
   `analysis/<audit_name>/` and its established report, table, and artifact
