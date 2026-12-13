@@ -39,7 +39,11 @@ node2proxy、proxy2node。保留 MSTT 的时间模块、外部 pre-RMSNorm、残
 
 ## 授权后的执行与恢复
 
-进入 GPU4 此分支的干净 checkout，使用该机 .bashrc 的环境与四个 TRAFFICFLOW 根。
+进入 GPU4 的 `exp/mstt-attention-lowrank` 干净 checkout，使用该机 .bashrc 的环境与四个 TRAFFICFLOW 根。
+跨机 worktree 仅在任务环境设置实际的 `TRAFFICFLOW_CODE_ROOT`、`GIT_DIR` 和
+`GIT_WORK_TREE`，保留原机的 worktree 指针。CPU2 无 DNS 别名时，先从 fstab、挂载信息和
+CPU2 历史任务记录确认服务器，再设置 `SPA8_CPU2_SOURCE` 与 `SPA8_CPU2_MOUNT` 为
+findmnt 的完整 SOURCE 和 TARGET。控制器和 worker 同时核对这两项与远端路径。
 CPU2 侧必须先从真实配置确认两条绝对路径。仅向本任务进程提供以下绑定，无需修改 .bashrc。
 
 | 环境变量 | 含义 |
@@ -64,6 +68,15 @@ python -m MSTT.run_spatial_proxy_attention resume spa8-r1
 python -m MSTT.run_spatial_proxy_attention audit-only spa8-r1
 python -m MSTT.run_spatial_proxy_attention report-only spa8-r1
 ```
+
+正式后台执行可在独立 tmux 会话运行
+`python -m MSTT.supervise_spa8 run <id> --nid-dir <目录> --commit-delivery`。
+监督进程在失败时等待旧 worker 释放控制锁，按同一计划 resume，最多三次尝试。
+STOP 阻止重试。监督状态在控制根的 supervisor.json，日志重定向到 CPU2 scratch。
+仅显式指定 --commit-delivery 时，在 COMPLETE 后重新核验目录、分片拼接哈希、
+暂存范围与 blob 大小，单独本地提交本 ID 的交付目录。不会 push。
+原始 NID 可取自 gpu1-base-ffn-functional-p5-p15 的 road_class_assignment 表，
+按各频 E 检查点、提交清单和道路顺序核对，保留 nid_k4 原编号及 CSV 来源。
 
 可选在 run 加 `--nid-dir <目录>`，提供已认证的 `<频率>.json`。需要 dataset_id、version、
 fit_split=train、按字符串原序的 node_ids、0–3 的 labels、可追溯的 source 文件及
@@ -213,4 +226,4 @@ donors、controls、operations、receipts 给出上游和替换张量摘要。�
 每个文件最大 89,000,000 字节，超出则按 part 序号从 0 开始按字节拼接，核验原始 SHA256 后
 再读 NPZ。分片不可单独解压。CPU2 保留未拆原件。全量逐文件核验后才原子发布正式目录。
 未来单独提交正式审计目录，提交前检查暂存文件和待推送历史中的 blob 大小。禁止将训练原件、
-scratch 缓存、未拆超限文件或 LFS 指针放入提交。runner 不提交、不推送。
+scratch 缓存、未拆超限文件或 LFS 指针放入提交。前台 runner 不提交、不推送。
