@@ -41,17 +41,21 @@ their constants as authoritative when documentation and code disagree.
 
 Keep the git checkout and the data disks separate. `data_root.py` reads four
 absolute directories from the environment when a path is used. They are not
-filled in at import.
+filled in at import. All four variables remain required.
 
-- `TRAFFICFLOW_CODE_ROOT` — this checkout. It must be the directory that
-  contains `data_root.py`.
-- `TRAFFICFLOW_DATA_ROOT` — input root. Windows, scalers, graphs, and manifests
-  live under `xuancheng26/training_data_3s/`.
-- `TRAFFICFLOW_OUTPUT_ROOT` — official results. Published runs live under
-  `xuancheng26/training_results_3s/`. The same prefix may also be the input
-  root; the input and result subtrees stay distinct.
-- `TRAFFICFLOW_TMP_ROOT` — local task directories
-  (`trafficflow/tasks/<task-id>/`) and scheduler control
+- `TRAFFICFLOW_CODE_ROOT` — the Git worktree for the current task. It must be
+  the directory that contains `data_root.py` and the code that will run.
+  Machines no longer pin it in `~/.bashrc`. Set it from that worktree before
+  the task starts. The procedure is under Machine environment and paths.
+- `TRAFFICFLOW_DATA_ROOT` — input root, set in each machine's `~/.bashrc`.
+  Windows, scalers, graphs, and manifests live under
+  `xuancheng26/training_data_3s/`.
+- `TRAFFICFLOW_OUTPUT_ROOT` — official results, set in each machine's
+  `~/.bashrc`. Published runs live under `xuancheng26/training_results_3s/`.
+  The same prefix may also be the input root; the input and result subtrees
+  stay distinct.
+- `TRAFFICFLOW_TMP_ROOT` — local task directories, set in each machine's
+  `~/.bashrc`: `trafficflow/tasks/<task-id>/` and scheduler control
   (`trafficflow/control/`, including the shared `gpu_uuid_locks`).
   On GPU4, bulk task artifacts do not use that machine's local temporary or
   data directories. They use the mounted CPU2 location in the GPU4 storage
@@ -122,14 +126,52 @@ plots, logs, and `state_*.xml.gz` files are usually data or generated artifacts.
 
 ### Machine environment and paths
 
-- Inspect the current machine's `~/.bashrc` for the TrafficFlow paths, the
-  Python or Conda environment, and other runtime configuration that belongs to
-  this project. Use that machine's configured environment. Do not assume another
-  machine's paths or interpreter are valid here. Do not expose unrelated
-  secrets or credentials from the shell configuration.
-- Respect `TRAFFICFLOW_CODE_ROOT`, `TRAFFICFLOW_DATA_ROOT`,
-  `TRAFFICFLOW_OUTPUT_ROOT`, `TRAFFICFLOW_TMP_ROOT`, `data_root.py`, and the
-  existing repository layout. Resolve paths through those mechanisms.
+Worktrees follow the research task. A machine is not bound to one fixed
+worktree. `TRAFFICFLOW_CODE_ROOT` is still required, and `data_root.py` still
+reads it when a path is used. It is no longer assigned by a machine
+`~/.bashrc`.
+
+Before task work, enter the Git worktree for that task and confirm the current
+branch. Then set the code root from that worktree, including when the variable
+is already present:
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+```
+
+Confirm that this directory contains `data_root.py` and is the worktree whose
+code will run. Check and set the variable again even if the environment
+already has a value, so a path inherited from another worktree is not reused.
+
+`TRAFFICFLOW_DATA_ROOT`, `TRAFFICFLOW_OUTPUT_ROOT`, and `TRAFFICFLOW_TMP_ROOT`
+remain in each machine's `~/.bashrc`. Use that machine's values. Keep the
+existing data layout, the CPU2 archive rules, and the GPU4 storage policy.
+Do not move or replace the shared GPU lock directory.
+
+A machine may activate its Conda environment on an interactive login. Do not
+assume a non-interactive shell has already activated it. When executing a
+task, check the interpreter and the runtime environment that the task will
+use.
+
+Git author and committer identity comes from the four variables in that
+machine's `~/.bashrc`: `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL`. Check that identity before
+committing. Do not change Git configuration to set an author or committer.
+Do not commit as Codex or Grok by default.
+
+When a formal task starts, the controller and every child process must inherit
+the `TRAFFICFLOW_CODE_ROOT` chosen for that task. After a background task has
+started, another shell changing its directory, worktree, or
+`TRAFFICFLOW_CODE_ROOT` must not change that running task's code root.
+
+- Inspect the current machine's `~/.bashrc` for `TRAFFICFLOW_DATA_ROOT`,
+  `TRAFFICFLOW_OUTPUT_ROOT`, `TRAFFICFLOW_TMP_ROOT`, the Python or Conda
+  setup, the four Git identity variables, and other runtime configuration
+  that belongs to this project. Use that machine's configured environment.
+  Do not assume another machine's paths or interpreter are valid here. Do not
+  expose unrelated secrets or credentials from the shell configuration.
+- Respect the four roots, `data_root.py`, and the existing repository layout.
+  Resolve paths through those mechanisms.
 - Keep machine-specific absolute paths out of shared model and audit code.
   Confirm that the current Git checkout, branch, and configured code root match
   the assigned task. Do not switch branches or overwrite unrelated user changes
@@ -153,13 +195,14 @@ implementation-only work.
   machine-local scheduler control, lock, and status files may remain local
   when required for coordination. Do not move or break the existing shared GPU
   lock mechanism.
-- Inspect GPU4's `~/.bashrc`, the configured TrafficFlow roots, the actual
-  mount, and the repository's existing path conventions before planning or
-  running an authorized task. Resolve the mounted CPU2 output and scratch
-  locations from the real configuration. Do not guess mount paths, hard-code
-  them into shared code, or silently fall back to GPU4's local disk. If the
-  required mount is unavailable or cannot be verified, report the blocker and
-  stop the affected execution.
+- Inspect GPU4's `~/.bashrc` for its data, output, and temp roots, confirm the
+  actual mount, and follow the repository's existing path conventions before
+  planning or running an authorized task. Set `TRAFFICFLOW_CODE_ROOT` from the
+  task worktree. Resolve the mounted CPU2 output and scratch locations from
+  the real configuration. Do not guess mount paths, hard-code them into shared
+  code, or silently fall back to GPU4's local disk. If the required mount is
+  unavailable or cannot be verified, report the blocker and stop the affected
+  execution.
 - Place large staging and scratch artifacts in the appropriate CPU2-backed
   temporary area, separate from the canonical result directory. Publish
   training runs with the existing `task_runtime.py` completion and publication

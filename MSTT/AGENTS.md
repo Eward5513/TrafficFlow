@@ -107,15 +107,19 @@ This does not authorize a smoke run.
 
 ## Execution and artifacts
 
-Follow the root `AGENTS.md`. Check this machine's `~/.bashrc` and
-`data_root.py` before using a path. Implementing a runner is not permission
-to start it. Do not add tests or run tests, `--help`, training, or audits
-unless the user explicitly authorizes that execution. After an authorized
-training run is published, copy the complete official result to CPU2 on the
-same relative path. Write audit deliverables into the executing checkout's
-existing audit directory, and split any file that would exceed GitHub's limit.
-Commit implementation and generated audit results separately. Commit locally.
-Do not push.
+Follow the root `AGENTS.md`. Enter this task's worktree, confirm the branch,
+and set `TRAFFICFLOW_CODE_ROOT` from `git rev-parse --show-toplevel` before
+using a path. Read `TRAFFICFLOW_DATA_ROOT`, `TRAFFICFLOW_OUTPUT_ROOT`, and
+`TRAFFICFLOW_TMP_ROOT` from this machine's `~/.bashrc`, then check
+`data_root.py`. Implementing a runner is not permission to start it. Do not
+add tests or run tests, `--help`, training, or audits unless the user
+explicitly authorizes that execution. After an authorized training run is
+published, copy the complete official result to CPU2 on the same relative
+path. Write audit deliverables into the executing checkout's existing audit
+directory, and split any file that would exceed GitHub's limit. Commit
+implementation and generated audit results separately. Commit locally. Do not
+push. Check the machine's `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables
+before committing, and do not change Git configuration to supply an identity.
 
 ## Where to find details
 
