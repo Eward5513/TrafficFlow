@@ -7,9 +7,25 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .pack import pack, verify
-from .protocol import FREQS, PERIODS, RANDOM, REPORT, SLOTS, InterventionSpec, arrays, read, require, write
+from .protocol import (FREQS, PERIODS, RANDOM, REPORT, SLOTS, InterventionSpec, arrays, digest, read,
+                       read_published, require, write)
 from .scores import table
-from .statistics import unit
+from .statistics import SAMPLING_SHAPE, check_sampling, unit
+
+
+def slot_mean(value, layout, name, tail=()):
+    """Reduce only the explicit leading time/head axes. Preserve slots and optional columns."""
+    expected = layout + tail
+    require(layout[-1] == len(SLOTS) and value.shape == expected,
+            f"{name}: expected {expected}, got {value.shape}")
+    axes = {(8,): (), (12, 8): (0,), (12, 4, 8): (0, 1)}[layout]
+    return value.mean(axis=axes) if axes else value
+
+
+PROFILE_LAYOUT = {"cancellation": (8,), "Z_norm": (12, 8),
+                  **{k: (12, 4, 8) for k in ("C_effective", "C_mass32", "B_mean", "B_top_share",
+                                              "U_norm", "V2_norm", "output_mean")}}
+SENSITIVITY = "组内方差占比描述同一真实状态的观测扰动敏感性。是否有害需结合 LOO 和环换干预判断。"
 
 
 def alignment(root, dst):
@@ -128,6 +144,7 @@ def descriptive(base, dst, freq, identity):
     with np.load(base / "arrays/readout.npz") as a:
         figure(folder / "W.png", f"{freq} signed readout | class then flow order", a["W"][:,order], centered=True)
         weights = a["effective"]
+        require(weights.shape == (8,), f"{freq} W effective shape {weights.shape}")
     names = ("P_cosine", "C_cosine", "Z_cosine", "B_cosine", "output_pair", "C_effective",
              "B_mean", "U_norm", "Z_norm", "V2_norm", "output_mean", "generation", "cancellation",
              "C_mass32", "B_top_share", "C_lift", "B_lift", "output_lift", "W_abs_lift")
@@ -139,7 +156,13 @@ def descriptive(base, dst, freq, identity):
             uid = r["uid"]
             with np.load(base / f"arrays/descriptive/{uid}.npz") as a:
                 for k in names:
-                    totals[k] = totals.get(k, 0) + a[k]
+                    value = a[k]
+                    if k in PROFILE_LAYOUT or k == "generation":
+                        expected = (8, 1406) if k == "generation" else PROFILE_LAYOUT[k]
+                        require(value.shape == expected, f"{uid} {k}: expected {expected}, got {value.shape}")
+                    if k in totals:
+                        require(value.shape == totals[k].shape, f"{uid} {k} profile shape changed")
+                    totals[k] = totals.get(k, 0) + value
             if r["anchor"]:
                 with np.load(base / f"arrays/anchors/{uid}.npz") as a:
                     for key in "CB":
@@ -151,8 +174,9 @@ def descriptive(base, dst, freq, identity):
         for k, v in totals.items():
             totals[k] = v / len(rows)
             if k.endswith(("cosine", "pair")):
+                layout = SAMPLING_SHAPE[k.split("_")[0]]
                 figure(folder / f"{split}_{k}.png", f"{freq} {split} {k} mean over windows and available heads/time",
-                       totals[k].reshape(-1,8,8).mean(0), centered=True)
+                       slot_mean(totals[k], layout, k, (8,)), centered=True)
         averages[split] = totals
     return weights, averages
 
@@ -164,7 +188,9 @@ def evidence(base, dst, freq, identity, report):
     variance = {}
     for split in splits:
         with np.load(base / f"arrays/sampling_{split}.npz") as a:
-            variance[split] = {k: a[k + "_fraction"].reshape(-1,8).mean(0) for k in ("P","C","B","Z","output")}
+            check_sampling(a, split)
+            variance[split] = {k: slot_mean(a[k + "_fraction"], SAMPLING_SHAPE[k], k)
+                               for k in ("P", "C", "B", "Z", "output")}
         figure(dst / f"figures/{freq}/{split}_sampling.png", f"{freq} {split} seed within / total",
                np.stack(list(variance[split].values())), labels=list(variance[split]))
     report.extend([f"## {freq}", "", f"E 对照 {identity['baseline']}。道路类别 {read(base / 'manifests/classes.json')['nid']}。",
@@ -178,12 +204,11 @@ def evidence(base, dst, freq, identity, report):
     cards = []
     comparisons = []
     for j in SLOTS:
-        card = dict(frequency=freq, proxy=j, W_effective=weights[j])
+        card = dict(frequency=freq, proxy=j, W_effective=weights[j], within_interpretation=SENSITIVITY)
         for split in splits:
             current = desc[split]
-            for k in ("C_effective", "C_mass32", "B_mean", "B_top_share", "U_norm", "Z_norm", "V2_norm",
-                      "output_mean", "cancellation"):
-                card[split+"_"+k] = current[k].reshape(-1,8)[:,j].mean()
+            for k, layout in PROFILE_LAYOUT.items():
+                card[split+"_"+k] = slot_mean(current[k], layout, k)[j]
             card[split+"_top_generator"] = identity["nodes"][current["generation"][j].argmax()]
             for key, v in variance[split].items():
                 card[split+"_within_"+key] = v[j]
@@ -199,7 +224,8 @@ def evidence(base, dst, freq, identity, report):
                     row = dict(frequency=freq, split=split, proxy=j, group=name,
                                road_windows=a["support"][remove,cols[0],0,0])
                     for field in ("W_abs_lift","C_lift","B_lift","output_lift"):
-                        v = current[field].reshape(-1,8,len(names))[:,j,cols].mean(0)
+                        layout = (8,) if field == "W_abs_lift" else (12, 4, 8)
+                        v = slot_mean(current[field], layout, field, (len(names),))[j, cols]
                         row.update({field: v[0], field+"_minus_shuffle": v[0]-v[1:].mean()})
                     impact = a["day_equal"][remove,cols,1,0,0]
                     row.update(remove=impact[0], remove_minus_shuffle=impact[0]-impact[1:].mean())
@@ -229,7 +255,7 @@ def evidence(base, dst, freq, identity, report):
     table(dst / f"tables/{freq}_class_controls.csv", comparisons)
     report.extend(["", "质量高于均匀值但贡献小于槽位平均的测试槽位为 " +
                    str([c["proxy"] for c in cards if c["mass_vs_value"]]) + "。",
-                   "", "### RQ5–RQ7　采样、状态和结构假设", ""])
+                   "", "### RQ5–RQ7　采样、状态和结构假设", "", SENSITIVITY, ""])
     recommendations = []
     for op, stage, ref, question in (
             ("mean","P","train","共享查询"), ("mean","C","train","共享收集"), ("mean","B","train","共享分发"),
@@ -261,11 +287,11 @@ def evidence(base, dst, freq, identity, report):
     costs = read(base / "tables/benchmark.json")["measurements"]
     times = [r for r in costs if "windows_s" in r]
     report.extend(["", "### 成本与全量评价", ""])
+    published = read(base / "manifests/official.json")
+    require(digest(published) == identity["official"], f"{base} changed official evidence")
     for role, record in identity["models"].items():
-        from pathlib import Path
-        path = Path(record["path"])
-        meta = read(path / "run_metadata.json")
-        metrics = read(path / "test_sampling_metrics.json")
+        meta = read_published(published[role], "run_metadata.json")
+        metrics = read_published(published[role], "test_sampling_metrics.json")
         report.append(f"- {role} 全量测试流入 MAE {metrics['mean']['inflow_mae']:.6g} ± "
                       f"{metrics['std']['inflow_mae']:.6g}，共 {record['parameters']} 参数，"
                       f"训练流程 {meta['total_experiment_wall_time_sec']:.1f} 秒。")
@@ -312,6 +338,8 @@ def deliver(root, control, design, state):
         rows, recommendations = evidence(base, dst, freq, identity, report)
         cards.extend(rows)
         advice.extend(recommendations)
+    require(sum(c["edits"] for c in coverage.values()) == design["design"]["suffix_candidates"] == 69444,
+            "cross-frequency intervention coverage mismatch")
     matches = alignment(root, dst)
     report.extend(["", "## 跨频及解释边界", "",
                    "以 30min 的训练画像作 Hungarian 匹配，各时段重复匹配一致的槽位数为 " +

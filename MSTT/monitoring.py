@@ -3276,7 +3276,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     from MSTT.config import load_config, restore_saved_model_fields, with_legacy_defaults
     from MSTT.trainer import TaskRun, assert_model_checkpoint_matches
     from reimplementation.common.utils.checkpoint import load_checkpoint
-    from data_root import parse_canonical_run
+    from data_root import bind_runtime_config, parse_canonical_run
 
     raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
     saved = with_legacy_defaults(raw)
@@ -3287,6 +3287,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
         config["device"] = device
     identity = parse_canonical_run(run_dir)
     config.update({key: value for key, value in identity.items() if value})
+    bind_runtime_config(config)
     output_root = Path(identity.get("results_root") or run_dir.parents[2])
     run = TaskRun(config, task=saved["task"], rate=saved["penetration"], output_root=output_root, splits=("train", "validation"))
     run.run_dir = run_dir

@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 
 from MSTT.model.conservation import JOINT_FEASIBILITY_ATOL, STATE_ORDER, conservation_residual
-from .capture import edit_paths, verify_native
-from .protocol import (DAYS, PERIODS, SEEDS, arrays, atomic, digest, read, require, roster, sha,
-                       verified, write)
+from .capture import edit_paths, load_references, verify_native
+from .identity import verify_sources
+from .protocol import DAYS, SEEDS, arrays, atomic, digest, read, read_published, require, roster, verified
 from .statistics import descriptors, divide, labels, strata
 
 
@@ -24,12 +24,14 @@ def table(path, rows):
 
 def official(base, identity):
     metrics, costs, parameters, updates = [], [], [], []
+    published = read(base / "manifests/official.json")
+    require(digest(published) == identity["official"], f"{base} changed official evidence")
     for role, record in identity["models"].items():
         path = Path(record["path"])
         for row in record["inventory"]:
             parameters.append(dict(model=role, total=record["parameters"], **row))
-        meta = read(path / "run_metadata.json")
-        for epoch in read(path / "training_history.json"):
+        meta = read_published(published[role], "run_metadata.json")
+        for epoch in read_published(published[role], "training_history.json"):
             costs.append(dict(model=role, epoch=epoch["epoch"], device=meta["device_info"], batch=meta["batch_size"],
                               seconds=epoch["epoch_total_seconds"], training_seconds=epoch["epoch_train_seconds"],
                               windows_s=meta["sample_counts"]["train"]/epoch["epoch_train_seconds"],
@@ -147,7 +149,7 @@ def evaluate_split(base, identity, groups, split, source):
         sums, square = group_sum(ae, masks), group_sum(se, masks)
         scores = calc(sums, square, support, denom)
         delta = scores - scores[:1]
-        arrays(base / f"arrays/windows/{uid}.npz", keys=np.array(keys)[indexes], strata=np.array(names),
+        arrays(base / f"arrays/windows/{uid}.npz", uid=uid, keys=np.array(keys)[indexes], strata=np.array(names),
                scores=scores, delta=delta, mae_pct=100*divide(delta[..., 0], scores[:1, ..., 0]),
                support=support, **checks)
         if len(subset) == 403:
@@ -175,7 +177,8 @@ def evaluate_split(base, identity, groups, split, source):
     node_count = count[:, None, None, None]
     node = calc(per_node[..., 0], per_node[..., 1], node_count, y_total * node_count / len(rows))
     arrays(base / f"arrays/node_metrics_{split}.npz", keys=np.array(keys), scores=node, windows=count)
-    out = dict(keys=np.array(keys), strata=np.array(names), support=supports.sum(0), windows=count,
+    out = dict(keys=np.array(keys), uids=np.array([r["uid"] for r in rows]),
+               strata=np.array(names), support=supports.sum(0), windows=count,
                pooled=pooled, native_pooled=aligned)
     for field in ("date", "period", "day_type", "seed"):
         levels = sorted({r[field] for r in rows})
@@ -214,16 +217,16 @@ def evaluate_split(base, identity, groups, split, source):
     arrays(base / f"arrays/scores_{split}.npz", **out)
 
 
+def verify_references(base, identity):
+    source = verify_native(base, identity)
+    _, controls = load_references(base, identity)
+    return source, controls
+
+
 def aggregate(base):
     identity = read(base / "manifests/identity.json")
-    source = verify_native(base, identity)
-    controls = read(base / "manifests/controls.json")
-    refs = base / "arrays/references.npz"
-    require(sha(refs) == controls["references"], "reference hash")
-    require(verified(base, "references", digest([identity, {k: v for k, v in controls.items() if k != "references"}]),
-                     [refs]), "reference receipt")
-    for files in read(base / "manifests/official.json").values():
-        require(all(sha(path) == checksum for path, checksum in files.items()), "official archive changed")
+    verify_sources(base, identity)
+    source, controls = verify_references(base, identity)
     official(base, identity)
     with np.load(base / "arrays/parameters.npz") as a:
         params = dict(a)
@@ -231,5 +234,3 @@ def aggregate(base):
     descriptors(base, identity, groups, params)
     for split in DAYS:
         evaluate_split(base, identity, groups, split, digest([source, controls]))
-    write(base / "coverage.json", dict(windows=len(identity["rows"]), edits=17361, anchors=9,
-                                       source=source, controls=digest(controls), checks="verified"))
