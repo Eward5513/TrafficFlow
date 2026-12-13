@@ -232,7 +232,12 @@ folders.
 
 ## Validation
 
-- `--help` on any of the three scripts is a safe interface check.
+Run these checks only when the user explicitly authorizes that execution. They
+do not override the repository rule that implementation work does not launch
+project programs, `--help`, or fixtures.
+
+- `--help` on any of the three scripts is a safe interface check when that
+  check has been authorized.
   `run_simulations.py --days 1 --generate-only --no-upstream` prepares
   nothing and only writes that day's `sumocfg`, so it is safe to run for an
   already-built day.
