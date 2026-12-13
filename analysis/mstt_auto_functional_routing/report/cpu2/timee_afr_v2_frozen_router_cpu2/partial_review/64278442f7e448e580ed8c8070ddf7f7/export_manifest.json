@@ -1,0 +1,446 @@
+{
+  "batch": "timee_afr_v2_frozen_router_cpu2",
+  "source_generation": "64278442f7e448e580ed8c8070ddf7f7",
+  "source_commit": "e73ebd1863ebd1e6335b872a5e34a565f8346215",
+  "source_protocol": "frozen_train_router_v2",
+  "source_root_relative_to_TRAFFICFLOW_OUTPUT_ROOT": "xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/timee_afr_v2_frozen_router_cpu2",
+  "source_report": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7",
+  "source_signature": "a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba",
+  "archive_root": "analysis/mstt_auto_functional_routing/report/cpu2/timee_afr_v2_frozen_router_cpu2/partial_review/64278442f7e448e580ed8c8070ddf7f7",
+  "path_convention": "source_path relative to batch root. archive_path and derived sources relative to archive_root, except historical_daily in the checkout. File inventory excludes this manifest. CSV counts exclude headers.",
+  "historical_daily": {
+    "path": "/mnt/gpu2Data/tzhang174/TrafficFlow-worktrees/mstt-functional-routing/analysis/mstt_auto_functional_routing/report/gpu4/timee_afr_v1_gpu4/metrics_by_date.csv",
+    "bytes": 912399,
+    "sha256": "d0c86de47f1d7f9942914ef2fbd8e677212e9e6d8918b3d0d222627df54011f4",
+    "checkout_path": "analysis/mstt_auto_functional_routing/report/gpu4/timee_afr_v1_gpu4/metrics_by_date.csv",
+    "batch": "timee_afr_v1_gpu4",
+    "generation": "c0115fe3d85f4566ad43dd12a72c361c"
+  },
+  "status": {
+    "controller": "blocked",
+    "main": "partial",
+    "main_qc_passed": false,
+    "audit": "skipped",
+    "combined": "skipped",
+    "report_receipt": "complete refers to report generation only"
+  },
+  "missing": {
+    "source_manifest_entries": [],
+    "blocked_model": "C_1h",
+    "blocked_slots": [
+      "linear96",
+      "mlp96",
+      "hgb96"
+    ],
+    "errors": [
+      "extract/C_1h ValueError(\"test_45_2023_04_27 replay ['cpu_raw_mae', 'cpu_overall_mae', 'cpu_objective', 'cpu_inflow_mae', 'cpu_outflow_mae'], see /data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/timee_afr_v2_frozen_router_cpu2/operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h/replay_failure.json\") (/data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/timee_afr_v2_frozen_router_cpu2/operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h)",
+      "fit/C_1h no valid extracted dataset",
+      "evaluate/C_1h no valid extracted dataset",
+      "C_1h 未完成冻结提取",
+      "C_1h linear96 无可用轨迹",
+      "C_1h mlp96 无可用轨迹",
+      "C_1h hgb96 无可用轨迹",
+      "C_1h 缺少固定评分"
+    ],
+    "failure": "failures/C_1h/replay_failure.json",
+    "unavailable": [
+      "C_1h completed dataset, fitted classifiers, selection and evaluation",
+      "legacy LODO and combined package",
+      "train Base_TimeE and random controls",
+      "AUC outside production/all daily and pooled",
+      "threshold sweeps, calibration curves and additional conditional statistics"
+    ]
+  },
+  "coverage": {
+    "completed_models": [
+      "C_30min",
+      "C_2h",
+      "C_day",
+      "E_30min",
+      "E_1h",
+      "E_2h",
+      "E_day"
+    ],
+    "slots": 24,
+    "trajectories": 21,
+    "selected_snapshot_roles": 42,
+    "distinct_model_method_steps": 36,
+    "stops": {
+      "early_stop": 19,
+      "budget_limit": 2
+    },
+    "training_checkpoints": 423,
+    "model_seed": 42,
+    "split": {
+      "train": {
+        "dates": [
+          "2023_04_01",
+          "2023_04_02",
+          "2023_04_03",
+          "2023_04_04",
+          "2023_04_05",
+          "2023_04_06",
+          "2023_04_07",
+          "2023_04_08",
+          "2023_04_10",
+          "2023_04_11",
+          "2023_04_12",
+          "2023_04_13",
+          "2023_04_14",
+          "2023_04_15",
+          "2023_04_16",
+          "2023_04_17",
+          "2023_04_18",
+          "2023_04_19",
+          "2023_04_20",
+          "2023_04_21"
+        ],
+        "sampling_seeds": [
+          42
+        ],
+        "rows_per_model": 7789240
+      },
+      "validation": {
+        "dates": [
+          "2023_04_22",
+          "2023_04_23",
+          "2023_04_24",
+          "2023_04_25"
+        ],
+        "sampling_seeds": [
+          42,
+          43,
+          44,
+          45,
+          46
+        ],
+        "rows_per_model": 7789240
+      },
+      "test": {
+        "dates": [
+          "2023_04_26",
+          "2023_04_27",
+          "2023_04_28",
+          "2023_04_29",
+          "2023_04_30"
+        ],
+        "sampling_seeds": [
+          42,
+          43,
+          44,
+          45,
+          46
+        ],
+        "rows_per_model": 9736550
+      }
+    },
+    "roads": 1406,
+    "target_slots_inclusive": [
+      11,
+      287
+    ],
+    "rows_per_day_seed": 389462,
+    "blocks_per_model": 65,
+    "original_pooled_rows": 273,
+    "additional_historical_rows": 28,
+    "original_csv_rows": 94276,
+    "total_csv_rows": 94878
+  },
+  "verified": [
+    "Main status and receipt bind the source manifest. All 21 listed files match bytes and SHA256 before and after copying. Auxiliary evidence compared directly to source files.",
+    "Checked eight best_checkpoint.pt hashes against the expected identities without loading models. Verified seven completed dataset and decision manifests, receipt digests, train SHA records, classifier locks, histories and selected snapshot file hashes. Plan digest excludes wrapper fields extraction, keys, versions and source.",
+    "Checked validation extrema and locked deployment, full train and validation history support, per-model date and sampling grids, pooled, date, daily and seed row counts, and all three confusion targets by three tie subsets. No sample filtering.",
+    "Large features, predictions, decisions and training states remain on CPU2. Array identities retained from manifests. No bulk NPZ read or independent replay."
+  ],
+  "formulas": {
+    "join": "key, method, snapshot, split at pooled scope. Final MAEs in physical units. Pooled train, validation and test are separate. No ranking on test.",
+    "selection": "checkpoint_epoch from checkpoint_manifest. selected_step from snapshot_selection by snapshot. validation_deployment true only for selection_lock.deployment and best_inflow_mae. Two snapshot roles per fitted trajectory.",
+    "classification": "For each target separately, nIJ = true I predicted J. trueI_rate = supportI/support. predJ_rate = (n0J+n1J)/support. precisionJ = nJJ/(n0J+n1J). Accuracy, BA, recalls and CE from confusion_matrices. AUC from classifier_metrics for production/all only. For mean/blend only class supports and priors are shared with the router.",
+    "subsets": "Comparison uses all. Cost includes all, non_exact (exclude exact ties), non_near (exclude near ties). Task mask for production and exact, inflow mask for inflow. Missing, unsupported and zero-denominator metrics stay blank.",
+    "comparisons": "vs_X = current inflow_mae - baseline_X. router and fixed share CPU candidates. Base = Base_TimeE. random = B for C and D for E. External rows retain source run ID. No train rows for historical groups.",
+    "historical": "Historical inflow MAE taken from pooled baseline columns and checked against historical_daily by frequency, group, split, date and seed. Equal day-seed supports. Other final MAEs = mean(daily MAE), RMSE = sqrt(mean(daily RMSE^2)), WAPE percent = sum(daily MAE)/sum(daily MAE/daily WAPE percent) for positive denominators.",
+    "cost": "Hard routes only. From route_regret, regret = inflow_mae - oracle_mae. gap_weighted_accuracy = 1 - total regret/sum(abs(e1-e0)). space = baseline_fixed - oracle_mae. For space > 1e-10, recovery = (baseline_fixed - inflow_mae)/space and required_to_beat_base = (baseline_fixed - baseline_Base)/space when Base exists. Strictly exceed threshold to win. No clipping.",
+    "mismatch": "task_inflow_disagreement = fraction of production and inflow winners differing. task_correct_regret = sum of inflow regret on production-correct rows / all rows. task_incorrect_regret = regret - task_correct_regret.",
+    "high": "abs(e1-e0) > selection_lock.constants.gap_q75 from validation. high_error_rate uses inflow errors on this subset. high_regret = conditional mean over entire subset. high_regret_contribution = high_regret * high_n / rows.",
+    "notes": "Rounded for display only. Triples follow train / validation / test. Dynamics show first, validation MAE selection and final checkpoints."
+  },
+  "parts": [],
+  "files": [
+    {
+      "archive_path": "BLOCKERS.md",
+      "bytes": 780,
+      "sha256": "2f6876efdd556c5c7417a1dd233e1f6b01a88b4b6b72a44e8b671a8e191fcce7",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/BLOCKERS.md",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "EXPORT_NOTES.md",
+      "bytes": 11015,
+      "sha256": "b5f67171e57da0b351bc5f5a4dd40a1c7a39487ab245f22203b9fb025b89e7b0",
+      "kind": "derived",
+      "sources": [
+        "classifier_history.csv",
+        "classifier_plan.json",
+        "QC.json",
+        "failures/C_1h/replay_failure.json",
+        "source_evidence/status.json",
+        "classifier_split_comparison.csv",
+        "classifier_cost_diagnosis.csv"
+      ]
+    },
+    {
+      "archive_path": "QC.json",
+      "bytes": 1809,
+      "sha256": "ae287a383468b63053f04865c57831ddcbccec7fa0144ddcfce7f2b90f317bc6",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/QC.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "README.md",
+      "bytes": 30709,
+      "sha256": "e57b969cf24a7bb4b7c23d8b876771b28a62c47c4fc5f4b81c484850aa278ffc",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/README.md",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "REPORT.md",
+      "bytes": 29285,
+      "sha256": "37b069275eb17f1d52c75d563658696cc0268d804a5a778d4d7a6bfc86e8883e",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/REPORT.md",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "checkpoint_manifest.json",
+      "bytes": 23910,
+      "sha256": "6c856bd452996f934d778a4cbee712e08b80e87602fa437457a4157d7510a9bf",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/checkpoint_manifest.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "classifier_cost_diagnosis.csv",
+      "bytes": 244868,
+      "sha256": "162a1b10643599bde4caef4ffbf590823a0df865a7bd47d629a059ff89775163",
+      "kind": "derived",
+      "sources": [
+        "classifier_metrics.csv",
+        "confusion_matrices.csv",
+        "snapshot_selection.csv",
+        "checkpoint_manifest.json",
+        "selection_lock.json",
+        "input_manifest.json",
+        "dataset_manifest.json",
+        "historical_daily",
+        "route_regret.csv"
+      ],
+      "rows": 301
+    },
+    {
+      "archive_path": "classifier_history.csv",
+      "bytes": 326288,
+      "sha256": "5899dc7fc85b4bfc5535d8b5664d1592abfd514becb1a9bc6a4bfc2643390865",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/classifier_history.csv",
+      "verification": "artifact_manifest",
+      "rows": 846
+    },
+    {
+      "archive_path": "classifier_metrics.csv",
+      "bytes": 182720,
+      "sha256": "bbf4e715f77b9472cd509c52cecee3c0ec03291d5019afcd16cee722a269a826",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/classifier_metrics.csv",
+      "verification": "artifact_manifest",
+      "rows": 273
+    },
+    {
+      "archive_path": "classifier_plan.json",
+      "bytes": 2731,
+      "sha256": "f9b9d0a2fa23ee52a1050af679d296f70df3e3f9ccd06fc608f511cdc5d00023",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/classifier_plan.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "classifier_split_comparison.csv",
+      "bytes": 280005,
+      "sha256": "d8efe921818cf99540c9c179289c410493caf9ad58edd2378106477d69731a35",
+      "kind": "derived",
+      "sources": [
+        "classifier_metrics.csv",
+        "confusion_matrices.csv",
+        "snapshot_selection.csv",
+        "checkpoint_manifest.json",
+        "selection_lock.json",
+        "input_manifest.json",
+        "dataset_manifest.json",
+        "historical_daily"
+      ],
+      "rows": 301
+    },
+    {
+      "archive_path": "confusion_matrices.csv",
+      "bytes": 14827236,
+      "sha256": "c658f6f070e0c11fdc4ca2dcee9235cc91ecbe4d64eb0feb67080738d7bdb0a9",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/confusion_matrices.csv",
+      "verification": "artifact_manifest",
+      "rows": 74844
+    },
+    {
+      "archive_path": "dataset_manifest.json",
+      "bytes": 5117959,
+      "sha256": "3b73e1aa271f66eea621780d1cfeeb68a169b2c8d16b77656f745fb2bab51651",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/dataset_manifest.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "decision_manifest.json",
+      "bytes": 1098685,
+      "sha256": "bf3e43ea34142e2955302db11fd5a06fe454514fc57fde4ecc65befd3c44e18d",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/decision_manifest.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "failures/C_1h/first_validation_day.json",
+      "bytes": 3936,
+      "sha256": "080f3ababfd4f8a66e1052a155a73f61aece03dd0e221b6c8cab330e61f12cc2",
+      "kind": "verbatim",
+      "source_path": "operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h/first_validation_day.json",
+      "verification": "source file"
+    },
+    {
+      "archive_path": "failures/C_1h/receipt.json",
+      "bytes": 1337,
+      "sha256": "eef6c8121e5d9b312f2ae97eb2f95686a7aba7a39eb3de2c37471d99c661925b",
+      "kind": "verbatim",
+      "source_path": "operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h/receipt.json",
+      "verification": "source file"
+    },
+    {
+      "archive_path": "failures/C_1h/replay_failure.json",
+      "bytes": 4140,
+      "sha256": "c6af564d0a3068f64e532057e3440397b399f82c42ce338873fb422a514a4b34",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/failures/C_1h/replay_failure.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "first_validation_day.csv",
+      "bytes": 1160,
+      "sha256": "1cfe90511e4ae7ec0bf6a05515d882a70bfbb2229906ad4bdf695028f64c2728",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/first_validation_day.csv",
+      "verification": "artifact_manifest",
+      "rows": 7
+    },
+    {
+      "archive_path": "input_manifest.json",
+      "bytes": 182206,
+      "sha256": "96fa0cccb1010df100d3a30b3f11b76c58fbb3d38053621b124830556e0f90b0",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/input_manifest.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "metrics_by_day_seed.csv",
+      "bytes": 5616347,
+      "sha256": "109a16563238b1c889f47cad37955634856276cfbc1209105baea20f8bf18031",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/metrics_by_day_seed.csv",
+      "verification": "artifact_manifest",
+      "rows": 9555
+    },
+    {
+      "archive_path": "replay_by_seed.csv",
+      "bytes": 74903,
+      "sha256": "8f614486e1e041a497c9c6123d914511b651d3726685b3d341099a78830b5a5e",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/replay_by_seed.csv",
+      "verification": "artifact_manifest",
+      "rows": 70
+    },
+    {
+      "archive_path": "replay_qc.csv",
+      "bytes": 353381,
+      "sha256": "8ffa06ee45278dd1e642620c74d0567a0b896d57a46f0e9ce5131ae3b68c0f66",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/replay_qc.csv",
+      "verification": "artifact_manifest",
+      "rows": 315
+    },
+    {
+      "archive_path": "resources.csv",
+      "bytes": 12712,
+      "sha256": "b4a70d424fc2d9ce34a426cff5530e666625cf6895ca02942b8f492f2c6a1664",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/resources.csv",
+      "verification": "artifact_manifest",
+      "rows": 26
+    },
+    {
+      "archive_path": "route_regret.csv",
+      "bytes": 5296737,
+      "sha256": "53dbe745dc3ea883e08c5ff1861e88d23cf7c48f2e94d9dec797fbf0b6cda62d",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/route_regret.csv",
+      "verification": "artifact_manifest",
+      "rows": 8316
+    },
+    {
+      "archive_path": "selection_lock.json",
+      "bytes": 133747,
+      "sha256": "926cae1431c5b774c3eb0f852013523008bdbbd0c992ff427fde6d9e2878e545",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/selection_lock.json",
+      "verification": "artifact_manifest"
+    },
+    {
+      "archive_path": "snapshot_selection.csv",
+      "bytes": 1397,
+      "sha256": "24271a9149f606054586a055ba27ccd6b38c60a529a54185490f9862c37dc06a",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/snapshot_selection.csv",
+      "verification": "artifact_manifest",
+      "rows": 24
+    },
+    {
+      "archive_path": "source_evidence/artifact_manifest.json",
+      "bytes": 3409,
+      "sha256": "25dfd33df0eddea0407ff6759379574ceb44d31b828b30a8bb878997dd1778d6",
+      "kind": "verbatim",
+      "source_path": "reports/main/a0de8660ab2bd45d7f8fc8eec05d80ed424666214a9e45b164d9c4067b6781ba/64278442f7e448e580ed8c8070ddf7f7/artifact_manifest.json",
+      "verification": "status_main.product"
+    },
+    {
+      "archive_path": "source_evidence/main/receipt.json",
+      "bytes": 1328,
+      "sha256": "97a75a6273638efed727779e1202b1908e846a97b87c0ee4a08ec5097e925ff3",
+      "kind": "verbatim",
+      "source_path": "operations/64278442f7e448e580ed8c8070ddf7f7/main/main/receipt.json",
+      "verification": "source file"
+    },
+    {
+      "archive_path": "source_evidence/status.json",
+      "bytes": 3888,
+      "sha256": "0eded92f61401fd33c30b014aeb792acaabddf499690d3753361290e1a88d78f",
+      "kind": "verbatim",
+      "source_path": "status.json",
+      "verification": "source file"
+    },
+    {
+      "archive_path": "source_evidence/status_main.json",
+      "bytes": 914,
+      "sha256": "9e5cfeeccd2bc36e1d4e118badd6af96f2500e5c2d42083ac9364dcb2fec1193",
+      "kind": "verbatim",
+      "source_path": "status_main.json",
+      "verification": "source file"
+    }
+  ]
+}

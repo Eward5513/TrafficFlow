@@ -1,0 +1,52 @@
+{
+  "passed": false,
+  "errors": [
+    "extract/C_1h ValueError(\"test_45_2023_04_27 replay ['cpu_raw_mae', 'cpu_overall_mae', 'cpu_objective', 'cpu_inflow_mae', 'cpu_outflow_mae'], see /data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/timee_afr_v2_frozen_router_cpu2/operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h/replay_failure.json\") (/data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_auto_functional_routing/timee_afr_v2_frozen_router_cpu2/operations/64278442f7e448e580ed8c8070ddf7f7/extract/C_1h)",
+    "fit/C_1h no valid extracted dataset",
+    "evaluate/C_1h no valid extracted dataset",
+    "C_1h 未完成冻结提取",
+    "C_1h linear96 无可用轨迹",
+    "C_1h mlp96 无可用轨迹",
+    "C_1h hgb96 无可用轨迹",
+    "C_1h 缺少固定评分"
+  ],
+  "protocol": "frozen_train_router_v2",
+  "slots": 24,
+  "fitted": 21,
+  "degenerate_target": 0,
+  "blocked": 3,
+  "extracted": 7,
+  "evaluated": 7,
+  "budget_limits": 2,
+  "no_balanced_selection": [
+    "C_1h/linear96",
+    "C_1h/mlp96",
+    "C_1h/hgb96"
+  ],
+  "observations": 260,
+  "dates": 29,
+  "tables": {
+    "snapshot_selection": 24,
+    "resources": 26,
+    "first_validation_day": 7,
+    "replay_by_seed": 70,
+    "replay_qc": 315,
+    "classifier_history": 846,
+    "classifier_metrics": 273,
+    "metrics_by_day_seed": 9555,
+    "confusion_matrices": 74844,
+    "route_regret": 8316
+  },
+  "scope": "main",
+  "generation": "64278442f7e448e580ed8c8070ddf7f7",
+  "checks": [
+    "strict checkpoint and pre-hook",
+    "train SHA before first validation day",
+    "GPU route replay and CPU deployment",
+    "production near-tie and exact labels",
+    "mean96 only",
+    "train42 fit scope",
+    "validation-only locks",
+    "daily/pooled regret"
+  ]
+}

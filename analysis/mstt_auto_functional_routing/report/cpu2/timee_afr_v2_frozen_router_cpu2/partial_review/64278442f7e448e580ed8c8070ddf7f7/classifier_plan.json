@@ -1,0 +1,104 @@
+{
+  "protocol": "frozen_train_router_v2",
+  "seed": 42,
+  "inputs": [
+    "mean96"
+  ],
+  "transformation": "none",
+  "train": "all train42 in manifest order",
+  "validation": "all validation42..46",
+  "label": "production",
+  "weighting": "none",
+  "objective": "CE x 1",
+  "decision": "argmax, exact tie -> 0",
+  "priority": [
+    "linear96",
+    "mlp96",
+    "hgb96"
+  ],
+  "selection": [
+    "best_balanced_accuracy",
+    "best_inflow_mae"
+  ],
+  "min_delta": {
+    "balanced_accuracy": 0.0001,
+    "inflow_mae": 1e-05
+  },
+  "maximum": 50,
+  "neural": {
+    "batch_size": 16384,
+    "optimizer": "Adam",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "minimum": 10,
+    "patience": 8,
+    "step": 1,
+    "mlp96": "Linear(96,16), SiLU, Linear(16,2)",
+    "linear96": "Linear(96,2)"
+  },
+  "tree": {
+    "minimum": 20,
+    "patience": 3,
+    "step": 5,
+    "parameters": {
+      "loss": "log_loss",
+      "learning_rate": 0.1,
+      "max_depth": 4,
+      "max_leaf_nodes": 15,
+      "min_samples_leaf": 500,
+      "max_bins": 128,
+      "l2_regularization": 1.0,
+      "class_weight": null,
+      "categorical_features": null,
+      "random_state": 42,
+      "warm_start": true,
+      "early_stopping": false,
+      "validation_fraction": null
+    }
+  },
+  "degenerate_target": "train constant, no binary fit",
+  "single_validation": "inflow only",
+  "patience": "both defined monitors stale against independent cumulative anchors, earliest exact best",
+  "calibration": "train majority, validation fixed, blend grid 0:.05:1, validation gap q75",
+  "extraction": {
+    "feature": [
+      "mean96"
+    ],
+    "axes": "date shard, flattened [target_slot=11..287,node], channel",
+    "first_block": "validation seed42 first manifest day",
+    "replay": "GPU, CPU on GPU route, CPU deployment",
+    "width": 96,
+    "dtype": "float32",
+    "forward_batch": 4,
+    "point_atol": 0.0005,
+    "point_rtol": 2e-05,
+    "metric_atol": 1e-05,
+    "metric_rtol": 1e-05,
+    "tie": "1e-6*(1+max(abs(loss))) inclusive -> fixed",
+    "near_flip": "either near or distance to decision boundary <= measured perturbation + tie tolerance",
+    "route_flip": "logit margin <= sum of measured logit perturbations + 1e-6",
+    "checkpoint": "best_checkpoint.pt",
+    "selection": "mean validation inflow MAE seeds 42..46"
+  },
+  "keys": [
+    "C_30min",
+    "C_1h",
+    "C_2h",
+    "C_day",
+    "E_30min",
+    "E_1h",
+    "E_2h",
+    "E_day"
+  ],
+  "versions": {
+    "python": "3.12.14 (main, Sep  2 2026, 23:27:36) [GCC 15.3.0]",
+    "torch": "2.6.0+cu124",
+    "numpy": "2.5.3",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "threadpoolctl": "3.6.0",
+    "joblib": "1.6.0",
+    "psutil": "7.2.2"
+  },
+  "source": "timee_afr_v1_gpu4"
+}
