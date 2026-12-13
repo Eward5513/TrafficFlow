@@ -49,6 +49,7 @@ class Batch:
         import psutil
         self.args, self.root, self.scratch, self.archive, self.lock = args, root, scratch, archive, lock
         self.session = root/"operations"/uuid4().hex
+        self.session.mkdir(parents=True)
         self.stop = root/"STOP"
         self.process = psutil.Process()
         self.owner = identity(self.process)
