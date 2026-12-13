@@ -126,3 +126,7 @@ directories were removed from the data disk after the five-seed metrics were cop
 [GPU4 机器盘点](../analysis/mstt_auto_functional_routing/MACHINE_CONTEXT_GPU4.md)
 对应独立入口 `MSTT.run_auto_functional_routing`。仅五个 AFR 配置启用
 `direct_final` 和验证 RAM 缓存，默认训练路径继续暂存并发布。
+
+[AFR v4 独立完整表征分类](../analysis/mstt_auto_functional_routing/oracle_learnability/full_representation/README.md)
+使用独立入口和 `model/input_router.py`，从原始 12 步观测联合训练输入表征与分类头。
+原专家和 v3 监督只读。正式执行、恢复、审计与单独提交结果的命令见该说明。
