@@ -54,6 +54,9 @@ setup_afr_v4_gpu4
 ## 首次启动和监控
 
 完整后台启动。只有获准独立本地提交结果时保留 `--commit-results`。程序不 push。
+启动前用 `git var GIT_AUTHOR_IDENT` 和 `git var GIT_COMMITTER_IDENT` 核对身份。
+本机未配置默认身份时，本轮仅在启动进程环境中使用 Codex <codex@localhost>，
+通过 GIT_AUTHOR_NAME、GIT_AUTHOR_EMAIL、GIT_COMMITTER_NAME、GIT_COMMITTER_EMAIL 传递。
 
 ```bash
 if [ ! -e "$OPS/protocol.json" ] && [ ! -e "$AUDIT" ]; then
@@ -177,12 +180,15 @@ gain_over_same_mix 为按本方法专家比例加权的 force0/1 MAE 减实际 M
 并列优先 .5、再取最近、再取较小值。FP64 舍入到 .5 且 logit 差为正时使用 .5 向上的相邻值。
 先锁验证 MAE 和流入 BA 阈值，再一次性应用测试。默认路由及混淆矩阵须复现，不改主选择。
 
-所有阶段共用一个队列，最多两个 worker。GPU 每卡一项、默认 8 算子线程，CPU 每项最多 12，
-interop 1，批次最多 48 核并受 affinity 和 cgroup 限制。每 20 秒轮询，空闲显存至少 12000 MiB，
+所有阶段共用一个队列。拟合和评分最多 4 个 GPU worker，每卡一项。来源和阈值阶段最多 8 个 CPU worker。
+批次最多 128 个逻辑核，并受 affinity 和 cgroup 限制。留出一个核后按并发上限均分不重叠的核，
+128 核时每个 GPU worker 31 核、CPU worker 15 核，interop 1。
+每 20 秒轮询，空闲显存至少 12000 MiB，
 无计算 PID，取得原 UUID 锁后复查。子进程继承 FD，注册完成再启动，只看该 UUID 的 cuda:0。
-批次 RAM 上限 256 GiB、启动可用量一半及扣除 max(64 GiB,20%有效总量) 后余量取小，
-控制器预留 2 GiB，单 GPU worker 最多 64 GiB、CPU 最多 32 GiB。按资源准入和峰值 RSS 核验，
-无内核硬隔离。按对象驻留训练及验证输入，两种损失复用。只在 minibatch 生成表征。
+批次 RAM 上限 768 GiB、启动可用量一半及扣除 max(64 GiB,20%有效总量) 后余量取小，
+控制器预留 2 GiB，单 GPU worker 最多 160 GiB、CPU 最多 80 GiB。按资源准入和峰值 RSS 核验，
+无内核硬隔离。拟合和评分按清单顺序最多并行读取 3 个日块，按对象驻留训练及验证输入，
+两种损失复用。只在 minibatch 生成表征。
 无空卡等待不计失败，每次启动单对象每阶段最多 3 次尝试，失败和损坏证据原位保留。
 
 原件在 CPU2 的 AUDIT/阶段/对象/签名/代次，完整恢复点在 fit/对象/签名/epochs/方法/代次。

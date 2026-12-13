@@ -1,4 +1,6 @@
 """Verify historical JSON in its original namespace, resolve file locations separately."""
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,6 +120,21 @@ def day(view, ctx, b):
     x = batch["x"].numpy().transpose(0, 2, 1, 3).reshape(SIZE, 12, 6)
     unchanged(items)
     return x, frozen
+
+
+def prefetch(req, view, ctx, blocks):
+    """Read a bounded number of days ahead and consume them in manifest order."""
+    depth = min(3, len(req["cpus"]))
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=depth) as pool:
+        for block in blocks:
+            if stopped(req):
+                raise InterruptedError("STOP")
+            pending.append(pool.submit(day, view, ctx, block))
+            if len(pending) == depth:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 def prepare(req, folder):

@@ -11,17 +11,25 @@ from uuid import uuid4
 
 from data_root import code_root
 from task_runtime import gpu_lock_dir
-from MSTT.afr_runtime import GIB, check_mount, resources
+from MSTT.afr_runtime import GIB, check_mount
 from MSTT.run_time_decomposition import GpuLease, query_gpus, rss_bytes, start_ticks
 from ..frozen.inventory import file_stamp
 from ..frozen.runtime import versions
 from ..frozen.store import IdentityError, checked, ref, seal, unseal
 from ..protocol import digest, read, require, write
-from ..run import usage
+from ..run import resources as host_resources, usage
 from .design import BATCH, STAGES, VERSION, fingerprint, inventory, paths, plan
 
 GPU = ("fit", "evaluate")
+GPU_WORKERS, CPU_WORKERS = 4, 8
 POLL = 20
+
+
+def resources():
+    hw = host_resources()
+    hw["cpus"] = min(128, hw["cpus"])
+    hw["budget"] = min(768*GIB, hw["available"]//2, hw["available"]-hw["reserve"])
+    return hw
 
 
 def environment(folder, threads, uuid):
@@ -215,9 +223,9 @@ class Queue:
         self.registry = self.ops/"active.json"
         self.owner = dict(pid=os.getpid(), start_ticks=start_ticks(os.getpid()), session=str(session))
         hw = resources()
-        self.budget = min(256*GIB, hw["available"]//2, hw["available"]-hw["reserve"])
+        self.budget = hw["budget"]
         require(self.budget >= 18*GIB and hw["cpus"] >= 2, "insufficient host resources")
-        self.cpus = sorted(os.sched_getaffinity(0))[:min(48, hw["cpus"])]
+        self.cpus = sorted(os.sched_getaffinity(0))[:hw["cpus"]]
         os.sched_setaffinity(0, self.cpus)
         self.versions = versions()
         self.codes = {s: fingerprint(s) for s in STAGES}
@@ -297,6 +305,8 @@ class Queue:
         return partial
 
     def stage(self, stage, requests, selected):
+        gpu = stage in GPU
+        workers = GPU_WORKERS if gpu else CPU_WORKERS
         ready, todo, partial = {}, {}, {}
         fails = {}
         for key, inputs in requests.items():
@@ -348,17 +358,17 @@ class Queue:
                         del todo[key]
             wait = None
             for key in list(todo):
-                if self.stop.exists() or len(self.active) >= 2:
+                if self.stop.exists() or len(self.active) >= workers:
                     break
                 if key in self.active:
                     continue
-                gpu = stage in GPU
                 hw = resources()
                 used = {c for e in self.active.values() for c in e["cpus"]}
                 free = [c for c in self.cpus[1:hw["cpus"]] if c not in used]
-                cpus = free[:min(8 if gpu else 12, max(1, hw["cpus"]-1))]
+                cpus = free[:max(1, (hw["cpus"]-1)//workers)]
                 reserved = sum(e["cap"] for e in self.active.values())
-                cap = min((64 if gpu else 32)*GIB, self.budget-reserved-2*GIB,
+                cap = min((160 if gpu else 80)*GIB, max(16*GIB, (self.budget-2*GIB)//workers),
+                          self.budget-reserved-2*GIB,
                           hw["available"]-hw["reserve"]-reserved-2*GIB)
                 if not cpus or cap < 16*GIB:
                     wait = "CPU/RAM"
