@@ -1,6 +1,6 @@
 # GPU4 Temporal Mix E 表征学习
 
-批次 `gpu4-rep-w112-frozen96-v1` 在 `exp/rep_learning` 执行。此处定义未来运行合同，尚无实测结果。
+批次 `gpu4-rep-w112-frozen96-v1` 在 `exp/mstt-rep_learning` 执行。新建 run ID 以 `_d112` 或 `_d96` 区分同频两组，恢复时沿用原 ID。
 仅在审查通过且单独获准后启动。不要并行启动旧 GPU3 W112 队列。
 
 ## 八个任务
@@ -51,7 +51,7 @@ T→S→SwiGLU 176、全局空间注意力、QK-Norm、时间 RoPE、RMSNorm、�
 
 ## GPU4 环境与操作
 
-在 GPU4 的固定 gpu4 工作树、已按该机 ~/.bashrc 配置的 TrafficFlow Python 环境中，从仓库根执行。
+在 GPU4 的 `mstt-rep_learning` 工作树、已按该机 ~/.bashrc 配置的 TrafficFlow Python 环境中，从仓库根执行。
 使用该机真实配置导出以下变量。后两项仅为本入口所需，限定在本次启动环境，勿全局改写 shell 或挂载。
 
 - `TRAFFICFLOW_CODE_ROOT` 指当前 checkout，未设置时 launcher 取自身仓库根。

@@ -210,7 +210,9 @@ def stage(study, mounts):
         if jobs:
             require([{k: j[k] for k in s} for j, s in zip(jobs, specs, strict=True)], specs, "pending matrix")
         else:
-            jobs = [dict(s, run_id=new_run_id("MSTT", s["dataset_id"]), attempt=0, status="queued") for s in specs]
+            # Both arms share a dataset and are registered by the same PID in the same second.
+            jobs = [dict(s, run_id=f'{new_run_id("MSTT", s["dataset_id"])}_d{s["d_model"]}',
+                         attempt=0, status="queued") for s in specs]
             queue.save_state(ops, jobs)
     packages, environments = {}, {}
     for job in jobs:
