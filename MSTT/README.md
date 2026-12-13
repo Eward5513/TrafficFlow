@@ -119,3 +119,14 @@ directories were removed from the data disk after the five-seed metrics were cop
 ## RoadTOD32 and independent NID32
 
 `adaptive_embedding_index_mode = road_tod` (config `MSTT/configs/road_tod32/road_tod32.json`) is a free road x time-of-day table `[288,N,32]` shared across weekdays; `fixed_zero_tail_dim` (config `MSTT/configs/nid32_zero32/nid32_zero32.json`) gives Value32 | NID32 | zero 32 with no other identity. `python MSTT/run_road_tod32_nid32.py` launches the eight trainings (A and B x four frequencies) under a 50-CPU budget, dispatches the audits in `analysis/mstt_road_tod32_nid32/` after training and writes the Chinese report to `analysis/mstt_road_tod32_nid32/report/`; see [IMPLEMENTATION_REFERENCE.md](IMPLEMENTATION_REFERENCE.md).
+
+## SPA8
+
+The [four-frequency runner and audit protocol](../analysis/mstt_spatial_proxy_attention_audit/README.md)
+use `configs/spatial_proxy_attention/spa8.json`. This is the Temporal Mix E
+experiment with its spatial slot replaced by a last-step readout and two
+rectangular attention stages. The selector is `--spatial-attention spa
+--spatial-proxy-num 8`. Use the dedicated runner for the formal GPU4 matrix.
+Its scoped CPU2 task and mapped-cache paths preserve the machine's shared
+UUID locks. Legacy global and sparse checkpoints may omit the proxy count.
+The default config and research control remain unchanged.

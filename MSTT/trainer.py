@@ -231,6 +231,8 @@ def _effective_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
     ``projection_mlp_hidden_dim`` is inactive unless conservation is projected.
     """
     result = dict(payload)
+    if result.get("spatial_attention") != "spa":
+        result.pop("spatial_proxy_num", None)
     if result.get("conservation_mode", "none") != "projected":
         result.pop("projection_mlp_hidden_dim", None)
     if result.get("embedding_fusion") == "add":

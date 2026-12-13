@@ -24,6 +24,7 @@ from torch.utils.checkpoint import checkpoint as activation_checkpoint
 
 from MSTT.model.graph import SpatialGraph
 from MSTT.model.rope import RotaryEmbedding
+from MSTT.model.spatial_proxy_attention import SpatialProxyAttention
 
 
 class AttentionOutputGate(nn.Module):
@@ -344,6 +345,7 @@ class GlobalSpatialAttention(nn.Module):
 
 
 SPATIAL_ATTENTION: dict[str, Callable[..., nn.Module]] = {
+    "spa": SpatialProxyAttention,
     "sparse": SparseSpatialAttention,
     "global": GlobalSpatialAttention,
 }

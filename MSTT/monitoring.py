@@ -471,6 +471,9 @@ def _logical_module(name: str) -> str:
         "inflow_statistics.hourly_mlp",
         "adaptive",
         "blocks.0.temporal",
+        "blocks.0.spatial.readout",
+        "blocks.0.spatial.node2proxy",
+        "blocks.0.spatial.proxy2node",
         "blocks.0.spatial",
         "blocks.0.ffn.experts.0",
         "blocks.0.ffn.experts.1",
@@ -674,6 +677,8 @@ def _temporal_attention(module, hidden: torch.Tensor, roads: list[int]) -> dict[
 
 
 def _spatial_attention(module, hidden: torch.Tensor, roads: list[int], times: tuple[int, ...]) -> dict[str, Any] | None:
+    if hasattr(module, "node2proxy"):
+        return {"applicable": False, "kind": "spa", "reason": "NOT_APPLICABLE: two rectangular maps, no N by N attention"}
     if not hasattr(module, "qkv"):
         return None
     if module.__class__.__name__ == "SparseSpatialAttention":
