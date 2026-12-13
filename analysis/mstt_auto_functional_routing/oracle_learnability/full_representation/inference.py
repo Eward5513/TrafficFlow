@@ -15,7 +15,7 @@ class Batches:
 
     def inputs(self, data, ids):
         n = len(ids)
-        self.x[:n].copy_(torch.from_numpy(data["x"][ids]))
+        np.take(data["x"], ids, axis=0, out=self.x[:n].numpy())
         host = self.index[:n].numpy()
         host[:, 0] = ids % N
         host[:, 1] = (ids % SIZE) // N

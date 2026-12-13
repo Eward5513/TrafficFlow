@@ -11,7 +11,7 @@ from ..protocol import N, SIZE, read, records, require, table, write
 from ..samples import array_sha
 from .design import MAE, review
 from .inference import Batches, predict
-from .source import context, day
+from .source import context, prefetch
 
 BASELINES = ("fixed", "router", "I_CE", "I_GAP_CE", "P_CE", "blend",
              "force0", "force1", "oracle_inflow", "oracle_task")
@@ -150,11 +150,10 @@ def evaluate(req, folder):
     for split in SIDES:
         blocks = [b for b in view["blocks"] if b["split"] == split]
         parts, scores, labels, strata = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(dict)
-        for b in blocks:
+        for b, (sequence, x) in zip(blocks, prefetch(req, view, ctx, blocks), strict=True):
             if stopped(req):
                 raise InterruptedError("STOP")
             progress(req, phase="predict", split=split, completed=len(files), block=tag(b))
-            sequence, x = day(view, ctx, b)
             data = dict(x=sequence, kinds=np.array([b["daytype"]]))
             for k in ("production", "exact", "inflow", "task_tie", "inflow_tie", "task_near", "inflow_near", "delta"):
                 labels[k].append(x[k])

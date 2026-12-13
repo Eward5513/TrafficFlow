@@ -19,7 +19,7 @@ from ..protocol import GRID, N, SIZE, digest, read, require, write
 from ..samples import array_sha
 from .design import MAE, METHODS, plan
 from .inference import BATCH_SIZE, Batches, predict
-from .source import context, day, unchanged
+from .source import context, prefetch, unchanged
 
 
 def materialize(req, view):
@@ -33,11 +33,11 @@ def materialize(req, view):
         a = data[split] = dict(x=np.empty((n, 12, 6), np.float32), error=np.empty((n, 2)),
                                kinds=np.array([b["daytype"] for b in blocks]), inflow=np.empty(n, np.int64),
                                production=np.empty(n, np.int64), observed=np.empty((n, 3), np.float32))
-        for i, block in enumerate(blocks):
+        for i, (x, labels) in enumerate(prefetch(req, view, ctx, blocks)):
+            block = blocks[i]
             if stopped(req):
                 raise InterruptedError("STOP")
             progress(req, phase="load", split=split, completed=i)
-            x, labels = day(view, ctx, block)
             require(array_sha(x) == block["sequence_sha"] and
                     array_sha(np.abs(labels["delta"])) == block["gap_sha"], "sequence/supervision")
             sl = slice(i*SIZE, (i+1)*SIZE)

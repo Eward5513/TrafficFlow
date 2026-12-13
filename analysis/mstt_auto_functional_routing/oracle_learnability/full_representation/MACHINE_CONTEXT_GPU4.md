@@ -27,7 +27,7 @@ CPU2 输出根下可见 v1、v2、v3 审计目录。只读查看了路径、目�
 CPU affinity 为 0–127。cgroup v2 为 `/user.slice/user-1027.slice/session-123811.scope`。
 user.slice 的 cpu.max 为 max 100000，下层未见更小配额，沿途 memory.max 均为 max。
 MemTotal 1,584,935,260 KiB，MemAvailable 1,503,167,124 KiB，SwapFree 0。
-当时可容纳代码中的 256 GiB 分配上限，保留约 302 GiB。正式执行重新计算。
+按四卡配置和当时可用量估算，批次内存预算约 717 GiB，系统保留量至少约 302 GiB。正式执行重新计算。
 
 宿主机 nvidia-smi 显示 8 张 NVIDIA GeForce RTX 4090。沙箱内无法访问驱动。
 机器锁目录已有八张卡的锁文件。文件存在不代表正被占用。
