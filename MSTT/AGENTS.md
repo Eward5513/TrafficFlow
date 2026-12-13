@@ -222,4 +222,7 @@ criterion. A finished run writes `checkpoint_comparison.json` and then removes
 - Default loss for the frozen backbone is raw-scale MAE. Do not change another
   model's loss to match MSTT.
 - Smoke runs (`--max-train-batches` / `--max-eval-batches`) keep the `_smoke` segment that `train.py` appends. For a projected run that segment sits under `MSTT/v0.2_concat_A2A_projected/_smoke/datasets/...`. The canonical builder would otherwise drop it and write the smoke into the official experiment directory.
-- Nothing under `CODE_ROOT`.
+- Do not put training datasets, checkpoints, NPZ windows, predictions,
+  histories, or training logs under `CODE_ROOT`. Final audit deliverables still
+  belong in the checkout, in the audit's existing report directory. The model
+  stays isolated from task names and file IO, as stated above.

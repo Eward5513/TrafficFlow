@@ -50,6 +50,10 @@ them to fix matching behavior.
 
 ## Validation
 
+Run these checks only when the user explicitly authorizes that execution. They
+do not override the repository rule that implementation work does not launch
+project programs, `--help`, or fixtures.
+
 - Prefer small synthetic directed graphs for algorithm changes. Cover exact
   match, split OSM ways, reverse direction, a one/two-hop bridge, unreachable
   candidates, fuzzy dropping, deterministic ties, and loop cleanup.
