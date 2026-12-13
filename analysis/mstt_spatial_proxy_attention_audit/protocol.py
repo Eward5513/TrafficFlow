@@ -83,6 +83,32 @@ def freeze(path, obj):
         write(path, obj)
 
 
+def match_files(scope, expected, actual):
+    """Compare exact inventories, reporting the first divergent file and both records."""
+    for name in sorted(expected.keys() | actual.keys()):
+        if name not in actual or name not in expected or actual[name] != expected[name]:
+            raise ValueError(f"{scope} {name}: expected {expected.get(name)}, actual {actual.get(name)}")
+
+
+def file_record(path):
+    path = Path(path)
+    require(path.is_absolute() and path.is_file(), f"missing or unbound source: {path}")
+    return dict(path=str(path.resolve(strict=True)), bytes=path.stat().st_size, sha256=sha(path))
+
+
+def published_files(path):
+    return {str(p.relative_to(path)): file_record(p) for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def read_published(entry, name):
+    """Parse exactly the bytes whose hash was frozen, even during a long report build."""
+    path = Path(entry["path"]) / name
+    data = path.read_bytes()
+    actual = dict(path=str(path.resolve(strict=True)), bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+    match_files(path, entry["files"][name], actual)
+    return json.loads(data)
+
+
 def arrays(path, **values):
     import numpy as np
     atomic(path, lambda f: np.savez_compressed(f, **values))
@@ -99,8 +125,9 @@ def verified(base, key, identity, paths):
     if not path.exists():
         return False
     r = read(path)
-    require(r["key"] == key and r["upstream"] == digest(identity), f"stale receipt {key}")
-    require(r["files"] == {str(p.relative_to(base)): sha(p) for p in paths}, f"corrupt shard {key}")
+    require(r["key"] == key and r["upstream"] == digest(identity),
+            f"{path}: expected {key} upstream {digest(identity)}, got {r['key']} {r['upstream']}")
+    match_files(path, r["files"], {str(p.relative_to(base)): sha(p) for p in paths})
     return True
 
 
@@ -121,8 +148,10 @@ class InterventionSpec:
     def record(self):
         rule = "unchanged"
         if self.stage == "B":
-            rule = ("renormalize retained" if self.operation in ("remove", "only", "keep")
-                    else "rescale others proportionally" if self.slots != SLOTS else "whole row")
+            rule = ("recipient masked softmax (all unchanged, singleton one-hot)"
+                    if self.operation in ("remove", "only", "keep")
+                    else "r on slot, (1-r) times recipient masked softmax on others"
+                    if self.slots != SLOTS else "whole row")
         return dict(**asdict(self), key=self.key, normalization=rule, fallback="error",
                     extra_observation=self.operation in ("loo", "ring", "swap"),
                     content_oracle=self.stage == "Z")

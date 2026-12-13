@@ -87,6 +87,11 @@ BASELINE_MISSING，保留独立 SPA 审计。已绑定对照的身份或数值�
   训练前锁定实际源文件哈希。配置或上游漂移、损坏收据会阻塞复用。每个 UID 完整落盘后
   原子登记收据，.partial 不参与验收。CPU 汇总以频率为恢复单元。
 - 训练阶段遵从 assess_run。已提交 last 恢复同 ID，训练结束后只缺最终文件时走 finalize_run。
+  补评价先用 bind_runtime_config 解析保存配置中的逻辑路径，再把 mstt_locations 的
+  write_base 显式交给 TaskRun。按 task、dataset、experiment、seed 和 run_id 重建的路径
+  必须与本次 CPU2 scratch 上的 temp_run 一致。重新进入 bulk_workspace 仍按同一 ID
+  定位临时目录和映射缓存。已有调用方可省略 write_base，从已有规范目录定位实际写入根。
+  严格加载缺失评价对应的 winner，不改持久化配置、正式布局或训练轮数。监控重放也解析输入路径。
   正常 format-2 训练器会清理用于恢复的 last，保留全部实际发布文件。发布通过
   publish_mstt_run → task_runtime.publish_result 执行完整拷贝、逐文件比较和完成检查。
   发布失败同 ID 重试。audit-only 从发布核验开始，不启动训练。
@@ -124,8 +129,12 @@ B 全组均匀只测一次。另有 SPA 780 次原生前向、可用 E 最多 78
 （含取空间输入的两次调用）。OOM 单列。以上与训练的 epoch/batch 分开计量。
 
 - 生成 P 在窗级共享，仅 current_step 显式按 t 生成。P 改动沿两段传播。
-  C 保留 V1，重算 U、Wo1、所有阶段二头。Z 直接带入内容。B 保留 V2，单列替换按剩余
-  原质量同比缩放，分母无效报错。zero 固定 B 并移除指定 J 贡献，保留 Wo2 偏置。
+  C 保留 V1，重算 U、Wo1、所有阶段二头。Z 直接带入内容。B 使用接收方归一化后的
+  Q2、K2 和原 V2。remove/only/keep 在 Q2 K2ᵀ / √24 的槽位轴屏蔽删除项为 −∞
+  后做 softmax。全部保留直接复用 B，单槽保留写 one-hot。替换单列 j 时该列写参考概率 r，
+  其余列用屏蔽 j 后的接收方条件分布乘 1−r。r=0 等价于删除，r=1 时其余列严格为零。
+  全组替换直接使用合法参考。无合法槽位、非有限 logits、非法概率或越界编辑均中止。
+  zero 固定 B 并移除指定 J 贡献，保留 Wo2 偏置。
   zero_update 在 Wo2 后清零。所有条件复用真实 FFN、head 和 projection。
 - 同日 recipient 早、平取晚，晚取早。跨日选 split 内下一日期同一时段，末日循环。
   同状态环换为 recipient 42←43←44←45←46←42。LOO 不含自己。额外观测只作 oracle。
@@ -138,7 +147,43 @@ B 全组均匀只测一次。另有 SPA 780 次原生前向、可用 E 最多 78
   非负和观测下界分别记录严格违例与 1e−6 容差、幅度和逐窗非恶化。守恒残差 end−start−in+out。
   相对 MAE 和 WAPE 用百分数，零分母及缺失支持为 NaN/NA。采样重复只描述组内变异。
 
+### 同状态采样统计
+
+每频、每个验证或测试 split 单独计算。每组固定日期、时段和目标位置，按 42–46 排列五份采样。
+设 T=12、H=4、R=8、N=1406、D=96、d=24。下表列出单窗原生轴和平方差求和后保留的轴。
+
+| 表示 | 原生轴 | 求和轴 | within / between / fraction |
+|---|---|---|---|
+| P | R,D | D | R |
+| C | T,H,R,N | N | T,H,R |
+| B | T,H,N,R | N | T,H,R |
+| U | T,H,R,d | d | T,H,R |
+| Z | T,R,D | D | T,R |
+| output 道路贡献范数 | T,H,R,N | N | T,H,R |
+| J 合成 context | T,H,N,d | N,d | T,H，禁止按槽位解释 |
+
+within 先算各 seed 相对组均值的平方差和，再依次对 seed 和组取总体均值。
+between 计算组均值相对总均值的平方差和，再对组取总体均值。fraction 为 within 除以二者之和，
+零分母为 NA。报告只沿保留的时间和头轴求均值，P 直接保留八槽，Z 只平均时间。
+B 的环换、跨时段和跨日期距离均先在每条道路的八槽分布上算逐槽 JS 分量，再沿道路取均值，
+误差关联也保留槽位。C 在道路分布上算 JS。其他表示保存欧氏距离和余弦，零范数时余弦为 NA，
+零方差时相关系数为 NA。组内方差描述观测扰动敏感性，不能直接认定为有害噪声，需结合 LOO 和环换结果。
+
 ## 证据索引与交付
+
+训练前 inputs.json 绑定原始 NPZ、输入与目标 scaler、图、节点顺序、划分、日历及数据集清单。
+首次捕获记录实际映射目录、各 manifest 与 NPY，核对原始来源。archive.json 记录 SPA 正式目录，
+official.json 按 SPA 和已选 E 记录正式文件的规范路径、字节数和 SHA256，覆盖配置、winner、
+历史、元数据、监控、各 split 与 seed 的指标、预测及身份文件。核对 run、inflow winner、
+样本数、索引、目标位置及子样本标签。已启用 NID 的标签与来源文件一并锁定。
+首次缺失的条件性对照保持缺失。绑定后不重选 E、不降级 NID、不刷新变化的来源或迁移旧清单。
+
+聚合前先复核来源。首次封存、已封存恢复和 report-only 共用 acceptance.py 的只读验收。
+验收重读真实来源和明细，按锁定日期、时段与 seed 重建每频 60/60/75 个 UID、9 个锚点和
+135 个干预窗口。逐窗核对收据、训练参考、donor、controls、缓存、原生及干预预测、QC 和
+roster 顺序，按明细核对各 key 的窗口数及分层支持。每频 17,361 个候选，四频 69,444 个。
+这些校验不增加候选或模型前向。核验大文件会产生额外顺序读取，report-only 仍需挂载所有已绑定来源。
+任一文件、协议或覆盖不一致时保留现场并阻塞。COMPLETE 表示证据与验收完整，不代表 SPA 优于 E。
 
 每频 scratch 的 cache/<UID>.npz 保存 H、残差、全量 FP32 概率、QK-Norm 后 Q/K、
 V/U/Z/J、Wo2 方向和 update。投影前输入来自 H、P、Z，未归一化 Q/K 可由同一

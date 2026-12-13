@@ -8,7 +8,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from .protocol import FREQS, REPORT, atomic, read, require, sha, write
+from .protocol import FREQS, REPORT, atomic, freeze, match_files, read, require, sha, write
 
 LIMIT = 89_000_000
 
@@ -23,27 +23,22 @@ def sources(base):
 
 
 def seal(base):
+    from .acceptance import coverage
+
+    require(not (base / "sealed.json").exists(), f"{base} already sealed")
+    freeze(base / "coverage.json", coverage(base))
     files = {str(f.relative_to(base)): sha(f) for f in sources(base)}
-    write(base / "sealed.json", files)
+    freeze(base / "sealed.json", files)
 
 
 def verify(base):
-    from MSTT.run_contract import assess_run
+    from .acceptance import coverage
+
     files = read(base / "sealed.json")
-    require(files == {str(f.relative_to(base)): sha(f) for f in sources(base)}, "altered audit evidence")
-    archive = read(base / "manifests/archive.json")
-    final = Path(archive["official"])
-    require(assess_run(final, run_id=archive["run_id"])["phase"] == "complete", "publication incomplete")
-    for name, info in archive["files"].items():
-        require(sha(final / name) == info["sha256"], f"archive changed: {name}")
-    identity = read(base / "manifests/identity.json")
-    for info in identity["models"].values():
-        require(sha(Path(info["path"]) / "best_checkpoint.pt") == info["checkpoint"], "winner changed")
-    for row in identity["rows"]:
-        uid = row["uid"]
-        hashes = read(base / f"receipts/{uid}.json")["files"]
-        require(sha(base / f"cache/{uid}.npz") == hashes[f"cache/{uid}.npz"], uid)
-    return read(base / "coverage.json")
+    match_files(base, files, {str(f.relative_to(base)): sha(f) for f in sources(base)})
+    actual = coverage(base)
+    match_files(base / "coverage.json", read(base / "coverage.json"), actual)
+    return actual
 
 
 def schema(path):
@@ -64,7 +59,17 @@ def schema(path):
 def pack(root, generated, name):
     target = REPORT / name
     require(not target.exists(), f"refusing to overwrite {target}")
-    items = [(p, Path(freq) / p.relative_to(root / freq)) for freq in FREQS for p in sources(root / freq)]
+    items = []
+    sealed = {}
+    for freq in FREQS:
+        base = root / freq
+        files = read(base / "sealed.json")
+        require({str(p.relative_to(base)) for p in sources(base)} == set(files), f"{base} sealed set changed")
+        for path in sources(base):
+            rel = path.relative_to(base)
+            items.append((path, Path(freq) / rel))
+            sealed[path] = files[str(rel)]
+        items.append((base / "sealed.json", Path(freq) / "sealed.json"))
     items.extend((p, p.relative_to(generated)) for p in sorted(generated.rglob("*")) if p.is_file())
     needed = sum(p.stat().st_size for p, _ in items)
     require(shutil.disk_usage(REPORT.parents[1]).free >
@@ -90,6 +95,8 @@ def pack(root, generated, name):
                 combined.update(actual)
                 parts.append(dict(path=str(part), index=index, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
         require(combined.hexdigest() == sha(path) and sum(p["size"] for p in parts) == size, str(rel))
+        if path in sealed:
+            require(combined.hexdigest() == sealed[path], f"{path} changed after verification")
         records.append(dict(path=str(rel), size=size, sha256=combined.hexdigest(), parts=parts, schema=key,
                             row_key=path.stem))
     write(staging / "ARTIFACT_MANIFEST.json", dict(files=records, schemas=formats, bytes=needed,

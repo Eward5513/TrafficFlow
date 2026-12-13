@@ -1472,7 +1472,7 @@ def _install_role_captures(run_dir: Path, *, role: str, sha: str, seeds: list[in
         )
 
 
-def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
+def finalize_run(run_dir: Path, *, device: str | None = None, write_base: Path | None = None) -> dict[str, Any]:
     """Complete the missing final artifacts of a run whose training ended and whose last checkpoint is gone.
 
     The order follows the formal end of ``train_task``: archives for the inflow winner, the by_loss
@@ -1480,6 +1480,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     produced. Pieces that already pass are read, never recomputed, and a second call is a no-op.
     """
     from MSTT import run_contract as contract
+    from data_root import bind_runtime_config, parse_canonical_run
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
@@ -1503,6 +1504,19 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     seeds, counts = list(status["seeds"]), status["counts"]
     sha, loss_sha, same_epoch = str(status["checkpoint_sha"]), str(status["loss_sha"]), bool(status["same_epoch"])
     steps = contract.plan_steps(run_dir, status)
+    needs_eval = steps["eval_inflow"] or steps["eval_loss"]
+    if needs_eval or write_base is not None:
+        # Keep the persisted output logical. Only the TaskRun writer follows
+        # the selected physical tree, including an unpublished task.
+        cfg = bind_runtime_config(dict(config))
+        if not run_id:
+            raise ReimplementationError(f"missing run identity in {run_dir}")
+        physical = Path(write_base) if write_base is not None else Path(
+            parse_canonical_run(run_dir.resolve()).get("results_root") or cfg["output_root"])
+        expected = run_directory(physical, cfg["penetration"], cfg["task"], int(cfg["seed"]), cfg)
+        if expected.resolve() != run_dir.resolve():
+            raise ReimplementationError(f"finish resolved {expected} != {run_dir}")
+        cfg["official_output_root"] = config["output_root"]
     loss_dir = run_dir / "by_loss"
     if steps["install_root"]:
         _install_role_captures(run_dir, role="inflow", sha=sha, seeds=seeds, counts=counts, destination=run_dir)
@@ -1512,14 +1526,13 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     inflow_numbers = loss_numbers = None
     run = model = None
     device_name = str(device or config.get("device") or "cuda:0")
-    if steps["eval_inflow"] or steps["eval_loss"]:
-        cfg = dict(config)
+    if needs_eval:
         cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
         cfg.setdefault("window_storage", "mapped")
         cfg["device"] = device_name
         run = TaskRun(
             cfg, task=str(cfg["task"]), rate=str(cfg["penetration"]),
-            output_root=Path(str(cfg["output_root"])), splits=("validation",),
+            output_root=physical, splits=("validation",),
         )
         if run.run_dir.resolve() != run_dir.resolve():
             raise ReimplementationError(f"finish resolved {run.run_dir} != {run_dir}")
@@ -1534,8 +1547,16 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         limit = cfg.get("max_eval_batches")
 
         def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
+            if _file_sha256(path) != role_sha:
+                raise ReimplementationError(f"{role} checkpoint changed during finish: {path}")
             checkpoint = load_checkpoint(path, map_location=run.device)
-            model.load_state_dict(checkpoint["model_state_dict"])
+            assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
+            assert_conservation_checkpoint(checkpoint, run.config,
+                                           normalization_sha256=run.package["state_normalization_sha256"])
+            if (checkpoint["config"].get("run_id") != run_id
+                    or checkpoint["graph_sha256"] != run.graph_info["graph_sha256"]):
+                raise ReimplementationError(f"{role} checkpoint run or graph mismatch: {path}")
+            model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
             if role == "inflow" and applicable:

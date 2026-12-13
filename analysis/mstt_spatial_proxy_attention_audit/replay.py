@@ -27,12 +27,39 @@ def compare(qc, name, actual, expected, *, physical=False):
     atol = RULES["physical_atol" if physical else "atol"]
     require(a.shape == b.shape and torch.allclose(a, b, atol=atol, rtol=RULES["rtol"]),
             f"{name} mismatch: {qc[name]}")
+    qc[name]["passed"] = True
 
 
-def probability(p):
+def probability(p, scope=""):
     error = (p.sum(-1) - 1).abs().amax()
-    require(bool((p.amin() >= 0) & (error <= RULES["probability_atol"])), "invalid probability")
+    require(bool((p.amin() >= 0) & (p.amax() <= 1) & (error <= RULES["probability_atol"])),
+            f"{scope}: invalid probability")
     return float(error)
+
+
+def recipient_logits(tr, scope):
+    q, k = tr["Q2"], tr["K2"]
+    logits = (q @ k.transpose(-2, -1)) * (q.size(-1) ** -0.5)
+    require(logits.shape == tr["B"].shape and bool(logits.isfinite().all()), f"{scope}: invalid Q2/K2 logits")
+    return logits
+
+
+def conditional_b(original, logits, dropped, scope):
+    """Conditional recipient distribution without dividing by rounded softmax mass."""
+    keep = [j for j in SLOTS if j not in dropped]
+    require(keep and set(dropped) <= set(SLOTS), f"{scope}: invalid retained slots {keep}")
+    if not dropped:
+        return original
+    if len(keep) == 1:
+        result = torch.zeros_like(original)
+        result[..., keep[0]] = 1
+    else:
+        masked = logits.clone()
+        masked[..., list(dropped)] = -torch.inf
+        result = masked.softmax(-1)
+    require(not bool(result[..., list(dropped)].any()), f"{scope}: nonzero deleted probability")
+    probability(result, scope)
+    return result
 
 
 def physical(model, out):
@@ -137,8 +164,8 @@ def check_trace(model, batch, taps, trace, prediction, anchor):
             restored = downstream(s, trace, key, trace[key][None])
             compare(qc, "self_" + key, restored, trace["update"][None])
         mask = trace["B"].clone()
-        mask[-1, 0, :, 0] = 0
-        mask[-1, 0] /= mask[-1, 0].sum(-1, keepdim=True)
+        logits = recipient_logits(trace, "anchor t11 h0")
+        mask[-1, 0] = conditional_b(trace["B"][-1, 0], logits[-1, 0], (0,), "anchor t11 h0")
         last = downstream(s, trace, "B", mask[None])
         compare(qc, "unaffected_history", last[0, :-1], trace["update"][:-1])
         def full_edit(x):
@@ -186,11 +213,11 @@ def downstream(spatial, tr, stage, changed):
     return b.finish(dist @ v)
 
 
-def replace(spec, s, h, tr, refs, controls):
+def replace(spec, s, h, tr, refs, controls, logits):
     """Only registered single-slot or whole-table probability edits are valid."""
     stage, op, slots = spec.stage, spec.operation, spec.slots
     require(slots and set(slots) <= set(SLOTS) and spec.history and set(spec.history) <= set(ALL)
-            and spec.heads and set(spec.heads) <= set(HEADS), "scope")
+            and spec.heads and set(spec.heads) <= set(HEADS), f"invalid scope {spec}")
     require(stage in ("C", "B", "J") or spec.heads == HEADS, "head has no meaning here")
     require(stage != "P" or spec.history == ALL, "shared query scope")
     require(op in {"P": {"mean", "current_step", "readout_drop", "swap", "ring", "loo"},
@@ -210,17 +237,19 @@ def replace(spec, s, h, tr, refs, controls):
         result[j] -= s.readout.weight[j, roads] @ h[-1, roads]
     elif op == "identity":
         pass
-    elif op in ("remove", "only", "keep", "zero"):
+    elif op == "zero":
+        masked = tr["B"].clone()
+        masked[..., list(slots)] = 0
+        edited = masked @ tr["V2"]  # fixed B, no mass redistribution
+        for head in heads:
+            result[t, head] = edited[t, head]
+    elif op in ("remove", "only", "keep"):
         if op == "keep":
             slots = tuple(controls["keep"][spec.reference])
-        dropped = slots if op in ("remove", "zero") else tuple(j for j in SLOTS if j not in slots)
-        masked = tr["B"].clone()
-        if dropped:
-            masked[..., list(dropped)] = 0
-        if op == "zero":
-            edited = masked @ tr["V2"]  # fixed B, no mass redistribution
-        else:
-            edited = masked / masked.sum(-1, keepdim=True)
+            require(len(set(slots)) == len(slots) == int(spec.reference.split("_")[-1])
+                    and set(slots) <= set(SLOTS), f"{spec}: invalid keep control {slots}")
+        dropped = slots if op == "remove" else tuple(j for j in SLOTS if j not in slots)
+        edited = conditional_b(original, logits, dropped, spec)
         for head in heads:
             result[t, head] = edited[t, head]
     elif op in ("mean", "uniform", "loo", "ring", "swap"):
@@ -229,6 +258,8 @@ def replace(spec, s, h, tr, refs, controls):
         else:
             ref = refs[spec.reference][stage]
             require(ref.shape == original.shape, "unaligned reference")
+            if stage == "B":
+                probability(ref, spec)
             if op == "loo":
                 ref = spec.mixing * original + (1 - spec.mixing) * ref
         if stage in ("P", "Z"):
@@ -240,10 +271,9 @@ def replace(spec, s, h, tr, refs, controls):
         elif stage == "B":
             if slots != SLOTS:
                 j, = slots
-                remaining = original.clone()
-                remaining[..., j] = 0
-                edited = remaining / remaining.sum(-1, keepdim=True) * (1 - ref[..., j:j+1])
-                edited[..., j] = ref[..., j]
+                r = ref[..., j:j+1]
+                edited = conditional_b(original, logits, slots, spec) * (1 - r)
+                edited[..., j:j+1] = r
             else:
                 edited = ref
             for head in heads:
@@ -256,8 +286,8 @@ def replace(spec, s, h, tr, refs, controls):
         outside = torch.ones((12, 4), dtype=torch.bool, device=h.device)
         for head in heads:
             outside[t, head] = False
-        require(torch.equal(original[outside], result[outside]), "scope leakage")
-    error = probability(result) if stage in ("C", "B") else None
+        require(torch.equal(original[outside], result[outside]), f"{spec}: scope leakage")
+    error = probability(result, spec) if stage in ("C", "B") else None
     return result, dict(key=spec.key, slots=slots, shape=list(result.shape), after=fingerprint(result),
                         row_error=error, support=len(t) * len(heads) if stage in ("C", "B", "J") else len(t))
 
@@ -265,12 +295,13 @@ def replace(spec, s, h, tr, refs, controls):
 def candidates(model, taps, trace, specs, refs, controls, size=4):
     """Group compatible edits, restore registered order with the returned row index."""
     s = model.blocks[0].spatial
+    logits = recipient_logits(trace, "B recipient, all history and heads")
     for stage in ("P", "C", "Z", "B", "J", "update"):
         indexes = [i for i, spec in enumerate(specs) if spec.stage == stage]
         before = fingerprint(trace[stage])
         for start in range(0, len(indexes), size):
             group = indexes[start:start + size]
-            items, logs = zip(*(replace(specs[i], s, taps["H"][0], trace, refs, controls) for i in group))
+            items, logs = zip(*(replace(specs[i], s, taps["H"][0], trace, refs, controls, logits) for i in group))
             if stage == "P" and any(v.ndim == 3 for v in items):
                 items = [v.expand(12, -1, -1) for v in items]
             update = downstream(s, trace, stage, torch.stack(items))

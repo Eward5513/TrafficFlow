@@ -17,7 +17,8 @@ from pathlib import Path
 
 from MSTT import run_time_decomposition as queue
 from analysis.mstt_spatial_proxy_attention_audit.protocol import (
-    CONFIG, FREQS, PARENT, REPORT, ROOT, RULES, digest, freeze, plan, read, require, sha, write,
+    CONFIG, FREQS, PARENT, REPORT, ROOT, RULES, digest, freeze, match_files, plan, published_files,
+    read, require, sha, write,
 )
 from data_root import code_root, data_root, new_run_id, output_root, tmp_root
 from task_runtime import bulk_workspace, gpu_lock_dir, scheduler_dir, validate_task_id
@@ -139,6 +140,24 @@ def stage_action(stage, job, base, note):
     from MSTT.trainer import finalize_run
     from analysis.mstt_spatial_proxy_attention_audit.identity import arguments, check_config, freeze_inputs, locations, resolved
 
+    manifests = base / "manifests"
+    bound = (manifests / "identity.json").is_file()
+    sealed = (base / "sealed.json").is_file()
+    require(sealed or not (base / "coverage.json").exists(), f"{base}: coverage without seal")
+    if sealed and stage != "aggregate":
+        # Never repair or refresh sealed evidence. Aggregate runs the read-only
+        # acceptance gate even when all preceding stages are skipped.
+        note["reused"] = True
+        return "sealed_pending_verification"
+    if not bound:
+        require(not any((base / name).exists() for name in ("cache", "arrays", "receipts", "coverage.json")),
+                f"{base}: evidence without frozen identity")
+    else:
+        for name in ("inputs", "archive", "donors", "official"):
+            require((manifests / f"{name}.json").is_file(), f"{base}: missing frozen {name}")
+        if (base / "arrays/interventions").exists():
+            require((manifests / "controls.json").is_file() and (base / "receipts/references.json").is_file(),
+                    f"{base}: missing reference binding")
     if stage == "aggregate":
         from analysis.mstt_spatial_proxy_attention_audit.scores import aggregate
         from analysis.mstt_spatial_proxy_attention_audit.pack import seal, verify
@@ -151,8 +170,14 @@ def stage_action(stage, job, base, note):
         return "audited"
     places = locations(job)
     official, temp = places["official_run"], places["temp_run"]
+    require(temp.resolve() == temp and base.parent in temp.parents, f"redirected scratch run {temp}")
     rid = job["run_id"]
     note.update(official=str(official), temp=str(temp))
+    archive_path = manifests / "archive.json"
+    if archive_path.exists():
+        require(official.is_dir(), f"{base}: archived SPA run disappeared: {official}")
+    if official.exists() or temp.exists() or stage != "train":
+        require((manifests / "inputs.json").is_file(), f"{base}: missing training source lock")
     if stage == "train":
         freeze_inputs(base, job)
         path = official if official.exists() else temp
@@ -165,7 +190,7 @@ def stage_action(stage, job, base, note):
         action = verdict["action"]
         note["reused"] = action == "accept"
         if action == "finish":
-            finalize_run(temp, device="cuda:0")
+            finalize_run(temp, device="cuda:0", write_base=places["write_base"])
         elif action in ("resume", "wait", "retry"):
             require(action == "resume" or not (temp / "last_checkpoint.pt").exists(), "damaged last checkpoint")
             argv = arguments(job)
@@ -187,15 +212,17 @@ def stage_action(stage, job, base, note):
         note["published"] = True
         check_config(read(official / "resolved_config.json"), resolved(job))
         note["storage"] = mounted(output_root(), "OUTPUT_ROOT")
-        files = {str(f.relative_to(official)): dict(bytes=f.stat().st_size, sha256=sha(f))
-                 for f in sorted(official.rglob("*")) if f.is_file()}
-        freeze(base / "manifests/archive.json", dict(run_id=rid, official=str(official), files=files))
+        files = published_files(official)
+        if archive_path.exists():
+            match_files(f"{base.name} SPA {official}", read(archive_path)["files"], files)
+        freeze(archive_path, dict(run_id=rid, official=str(official), files=files))
         return "archived"
     from analysis.mstt_spatial_proxy_attention_audit.capture import capture, intervene
     _mstt_contract(official)
-    require((base / "manifests/inputs.json").is_file(), "missing training source lock")
-    freeze_inputs(base, job)
-    require(read(base / "manifests/archive.json")["run_id"] == rid, "not archived")
+    if not bound:
+        require(stage == "capture", f"{base}: no captured identity")
+        freeze_inputs(base, job)
+    require(read(archive_path)["run_id"] == rid, "not archived")
     (capture if stage == "capture" else intervene)(base, job, official)
     return "captured" if stage == "capture" else "intervened"
 
@@ -394,7 +421,10 @@ def main():
             require(design["env"][key]["remote"] == env[key]["remote"], "mount changed")
         root.mkdir(parents=True, exist_ok=True)
         require(root.resolve() == root, "scratch redirected")
-        freeze(root / "plan.json", design)
+        if args.action == "run":
+            freeze(root / "plan.json", design)
+        else:
+            require(read(root / "plan.json") == design, f"{root}: frozen plan mismatch")
         state = dict(jobs=design["jobs"], stages={}, failures=[], started=time.time(), action=args.action,
                      pid=os.getpid(), ticks=queue.start_ticks(os.getpid()), status="running")
         try:

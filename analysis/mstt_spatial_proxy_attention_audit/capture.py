@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from .identity import bind, check_frozen
-from .protocol import (PERIODS, RANDOM, SEEDS, SLOTS, arrays, digest, freeze, read, receipt, require,
+from .protocol import (DAYS, PERIODS, RANDOM, SEEDS, SLOTS, arrays, digest, freeze, read, receipt, require,
                        roster, sha, verified, write)
 from .replay import candidates, check_trace, compare, cpu, explicit, fingerprint, native, probability
 
@@ -64,25 +64,40 @@ def benchmark(models, samples):
 
 def prediction_subset(info, rows):
     """Read each large official archive once, keep only the registered rows."""
-    mapped, files = {}, {}
+    mapped = {}
     for split in ("validation", "test"):
         for seed in SEEDS:
             path = Path(info["path"]) / f"predictions/seed_{seed}/{split}.npz"
-            files[str(path)] = sha(path)
+            scope = f"{info['role']} {split} seed {seed} {path}"
+            sidecar = read(path.with_suffix(".identity.json"))
+            expected = dict(run_id=path.parents[2].name, checkpoint_role="inflow", checkpoint_sha256=info["checkpoint"],
+                            split=split, seed=seed, sample_count=277 * DAYS[split])
+            for key, value in expected.items():
+                require(sidecar.get(key) == value, f"{scope} {key}: expected {value}, got {sidecar.get(key)}")
             chosen = [r for r in rows if r["split"] == split and r["seed"] == seed]
             with np.load(path) as a:
                 index = a["sample_index"].reshape(-1)
-                require(len(set(index)) == len(index), "duplicate prediction index")
+                require(index.dtype.kind in "iu" and np.array_equal(np.sort(index), np.arange(expected["sample_count"]))
+                        and np.array_equal(a["window_start_slot"].reshape(-1), index % 277)
+                        and np.array_equal(a["target_slot"].reshape(-1), index % 277 + 11),
+                        f"{scope} sample index or target mismatch")
                 lookup = {int(v): i for i, v in enumerate(index)}
                 take = [lookup[r["row"]] for r in chosen]
-                require(np.array_equal(a["target_slot"].reshape(-1)[take], [r["target"] for r in chosen]),
-                        "archive slot")
-                values = np.stack([a[k][take].reshape(len(take), 1406, 4)
-                                   for k in ("raw_pred_physical", "pred_raw")], axis=1)
-                for r, y, pred in zip(chosen, a["y_raw"][take], values):
-                    require(fingerprint(torch.from_numpy(y)) == r["label"], "archive label")
+                require(np.array_equal(a["target_slot"].reshape(-1)[take], [r["target"] for r in chosen])
+                        and np.array_equal(a["day_index"].reshape(-1)[take] % 7,
+                                           [int(r["calendar"]["dow"]) for r in chosen]), f"{scope} archive slot/day")
+                selected = {}
+                for name in ("raw_pred_physical", "pred_raw", "y_raw"):
+                    value = a[name]
+                    require(value.shape == (expected["sample_count"], 1, 1406, 4) and np.isfinite(value).all(),
+                            f"{scope} invalid {name} shape or nonfinite values")
+                    selected[name] = value[take, 0]
+                values = np.stack([selected["raw_pred_physical"], selected["pred_raw"]], axis=1)
+                for r, y, pred in zip(chosen, selected["y_raw"], values):
+                    require(fingerprint(torch.from_numpy(y)) == r["label"] and np.isfinite(pred).all(),
+                            f"{scope} {r['uid']} label or prediction")
                     mapped[r["uid"]] = pred
-    return mapped, files
+    return mapped
 
 
 def capture_paths(base, row):
@@ -106,10 +121,8 @@ def progress(base, phase, uid, count, reused, **kwargs):
 def capture(base, job, official):
     run, models, identity, data = bind(base, job, official)
     rows = identity["rows"]
-    official_outputs, archive_hashes = {}, {}
-    for role, info in identity["models"].items():
-        official_outputs[role], archive_hashes[role] = prediction_subset(info, rows)
-    freeze(base / "manifests/official.json", archive_hashes)
+    official_outputs = {role: prediction_subset(info, rows) for role, info in identity["models"].items()}
+    archive_hashes = read(base / "manifests/official.json")
     source = digest([identity, archive_hashes])
     model = models["SPA"]
     s = model.blocks[0].spatial
@@ -155,7 +168,33 @@ def capture(base, job, official):
     progress(base, "captured", None, len(rows), reused)
 
 
+def reference_source(base, identity, controls):
+    train = [r["uid"] for r in identity["rows"] if r["split"] == "train"]
+    require(controls["train"] == train, f"{base} reference fit differs from training roster")
+    hashes = [sha(base / f"receipts/{uid}.json") for uid in ["parameters", *train]]
+    return digest([identity, hashes, {k: v for k, v in controls.items() if k != "references"}])
+
+
+def load_references(base, identity):
+    controls = read(base / "manifests/controls.json")
+    path = base / "arrays/references.npz"
+    require(verified(base, "references", reference_source(base, identity, controls), [path]),
+            f"{base} missing reference receipt")
+    require(sha(path) == controls["references"], f"{base} reference hash")
+    with np.load(path) as a:
+        refs = {name: {k: a[f"{name}_{k}"] for k in "PCBZ"} for name in ("train", *PERIODS)}
+    shapes = {"P": (8, 96), "C": (12, 4, 8, 1406), "B": (12, 4, 1406, 8), "Z": (12, 8, 96)}
+    for name, group in refs.items():
+        for key, value in group.items():
+            require(value.shape == shapes[key] and np.isfinite(value).all(), f"{path} {name}_{key} invalid")
+            if key in ("C", "B"):
+                probability(torch.from_numpy(value), f"{path} {name}_{key}")
+    return refs, controls
+
+
 def fitted(base, identity):
+    if (base / "manifests/controls.json").exists():
+        return load_references(base, identity)
     rows = [r for r in identity["rows"] if r["split"] == "train"]
     require(len(rows) == 60 and all(r["seed"] == 42 for r in rows), "invalid reference fit")
     with np.load(base / "arrays/parameters.npz") as a:
@@ -194,7 +233,7 @@ def fitted(base, identity):
             controls["keep"][f"{source}_{k}"] = order[:k].tolist()
     flat = {f"{name}_{k}": v for name, group in refs.items() for k, v in group.items()}
     path = base / "arrays/references.npz"
-    upstream = digest([identity, controls])
+    upstream = reference_source(base, identity, controls)
     if not verified(base, "references", upstream, [path]):
         arrays(path, **flat)
         receipt(base, "references", upstream, [path])
@@ -260,7 +299,7 @@ def intervene(base, job, official):
             compare(qc, "identity", torch.from_numpy(result[0]), torch.from_numpy(a["SPA"]), physical=True)
         arrays(paths[0], predictions=result, keys=np.array([s.key for s in specs]))
         write(paths[1], dict(uid=uid, sources=links, label=row["label"], recipient={k: fingerprint(tr[k])
-                            for k in ("V1", "V2", "Q2")}, operations=logs))
+                            for k in ("V1", "V2", "Q2", "K2")}, operations=logs))
         receipt(base, "edit_" + uid, upstream, paths, suffix=len(specs),
                 batches=len({log["suffix_batch"] for log in logs}), qc=qc)
     require(total == 17361, "candidate count")

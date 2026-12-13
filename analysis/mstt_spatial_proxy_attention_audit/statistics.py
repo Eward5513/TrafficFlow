@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
 
 import numpy as np
 
 from MSTT.config import ALL_SP_C_CHANNELS
-from .protocol import DAYS, PERIODS, RANDOM, SEEDS, arrays, digest, read, require, sha, write
+from .protocol import DAYS, PERIODS, RANDOM, SEEDS, arrays, digest, read, require, write
 
 
 def divide(num, den):
@@ -71,22 +70,12 @@ def labels(base, identity, params):
     flow = np.mean(y, axis=0, dtype=float)
     thresholds = np.quantile(flow, [1/3, 2/3])
     groups = {"flow": np.searchsorted(thresholds, flow), "degree": np.minimum(params["degree"], 4)}
-    nid = identity["job"].get("nid")
-    status = "ORIGINAL_CLASS_LABELS_UNAVAILABLE"
-    if nid:
-        try:
-            path = Path(nid["path"])
-            info = read(path)
-            require(sha(path) == nid["hash"] and info["fit_split"] == "train" and info["version"] and
-                    info["node_ids"] == identity["nodes"] and info["source_sha256"] == sha(path.parent / info["source"])
-                    and info["dataset_id"] == identity["job"]["dataset_id"], "class provenance")
-            classes = np.array(info["labels"])
-            require(classes.shape == (1406,) and classes.dtype.kind in "iu" and
-                    set(classes.tolist()) == {0, 1, 2, 3}, "NID labels")
-            groups["nid"] = classes
-            status = "verified"
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            status += f" ({exc})"
+    nid = identity["nid"]
+    status = nid["status"]
+    if status == "verified":
+        from .identity import bind_nid
+        require(bind_nid(identity) == nid, f"{base} NID binding changed")
+        groups["nid"] = np.asarray(read(identity["job"]["nid"]["path"])["labels"])
     for name in list(groups):
         for seed in RANDOM:
             groups[f"{name}_random{seed}"] = np.random.default_rng(seed).permutation(groups[name])
@@ -188,6 +177,40 @@ def describe(base, r, a, w, bias, refs, masks, names, output_bias):
                 B_departure=abs(bt-refs["train_B"].swapaxes(-2, -1)))
 
 
+# Native layout and feature axes to sum for squared distances. B stays in
+# road-by-slot order for JS. J has no slot axis, even before flattening.
+VARIANCE_LAYOUT = {
+    "P": ((8, 96), -1), "C": ((12, 4, 8, 1406), -1),
+    "B": ((12, 4, 1406, 8), -2), "U": ((12, 4, 8, 24), -1),
+    "Z": ((12, 8, 96), -1), "output": ((12, 4, 8, 1406), -1),
+    "J": ((12, 4, 1406, 24), (-2, -1)),
+}
+SAMPLING_SHAPE = {"P": (8,), "Z": (12, 8), "J": (12, 4),
+                  **{k: (12, 4, 8) for k in ("C", "B", "U", "output")}}
+
+
+def check_sampling(values, split):
+    states = DAYS[split] * len(PERIODS)
+    for key, shape in SAMPLING_SHAPE.items():
+        inner, between, fraction = (values[f"{key}_{name}"] for name in ("within", "between", "fraction"))
+        for field, a in (("within", inner), ("between", between)):
+            require(a.shape == shape and np.isfinite(a).all() and (a >= 0).all(),
+                    f"{split} {key}_{field} expected nonnegative finite {shape}, got {a.shape}")
+        require(fraction.shape == shape and np.array_equal(fraction, divide(inner, inner+between), equal_nan=True),
+                f"{split} {key}_fraction expected {shape}, NA only at zero total variance")
+        for field in ("ring", "period", "date"):
+            a = values[f"{key}_{field}"]
+            prefix_shape = (states, len(SEEDS)) if field == "ring" else (states,)
+            probability = key in ("B", "C")
+            expected = prefix_shape + shape + (() if probability else (2,))
+            require(a.shape == expected and not np.isinf(a).any()
+                    and np.isfinite(a if probability else a[..., 0]).all(),
+                    f"{split} {key}_{field} invalid distances, expected {expected}, got {a.shape}")
+        corr = values[key + "_ring_abs_error_correlation"]
+        require(corr.shape == shape and not np.isinf(corr).any()
+                and (np.abs(corr[np.isfinite(corr)]) <= 1 + 1e-10).all(), f"{split} {key} correlation")
+
+
 def variance(base, rows):
     """Balanced variance of feature vectors. Sum over feature axis only, keep t/head/slot."""
     data = defaultdict(list)
@@ -210,7 +233,7 @@ def variance(base, rows):
     error_change = errors - np.roll(errors, -1, axis=1)
     summaries.update(observations=observations, errors=errors, sampling_sd=observations.std(1, ddof=1),
                      ring_error=error_change, ring_count=observations-np.roll(observations,-1,axis=1))
-    for key in ("P", "C", "B", "U", "Z", "J", "output"):
+    for key, (layout, feature_axis) in VARIANCE_LAYOUT.items():
         within, means, seed_dist, period_dist, date_dist, ids = [], [], [], [], [], []
         for state, group in data.items():
             require([r["seed"] for r in group] == list(SEEDS), "unbalanced seed block")
@@ -222,17 +245,16 @@ def variance(base, rows):
                         v = a["B"].swapaxes(-2, -1) * norm(a["directions"].astype(float))[..., None]
                     else:
                         v = a[key]
-                    if key == "J":
-                        v = v.reshape(12, 4, -1)
+                    require(v.shape == layout, f"{r['uid']} {key}: expected {layout}, got {v.shape}")
                     values.append(v)
             x = np.stack(values).astype(float)
             mean = x.mean(0)
-            within.append(((x - mean)**2).sum(-1).mean(0))
+            within.append(((x - mean)**2).sum(feature_axis).mean(0))
             means.append(mean)
             ids.append("_".join(state))
             seed_dist.append(distance(key, x, np.roll(x, -1, axis=0)))
         centroid = np.mean(means, axis=0)
-        between = np.mean([((m-centroid)**2).sum(-1) for m in means], axis=0)
+        between = np.mean([((m-centroid)**2).sum(feature_axis) for m in means], axis=0)
         inner = np.mean(within, axis=0)
         for i, state in enumerate(data):
             d, period = state
@@ -252,10 +274,13 @@ def variance(base, rows):
                                     ring_abs_error_correlation=association,
                                     ring=np.stack(seed_dist), date=np.stack(date_dist), period=np.stack(period_dist)))
     split = rows[0]["split"]
+    check_sampling(summaries, split)
     arrays(base / f"arrays/sampling_{split}.npz", states=np.array(ids), **summaries)
 
 
 def distance(key, x, y):
+    if key == "J":
+        x, y = (v.reshape(*v.shape[:-2], -1) for v in (x, y))
     if key == "C":
         return js(x, y)
     if key == "B":
