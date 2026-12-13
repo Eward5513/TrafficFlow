@@ -35,9 +35,10 @@ def mount(path, *, canonical=False, writable=False):
 
 def paths():
     code = code_root()
-    check(socket.gethostname().split(".")[0].lower() == "gpu4" and code.name == "gpu4", f"GPU4 required {code}")
+    check(socket.gethostname().split(".")[0].lower() == "gpu4" and code.name == "mstt-rep_learning",
+          f"GPU4 mstt-rep_learning worktree required, got {code}")
     branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=code, text=True).strip()
-    check(branch == "exp/rep_learning", f"wrong branch {branch}")
+    check(branch == "exp/mstt-rep_learning", f"wrong branch {branch}")
     locks = tmp_root() / "trafficflow/control/gpu_uuid_locks"
     check(locks.is_dir() and os.access(locks, os.W_OK | os.X_OK) and locks.resolve() == locks, locks)
     bulk = Path(os.environ["TRAFFICFLOW_BULK_ROOT"])
