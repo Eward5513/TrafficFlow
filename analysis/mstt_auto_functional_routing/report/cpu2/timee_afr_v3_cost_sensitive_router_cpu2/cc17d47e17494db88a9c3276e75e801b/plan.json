@@ -1,0 +1,70 @@
+{
+  "protocol": "afr_cost_sensitive_v3",
+  "keys": [
+    "C_30min",
+    "C_1h",
+    "C_2h",
+    "C_day",
+    "E_30min",
+    "E_1h",
+    "E_2h",
+    "E_day"
+  ],
+  "seed": 42,
+  "priority": [
+    "I_CE",
+    "I_GAP_CE",
+    "I_EXPECTED_REGRET"
+  ],
+  "selection": [
+    "best_inflow_mae",
+    "best_balanced_accuracy"
+  ],
+  "min_delta": {
+    "balanced_accuracy": 0.0001,
+    "inflow_mae": 1e-05
+  },
+  "maximum": 50,
+  "neural": {
+    "batch_size": 16384,
+    "optimizer": "Adam",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "minimum": 10,
+    "patience": 8,
+    "step": 1,
+    "mlp96": "Linear(96,16), SiLU, Linear(16,2)",
+    "linear96": "Linear(96,2)"
+  },
+  "parameters": 1586,
+  "input": "unchanged FP32 mean96",
+  "decision": "hard argmax, ties to zero",
+  "normalization": "FP64 mean abs(e1-e0) over train42 only, FP32 normalized weights",
+  "targets": {
+    "P_CE": "production",
+    "I_CE": "inflow",
+    "I_GAP_CE": "inflow",
+    "I_EXPECTED_REGRET": "inflow"
+  },
+  "objectives": {
+    "P_CE": "CE(production)",
+    "I_CE": "CE(inflow)",
+    "I_GAP_CE": "gap/s * CE(inflow)",
+    "I_EXPECTED_REGRET": "gap/s * p[1-inflow]"
+  },
+  "reference": "v2 mlp96 except independent C_1h replication",
+  "replay": {
+    "point_atol": 0.0005,
+    "point_rtol": 2e-05,
+    "metric_atol": 1e-05,
+    "metric_rtol": 1e-05,
+    "max_daily_flip_fraction": 1e-05,
+    "max_absolute_cost_per_row": 0.0001,
+    "forward_batch": 4,
+    "margin": "GPU logit gap <= sum(abs(logit changes)) + 1e-6"
+  },
+  "gap_bins": "unique validation quartiles, right closed, high strictly > q75",
+  "threshold": "validation p1 > t, ties prefer .5 then closest then smallest",
+  "calibration": "ten uniform bins, descriptive only",
+  "saturation": "p1 <= .001 or >= .999"
+}
