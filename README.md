@@ -362,16 +362,26 @@ sumo-gui -n analysis/road_network/net_tls.net.xml \
 
 ## 路径约定
 
-代码仓库与数据盘必须分开：
+代码仓库与数据盘必须分开。四个绝对根都是必需的环境变量。`data_root.py` 在使用路径时读取它们，导入时不填充。
 
-- `CODE_ROOT` = `/home/tzhang174/TrafficFlow` — 脚本、配置模板、测试、文档
-- `DATA_ROOT` = `/data5/tzhang174/TrafficFlow` — `ocr_data/`、`simulation_data/`、`training_data/`、`training_results/`
+工作树按研究任务使用，不再把某台机器绑在固定工作树上。`TRAFFICFLOW_CODE_ROOT` 仍然必需，但不再由机器的 `~/.bashrc` 固定指定。进入当前任务的 Git worktree，核对当前分支，再设置：
 
-Python 默认通过 `data_root.py` 解析（`TRAFFICFLOW_DATA_ROOT` 可覆盖数据盘）：
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+```
 
-- `xuancheng26/training_data_3s/sampling_seeds/seed_42/flow/` — 3 秒相位训练输入
-- `xuancheng26/training_data_3s/shared/` — 五份采样共用的 scaler、划分和节点表
-- `xuancheng26/training_results_3s/<model>/in_<input>__out_<target>/<rate>/seed_<model_seed>/` — 新实验
-- `training_data/r-only/` 和 `xuancheng26/training_data/` — 更早的数据包，继续保留
+该目录必须包含 `data_root.py`，并且就是实际执行代码所在的工作树。环境里已经有这个变量时，也要重新核对并设置，避免沿用其他工作树的旧路径。正式任务启动时，控制器和全部子进程继承这一次的 `TRAFFICFLOW_CODE_ROOT`。后台任务启动之后，其他 Shell 切换目录或工作树，不得改变该任务已经继承的代码根。
+
+`TRAFFICFLOW_DATA_ROOT`、`TRAFFICFLOW_OUTPUT_ROOT`、`TRAFFICFLOW_TMP_ROOT` 仍由各机器的 `~/.bashrc` 管理。现有数据布局、CPU2 归档和 GPU4 存储策略保持不变，共享 GPU 锁目录也不改。
+
+交互式登录可以自动激活该机器的 Conda 环境。非交互式 Shell 不一定已经激活。执行任务前核对解释器和运行环境。
+
+Git 的 Author 和 Committer 使用该机器 `~/.bashrc` 中的 `GIT_AUTHOR_NAME`、`GIT_AUTHOR_EMAIL`、`GIT_COMMITTER_NAME`、`GIT_COMMITTER_EMAIL`。提交前检查这四个变量。不要修改 Git 配置来改提交身份，也不要默认使用 Codex 或 Grok 的身份提交。
+
+当前输入和结果仍在各机器配置的数据根、输出根之下：
+
+- 输入：`xuancheng26/training_data_3s/`。固定渗透率在 `xuancheng26/training_data_3s/datasets/fixed_uniform/sampling_seeds/`，没有顶层 `sampling_seeds` 别名。共享划分、节点顺序和目标 scaler 在 `xuancheng26/training_data_3s/shared/`。
+- 正式结果：`xuancheng26/training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/seed_<model_seed>/<run_id>/`。
+- `training_data/r-only/` 仍按 `data_root.py` 的既有映射保留。
 
 不要把脚本复制到数据盘，也不要把 checkpoint 或大型预处理文件写进 git 仓库。`run_simulations.py` 写出的 sumocfg 路径相对当天文件夹。
