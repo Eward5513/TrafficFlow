@@ -1,0 +1,195 @@
+{
+  "version": "temporal_mix_e_adaptive0_single_frequency_v1",
+  "scope": "single_frequency_stage2",
+  "status": "published",
+  "frequency": "1h",
+  "frequencies": [
+    "1h"
+  ],
+  "frequency_weights": {
+    "1h": 1.0
+  },
+  "dataset_id": "variable_1h_p5_p15",
+  "observation_key": "p5_p15",
+  "physical_definition_version": "independent_fcd_v1",
+  "preprocess": "raw",
+  "k": 7,
+  "hard_class": true,
+  "static_road_attribute": true,
+  "time_varying": false,
+  "n_nodes": 1406,
+  "class_sizes": [
+    258,
+    129,
+    88,
+    186,
+    125,
+    180,
+    440
+  ],
+  "min_class_size": 88,
+  "classes_with_fewer_than_10_roads": [],
+  "expected_draws": 20,
+  "actual_draws": {
+    "1h": 20
+  },
+  "cluster_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61
+  ],
+  "algorithm": "single-frequency co-association (20 equally weighted draws), average linkage on 1-S",
+  "kmeans": {
+    "algorithm": "lloyd",
+    "init": "k-means++",
+    "n_init": 1,
+    "distance": "euclidean",
+    "preprocess_detail": {
+      "preprocess": "raw",
+      "zero_norm_rows": 0,
+      "zero_norm_indices": [],
+      "zero_norm_policy": "kept at the origin; not dropped and not imputed",
+      "scaling": "none",
+      "excluded": "no per-dimension z-score"
+    }
+  },
+  "sklearn": "1.9.1",
+  "label_order": "ascending minimum node_index per class",
+  "frequency_labels": "consensus uses all draws; representative is the minimum inertia draw, aligned to this consensus",
+  "representative_seed": 46,
+  "representative_alignment": {
+    "0": 0,
+    "1": 1,
+    "2": 2,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 6
+  },
+  "stability_definition": "fraction of 20 draws agreeing after Hungarian alignment to this frequency's consensus",
+  "stability_lt_half_count": 43,
+  "stability_eq_half_count": 20,
+  "stability_le_half_count": 63,
+  "stability_all_draws_count": 679,
+  "class_stability": [
+    {
+      "class_id": 0,
+      "p10_p50_p90": [
+        0.5,
+        0.9,
+        0.95
+      ]
+    },
+    {
+      "class_id": 1,
+      "p10_p50_p90": [
+        0.5,
+        0.65,
+        0.7600000000000001
+      ]
+    },
+    {
+      "class_id": 2,
+      "p10_p50_p90": [
+        0.685,
+        0.95,
+        0.95
+      ]
+    },
+    {
+      "class_id": 3,
+      "p10_p50_p90": [
+        0.75,
+        0.9,
+        1.0
+      ]
+    },
+    {
+      "class_id": 4,
+      "p10_p50_p90": [
+        0.85,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "class_id": 5,
+      "p10_p50_p90": [
+        0.7,
+        0.95,
+        1.0
+      ]
+    },
+    {
+      "class_id": 6,
+      "p10_p50_p90": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "unstable_count": 43,
+  "unstable_rule": "singleton or stability < 0.5 or margin < 0.05",
+  "graph_sha256": "efeac40434dcfb00241ddd9cdb79614765612f743914dd02070fd72733509d01",
+  "node_order_sha256": "227e59b1a27d391b61888bcfc4031bfd9d98f3f8d0852707d99dd7ae362eacd5",
+  "r_nodes_sha256": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+  "node_mapping_sha256": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe",
+  "split_manifest_sha256": "e6f68a83aaf185b4e954e558fa89b331ec2bc9e5047d40ea982e0b4e4f8ca50c",
+  "dataset_manifest_sha256": "314af615edc2e1a863c954a58556499caf15dd5b383bdf861cf277ea176d6408",
+  "schedule_sha256": "572eb4fd67a7b5fdd9a25a3b52f358d7a72515c178cac03215c57782d8943686",
+  "calendar_sha256": "982df7d4c0958824fbe65a7e02a8aa9e0296551425e8b4d675874cb828bff951",
+  "source_audit_id": "gpu1-adaptive0-nid-four-frequency",
+  "source_audit_manifest_sha256": "43fd7e0c3ca87cc9447582a1648bb16a3e80691371f3e219c058b33d93e36d8b",
+  "source": {
+    "dataset_id": "variable_1h_p5_p15",
+    "experiment_id": "state_aux_gate_tod8_jointhour8_adaptive0_pretrain",
+    "frequency": "1h",
+    "source": "adaptive0",
+    "run_id": "20261211T225222_4e6e2c79",
+    "epoch": 78,
+    "checkpoint_role": "best_by_inflow",
+    "checkpoint_file": "best_checkpoint.pt",
+    "model_seed": 42,
+    "train_sampling_seed": 42,
+    "evaluation_sampling_seeds": [
+      42,
+      43,
+      44,
+      45,
+      46
+    ],
+    "checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+    "nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+    "shard_fingerprint": "2f800e96a417c15fe18f2808b3fb57f0aba391608874f3a2a47e6cf241297341",
+    "draws_sha256": "f8b54b68ec7f38639afb14d7e8a0c6f2b0cf0b9f4a9235ddb400b1f024a67a4f"
+  },
+  "files_sha256": {
+    "road_class_mapping.csv": "f886ba2b2595ac22fafd62b620882bfbc9ceb1c7de492016f1fdd5951d793e9a",
+    "road_class_ids.npy": "3b44bfd394550c40033e358a19e7d5244343a826aeb5cce28914d8ef80b78c73",
+    "road_class_stability.csv": "d4ddc2be05f5ab76e6b9722f16979fc02ef5a4d9a40941cd1c8e5f7255279c9b",
+    "frequency_labels.csv": "2abe29cefdaf1ef7577091344703c6bf903b28a6501d8ad573f9e7c83005dfc9",
+    "unstable_roads.csv": "5c1bc8652c958a1d0e424bb7bf4be05af53d6f6522388a88f3d474bb0cbb72b3",
+    "node_mapping.csv": "550089565487861e935832f4a841e5fd643cd46c896ee83fb0b316d6e9ce75fe"
+  },
+  "mapping_sha256": "f886ba2b2595ac22fafd62b620882bfbc9ceb1c7de492016f1fdd5951d793e9a",
+  "ids_sha256": "3b44bfd394550c40033e358a19e7d5244343a826aeb5cce28914d8ef80b78c73",
+  "ids_array_sha256": "d6774509d3025aafdb84a60a90b6bcbd689777063ea420cb1fe8f8adb9b6f811"
+}
