@@ -14,12 +14,13 @@ from .metrics import METRICS, output_rows
 from .prepare import PERIODS
 
 
-def group_tables(audit, key, split, base, controls, out):
+def group_tables(audit, key, split, base, controls, out, *, package=None, role=MAIN):
     labels = list(rows(audit.run(key) / "class_time_package/road_class_mapping.csv"))
     size = audit.sources[key]["k"]
     worst = {}
-    for field in ("road", "class", "hour_class", "day_class", "hour", "day_type", "period", "inflow", "count", "schedule"):
-        name = key + ":" + field if "class" in field else field
+    fields = ("road", "class", "hour_class", "day_class", "hour", "day_type", "period", "inflow", "count", "schedule")
+    for field in fields + (("joint_class",) if package else ()):
+        name = (package or key) + ":" + field if "class" in field else field
         values = base[name]
         refs = {ref: other[name] for ref, other in controls.items() if name in other.files}
         for ref, v in refs.items():
@@ -31,9 +32,17 @@ def group_tables(audit, key, split, base, controls, out):
             for record in output_rows(values, range(values.shape[1]), refs):
                 i = record["group"]
                 record.update(key=key, split=split)
+                if package:
+                    record.update(source_id=key, role=role, package_key=package)
+                    for ref in refs:
+                        denominator = record[ref+"_mae"]
+                        change = record["delta_"+ref+"_mae"]
+                        record["relative_"+ref+"_mae"] = change/denominator if denominator and change is not None else None
                 if field == "road":
                     record.update(labels[i])
-                if "class" in field:
+                if field == "joint_class":
+                    record.update(class_id=i//48, target_q=i%48, hour=i%24, day_type=(i%48)//24)
+                elif "class" in field:
                     record.update(class_id=i % size)
                     if field != "class":
                         record["hour" if field == "hour_class" else "day_type"] = i // size
@@ -120,14 +129,25 @@ def collect(audit, done, out, coverage):
                 for name in (*FILES, "manifest.json"):
                     shutil.copyfile(original / name, folder / name)
                 coverage["classification"][key] = "checkpoint_bound" if trained else "verified_input_only"
+    collect_shards(audit, done, out, coverage, tables)
+    if coverage["classification"]:
+        shutil.copyfile(audit.input / INPUT_REL / "manifest.json", mappings / "manifest.json")
+    comparisons(audit, done, out, tables)
+    component_table(tables)
+    for name, data in tables.items():
+        csv_table(out / "tables" / f"{name}.csv", data)
+    return tables
+
+
+def collect_shards(audit, done, out, coverage, tables):
     for key, job in audit.sources.items():
         for phase in ("static", "gpu"):
             state = done.get(phase + "/" + key)
             directory = audit.shard(phase, key)
             if not state:
-                if phase == "gpu" and (directory / "gpu_baseline_reconciliation.csv").exists():
+                if phase == "gpu" and job.get("gpu_audit", True) and (directory / "gpu_baseline_reconciliation.csv").exists():
                     failed = coverage["jobs"][key]["gpu"]
-                    if failed.get("progress", {}).get("step") == "full_validation":
+                    if (failed.get("progress") or {}).get("step") == "full_validation":
                         tables["gpu_baseline_reconciliation"].extend(
                             dict(key=key, **r) for r in rows(directory / "gpu_baseline_reconciliation.csv"))
                 continue
@@ -144,9 +164,9 @@ def collect(audit, done, out, coverage):
                     dest = out / "tables/details" / key / file
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(directory / file, dest)
-    if coverage["classification"]:
-        shutil.copyfile(audit.input / INPUT_REL / "manifest.json", mappings / "manifest.json")
-    comparisons(audit, done, out, tables)
+
+
+def component_table(tables):
     energy = {(r["key"], r["weight"]): r for r in tables["st_decomposition"] if r["snapshot"] == MAIN}
     for row in tables["gpu_intervention_summary"]:
         if "_drop_" in row["condition"]:
@@ -154,9 +174,6 @@ def collect(audit, done, out, coverage):
             shares = energy[row["key"], mode]
             tables["gpu_st_component_summary"].append(dict(**row, weighting=mode, component=part,
                                                            energy_share=shares[part+"_share"]))
-    for name, data in tables.items():
-        csv_table(out / "tables" / f"{name}.csv", data)
-    return tables
 
 
 def coverage_for(audit, done):

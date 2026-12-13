@@ -810,6 +810,10 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
         "input_window": 12,
         "fixed_zero_tail_dim": 0,
     }
+    if config.get("use_class_time_embedding"):
+        from MSTT.class_time_config import stage_widths
+
+        expected.update(stage_widths(config["d_model"]))
     if not adaptive0:
         expected["adaptive_embedding_dim"] = 32
     wrong = {key: (int(config.get(key, 0) or 0), value) for key, value in expected.items()
@@ -819,7 +823,7 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
     if bool(config.get("use_tod")) or bool(config.get("use_dow")):
         raise ValueError("a replacement time layout disables the separate TOD and DOW tables")
     if not bool(config.get("use_node_embedding")):
-        raise ValueError("a replacement time layout keeps NID16")
+        raise ValueError("a replacement time layout requires the node table")
     if adaptive0:
         if config.get("adaptive_embedding_dim") is not None:
             raise ValueError(

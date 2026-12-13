@@ -3,7 +3,8 @@ import numpy as np
 import torch
 
 from data_root import bind_runtime_config
-from MSTT.class_time_data import INPUT_REL, RATE, TASK, VERSION, require, verify_binding
+from MSTT.class_time_data import RATE, TASK, require, verify_binding
+from MSTT.class_time_config import channels
 from MSTT.config import STATE_CHANNELS, default_config, restore_saved_model_fields, with_legacy_defaults
 from MSTT.run_contract import earliest_minimum
 from MSTT.trainer import (
@@ -13,7 +14,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import array_sha256
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.identity import _assert_history_epoch
 from reimplementation.common.utils.checkpoint import load_checkpoint
 
-from .common import CHECKPOINTS, MAIN, STATES, TABLES, check, read, sha
+from .common import CHECKPOINTS, MAIN, STATES, TABLES, check, package_key, read, sha
 
 
 def restore(audit, key, role, device):
@@ -39,14 +40,14 @@ def restore(audit, key, role, device):
     bind_runtime_config(cfg)
     run = TaskRun(cfg, task=TASK, rate=RATE, output_root=audit.root / "workers" / key, splits=())
     require(run.package["sample_counts"], info["sample_counts"], "split coverage")
-    stage = job["kind"] == "stage2"
+    stage = package_key(job)
+    require(sha(path / "resolved_config.json"), job["config_sha256"], "config SHA")
+    require(raw["d_model"], job.get("d_model", 64 if job["kind"] == "adaptive0" else 96), "model width")
     if stage:
         require(run.config["eval_batch_size"], raw["eval_batch_size"], "immutable eval batch")
         manifest, labels, _ = verify_binding(raw, TASK, RATE, package_dir=path / "class_time_package")
         require(manifest, run.class_time_manifest, "external package")
-        index = read(audit.input / INPUT_REL / "manifest.json")
-        require((index["version"], index["expected"], index["ready"]), (VERSION, 20, 20), "package index")
-        require(index["packages"][key]["manifest_sha256"], job["package_sha256"], "indexed manifest")
+        require(audit.package_index()[stage]["manifest_sha256"], job["package_sha256"], "indexed manifest")
         require(manifest["source_audit_manifest_sha256"], job["audit_anchor_sha256"], "original audit")
         parent = audit.sources[f"{freq}/adaptive0"]
         anchor = parent["anchor"]
@@ -74,12 +75,10 @@ def restore(audit, key, role, device):
     model.load_state_dict(payload["model_state_dict"], strict=True)
     model.eval()
     params = dict(model.named_parameters())
-    shapes = dict(nid=(1406, 16), tod=(288, 8), jointhour=(48, 8))
+    shapes = dict(nid=(1406, 32 if raw["d_model"] == 112 else 16), tod=(288, 8), jointhour=(48, 8))
     if stage:
         shapes.update(st=(job["k"], 48, 24), pe=(12, 8))
-        require(model.embedding_summary()["class_time"]["slices"],
-                dict(value=[0, 32], node=[32, 48], tod=[48, 56], joint_hour=[56, 64],
-                     class_time=[64, 88], window_position=[88, 96]), "embedding layout")
+        require(model.embedding_summary()["class_time"]["slices"], channels(raw)[1], "embedding layout")
     tables = {name: params[TABLES[name]] for name in shapes}
     for name, table in tables.items():
         require(tuple(table.shape), shapes[name], name)
@@ -95,4 +94,5 @@ def restore(audit, key, role, device):
     require(counts["total"], meta["parameter_count"], "parameter count")
     require(counts["total"], payload["model_parameter_count"], "checkpoint parameter count")
     require(counts["adaptive"], 539904 if job["kind"] == "e" else 0, "Adaptive parameters")
-    return run, model, tables, dict(role=role, epoch=epoch, **counts)
+    return run, model, tables, dict(role=role, epoch=epoch, selection_field=field,
+                                    validation_value=history[epoch][field], **counts)

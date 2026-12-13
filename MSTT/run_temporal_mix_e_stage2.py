@@ -118,12 +118,13 @@ def bind_job(job, record, environment, ops):
     from MSTT.config import load_config, validate_config
     from MSTT.train import resolve_output_root
 
-    relative = INPUT_REL / job["key"] / "manifest.json"
+    relative = INPUT_REL / job.get("package_key", job["key"]) / "manifest.json"
     manifest, _, _, sha = load_package(data_root() / relative.parent, frequency=job["frequency"],
                                        preprocess=job["preprocess"], k=job["k"], manifest_sha=record["manifest_sha256"])
     for field, value in environment["identity"].items():
         require(manifest[field], value, f"{job['key']} {field}")
-    config = {key: val for key, val in expected_values(job["frequency"], job["preprocess"], job["k"]).items()
+    expected = expected_values(job["frequency"], job["preprocess"], job["k"], job.get("d_model", 96))
+    config = {key: val for key, val in expected.items()
               if key != "forecast_horizon" and not is_binding_field(key)}
     config.update(binding_fields(manifest, sha))
     config.update(
@@ -224,6 +225,10 @@ def plan_action(job):
     path = Path(places["temp_run"])
     verdict = assess_run(path, run_id=job["run_id"], epochs=100)
     phase = verdict["phase"]
+    if job.get("d_model") == 112 and phase in ("absent", "fresh") and (
+        job.get("checkpoint") or job.get("phase") in ("finish", "finalize", "resume", "publish")
+    ):
+        raise ValueError("committed training progress disappeared, refusing to restart from scratch")
     if (path / "resolved_config.json").is_file():
         disk = require_run(job, path)
         manifest, labels, _ = verify_binding(disk, TASK, RATE)
@@ -234,7 +239,7 @@ def plan_action(job):
     if phase == "blocked":
         # A worker which died before committing weights can start a fresh run ID.
         weights = ("last_checkpoint.pt", "best_checkpoint.pt", "best_by_loss_checkpoint.pt", "training_finished.json")
-        if not any((path / name).exists() for name in weights):
+        if job.get("d_model") != 112 and not any((path / name).exists() for name in weights):
             job.setdefault("abandoned_run_ids", []).append(job["run_id"])
             job["run_id"] = new_run_id("MSTT", job["dataset_id"])
             return "fresh", Path(locations(job)["temp_run"])
@@ -319,7 +324,7 @@ def worker(recipe_path):
     os.execvpe(command[0], command, os.environ)
 
 
-def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads):
+def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads, *, module=MODULE, controller=None):
     from MSTT.class_time_data import RATE, TASK
     from MSTT.queue_logic import open_attempt
 
@@ -334,7 +339,7 @@ def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads):
                "--task", TASK, "--penetration", RATE, "--run-id", job["run_id"]]
         if action in {"resume", "finalize"}:
             cmd.extend(("--resume", str(path / "last_checkpoint.pt")))
-    wrapper = [sys.executable, "-m", MODULE, "--worker", str(recipe)]
+    wrapper = [sys.executable, "-m", module, "--worker", str(recipe)]
     job.update(token=uuid.uuid4().hex, pid=None, gpu=gpu, gpu_uuid=uuid_value, log=str(log), phase=action,
                temp_run=str(path), worker_command=cmd, launch_command=wrapper)
     write(recipe, {**job, "config": job["binding"]["config"], "config_file_sha256": job["binding"]["config_file_sha256"]})
@@ -342,7 +347,7 @@ def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads):
     env = runtime_env(task_id=job["run_id"])
     env.update(dict.fromkeys(THREAD_VARIABLES, str(threads)))
     env.update({WORKER_TOKEN: job["token"], "CUDA_VISIBLE_DEVICES": uuid_value or "", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
-    inherit = [handle.fileno() for handle in (job_handle, gpu_handle) if handle is not None]
+    inherit = [handle.fileno() for handle in (job_handle, gpu_handle, controller) if handle is not None]
     with log.open("a", encoding="utf-8") as stdout:
         child = subprocess.Popen(wrapper, cwd=code_root(), env=env, stdout=stdout,
                                  stderr=subprocess.STDOUT, pass_fds=inherit, start_new_session=True)
@@ -396,7 +401,7 @@ def reap(ops, job, processes):
             if published:
                 job.update(status="completed", reason="canonical run accepted", official_run=str(published), pid=None, exit_code=code)
                 return
-        except ValueError as exc:
+        except (ValueError, KeyError, TypeError, RuntimeError) as exc:
             job.update(status="blocked", reason=str(exc), pid=None, exit_code=code)
             return
         except OSError as exc:
@@ -423,7 +428,7 @@ def resource_room(jobs, threads, maximum):
     }
 
 
-def dispatch(args, ops, jobs, stopping):
+def dispatch(args, ops, jobs, stopping, *, select_cards=None, module=MODULE, controller=None):
     from MSTT.run_temporal_mix_e_adaptive0 import query_gpus
     from MSTT.queue_logic import gpu_has_room
 
@@ -431,6 +436,10 @@ def dispatch(args, ops, jobs, stopping):
     probe_failures = 0
     limit_payload = {}
     selected_jobs = set(args.job or [job["key"] for job in jobs])
+
+    def usable(card):
+        return not card["pids"] if select_cards else has_gpu_room(card)
+
     while True:
         for job in jobs:
             if job["status"] in ACTIVE:
@@ -447,7 +456,7 @@ def dispatch(args, ops, jobs, stopping):
             continue
         try:
             caps = read(ops / "max_active.json", {})
-            maximum = caps.get("max_active", args.max_active)
+            maximum = args.max_active if select_cards else caps.get("max_active", args.max_active)
             if type(maximum) is not int or maximum < 1:
                 raise ValueError("max_active.json requires a positive integer max_active")
             control_reason = None
@@ -485,16 +494,16 @@ def dispatch(args, ops, jobs, stopping):
                     try:
                         if cards is None and probe_error is None:
                             cards = query_gpus(timeout=15)
-                            allowed = selectors(cards, args.gpus)
+                            allowed = (select_cards or selectors)(cards, args.gpus)
                         if probe_error is not None:
                             continue
                         if not allowed:
                             raise ValueError("CUDA_VISIBLE_DEVICES and --gpus leave no allowed GPU")
-                        if not any(gpu_has_room(int(cards[index]["memory_total"].split()[0])) for index in allowed):
+                        if not select_cards and not any(gpu_has_room(int(cards[index]["memory_total"].split()[0])) for index in allowed):
                             raise ValueError("no allowed GPU has the total memory required for one E-width worker")
                         for index in allowed:
                             first = cards[index]
-                            if not has_gpu_room(first):
+                            if not usable(first):
                                 continue
                             try:
                                 gpu_handle = lock(gpu_lock_dir() / f"{first['uuid']}.lock")
@@ -503,7 +512,7 @@ def dispatch(args, ops, jobs, stopping):
                             with ExitStack() as candidate:
                                 candidate.enter_context(gpu_handle)
                                 latest = query_gpus(timeout=15).get(index)
-                                if latest is None or latest["uuid"] != first["uuid"] or not has_gpu_room(latest):
+                                if latest is None or latest["uuid"] != first["uuid"] or not usable(latest):
                                     continue
                                 locks.enter_context(candidate.pop_all())
                                 card = (index, first["uuid"])
@@ -517,7 +526,8 @@ def dispatch(args, ops, jobs, stopping):
                 try:
                     if stopping[0] or (ops / "STOP").exists():
                         break
-                    processes[job["key"]] = launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, args.train_threads)
+                    processes[job["key"]] = launch(ops, jobs, job, action, path, job_handle, gpu_handle, card,
+                                                   args.train_threads, module=module, controller=controller)
                     job["reason"] = "worker started"
                 except OSError as exc:
                     failure(job, f"worker launch failed: {exc}")

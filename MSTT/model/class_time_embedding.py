@@ -14,6 +14,7 @@ class ClassTimeEmbedding(nn.Module):
     def __init__(self, config, class_ids: torch.Tensor) -> None:
         super().__init__()
         k = config.class_time_class_count
+        self.base_dim = config.base_embedding_dim
         if (
             not isinstance(class_ids, torch.Tensor) or class_ids.dtype != torch.int64
             or class_ids.shape != (config.num_nodes,)
@@ -39,8 +40,8 @@ class ClassTimeEmbedding(nn.Module):
 
     def forward(self, base, time_of_day, day_type):
         batch, steps, roads, width = base.shape
-        if (steps, roads, width) != (12, 1406, 64):
-            raise ValueError(f"ST24 + PE8 expected base [B,12,1406,64], got {tuple(base.shape)}")
+        if (steps, roads, width) != (12, 1406, self.base_dim):
+            raise ValueError(f"ST24 + PE8 expected base [B,12,1406,{self.base_dim}], got {tuple(base.shape)}")
         slot, kind = replacement_time_indices(time_of_day, day_type, batch, steps, 288)
         rows = joint_hour_index(slot, kind)
         st = self.st_table[self.class_ids[None, None, :], rows[:, :, None]]

@@ -14,6 +14,7 @@ from MSTT.class_time_data import (
     EVAL_SEEDS, INPUT_REL, N_NODES, PHYSICAL, RATE, SNAPSHOT, TASK, WEIGHT_KEY,
     binding_fields, candidate_key, require, verify_binding,
 )
+from MSTT.class_time_config import channels, parameter_total, stage_widths
 
 EVIDENCE = "monitoring/class_time"
 CLASS_ERRORS = "class_time_errors.json"
@@ -23,6 +24,10 @@ TABLES = ("st_table", "pe_table")
 
 def assert_checkpoint(payload, config, labels, manifest, *, role=None):
     identity = payload["config"]
+    for key, value in stage_widths(config["d_model"]).items():
+        require(identity[key], value, key)
+        require(identity["model_config"][key], value, f"model_config {key}")
+    require(payload["model_parameter_count"], parameter_total(config), "Stage 2 parameter count")
     fields = (
         "run_id", "dataset_id", "experiment_id", "model_seed", "train_sampling_seed", "evaluation_sampling_seeds",
         "class_time_frequency", "class_time_preprocess", "class_time_class_count", "class_time_version",
@@ -43,6 +48,8 @@ def assert_checkpoint(payload, config, labels, manifest, *, role=None):
     if role is not None:
         require(payload.get("selection_rule"), role, "ST24 checkpoint selection role")
     state = payload["model_state_dict"]
+    require(tuple(state["embedding.node_embedding.weight"].shape),
+            (N_NODES, config["node_embedding_dim"]), "NID checkpoint")
     saved = state[WEIGHT_KEY].detach().cpu().numpy()
     if (saved.dtype != labels.dtype or not np.array_equal(saved, labels)
             or array_sha256(saved) != config["class_time_ids_array_sha256"]):
@@ -65,6 +72,7 @@ class TrainingEvidence:
         self.run, self.model = run, model
         self.root = run.run_dir / EVIDENCE
         self.module = model.class_time
+        require(model.parameter_count(), parameter_total(run.config), "constructed Stage 2 model")
         self.sizes = np.bincount(run.class_time_ids, minlength=model.config.class_time_class_count)
         self.manifest_sha = run.config["class_time_manifest_sha256"]
         files = ("epoch_*.json", "epoch_*.npz")
@@ -74,6 +82,8 @@ class TrainingEvidence:
                     file.unlink()
         if start_epoch == 0:
             arrays = {**table_arrays(self.module), "nid": model.embedding.node_embedding.weight.detach().cpu().numpy()}
+            if model.config.d_model == 112:
+                arrays.update({k: v.detach().cpu().numpy() for k, v in model.embedding.time_tables.named_parameters()})
             atomic_npz(self.root / "init.npz", **arrays)
             atomic_json(self.root / "init.json", {
                 "label_manifest_sha256": self.manifest_sha, "npz_sha256": file_sha256(self.root / "init.npz"),
@@ -129,8 +139,12 @@ class TrainingEvidence:
         if "shapes" not in self.first_batch:
             raise ValueError("first real training batch did not call the ST24 + PE8 module")
         gradients = {}
-        for name, touched in (("st_table", self.first_batch["arranged_rest_hour_rows"]), ("pe_table", None)):
-            grad = getattr(self.module, name).grad
+        parameters = dict(self.module.named_parameters())
+        if self.model.config.d_model == 112:
+            parameters["nid"] = self.model.embedding.node_embedding.weight
+        for name, param in parameters.items():
+            touched = self.first_batch["arranged_rest_hour_rows"] if name == "st_table" else None
+            grad = param.grad
             if grad is None or not bool(grad.isfinite().all()):
                 raise ValueError(f"first real batch has a missing or nonfinite {name} gradient")
             selected = grad if touched is None else grad[:, touched, :]
@@ -255,22 +269,36 @@ def verify_evidence(directory, config, meta, status, epochs):
     require(meta["evaluation_sampling_seeds"], list(EVAL_SEEDS), "run evaluation seeds")
     require(epochs, 100, "ST24 training length")
     architecture = meta["architecture"]
+    width = config["d_model"]
     for key, value in {
-        "d_model": 96, "block_order": ["T", "S", "FFN"], "temporal_num_heads": 4, "spatial_num_heads": 4,
-        "temporal_head_dim": 24, "spatial_head_dim": 24,
-        "ffn_projections": {"gate": [96, 176], "value": [96, 176], "output": [176, 96]},
-        "head_projection": [1152, 4],
-        "projection_mlp": {"input_dim": 100, "hidden_dim": 32, "output_dim": 4, "joint_obs_lower_bound": False},
+        "d_model": width, "block_order": ["T", "S", "FFN"], "temporal_num_heads": 4, "spatial_num_heads": 4,
+        "temporal_head_dim": width//4, "spatial_head_dim": width//4,
+        "ffn_projections": {"gate": [width, 176], "value": [width, 176], "output": [176, width]},
+        "head_projection": [12*width, 4],
+        "projection_mlp": {"input_dim": width+4, "hidden_dim": 32, "output_dim": 4, "joint_obs_lower_bound": False},
     }.items():
         require(architecture[key], value, f"ST24 architecture {key}")
     require(architecture["total_parameters"], meta["parameter_count"], "model parameter count")
     embedding = architecture["embedding"]
-    require(embedding["concat_widths"], dict(zip(
-        ("value", "node", "tod", "joint_hour", "class_time", "window_position"), (32, 16, 8, 8, 24, 8),
-    )), "embedding widths")
+    widths, slices = channels(config)
+    require(embedding["concat_widths"], widths, "embedding widths")
+    require(embedding["class_time"]["slices"], slices, "embedding slices")
+    require(meta["parameter_count"], parameter_total(config), "expected parameter count")
     require((embedding["adaptive"]["enabled"], embedding["adaptive"]["parameters"]), (False, 0), "adaptive parameters")
     require(embedding["class_time"]["parameters"], len(manifest["class_sizes"]) * 48 * 24 + 96, "tail parameters")
     root = directory / EVIDENCE
+    first = read_json(root / "first_batch.json")
+    require(first["optimizer"], dict(NID=True, ST=True, PE=True, class_ids=False), "optimizer membership")
+    require(first["shapes"], {k: [config["batch_size"], 12, N_NODES, d] for k, d in
+                              dict(base=width-32, hidden=width, ST=24, PE=8).items()}, "first real batch")
+    if width == 112:
+        for name in (*TABLES, "nid"):
+            gradient = first["preclip_gradients"][name]
+            require(gradient["finite"] and gradient["visited_l2"] > 0, True, f"gradient {name}")
+        initial = read_json(root / "init.json")["initial_array_hashes"]
+        with np.load(root / "init.npz") as arrays:
+            for name in (*TABLES, "nid", "tod", "jointhour"):
+                require(array_sha256(arrays[name]), initial[name], f"initial {name}")
     for name in ("init", "first_batch"):
         require(read_json(root / f"{name}.json")["label_manifest_sha256"], sha, name)
     require(read_json(root / "init.json")["npz_sha256"], file_sha256(root / "init.npz"), "ST24 initialization")

@@ -20,14 +20,36 @@ CLASS_TIME_DEFAULTS = {
 }
 
 
+def stage_widths(width):
+    if width not in (96, 112):
+        raise ValueError(f"unsupported Stage 2 width {width}")
+    return dict(d_model=width, base_embedding_dim=width-32, node_embedding_dim=width-80)
+
+
+def channels(config):
+    widths = dict(value=config["value_embedding_dim"], node=config["node_embedding_dim"],
+                  tod=8, joint_hour=8, class_time=config["class_time_dim"],
+                  window_position=config["window_position_dim"])
+    slices = {}
+    start = 0
+    for name, size in widths.items():
+        slices[name] = [start, start + size]
+        start += size
+    return widths, slices
+
+
+def parameter_total(config):
+    return {96: 164264, 112: 223192}[config["d_model"]] + (config["class_time_class_count"] - 4) * 48 * 24
+
+
 def validate_layout(config) -> int:
     if not config["use_class_time_embedding"]:
         return 0
     required = {
         "time_layout": "tod_jointhour", "num_nodes": 1406, "input_window": 12,
-        "steps_per_day": 288, "d_model": 96, "base_embedding_dim": 64,
+        "steps_per_day": 288, **stage_widths(config["d_model"]),
         "class_time_dim": 24, "window_position_dim": 8,
-        "value_embedding_dim": 32, "node_embedding_dim": 16,
+        "value_embedding_dim": 32,
         "tod_embedding_dim": 0, "dow_embedding_dim": 0, "use_tod": False, "use_dow": False,
         "embedding_fusion": "concat", "embedding_dropout_scope": "base",
         "value_embedding_mode": "state_aux_gate", "use_node_embedding": True,
@@ -47,6 +69,7 @@ def validate_layout(config) -> int:
     differences = {key: (config.get(key), value) for key, value in required.items() if config.get(key) != value}
     if differences:
         raise ValueError(f"ST24 + PE8 layout mismatch (got, expected): {differences}")
-    if type(config["class_time_class_count"]) is not int or config["class_time_class_count"] not in (4, 5, 7):
-        raise ValueError("ST24 requires a class count of 4, 5 or 7")
+    allowed = (4, 5) if config["d_model"] == 112 else (4, 5, 7)
+    if type(config["class_time_class_count"]) is not int or config["class_time_class_count"] not in allowed:
+        raise ValueError(f"ST24 requires a class count in {allowed}")
     return 32

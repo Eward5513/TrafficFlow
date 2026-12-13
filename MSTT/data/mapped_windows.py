@@ -111,6 +111,7 @@ def open_mapped_split(
     num_nodes: int,
     output_steps: int,
     expected_count: int | None,
+    cache_directory: Path | None = None,
 ) -> MappedStateWindows:
     if split not in SPLITS:
         raise ReimplementationError(f"unknown split {split}")
@@ -118,7 +119,8 @@ def open_mapped_split(
     tag = rate_tag(rate)
     manifest_days = [str(day) for day in load_json(root / "split_manifest.json")[split]]
     fingerprint = _fingerprint(root, tag, split, input_type, target_type, manifest_days, n_his, num_nodes, output_steps)
-    ready = cache_root() / fingerprint
+    storage = cache_directory or cache_root()
+    ready = storage / fingerprint
     manifest_path = ready / "manifest.json"
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -126,8 +128,8 @@ def open_mapped_split(
             dataset = MappedStateWindows(ready, manifest)
             _spot_check(dataset, n_his, num_nodes, output_steps, expected_count)
             return dataset
-    cache_root().mkdir(parents=True, exist_ok=True)
-    lock_path = cache_root() / "build.lock"
+    storage.mkdir(parents=True, exist_ok=True)
+    lock_path = storage / "build.lock"
     lock_path.touch()
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -232,7 +234,7 @@ def _fill(partial, root, rate, split, input_type, target_type, days, fingerprint
     bytes_needed = 0
     for name, shape in (("x", shapes["x"]), ("x_raw", shapes["x"]), ("y", shapes["y"]), ("y_raw", shapes["y"])):
         bytes_needed += int(np.prod(shape)) * 4
-    free = shutil.disk_usage(cache_root()).free
+    free = shutil.disk_usage(partial).free
     if free < bytes_needed + DISK_MARGIN:
         raise ReimplementationError(
             f"window cache needs {bytes_needed + DISK_MARGIN} bytes but the data disk has {free} free"

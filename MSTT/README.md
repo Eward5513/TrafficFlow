@@ -4,6 +4,9 @@ MSTT is the project backbone: one temporal attention, one spatial attention,
 and one SwiGLU. Finished experiments that are no longer trained from this
 tree are recorded in [TRAINING_RESULTS.md](TRAINING_RESULTS.md).
 
+For the four GPU3 runs with NID32, ST24, PE8 and a 112-wide backbone, see
+[training, publication, paired audit and recovery](../analysis/mstt_temporal_mix_e_stage2_w112_audit/README.md).
+
 ## Layout
 
 ```text

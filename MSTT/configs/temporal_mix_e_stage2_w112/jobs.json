@@ -1,0 +1,36 @@
+{
+  "reference_config_path": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "task": "AllSpC2All",
+  "observation_key": "p5_p15",
+  "evaluation_sampling_seeds": [42, 43, 44, 45, 46],
+  "jobs": [
+    {
+      "frequency": "30min", "dataset_id": "variable_30min_p5_p15",
+      "preprocess": "raw", "k": 5, "package_key": "30min/raw/k_5",
+      "paired_run_id": "20261212T092210_083e0eb4",
+      "d_model": 112, "model_seed": 42, "train_sampling_seed": 42,
+      "experiment_id": "state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_raw_k5"
+    },
+    {
+      "frequency": "1h", "dataset_id": "variable_1h_p5_p15",
+      "preprocess": "raw", "k": 4, "package_key": "1h/raw/k_4",
+      "paired_run_id": "20261212T092211_0a38136a",
+      "d_model": 112, "model_seed": 42, "train_sampling_seed": 42,
+      "experiment_id": "state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_raw_k4"
+    },
+    {
+      "frequency": "2h", "dataset_id": "variable_2h_p5_p15",
+      "preprocess": "row_l2", "k": 4, "package_key": "2h/row_l2/k_4",
+      "paired_run_id": "20261212T092212_f8052d00",
+      "d_model": 112, "model_seed": 42, "train_sampling_seed": 42,
+      "experiment_id": "state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_row_l2_k4"
+    },
+    {
+      "frequency": "day", "dataset_id": "variable_day_p5_p15",
+      "preprocess": "row_l2", "k": 4, "package_key": "day/row_l2/k_4",
+      "paired_run_id": "20261212T092212_88c14baa",
+      "d_model": 112, "model_seed": 42, "train_sampling_seed": 42,
+      "experiment_id": "state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_row_l2_k4"
+    }
+  ]
+}

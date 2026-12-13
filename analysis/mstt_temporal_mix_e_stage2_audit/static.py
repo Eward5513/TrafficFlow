@@ -14,7 +14,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.consensus import (
     _average_linkage, _coassociation, _validate_coassociation,
 )
 
-from .common import MAIN, LOSS, WEIGHTS, check, csv_table, read, sha
+from .common import MAIN, LOSS, WEIGHTS, check, csv_table, package_key, read, roles, sha
 from .dynamics import evidence
 from .model import restore
 
@@ -83,7 +83,7 @@ def st_analysis(out, result, name, w, train):
             file = out / f"{name}_{mode}.npz"
             np.savez(file, **parts, pc=pc, pq=pq)
             stats["file_sha256"] = sha(file)
-        result["st_decomposition"].append(dict(**tag, **stats))
+        result["st_decomposition"].append(dict(**tag, **stats, pc=pc.tolist(), pq=pq.tolist()))
         for key, x in dict(full=w, **parts).items():
             if key == "mu":
                 continue
@@ -121,7 +121,8 @@ def pe_analysis(result, name, x, init):
 def separation(x, labels):
     check(len(x) == len(labels) and np.isfinite(x).all(), "invalid separation inputs")
     if not len(x):
-        return dict(within=None, between=None, total=None, within_share=None, reason="no_eligible_roads")
+        return dict(within=None, between=None, total=None, within_share=None, explained_share=None,
+                    reason="no_eligible_roads")
 
     def dispersion(group):
         # Averaging repeated floating-point rows can otherwise introduce spurious variance.
@@ -138,7 +139,8 @@ def separation(x, labels):
     reason = None
     if total == 0:
         reason = "single_road" if len(x) == 1 else "zero_total_dispersion"
-    return dict(within=within, between=total-within, total=total, within_share=ratio(within, total), reason=reason)
+    return dict(within=within, between=total-within, total=total, within_share=ratio(within, total),
+                explained_share=ratio(total-within, total), reason=reason)
 
 
 def recluster(x, job, labels, out):
@@ -159,7 +161,7 @@ def recluster(x, job, labels, out):
                 draws=len(draws), **info, **separation(x, new))
 
 
-def compare(tables, labels, job, out, result, curves, mean, days):
+def compare(tables, labels, job, out, result, curves, mean, days, references):
     check(np.isfinite(curves).all() and (curves >= 0).all(), "invalid training inflow curves")
     norm = curves.mean(1, keepdims=True)
     shape = np.divide(curves, norm, out=np.zeros_like(curves), where=norm > 0)
@@ -174,8 +176,8 @@ def compare(tables, labels, job, out, result, curves, mean, days):
                 result["class_curves"].append(dict(class_id=c, day_type=kind, slot=slot,
                     roads=members.sum(), zero_roads=(members & ~active).sum(), raw=raw[slot], normalized=profile[slot]))
     refs = {}
-    for ref in ("e", "adaptive0"):
-        path = out.parents[1] / ref / f"{MAIN}.npz"
+    for ref, directory in references.items():
+        path = directory / f"{MAIN}.npz"
         if path.exists() and (path.parent / "done.json").exists():
             with np.load(path) as data:
                 refs[ref] = dict(data)
@@ -186,7 +188,9 @@ def compare(tables, labels, job, out, result, curves, mean, days):
     for name, arr in tables.items():
         for ref, base in refs.items():
             for key in base:
-                records.append(dict(snapshot=name, table=key, reference=ref, cka=cka(arr[key], base[key])))
+                x, y = arr[key], base[key]
+                records.append(dict(snapshot=name, table=key, reference=ref,
+                                    cka=cka(x.reshape(-1, x.shape[-1]), y.reshape(-1, y.shape[-1]))))
         for mode in WEIGHTS:
             with np.load(out / f"{name}_{mode}.npz") as comp:
                 t = comp["time"][0]
@@ -216,14 +220,14 @@ def compare(tables, labels, job, out, result, curves, mean, days):
                             **separation(shape[kind][:, active].T, active_labels)))
 
 
-def analyze(audit, key, out):
+def analyze(audit, key, out, references):
     job = audit.sources[key]
     data = read(audit.prep(job["frequency"]) / "data.json")
     result = defaultdict(list)
     tables = {}
     with np.load(audit.cache / "traffic.npz") as traffic:
         mean, curves, days = (traffic[k] for k in ("mean", "curves", "days"))
-    for role in (MAIN, LOSS) if job["kind"] == "stage2" else (MAIN,):
+    for role in roles(job):
         run, model, parameters, counts = restore(audit, key, role, "cpu")
         result["parameter_counts"].append(counts)
         arrays = {k: v.detach().numpy().astype(float) for k, v in parameters.items()}
@@ -243,9 +247,21 @@ def analyze(audit, key, out):
                 extra = temporal(x)
                 extra["lag_distances"] = [np.linalg.norm(x - np.roll(x, k, axis=0), axis=1).mean()
                                           for k in range(1, 145)] if name == "tod" else pdist(x).tolist()
-            result["representation_spectrum"].append(dict(role=role, table=name, **spectrum(flat), **extra))
+            stats = spectrum(flat)
+            if job.get("source_id"):
+                stats = spectrum(flat-flat.mean(0))
+                rank = stats["effective_rank"]
+                stats.update(shape=list(x.shape), parameters=x.size, norm=np.linalg.norm(x),
+                             rms=np.sqrt(np.mean(x*x)), effective_rank_fraction=rank/x.shape[-1] if rank else None)
+            result["representation_spectrum"].append(dict(role=role, table=name, **stats, **extra))
     summary = dict(parameters=result["parameter_counts"])
-    if job["kind"] == "stage2":
+    initial = {}
+    if job.get("time_init_sha256"):
+        path = audit.run(key) / "time_tables_init.npz"
+        require(sha(path), job["time_init_sha256"], "time table initialization")
+        with np.load(path) as src:
+            initial.update({k: src[k].astype(float) for k in ("tod", "jointhour")})
+    if package_key(job):
         summary["train_days"] = dict(work=int(days[0]), rest=int(days[1]))
         labels = run.class_time_ids
         snapshots, train, logs = evidence(audit.run(key), out, labels, data, job, tables)
@@ -258,7 +274,17 @@ def analyze(audit, key, out):
             for role, arr in tables.items():
                 result["representation_comparison"].append(dict(snapshot=role, table="nid", reference="init",
                     cka=cka(arr["nid"], init), displacement=np.linalg.norm(arr["nid"]-init)))
-        compare(tables, labels, job, out, result, curves, mean, days)
+        initial.update(snapshots.get("init", {}))
+        compare(tables, labels, job, out, result, curves, mean, days, references)
+    if job.get("source_id"):
+        for row in result["representation_spectrum"]:
+            name = row["table"]
+            init = initial.get(name)
+            if init is not None:
+                final = tables[row["role"]][name]
+                require(init.shape, final.shape, name)
+                delta = final - init
+                row.update(displacement=np.linalg.norm(delta), displacement_rms=np.sqrt(np.mean(delta**2)))
     for name, records in result.items():
         csv_table(out / f"{name}.csv", records)
     return summary

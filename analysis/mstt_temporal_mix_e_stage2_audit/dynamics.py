@@ -81,6 +81,17 @@ def evidence(root, out, labels, data, job, tables):
     directory = monitor / "class_time"
     history = read(root / "training_history.json")
     counts = logs(monitor, out, history)
+    if job.get("gpu_audit"):
+        required = {"embedding.node_embedding", "class_time.st_table", "class_time.pe_table"}
+        seen = defaultdict(set)
+        for row in rows(out / "training_updates.csv"):
+            if row["source"] == "update_modules.csv" and float(row["mean"]) > 0:
+                seen[row["metric"], int(row["epoch"])].add(row["module"])
+        for i, epoch in enumerate(history):
+            require(epoch["logged_steps"], epoch["train_batches"], f"epoch {i} steps")
+            require(epoch["optimizer_step_skipped_mean"], 0, f"epoch {i} skipped updates")
+            for metric in ("grad_norm_raw", "update_norm"):
+                check(required <= seen[metric, i], f"epoch {i} {metric} evidence")
     sizes = np.bincount(labels)
     hits = np.array(data["hour_hits"])
     windows = data["identity"]["sample_counts"]["train"]
@@ -149,6 +160,8 @@ def evidence(root, out, labels, data, job, tables):
     if counts["update_samples.jsonl"] != counts["update_samples.csv"]:
         warnings.append("sample log coverage")
     summary = dict(files=counts, missing_snapshots=missing, missing_logs=warnings, recorded_epochs=len(epochs),
+                   elapsed_seconds=meta.get("total_experiment_wall_time_sec"),
+                   train_threads=meta.get("operator_threads"),
                    weights_sha256=digest(train), gpu=meta.get("gpu_name"),
                    peak_allocated_mb=meta.get("peak_gpu_memory_allocated_mb"),
                    monitor_summary=read(monitor / "summary.json") if (monitor / "summary.json").exists() else None)

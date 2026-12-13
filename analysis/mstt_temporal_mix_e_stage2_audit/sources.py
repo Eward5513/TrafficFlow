@@ -15,7 +15,7 @@ from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import E_EXPERIMENT
 from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.single_frequency_stage2 import audit_anchor
 from data_root import data_root
 
-from .common import CHECKPOINTS, DATA, LOSS, MAIN, SEEDS, SPLITS, check, digest, read, sha, write
+from .common import CHECKPOINTS, DATA, LOSS, MAIN, SEEDS, SPLITS, check, digest, package_key, read, roles, sha, write
 
 HISTORY = CODE / "analysis/mstt_temporal_mix_e_adaptive0_nid_audit/report" / AUDIT_ID
 MONITORS = """steps.jsonl update_samples.jsonl update_samples.csv update_modules.csv
@@ -49,7 +49,7 @@ def inspect_run(path, job, anchor):
                              conservation_mode="projected", projection_supervision="all").items():
         require(cfg.get(field), value, f"{path} {field}")
     require(meta["effective_selection_metric"], "val_inflow_mae", "selection")
-    stage = job["kind"] == "stage2"
+    stage = package_key(job) is not None
     if stage:
         verify_binding(cfg, TASK, RATE, package_dir=path / "class_time_package")
         for field in ("frequency", "preprocess", "class_count"):
@@ -67,7 +67,7 @@ def inspect_run(path, job, anchor):
         if "class_time_evidence" in missing:
             check("epoch coverage" in missing["class_time_evidence"] or
                   "No such file" in missing["class_time_evidence"], missing)
-    hashes = {role: sha(path / filename) for role, filename in CHECKPOINTS.items() if stage or role == MAIN}
+    hashes = {role: sha(path / CHECKPOINTS[role]) for role in roles(job)}
     if anchor:
         require(hashes[MAIN], anchor["checkpoint_sha256"], "audited checkpoint")
     return dict(**common, physical_definition_version=PHYSICAL, checkpoints=hashes,
