@@ -32,6 +32,9 @@ def parse_thread_cap(raw: str | None, *, default: int | None = None) -> int | No
 
 def apply_thread_cap() -> int | None:
     """Apply ``MSTT_NUM_THREADS`` before any parallel work. Unset leaves PyTorch alone."""
+    if os.environ.get("MSTT_REP_CACHE"):
+        import tempfile
+        tempfile.tempdir = os.environ["TMPDIR"]
     n = parse_thread_cap(os.environ.get("MSTT_NUM_THREADS"))
     if n is None:
         return None

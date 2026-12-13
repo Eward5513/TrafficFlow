@@ -26,7 +26,14 @@ def slots(leases, active, args):
     cards = query_gpus(timeout=15)
     available = []
     limit = args["gpu_audit_slots_per_card"]
-    for index in authorized(cards, args["gpus"]):
+    select = authorized
+    if args.get("dual"):
+        from analysis.mstt_temporal_mix_e_rep_audit.resources import authorized as select
+    indices = select(cards, args["gpus"])
+    if args.get("dual"):
+        check(any(int(cards[i]["memory_total"].split()[0]) >= 8192 for i in indices),
+              "no authorized GPU meets the single-worker memory budget")
+    for index in indices:
         card = cards[index]
         uuid = card["uuid"]
         ours = {child.pid for child, record in active.items() if record["gpu"] == uuid}
@@ -41,7 +48,15 @@ def slots(leases, active, args):
             if not confirmed or confirmed["uuid"] != uuid or confirmed["pids"]:
                 leases.pop(uuid).close()
                 continue
-        available.extend((n, index, uuid) for n in range(len(ours), limit))
+            card = confirmed
+        end = limit
+        if args.get("dual"):
+            used = int(card["memory_used"].split()[0])
+            if not ours and used >= 1024:
+                continue
+            free = int(card["memory_total"].split()[0]) - used
+            end = min(limit, len(ours) + max(0, (free - 2048)//6144))
+        available.extend((n, index, uuid) for n in range(len(ours), end))
     return [uuid for _, _, uuid in sorted(available)]
 
 
@@ -53,6 +68,8 @@ def signature(study, stage, key, verified):
     source = None
     if stage == "prepare":
         source = {k: v["manifest_sha256"] for k, v in config["packages"].items() if k.startswith(freq+"/")}
+        if config["args"].get("dual"):
+            check(not config["errors"].get(freq), config["errors"].get(freq))
     else:
         job = study.sources[key]
         check(job["bound"], job.get("reason", key))
@@ -72,19 +89,23 @@ def signature(study, stage, key, verified):
             if stage in ("prediction", "gpu") and name == "static/"+key:
                 # A newly available historical comparison changes the static tables only.
                 deps[name] = state["summary"]["parameters"]
-                if stage == "gpu":
+                if stage == "gpu" and job["package_key"]:
                     deps["replacements"] = [state["files"][f"{MAIN}_{mode}.npz"] for mode in WEIGHTS]
             else:
                 deps[name] = state["output_sha256"]
         if job["package_key"]:
             check(verified["prepare/"+freq]["summary"]["packages"][job["package_key"]]["status"] == "verified_input",
                   "unverified package")
+    if config["args"].get("dual") and stage != "prepare":
+        source.append(job.get("inventory_sha256"))
+        if stage == "gpu":
+            deps["static"] = verified["static/"+key]["output_sha256"]
     return digest([config["fingerprint"], stage, key, source, deps]), refs
 
 
 def dispatch(study, stage, keys, verified, controller, update, report_only):
     limit, count = study.config["resources"]["stages"][stage]
-    args = study.config["args"]
+    args = dict(study.config["args"])
     pending = deque()
     for key in keys:
         try:
@@ -115,6 +136,11 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                 else:
                     state = read(path) if path.exists() else {}
                     state.update(status="failed", reason=state.get("reason", f"worker exit {code}, invalid shard"))
+                    if (stage == "gpu" and args.get("dual") and "out of memory" in str(state["reason"]).lower()
+                            and args["gpu_audit_slots_per_card"] > 1):
+                        args["gpu_audit_slots_per_card"] = 1
+                        pending.append((key, record["fingerprint"], {}))
+                        write(study.control/"gpu_oom.json", dict(key=key, reason=state["reason"], slots=1))
                 state.update(log=record["log"], exit_code=code)
                 write(path, state)
             if study.stop.exists():
@@ -137,6 +163,12 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                     retry_at = time.monotonic() + args["poll_seconds"]
                 if pending and not ready and not wait:
                     wait = "waiting for an authorized UUID lock or free audit slot"
+            if args.get("dual") and pending:
+                from analysis.mstt_temporal_mix_e_rep_audit.resources import admission
+                cap = admission(study.control, stage, count, len(active))
+                ready = ready[:max(0, min(limit, cap)-len(active))]
+                if not ready and not wait:
+                    wait = "CPU, RAM or I/O admission"
             for gpu in ready:
                 if not pending or study.stop.exists():
                     break
@@ -147,7 +179,8 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                 env = runtime_env(task_id="w112-" + digest([study.name, stage, key])[:24])
                 env.update(threads(count), CUDA_VISIBLE_DEVICES=gpu or "", CUDA_DEVICE_ORDER="PCI_BUS_ID")
                 fds = (controller.fileno(),) + ((leases[gpu].fileno(),) if gpu else ())
-                cmd = [sys.executable, "-m", __package__+".scheduler", study.name, stage, key, fingerprint, encode(refs)]
+                worker = type(study).__module__ + ".worker" if args.get("dual") else __package__+".scheduler"
+                cmd = [sys.executable, "-m", worker, study.name, stage, key, fingerprint, encode(refs)]
                 try:
                     with log.open("wb") as stream:
                         child = subprocess.Popen(cmd, env=env, cwd=code_root(), pass_fds=fds,
@@ -172,9 +205,10 @@ def pipeline(study, controller, update, report_only):
     controls = [k for k in keys if not study.sources[k]["package_key"]]
     paired = [k for k in keys if study.sources[k]["kind"] == "stage2_96"]
     new = [k for k in keys if study.sources[k]["gpu_audit"]]
-    check((len(controls), len(paired), len(new)) == (8, 4, 4), "unexpected study matrix")
+    dual = study.config["args"].get("dual")
+    check((len(controls), len(paired), len(new)) == (8, 4, 8 if dual else 4), "unexpected study matrix")
     for stage, group in (("prepare", study.config["datasets"]), ("static", controls), ("static", paired),
-                         ("static", new), ("prediction", keys), ("gpu", new)):
+                         ("static", new), ("prediction", keys), ("gpu", keys if dual else new)):
         if study.stop.exists() and not report_only:
             return
         update(study, stage)

@@ -683,7 +683,7 @@ class TaskRun:
                 "daily_normalized": self.inflow_statistics["daily_normalized"],
                 "hourly_normalized": self.inflow_statistics["hourly_normalized"],
             }
-        return MSTT(
+        model = MSTT(
             self.model_config,
             self.graph,
             target_mean=self.mean_y,
@@ -692,6 +692,10 @@ class TaskRun:
             road_class_ids=self.road_class_ids,
             class_time_ids=None if self.class_time_ids is None else torch.from_numpy(self.class_time_ids),
         ).to(self.device)
+        if self.config.get("class_time_parent"):
+            from MSTT.frozen_base import freeze
+            freeze(model)
+        return model
 
     def assert_class_time_checkpoint(self, payload, *, role=None):
         if self.class_time_ids is not None:
@@ -1151,9 +1155,10 @@ def train_step(
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
-    if class_time_evidence is not None and epoch == 0 and step_index == 0:
-        class_time_evidence.check_first_gradients()
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
+    sample_tables = class_time_evidence is not None and (
+        step_index == 0 or (observe and monitor.samples_parameter_updates())
+    )
     capture = monitor is not None and monitor.wants_capture(epoch, step_index)
     need_norm = clip > 0.0 or (monitor is not None and monitor.active())
     norm = 0.0
@@ -1172,6 +1177,11 @@ def train_step(
     if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
+        if class_time_evidence is not None:
+            if epoch == 0 and step_index == 0:
+                class_time_evidence.check_first_gradients()
+            if sample_tables:
+                class_time_evidence.before_step(step_index)
         if capture and monitor is not None:
             monitor.begin_capture(model)
         raw_grads = monitor.hold_preclip_grads(model) if observe else None
@@ -1229,6 +1239,8 @@ def train_step(
                 )
     try:
         grad_scaler.step(optimizer)
+        if sample_tables:
+            class_time_evidence.after_step(norm, scale, skipped)
         if joint_tracking:
             from MSTT import joint_identity
 
@@ -1731,6 +1743,9 @@ def train_task(
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
+    if cfg.get("class_time_parent"):
+        from MSTT import frozen_base
+        frozen_base.initialize(run, model, resuming=resume_path is not None)
     if staged_active(model):
         from MSTT import staged_identity
 
@@ -1830,7 +1845,15 @@ def train_task(
                 f"{cfg.get('staged_parent_sha256')!r}; a staged run only resumes from its own parent"
             )
         model.load_state_dict(payload["model_state_dict"], strict=True)
+        if cfg.get("class_time_parent"):
+            before = frozen_base.topology(model, optimizer, cfg)
+            frozen_base.require(before, payload["base_evidence"], "resume optimizer layout")
         optimizer.load_state_dict(payload["optimizer_state_dict"])
+        if cfg.get("class_time_parent"):
+            after = frozen_base.topology(model, optimizer, cfg)
+            frozen_base.require(after, before, "restored topology")
+            atomic_write_json(run_dir / "monitoring/class_time" / f"resume_{payload['epoch']:03d}.json",
+                              dict(before=before, after=after, checkpoint_sha256=_file_sha256(resume_path)))
         if scheduler is not None and payload.get("scheduler_state_dict"):
             scheduler.load_state_dict(payload["scheduler_state_dict"])
         if payload.get("grad_scaler_state_dict"):
@@ -1875,6 +1898,8 @@ def train_task(
         ) | {key: saved_config[key] for key in ("class_time_manifest_path", "class_time_config_sha256")}
         class_time_metadata["operator_threads"] = torch.get_num_threads()
         run.class_time_evidence = TrainingEvidence(run, model, optimizer, start_epoch)
+        class_time_metadata["trainable_parameters"] = run.class_time_evidence.layout["trainable"]
+        class_time_metadata["frozen_parameters"] = run.class_time_evidence.layout["frozen"]
     atomic_write_json(run_dir / "resolved_config.json", saved_config)
     _write_reference_config_diff(run_dir, saved_config)
     param_count = model.parameter_count()
@@ -1896,6 +1921,7 @@ def train_task(
 
     def checkpoint_payload(epoch: int) -> dict[str, Any]:
         return {
+            **({"base_evidence": frozen_base.topology(model, optimizer, cfg)} if cfg.get("class_time_parent") else {}),
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": None if scheduler is None else scheduler.state_dict(),
@@ -2133,6 +2159,15 @@ def train_task(
         if patience is None and committed_epoch != epochs - 1:
             raise ReimplementationError(f"committed epoch {committed_epoch} is not the final epoch {epochs - 1}")
         from MSTT.run_contract import write_training_finished
+
+        if cfg.get("class_time_parent"):
+            last_path = run_dir / "last_checkpoint.pt"
+            last = load_checkpoint(last_path, map_location="cpu")
+            run.assert_class_time_checkpoint(last)
+            frozen_base.require(last["epoch"], committed_epoch, "last epoch")
+            atomic_write_json(run_dir / "monitoring/class_time/last.json",
+                              dict(epoch=committed_epoch, checkpoint_sha256=_file_sha256(last_path),
+                                   evidence=last["base_evidence"]))
 
         write_training_finished(
             run_dir, run_id=str(cfg.get("run_id") or ""), committed_epoch=committed_epoch, epochs=epochs,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -62,7 +63,19 @@ W112 = {
 }
 
 
-def experiment_id(preprocess, k, width=96):
+FROZEN = "adaptive0_best_inflow_freeze_nid_tod_jointhour_v1"
+
+
+def package_root():
+    from data_root import data_root
+    override = os.environ.get("MSTT_REP_PACKAGES")
+    return Path(override) if override else data_root() / INPUT_REL
+
+
+def experiment_id(preprocess, k, width=96, *, frozen=False):
+    if frozen:
+        require(width, 96, "frozen Stage 2 width")
+        return f"state_aux_gate_nid16_tod8_jointhour8_st24_pe8_d96_frozen_base_single_{preprocess}_k{k}"
     if width == 112:
         return f"state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_{preprocess}_k{k}"
     return f"state_aux_gate_tod8_jointhour8_st24_pe8_single_{preprocess}_k{k}"
@@ -79,6 +92,16 @@ def wide_jobs():
         for f, (p, k, run) in W112.items()
     ]), path)
     return [dict(j, key=j["frequency"] + "/width112") for j in matrix["jobs"]]
+
+
+def representation_jobs():
+    arms = read_json(CODE / "MSTT/configs/temporal_mix_e_rep/arms.json")
+    require(arms, {"width112": {"d_model": 112, "initialization": "fresh"},
+                   "frozen96": {"d_model": 96, "policy": FROZEN}}, "representation arms")
+    for job in wide_jobs():
+        yield job
+        yield dict(job, key=job["frequency"] + "/frozen96", **arms["frozen96"],
+                   experiment_id=experiment_id(job["preprocess"], job["k"], frozen=True))
 
 
 def jobs():
@@ -106,11 +129,20 @@ def reference_values():
     return reference
 
 
-def expected_values(frequency, preprocess, k, width=96):
-    if width == 112:
+def expected_values(frequency, preprocess, k, width=96, *, parent=None):
+    if width == 112 or parent is not None:
         require((preprocess, k), W112[frequency][:2], "fixed W112 classification")
+    if parent is not None:
+        require(parent["policy"], FROZEN, "freeze policy")
+        for field in ("data_file_sha256", "normalization_sha256", "input_scaler_sha256",
+                      "target_scaler_sha256", "config_sha256"):
+            require(is_sha(parent[field]), True, f"parent {field}")
+        require(set(parent["hashes"]), {"nid", "tod", "jointhour"}, "frozen tables")
+        require(all(is_sha(v) for v in parent["hashes"].values()), True, "parent table hashes")
     return {**reference_values(), **stage_widths(width),
-            "experiment_id": experiment_id(preprocess, k, width), "dataset_id": DATASETS[frequency],
+            **({"class_time_parent": parent} if parent is not None else {}),
+            "experiment_id": experiment_id(preprocess, k, width, frozen=parent is not None),
+            "dataset_id": DATASETS[frequency],
             "use_class_time_embedding": True, "use_adaptive_embedding": False, "adaptive_embedding_dim": None,
             "class_time_class_count": k, "class_time_frequency": frequency, "class_time_preprocess": preprocess,
             "class_time_version": VERSION, "forecast_horizon": 0}
@@ -134,7 +166,7 @@ def is_binding_field(key):
 
 def config_identity(config):
     expected = expected_values(config["class_time_frequency"], config["class_time_preprocess"],
-                               config["class_time_class_count"], config["d_model"])
+                               config["class_time_class_count"], config["d_model"], parent=config.get("class_time_parent"))
     # Binding fields are populated from the immutable data package.
     keys = {key for key in expected if not is_binding_field(key)}
     return canonical_sha({
@@ -149,7 +181,7 @@ def validate_binding_config(config, *, portable=False):
     frequency, preprocess, k = (config[key] for key in (
         "class_time_frequency", "class_time_preprocess", "class_time_class_count"))
     key = candidate_key(frequency, preprocess, k)
-    expected = expected_values(frequency, preprocess, k, config["d_model"])
+    expected = expected_values(frequency, preprocess, k, config["d_model"], parent=config.get("class_time_parent"))
     for field, value in expected.items():
         if is_binding_field(field):
             continue
@@ -259,15 +291,24 @@ def verify_binding(config, task, rate, graph_info=None, *, package_dir=None):
     require(rate, RATE, "ST24 observation key")
     require(config["physical_definition_version"], PHYSICAL, "ST24 physical version")
     frequency = config["class_time_frequency"]
-    directory = (resolve_role_path(config["class_time_manifest_path"], role="input",
-                                   parameter="class_time_manifest_path").parent
-                 if package_dir is None else Path(package_dir))
+    if package_dir is not None:
+        directory = Path(package_dir)
+    elif os.environ.get("MSTT_REP_PACKAGES"):
+        directory = package_root() / candidate_key(
+            frequency, config["class_time_preprocess"], config["class_time_class_count"])
+    else:
+        directory = resolve_role_path(config["class_time_manifest_path"], role="input",
+                                      parameter="class_time_manifest_path").parent
     manifest, labels, roads, sha = load_package(
         directory, frequency=frequency, preprocess=config["class_time_preprocess"],
         k=config["class_time_class_count"], manifest_sha=config["class_time_manifest_sha256"],
     )
     for field, value in binding_fields(manifest, sha).items():
         require(config[field], value, f"{frequency} {field}")
+    if config.get("class_time_parent") is not None:
+        parent = config["class_time_parent"]
+        require(parent["source"], manifest["source"], "frozen parent source")
+        require(parent["hashes"]["nid"], manifest["source"]["nid_sha256"], "frozen NID")
     if graph_info is not None:
         require(roads, graph_info["node_ids"], f"{frequency} graph road order")
         local = dataset_identity(frequency, config["graph_path"], config["r_nodes"], config["data_root"], graph_info)

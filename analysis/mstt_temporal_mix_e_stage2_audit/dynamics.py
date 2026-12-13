@@ -83,6 +83,8 @@ def evidence(root, out, labels, data, job, tables):
     counts = logs(monitor, out, history)
     if job.get("gpu_audit"):
         required = {"embedding.node_embedding", "class_time.st_table", "class_time.pe_table"}
+        if job.get("policy"):
+            required.remove("embedding.node_embedding")
         seen = defaultdict(set)
         for row in rows(out / "training_updates.csv"):
             if row["source"] == "update_modules.csv" and float(row["mean"]) > 0:

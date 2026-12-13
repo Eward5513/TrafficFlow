@@ -43,12 +43,18 @@ def compare(study, done, out, tables):
                 current = winners[key, role]
                 values = base["all"]
                 refs = {}
-                for name, control in job["control_source_ids"].items():
-                    ref_role = role if name == "stage2_96" else MAIN
+                controls = dict(job["control_source_ids"])
+                if job.get("policy"):
+                    controls["width112"] = job["frequency"] + "/width112"
+                for name, control in controls.items():
+                    ref_role = role if name == "stage2_96" or getattr(study, "dual", False) else MAIN
                     if (control, ref_role) in data:
                         other = data[control, ref_role]
                         check(np.array_equal(values[..., 3:], other["all"][..., 3:]), f"target mismatch {key}")
                         refs[name] = other
+                if getattr(study, "dual", False):
+                    from analysis.mstt_temporal_mix_e_rep_audit.report import variants
+                    variants(study, key, role, split, base, refs, out, tables)
                 if job["package_key"]:
                     extremes = group_tables(study, key, split, base, refs, out / "tables/groups" / key / role / split,
                                             package=job["package_key"], role=role)
@@ -65,7 +71,7 @@ def compare(study, done, out, tables):
                     tables["performance"].append(row.copy())
                     if not job["package_key"]:
                         continue
-                    for name in job["control_source_ids"]:
+                    for name in controls:
                         for metric in METRICS:
                             other = row.get(name+"_"+metric)
                             diff = row.setdefault("delta_"+name+"_"+metric, None)

@@ -45,6 +45,8 @@ DISK_MARGIN = 20 * (1024 ** 3)
 def cache_root() -> Path:
     from task_runtime import scheduler_dir
 
+    if os.environ.get("MSTT_REP_CACHE"):
+        return Path(os.environ["MSTT_REP_CACHE"])
     return scheduler_dir("mstt_time_decomposition") / "window_cache"
 
 
@@ -122,23 +124,32 @@ def open_mapped_split(
     storage = cache_directory or cache_root()
     ready = storage / fingerprint
     manifest_path = ready / "manifest.json"
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if _manifest_fresh(manifest, root):
+    def cached():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if manifest["fingerprint"] != fingerprint or not _manifest_fresh(manifest, root):
+                return None
             dataset = MappedStateWindows(ready, manifest)
             _spot_check(dataset, n_his, num_nodes, output_steps, expected_count)
             return dataset
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError, ReimplementationError, EOFError):
+            if not os.environ.get("MSTT_REP_CACHE"):
+                raise
+            return None
+
+    existing = cached()
+    if existing is not None:
+        return existing
     storage.mkdir(parents=True, exist_ok=True)
-    lock_path = storage / "build.lock"
+    lock_path = storage / (f"{fingerprint}.lock" if os.environ.get("MSTT_REP_CACHE") else "build.lock")
     lock_path.touch()
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        if manifest_path.is_file():
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if _manifest_fresh(manifest, root):
-                dataset = MappedStateWindows(ready, manifest)
-                _spot_check(dataset, n_his, num_nodes, output_steps, expected_count)
-                return dataset
+        existing = cached()
+        if existing is not None:
+            return existing
         dataset = _build(
             ready, root, tag, split, input_type, target_type, manifest_days, fingerprint,
             n_his, num_nodes, output_steps, expected_count,
@@ -148,6 +159,8 @@ def open_mapped_split(
 
 def _fingerprint(root, rate, split, input_type, target_type, days, n_his, num_nodes, output_steps) -> str:
     digest = hashlib.sha256()
+    if os.environ.get("MSTT_REP_CACHE"):
+        digest.update(os.environ["MSTT_REP_INPUT_SHA"].encode())
     digest.update(f"{SCHEMA}|{root}|{rate}|{split}|{input_type}|{target_type}|{n_his}|{num_nodes}|{output_steps}".encode())
     for day in days:
         digest.update(day.encode())
@@ -155,6 +168,10 @@ def _fingerprint(root, rate, split, input_type, target_type, days, n_his, num_no
 
 
 def _manifest_fresh(manifest: dict, root: Path) -> bool:
+    if os.environ.get("MSTT_REP_CACHE"):
+        folder = Path(manifest["directory"])
+        if folder != cache_root() / manifest["fingerprint"] or not cache_intact(manifest):
+            return False
     if int(manifest.get("schema", -1)) != SCHEMA:
         return False
     if Path(manifest.get("data_root", "")) != root:
@@ -164,6 +181,17 @@ def _manifest_fresh(manifest: dict, root: Path) -> bool:
         if not path.is_file() or path.stat().st_size != int(item["size"]):
             return False
     return all((Path(manifest["directory"]) / f"{name}.npy").is_file() for name in FIELDS)
+
+
+def cache_intact(manifest):
+    for name in FIELDS:
+        file = Path(manifest["directory"]) / f"{name}.npy"
+        if not file.is_file():
+            return False
+        stat = file.stat()
+        if manifest.get("inventory", {}).get(name) != [stat.st_size, stat.st_mtime_ns]:
+            return False
+    return True
 
 
 def _npy_header(npz_path: Path, key: str) -> tuple[tuple[int, ...], str]:
@@ -194,12 +222,14 @@ def _build(ready, root, rate, split, input_type, target_type, days, fingerprint,
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)
         raise
+    dataset.manifest["directory"] = ready.as_posix()
+    if os.environ.get("MSTT_REP_CACHE"):
+        stats = {name: (partial / f"{name}.npy").stat() for name in FIELDS}
+        dataset.manifest["inventory"] = {name: [s.st_size, s.st_mtime_ns] for name, s in stats.items()}
+    (partial / "manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
     if ready.exists():
         shutil.rmtree(ready)
     os.replace(partial, ready)
-    dataset.directory = ready
-    dataset.manifest["directory"] = ready.as_posix()
-    (ready / "manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
     return MappedStateWindows(ready, json.loads((ready / "manifest.json").read_text(encoding="utf-8")))
 
 

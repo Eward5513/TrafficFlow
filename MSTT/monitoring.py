@@ -1378,6 +1378,10 @@ class RunMonitor:
             return False
         return self._ensure_tracker().begin_step(int(epoch_index), int(step_index))
 
+    def samples_parameter_updates(self) -> bool:
+        """Use the tracker's exact batch plan, excluding intermediate lag observations."""
+        return self._tracker is not None and self._tracker.capturing_grads
+
     def hold_road_expert_preclip(self, model: nn.Module) -> None:
         if self.road_experts is not None:
             self.road_experts.hold_preclip(model)

@@ -119,11 +119,18 @@ def bind_job(job, record, environment, ops):
     from MSTT.train import resolve_output_root
 
     relative = INPUT_REL / job.get("package_key", job["key"]) / "manifest.json"
-    manifest, _, _, sha = load_package(data_root() / relative.parent, frequency=job["frequency"],
+    from MSTT.class_time_data import FROZEN, package_root
+    manifest, _, _, sha = load_package(package_root() / relative.parent.relative_to(INPUT_REL), frequency=job["frequency"],
                                        preprocess=job["preprocess"], k=job["k"], manifest_sha=record["manifest_sha256"])
     for field, value in environment["identity"].items():
         require(manifest[field], value, f"{job['key']} {field}")
-    expected = expected_values(job["frequency"], job["preprocess"], job["k"], job.get("d_model", 96))
+    parent = None
+    if "policy" in job:
+        from MSTT.frozen_base import load_parent
+        require(job["policy"], FROZEN, "transfer policy")
+        parent, _ = load_parent(manifest)
+    expected = expected_values(job["frequency"], job["preprocess"], job["k"], job.get("d_model", 96), parent=parent)
+    require(expected["experiment_id"], job["experiment_id"], "registered experiment")
     config = {key: val for key, val in expected.items()
               if key != "forecast_horizon" and not is_binding_field(key)}
     config.update(binding_fields(manifest, sha))
@@ -147,6 +154,7 @@ def bind_job(job, record, environment, ops):
         "config_sha256": config["class_time_config_sha256"], "manifest_sha256": sha,
         "label_sha256": manifest["ids_sha256"], "label_array_sha256": manifest["ids_array_sha256"],
         "source": manifest["source"], "identity": environment["identity"],
+        **({"class_time_parent": parent} if parent else {}),
     }
 
 
@@ -158,6 +166,7 @@ def require_run(job, directory):
         raise ValueError(f"{directory}: missing resolved configuration")
     validate_binding_config(config, portable=True)
     plan = job["binding"]
+    require(config.get("class_time_parent"), plan.get("class_time_parent"), "parent binding")
     expected = {key: job[key] for key in ("dataset_id", "experiment_id", "model_seed", "train_sampling_seed")}
     expected.update({
         "task": TASK, "penetration": RATE, "physical_definition_version": PHYSICAL, "run_id": directory.name,
@@ -225,7 +234,8 @@ def plan_action(job):
     path = Path(places["temp_run"])
     verdict = assess_run(path, run_id=job["run_id"], epochs=100)
     phase = verdict["phase"]
-    if job.get("d_model") == 112 and phase in ("absent", "fresh") and (
+    fixed_run = job.get("d_model") == 112 or "policy" in job
+    if fixed_run and phase in ("absent", "fresh") and (
         job.get("checkpoint") or job.get("phase") in ("finish", "finalize", "resume", "publish")
     ):
         raise ValueError("committed training progress disappeared, refusing to restart from scratch")
@@ -239,7 +249,7 @@ def plan_action(job):
     if phase == "blocked":
         # A worker which died before committing weights can start a fresh run ID.
         weights = ("last_checkpoint.pt", "best_checkpoint.pt", "best_by_loss_checkpoint.pt", "training_finished.json")
-        if job.get("d_model") != 112 and not any((path / name).exists() for name in weights):
+        if not fixed_run and not any((path / name).exists() for name in weights):
             job.setdefault("abandoned_run_ids", []).append(job["run_id"])
             job["run_id"] = new_run_id("MSTT", job["dataset_id"])
             return "fresh", Path(locations(job)["temp_run"])
@@ -436,14 +446,26 @@ def dispatch(args, ops, jobs, stopping, *, select_cards=None, module=MODULE, con
     probe_failures = 0
     limit_payload = {}
     selected_jobs = set(args.job or [job["key"] for job in jobs])
+    dual = getattr(args, "dual", False)
+    if dual:
+        from analysis.mstt_temporal_mix_e_rep_audit.resources import admission
+        from analysis.mstt_temporal_mix_e_rep_audit.sources import archive_one
 
     def usable(card):
+        if dual:
+            return has_gpu_room(card) and int(card["memory_used"].split()[0]) < 1024
         return not card["pids"] if select_cards else has_gpu_room(card)
 
     while True:
         for job in jobs:
             if job["status"] in ACTIVE:
                 reap(ops, job, processes)
+                if dual and job["status"] == "completed":
+                    archive_one(ops, job)
+                elif dual and job["status"] in ACTIVE:
+                    files = [Path(job["log"]), Path(job["temp_run"]) / "training_history.json"]
+                    latest = max((p.stat().st_mtime for p in files if p.exists()), default=0)
+                    job["heartbeat"] = dict(last_write=latest, stale=time.time()-latest > 3600)
         paused = stopping[0] or (ops / "STOP").exists()
         pending = [job for job in jobs if job["status"] == "queued" and job["key"] in selected_jobs]
         active = any(job["status"] in ACTIVE for job in jobs)
@@ -469,6 +491,9 @@ def dispatch(args, ops, jobs, stopping, *, select_cards=None, module=MODULE, con
             if stopping[0] or (ops / "STOP").exists():
                 break
             room, limit_payload = resource_room(jobs, args.train_threads, maximum)
+            if dual:
+                running = limit_payload["active_workers"]
+                room &= running < admission(ops, "train", args.train_threads, running)
             if not room:
                 resource_wait = "waiting for CPU/RAM capacity"
                 break
@@ -499,7 +524,7 @@ def dispatch(args, ops, jobs, stopping, *, select_cards=None, module=MODULE, con
                             continue
                         if not allowed:
                             raise ValueError("CUDA_VISIBLE_DEVICES and --gpus leave no allowed GPU")
-                        if not select_cards and not any(gpu_has_room(int(cards[index]["memory_total"].split()[0])) for index in allowed):
+                        if (dual or not select_cards) and not any(gpu_has_room(int(cards[index]["memory_total"].split()[0])) for index in allowed):
                             raise ValueError("no allowed GPU has the total memory required for one E-width worker")
                         for index in allowed:
                             first = cards[index]

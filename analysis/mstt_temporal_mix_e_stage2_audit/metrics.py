@@ -86,7 +86,11 @@ def archive(audit, key, role, split, seed, data, save_validation):
             check(np.array_equal(src[field].reshape(-1), expected), f"{file} {field}")
     with TemporaryDirectory() as temp, ZipFile(file) as zipped:
         arrays = {}
-        for field in ("pred_raw", "y_raw", "raw_pred_physical") if save_validation else ("pred_raw", "y_raw"):
+        fields = ["pred_raw", "y_raw"]
+        if save_validation and ("raw_pred_physical.npy" in zipped.namelist() or job.get("gpu_audit")
+                                or not getattr(audit, "dual", False)):
+            fields.append("raw_pred_physical")
+        for field in fields:
             dst = (save_validation if save_validation and field != "y_raw" else Path(temp)) / f"{field}.npy"
             dst.parent.mkdir(parents=True, exist_ok=True)
             with zipped.open(field + ".npy") as source, dst.open("wb") as target:
@@ -107,6 +111,7 @@ def grouped(pred, data, records, thresholds, road_bins, labels):
     roads = np.zeros((1406, 4, 5))
     times = np.zeros((len(records), 4, 5))
     observed = np.zeros((1 + len(count_edges), 4, 5))
+    target_bins = np.zeros((1 + len(thresholds.get("target", [])), 4, 5))
     classes = {k: np.zeros((len(records), int(ids.max())+1, 4, 5)) for k, ids in labels.items()}
     for start in range(0, len(data), 32):
         sl = slice(start, start+32)
@@ -118,6 +123,10 @@ def grouped(pred, data, records, thresholds, road_bins, labels):
         bins = np.searchsorted(count_edges, data.x_raw[sl, -1, :, 5])
         for b in range(len(observed)):
             observed[b] += m[bins == b].sum(0)
+        if "target" in thresholds:
+            target = np.searchsorted(thresholds["target"], truth[..., 0])
+            for b in range(len(target_bins)):
+                target_bins[b] += m[target == b].sum(0)
         for k, ids in labels.items():
             for c in range(classes[k].shape[1]):
                 classes[k][sl, c] = m[:, ids == c].sum(1)
@@ -131,6 +140,9 @@ def grouped(pred, data, records, thresholds, road_bins, labels):
     group("inflow", roads, road_bins, 1+len(thresholds["inflow"]))
     group("schedule", times, schedule, 1+len(thresholds["schedule"]))
     group("hour", times, hour, 24)
+    if "target" in thresholds:
+        group("slot", times, np.array([int(r["target_slot"]) for r in records]), 288)
+        result["target"] = target_bins
     group("day_type", times, day, 2)
     group("period", times, periods, 5)
     for key, values in classes.items():
@@ -151,6 +163,7 @@ def score(audit, key, out):
     path = audit.run(key)
     package = package_key(job)
     dual = LOSS in roles(job)
+    rep = getattr(audit, "dual", False)
     details = read(prep / "data.json")
     thresholds = details["thresholds"]
     index = defaultdict(list)
@@ -163,12 +176,13 @@ def score(audit, key, out):
         if package and package != candidate:
             continue
         if status["status"] == "verified_input":
-            labels[candidate] = np.load(audit.input / INPUT_REL / candidate / "road_class_ids.npy")
+            labels[candidate] = np.load(getattr(audit, "packages", audit.input / INPUT_REL) / candidate / "road_class_ids.npy")
     qc = []
     if dual:
-        errors = read(path / "class_time_errors.json")["roles"]
         same = read(path / "checkpoint_comparison.json")["same_epoch"]
-        require(errors[LOSS].get("same_predictions_as"), MAIN if same else None, "prediction reference")
+        if package:
+            errors = read(path / "class_time_errors.json")["roles"]
+            require(errors[LOSS].get("same_predictions_as"), MAIN if same else None, "prediction reference")
     for split in SPLITS:
         for role in roles(job):
             base = path if role == MAIN else path / "by_loss"
@@ -185,9 +199,15 @@ def score(audit, key, out):
                     data = open_data(audit, freq, split, seed)
                     gpu = job.get("gpu_audit", job["kind"] == "stage2")
                     keep = out / f"seed_{seed}" if gpu and split == "validation" and role == MAIN else None
+                    if rep:
+                        keep = out / role / split / f"seed_{seed}"
                     with archive(audit, key, role, split, seed, data, keep) as (src, grade):
                         if role == MAIN or job.get("source_id"):
                             groups = grouped(src, data, index[split, seed], thresholds, bins, labels)
+                            if rep and "raw_pred_physical" in src:
+                                raw = grouped(dict(pred_raw=src["raw_pred_physical"], y_raw=src["y_raw"]),
+                                              data, index[split, seed], thresholds, bins, labels)
+                                groups.update({"raw_"+name: value for name, value in raw.items()})
                             if package:
                                 for record, sums in zip(errors[role][split]["per_seed"][str(seed)], groups[package+":class"]):
                                     check(np.allclose(sums[:, 0], [record["absolute_error_sum"][s] for s in STATES],
@@ -214,5 +234,5 @@ def score(audit, key, out):
                         expected = saved[f"{state}_{metric}"]
                         check(value is not None and abs(expected-value) <= 1e-4,
                               (role, split, label, state, metric, expected, value))
-            np.savez(out / f"{role}_{split}.npz", **{k: np.stack(v) for k, v in result.items()})
+            np.savez(out / f"{role}_{split}.npz", **{k: np.stack(v) for k, v in result.items() if len(v) == len(SEEDS)})
     return dict(archives=qc)
