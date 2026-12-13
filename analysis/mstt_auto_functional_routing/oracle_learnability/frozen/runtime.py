@@ -10,12 +10,13 @@ import traceback
 from data_root import code_root
 from .. import run as legacy
 from ..protocol import SIZE, digest, read, require, sha, write
-from .inventory import dimensions, extraction_code, stamp
-from .store import KEYS, checked, ref, validate_manifest
+from .inventory import SHARD, dimensions, extraction_code, stamp
+from .store import (KEYS, METHODS, PROTOCOL, check_index, checked, layout, ref, same_identity,
+                    seal, tag, validate_manifest)
 
 GIB = 1 << 30
 MODULES = dict(extract=["inventory", "extract"], fit=["classifiers", "fit", "plan"],
-               evaluate=["classifiers", "evaluate"], report=["summary"])
+               evaluate=["classifiers", "evaluate"], main=["summary"], report=["summary"])
 
 
 def code(stage):
@@ -27,7 +28,7 @@ def code(stage):
     files.append(root/"data_root.py")
     if stage in ("extract", "evaluate"):
         files.extend(folder.parent/k for k in ("evidence.py", "samples.py"))
-    if stage == "report":
+    if stage in ("main", "report"):
         files.extend(folder.parent/k for k in ("README.md", "delivery.py"))
     result = {str(p.relative_to(root)): sha(p) for p in files}
     if stage == "extract":
@@ -64,25 +65,55 @@ def space(items, root, scratch, archive):
     return dict(raw_bytes=totals, legacy_cache=legacy_cache, estimates=estimates, volumes=volumes)
 
 
-def verified(result, tick=lambda: None):
+def verified(result, tick=lambda: None, repair=None):
     path = checked(result["product"])
     if result["stage"] == "extract":
         ds = validate_manifest(path)
+        same_identity(ds, dict(protocol=PROTOCOL, key=result["key"], signature=result["signature"]))
+        train = read(checked(result["train_inputs"]))
+        gate = read(checked(result["first_day"]))
+        require(train["computed_sha"] == train["checkpoint_sha"] == ds["train_sha"] and
+                gate["split"] == "validation" and gate["seed"] == 42 and gate["first"] == 0 and
+                tag(gate) == ds["first_block"] and gate["completed_days"] == 1 and not gate["qc"]["issues"] and
+                gate["forward_batch"] == ds["schema"]["forward_batch"], "first day or train evidence")
         view = read(checked(result["fit_view"]))
-        require(ds["signature"] == result["signature"] and view["dataset_sha"] == digest(ds)
+        require(view["signature"] == ds["signature"] and view["dataset_sha"] == digest(ds)
                 and view["blocks"] == [b for b in ds["blocks"] if b["split"] != "test"], "fit view")
-        for b in ds["blocks"]:
-            checked(b["file"])
+        for spec, b in zip(layout(ds["source"]["job"]), ds["blocks"], strict=True):
+            same_identity(b, dict(signature=result["signature"], **spec))
+            if spec["split"] == "train":
+                require(train["files"][tag(b)] == b["inputs"], "training files")
+            if tag(b) == ds["first_block"]:
+                require(b["qc"] == gate["qc"], "first day QC")
+            require(b["file"]["arrays"] == SHARD, "daily shape or dtype")
+            shard = checked(b["file"])
+            folder = path.parents[2]
+            require(shard == folder/(tag(b)+"_"+b["generation"]+".npz"), "shard path")
+            check_index(folder/(tag(b)+".json"), b, dict(signature=result["signature"], **spec), repair)
             tick()
     elif result["stage"] == "fit":
-        for task in read(path)["methods"].values():
+        lock = read(path)
+        same_identity(lock, {k: result[k] for k in ("key", "signature", "generation", "plan_sha", "dataset_sha")})
+        require(set(lock["methods"]) == set(METHODS), "method coverage")
+        for method, task in lock["methods"].items():
+            require(task["status"] in ("trained", "degenerate_target") or result["status"] == "partial",
+                    "incomplete fit")
             if task["status"] == "trained":
                 checked(task["history"])
-                checked(task["resume"])
+                resume = checked(task["resume"])
                 for best in task["best"].values():
                     checked(best["file"])
+                identity = dict(method=method, signature=result["signature"], plan_sha=result["plan_sha"],
+                                dataset_sha=result["dataset_sha"])
+                snap = task["step_receipt"]
+                same_identity(snap, dict(**identity, resume=task["resume"], step=task["step"]))
+                check_index(resume.with_suffix(".json"), snap, identity, repair)
+                check_index(resume.parent/"latest.json", snap, identity, repair)
     else:
-        for record in read(path)["files"]:
+        manifest = read(path)
+        if result["stage"] != "audit":
+            same_identity(manifest, {k: result[k] for k in ("signature", "generation")})
+        for record in manifest["files"]:
             p = path.parent/record["path"]
             require(p.stat().st_size == record["bytes"] and sha(p) == record["sha256"], p)
             tick()
@@ -98,12 +129,12 @@ def worker(request_file):
     folder, attempt = Path(req["folder"]), Path(req["attempt"])
     start, cpu = time.monotonic(), time.process_time()
     result = {k: req[k] for k in ("stage", "key", "signature", "threads", "affinity", "attempt", "memory_bytes")}
-    result.update(pid=os.getpid(), started=time.time(), status="blocked")
+    result.update(pid=os.getpid(), started=time.time(), status="blocked", generation=req["generation"])
     try:
         require(code(stage) == req["code"] and versions() == req["versions"], "source/environment changed")
         os.sched_setaffinity(0, req["affinity"])
         folder.mkdir(parents=True, exist_ok=True)
-        if stage != "report":
+        if stage not in ("main", "report"):
             import torch
             from threadpoolctl import threadpool_limits
             torch.set_num_interop_threads(1)
@@ -114,13 +145,15 @@ def worker(request_file):
         if stage == "extract":
             from .extract import extract
             require(stamp(req["item"]) == req["stamp"], "stale source files")
-            extract(req, folder)
+            manifests = extract(req, folder)
             require(stamp(req["item"]) == req["stamp"], "source changed during extraction")
-            result["fit_view"] = ref(folder/"fit_view.json")
-            product = folder/"dataset_manifest.json"
+            result["fit_view"] = ref(manifests/"fit_view.json")
+            result.update(train_inputs=ref(attempt/"train_inputs.json"), first_day=ref(attempt/"first_validation_day.json"))
+            product = manifests/"dataset_manifest.json"
         elif stage == "fit":
             from .fit import fit
             lock = fit(req, folder)
+            result.update(plan_sha=digest(req["plan"]), dataset_sha=req["dataset_sha"])
             checked(req["fit_view"])
             partial = any(slot["status"] == "blocked" for slot in lock["methods"].values())
             product = attempt/"selection_lock.json"
@@ -129,22 +162,22 @@ def worker(request_file):
             evaluate(req, folder)
             checked(req["manifest"])
             product = folder/"artifact_manifest.json"
-            write(product, dict(files=[dict(ref(p), path=p.name) for p in sorted(folder.iterdir()) if p.is_file()]))
+            write(product, dict(signature=req["signature"], generation=req["generation"],
+                                files=[dict(ref(p), path=p.name) for p in sorted(folder.iterdir()) if p.is_file()]))
         else:
             from .summary import report
             report(req, folder, lambda: legacy.usage(start, cpu))
             product = folder/"artifact_manifest.json"
-        result.update(product=ref(product))
+        result.update(product=ref(product), status="partial" if partial else "complete")
         verified(result)
         require(code(stage) == req["code"] and versions() == req["versions"], "source/environment changed")
-        result["status"] = "partial" if partial else "complete"
     except InterruptedError as exc:
         result.update(status="stopped", error=str(exc))
     except Exception as exc:
         traceback.print_exc()
-        result["error"] = repr(exc)
+        result.update(status="blocked", error=repr(exc))
     result.update(legacy.usage(start, cpu), ended=time.time())
     if result["peak_rss_kib"]*1024 > req["memory_bytes"]:
         result.update(status="blocked", error="worker peak RSS exceeded budget")
-    write(attempt/"receipt.json", result)
+    seal(attempt/"receipt.json", result)
     return 0 if result["status"] in ("partial", "complete") else 3 if result["status"] == "stopped" else 2

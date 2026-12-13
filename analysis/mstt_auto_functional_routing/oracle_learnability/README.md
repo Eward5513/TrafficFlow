@@ -1,6 +1,6 @@
 # CPU2 冻结专家、独立路由分类与 AFR 补充审计
 
-主入口为 `frozen_run`，协议为 `frozen_train_router_v2`。完整批次依次盘点并固定方案、执行 CPU 冻结前向、训练独立分类器、回放固定候选、运行旧留日审计、汇总 QC 并归档。下文命令供获准正式执行时使用。本文不提供实测结果。
+主入口为 `frozen_run`，协议为 `frozen_train_router_v2`。完整批次依次盘点并固定方案、执行 CPU 冻结前向、训练独立分类器、回放固定候选、独立核验并归档主报告。只有主 QC 通过且交付成功后，all 才执行旧留日审计并生成综合报告。下文命令供获准正式执行时使用。本文不提供实测结果。
 
 ## 在 CPU2 启动主实验
 
@@ -18,7 +18,7 @@ T="$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/$B"
 G="$TRAFFICFLOW_CODE_ROOT/analysis/mstt_auto_functional_routing/report/cpu2/$B"
 AFR=("$PY" -B -u -m analysis.mstt_auto_functional_routing.oracle_learnability.frozen_run
   --source-batch timee_afr_v1_gpu4 --batch-id "$B" --workers 8 --threads 15
-  --cpu-limit 120 --memory-gib 384 --worker-gib 48)
+  --cpu-limit 120 --memory-gib 384 --worker-gib 48 --forward-batch 4)
 git status --short --branch
 printf '%s\n' "$PY" "$TRAFFICFLOW_CODE_ROOT" "$TRAFFICFLOW_DATA_ROOT" "$O" "$T" "$G"
 ```
@@ -44,6 +44,16 @@ find "$O/operations" -name worker.log -printf '%T@ %p\n' | sort -nr | head
 cat "${O}_legacy_lodo/status.json"
 ```
 
+主实验、附录、综合报告各自保留状态。先看本次 `status.json` 的 packages、session 与 generation，以下独立状态文件保留各阶段最近一次记录，未运行的阶段可能没有文件或仍指向早前代次。status_main 和 status_combined 的 raw 指向 CPU2 原件，包括未通过 QC 的部分报告，archive 指向已交付的工作树目录。附录 status_audit 的 product 指向原件清单，main 标明对应主报告代次。
+
+```bash
+cat "$O/status_main.json"
+cat "$O/status_audit.json" "$O/status_combined.json"
+find "$O/operations" \( -name first_validation_day.json -o -name replay_failure.json -o -name reason.json \) -print
+find "$O/reports" "${O}_legacy_lodo/sessions" -name QC.json -print
+find "$G" -name QC.json -print -exec cat {} \;
+```
+
 用 `touch "$O/STOP"` 停止派发。活动前向完成当日，分类器完成当前 epoch 或增树段，评估在日边界退出，正在汇总的任务和旧审计已派发任务排空。等 reason 为 stopped 且进程退出后再恢复。异常退出没有 STOP 时直接恢复。锁由控制器与多层子进程共同持有，仍在排空时重新启动会遇到锁冲突。
 
 ```bash
@@ -52,7 +62,14 @@ LOG="$T/launch-$(date -u +%Y%m%dT%H%M%SZ).log"
 nohup setsid "${AFR[@]}" --stage all --resume </dev/null >>"$LOG" 2>&1 &
 ```
 
-单阶段补跑时从下列命令选一条。入口会按顺序校验前置收据，只补指定阶段。缺失的依赖记为 blocked，需补齐对应阶段或用 all 恢复。首次从空目录只提取可省去 --resume。旧子批次名称为 `timee_afr_v2_frozen_router_cpu2_legacy_lodo`，由主入口自动调用。
+只恢复主实验时使用第一条，包含 extract、fit、evaluate、主 QC 与独立交付，到此退出。若主包已通过，只补附录并汇总时使用第二行。audit 和 report 会校验主实验收据，不执行主干或拟合。audit 要求已有合格主包，report 可以从有效前置评分重新生成主包，不自动启动 LODO。首次从空目录启动 main 可以省去 --resume。
+
+```bash
+"${AFR[@]}" --stage main --resume
+"${AFR[@]}" --stage audit --resume && "${AFR[@]}" --stage report --resume
+```
+
+其它单阶段补跑命令如下。缺失的前置依赖记为 blocked，需先恢复所属阶段。evaluate 完成后自动汇总并交付主报告。旧子批次名称为 `timee_afr_v2_frozen_router_cpu2_legacy_lodo`。
 
 ```bash
 "${AFR[@]}" --stage extract --resume
@@ -66,9 +83,11 @@ nohup setsid "${AFR[@]}" --stage all --resume </dev/null >>"$LOG" 2>&1 &
 
 - 来源为提交 `171b2828ff62a4937af7378e52852ba6f42be7a9` 的 AFR 清单。原 job 原样哈希，核对 canonical relative 和 run_id 后在 CPU2 解析路径。C 为共享 128 加两个 24 维 FFN 分支，E 为共享 FFN176 加独立预测头。各在 30min、1h、2h、day 的 variable 数据上保留 seed 42 的 best_checkpoint.pt，按五个验证采样的平均流入 MAE 选定。核对配置、训练历史、选中轮次、原件 SHA 和冻结参数摘要。训练完成后选定并冻结的专家快照可能早于末轮。无需恢复清理掉的 last，也不切换至 best-by-loss。
 - 各权重按原清单和 split_manifest 分别处理 train42 的 20 日、validation42–46 每采样 4 日、test42–46 每采样 5 日。每个对象 65 个日块，三侧各 7,789,240、7,789,240、9,736,550 行。日内索引为 (目标 slot−11)×1406+原节点位置，目标 slot 为 11 至 287。以日期、目标 slot、字符串道路 ID 配对物理目标，另记 split 和 sampling seed。20 个训练日无需连续。完整保留零流量与所有道路。五采样共享日期和目标。
-- 仅构建 CPU 模型，严格载入归档权重，eval、冻结参数、inference_mode。按 4 窗口前向，每个窗口只算一次，三方法复用。只读 hook 直接取 router 输入，并对照 C 的 ffn_norm 或 E 的 head.norm 沿时间轴取均值。仅 mean96 float32 可进分类器。日块的 x 是末步观测流入、速度、计数。y、raw、final 遵循共享状态顺序。其余列包括原 logits、route、fixed、两支 loss、流入 error、delta、production、exact、inflow、task 与 inflow 的 tie 和 near。键、标签、候选和观测字段不拼接为分类输入。
+- 前向前先核对归档、模型配置与历史训练输入。按原训练顺序对 train42 的 all_sp_c、all 文件逐日取 SHA，分别记录 checkpoint 的 data_file_sha256 和本机计算值，严格相等才继续。文件 SHA 与设备、inode、大小、mtime、ctime 一起记录在 train_inputs.json，读取和写分片前后检查源文件状态，沿用已验证哈希。每个模型先执行原清单首个 validation seed42 日块。当天就是正式缓存，核对通过后独立推进其余块，不再重复该日前向。最终清单按原 train、validation、test 顺序写出。进度中的 completed_days 与 windows 只计已通过的日块，current_windows 单列在途窗口。首块记录耗时、实测前向窗口吞吐、RSS、线程数、是否复用及 QC。
+- 仅构建 CPU 模型，严格载入归档权重，eval、冻结参数、inference_mode。默认按 4 窗口前向，每个窗口只算一次，三方法复用。可在上方数组调整 `--forward-batch`（1 到 277，须考虑注意力内存），恢复和后续单阶段命令沿用同值。变更会改变提取签名，需要重新核对首日并重新提取，不能借用旧 batch size 的复现结论。只读 hook 直接取 router 输入，并对照 C 的 ffn_norm 或 E 的 head.norm 沿时间轴取均值。仅 mean96 float32 可进分类器。日块的 x 是末步观测流入、速度、计数。y、raw、final 遵循共享状态顺序。其余列包括原 logits、route、fixed、两支 loss、流入 error、delta、production、exact、inflow、task 与 inflow 的 tie 和 near。键、标签、候选和观测字段不拼接为分类输入。
 - production 复用原 float32 四量 final MAE 加 0.5 倍 raw MAE，绝对损失差 ≤ 1e−6×(1+两损失绝对值最大值) 则取 fixed bit。exact 为精确最小任务损失，inflow 为 float64 物理流入绝对误差最小，精确平局都取 fixed。两类 near 分别用自身损失或误差按同一相对公式计算。原 LODO 的 P1 仍拟合 exact。
 - 验证、测试与原候选逐日逐采样对齐。目标、末步观测、固定 bit 完全相等。raw、final、loss、logits 逐值上限为 5e−4 + 2e−5×原值绝对值。分日和分采样的各状态 final MAE、整体 final/raw MAE 与 objective 均用 atol=rtol=1e−5，历史路由干预重放沿用原容差。仅允许原 logit 间距不超过两项实测扰动绝对值之和加 1e−6 的路由翻转。生产标签变化须有一侧 near，或原间距不超过两项扰动绝对值之和加原 near 阈值。分别记录最大差、越界数、路由翻转、赢家翻转、near 状态变化。超限保留失败证据，阻塞该对象。
+- 审阅 replay_qc.csv、replay_by_seed.csv 时，gpu 表示历史 GPU 候选与历史 argmax，cpu_same_route 表示 CPU 候选沿用同一条 GPU route，cpu 表示 CPU 候选和 CPU 实际 argmax。三者各自按原指标门槛对照历史值。部署 MAE 差等于同路由 MAE 差加在 CPU 候选上换路由引起的平均有符号代价。另列翻转行的绝对代价之和及最大值、两侧 margin、各自常数专家 0/1、fixed bit 和流入 Oracle，分采样表还记录两侧各自按完整验证集选择的固定专家。低 margin 只解释离散翻转。实际部署误差超限仍阻塞，需人工判读 replay_failure.json 或 seed_replay.json。此时不改变阈值或替换部署路由。
 
 ## 独立分类和固定评分
 
@@ -89,9 +108,11 @@ train 整侧单类记 degenerate_target，常数决策单列，不计二类拟�
 
 - 新阶段最多 8 个模型 worker，每个 15 个算子线程，Torch inter-op 1，无 DataLoader 子进程和嵌套并行。控制器与 worker 共用最多 120 个逻辑 CPU，worker 之间 affinity 不重叠。旧子协议按下文四阶段串接。根据 affinity、cgroup v2 祖先额度和可用 RAM 下调。保留有效总内存 20% 与 64 GiB 的较大者，同时最多使用可用量一半。默认总预算 384 GiB，预留控制器 1 GiB，单新 worker 上限 48 GiB，默认实际分配 47.875 GiB。在进度保存及收据处检查峰值 RSS，属于分配与采样检查，无内核硬隔离。旧协议的 RLIMIT_AS 仅限旧子进程。HGB 的 train 矩阵约 2.99 GB，另需验证矩阵、float64 副本、分箱与工作缓冲。
 - 启动按清单估算。八对象共 202,520,240 行，mean96 约 77.77 GB、监督与候选约 28.56 GB、六份快照决策上限约 20.66 GB、旧临时缓存约 45.43 GB。另预留输出 32 GiB、临时 16 GiB、工作树 16 GiB，按文件系统合并后增加 20% 余量。输出和临时同盘约需 250.3 GiB，工作树约需 19.2 GiB。重启也按完整预算检查。CPU2 无需同盘再备份。
-- O/operations 每次尝试保存独立清单、方案、选择锁、请求、进度、日志、收据和 resources.jsonl。状态记录 PID、启动身份、线程、RSS、CPU 时间、IO 和等待原因。ETA 按已完成工作估算，训练按当前方法距上限估算。O/state 只索引带签名收据。提取签名包含原件身份、数据与模型代码和 schema，按日期原子保存并复核 SHA。拟合绑定数据集、实现、版本和方案，从最近完整 epoch 或增树段恢复模型、优化器或树、随机状态、曲线、锚点和耐心。评估绑定选择锁和指标实现。旧审计与汇总报告单独签名。仅改分类器可复用特征，仅改汇总可复用训练。无效收据保留排查，不自动覆盖已有成功代次。
-- O/features、classifiers、evaluation 保存原始 NPZ、训练状态、快照和逐样本概率与路由。O/reports 保留综合报告原件。退出 0 表示所选步骤完成，2 表示存在缺口，3 表示排空，启动与全局身份异常另行非零退出。只在完整 QC 通过后交付 G。已有 G 只接受同代校验，存在其它代次时保留原件并阻塞交付。
-- G 包含 REPORT.md、QC.json、BLOCKERS.md、运行说明、输入和 checkpoint 清单、数据与决策分片 SHA、分类计划和选择锁、训练曲线、快照与停止表、重放 QC、classifier_metrics、metrics_by_day_seed、confusion_matrices、route_regret、resources 和完整 legacy_validation_lodo_v1 附录。附录采用原始历史候选与独立日期限制，不参与主实验选择。分片与独立产物提交方法见文末。程序不提交 Git。
+- O/operations 每次尝试保存独立清单、方案、选择锁、请求、进度、日志、收据和 resources.jsonl。状态记录 PID、启动身份、线程、RSS、CPU 时间、IO 和等待原因。ETA 按已完成工作估算，训练按当前方法距上限估算。O/state 只索引带签名收据。提取签名包含原件身份、数据与模型代码和 schema，按日期原子保存并复核 SHA。拟合绑定数据集、实现、版本和方案，从最近完整 epoch 或增树段恢复模型、优化器或树、随机状态、曲线、锚点和耐心。评估绑定选择锁和指标实现。旧审计与汇总报告单独签名。仅改分类器可复用特征，仅改汇总可复用训练。批次 protocol.json 锁定原清单和科学方案，features 下每个对象的 source.json 锁定源身份。发现协议、原始文件身份、checkpoint 或已签名任务身份冲突时停止对应对象，保留现场供复核。禁止以本机新算的 SHA 修改旧证据。
+- `--resume` 仅在所选阶段修复本批次自有产物。失败索引与原因保留在当前尝试下的 failed 子目录。上级清单和实体文件通过校验时，可恢复损坏的日块或训练步索引。分片检查完整文件 SHA、日期和行覆盖、字段 shape 及 dtype。坏日块使用新文件名重算，再按原顺序写独立代次清单。分片身份变化会使该对象下游失效。只修复清单而分片及拟合视图内容未变时可复用拟合。
+- 分类器每个完成的 epoch 或增树段各有带 SHA 的独立收据。latest.json 损坏时按轮次从新到旧查找。校验方法、数据和协议签名、状态文件 SHA、模型、Adam 或树轮数、随机状态、历史、耐心与两个适用的最佳快照。缺少可信完整状态时只从头拟合受影响方法。新历史文件与选择锁各有生成 ID，旧收据、模型、锁及评估代次保留。新锁要求重新评估。损坏的评估或报告按对象或包生成新代次。恢复不自动修补历史源或放宽科学 QC。
+- O/features、classifiers、evaluation 保存原始 NPZ、训练状态、快照和逐样本概率与路由。O/reports/main 和 O/reports/combined 各按签名及代次保留原件。退出 0 表示所选步骤完成，2 表示存在缺口，3 表示排空，启动与全局身份异常另行非零退出。主结果在 `$G/main/<generation>/`，综合结果在 `$G/combined/<generation>/`。各包只在自身 QC 通过后交付，已有同代目录须校验一致。主包不要求附录。关键提取、拟合或评分失败时保留可用指标、24 槽状态、BLOCKERS.md 和部分主报告，all 不派发旧审计。按预定规则完成的单类退化可以通过。附录失败不影响已交付主包，综合 QC 仍有缺口。
+- 两种包都包含 REPORT.md、QC.json、BLOCKERS.md、运行说明、输入和 checkpoint 清单、数据与决策分片 SHA、分类计划和选择锁、训练曲线、快照与停止表、first_validation_day、重放 QC、classifier_metrics、metrics_by_day_seed、confusion_matrices、route_regret 和 resources。合格的综合包另含完整 legacy_validation_lodo_v1 附录。附录采用原始历史候选与独立日期限制，不参与主实验选择。分片与独立产物提交方法见文末。程序不提交 Git。
 
 ---
 

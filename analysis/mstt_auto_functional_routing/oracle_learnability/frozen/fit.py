@@ -1,5 +1,6 @@
 """Train only on train42. No test paths, targets or metrics in this worker's data view."""
 from pathlib import Path
+import pickle
 import random
 import time
 import traceback
@@ -10,7 +11,8 @@ import torch
 
 from ..protocol import GRID, SEEDS, SIZE, VAL, digest, read, require, write
 from .classifiers import network, score
-from .store import METHODS, atomic, checked, load, progress, ref, stopped
+from .store import (IdentityError, METHODS, atomic, check_index, checked, load, progress, quarantine, ref, same_identity,
+                    seal, stopped, unseal)
 
 
 def materialize(blocks, split):
@@ -96,7 +98,7 @@ def monitor(state, step, metrics, plan, snapshot):
             state["best"][key] = dict(file=saved, step=step, signed=signed, validation=metrics)
 
 
-def trajectory(req, folder, method, train, val):
+def initialize(req, method):
     plan = req["plan"]
     tree = method == "hgb96"
     cfg = plan["tree" if tree else "neural"]
@@ -114,30 +116,98 @@ def trajectory(req, folder, method, train, val):
     else:
         model = network(method).cpu().float()
         optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
+    return model, optimizer, generator
+
+
+def stop_reason(state, cfg, maximum):
+    if state["step"] >= cfg["minimum"] and min(state["stale"].values()) >= cfg["patience"]:
+        return "early_stop"
+    if state["step"] == maximum:
+        return "budget_limit"
+    return None
+
+
+def recover(req, folder, method, identity, cfg, count):
+    """Use only committed, checksummed steps. Never resume from a validation-best model."""
+    latest = folder/"latest.json"
+    attempt = Path(req["attempt"])
+    if latest.exists():
+        try:
+            current = unseal(latest, identity)
+            last_path = checked(current["resume"])
+            require(last_path.parent == folder and last_path.name.startswith("resume_") and
+                    last_path.suffix == ".pt" and not last_path.is_symlink(), "foreign latest step")
+            index = last_path.with_suffix(".json")
+            check_index(index, current, identity, attempt)
+        except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
+            quarantine(latest, attempt, exc)
+    # Each immutable step has its own receipt, even if publishing latest was interrupted.
+    for index in sorted(folder.glob("resume_*.json"), reverse=True):
+        try:
+            snap = unseal(index, identity)
+            path = checked(snap["resume"])
+            require(path == index.with_suffix(".pt") and not path.is_symlink(), "foreign checkpoint")
+            payload = torch.load(path, map_location="cpu", weights_only=False)
+            state = payload["state"]
+            same_identity(state, identity)
+            step = state["step"]
+            require(digest(state) == snap["state_sha"] and step == snap["step"] and
+                    0 < step <= req["plan"]["maximum"] and
+                    [r["step"] for r in state["history"]] == list(range(cfg["step"], step+1, cfg["step"])) and
+                    state["history"][-1]["step"] == step and
+                    all(row[s]["support"] == count for row in state["history"] for s in ("train", "validation")),
+                    "invalid saved trajectory")
+            last = state["history"][-1]
+            require(last["anchors"] == state["anchors"] and last["stale"] == state["stale"] and
+                    last["best_steps"] == {k: v["step"] for k, v in state["best"].items()} and
+                    "best_inflow_mae" in state["best"] and
+                    state["stop"] == stop_reason(state, cfg, req["plan"]["maximum"]), "monitor state")
+            for best in state["best"].values():
+                require(checked(best["file"]).parent == folder and
+                        best["validation"] == state["history"][best["step"]//cfg["step"]-1]["validation"],
+                        "invalid validation snapshot")
+            model, optimizer, generator = initialize(req, method)
+            if optimizer is None:
+                tree = payload["model"]
+                require(type(tree) is type(model) and tree.n_iter_ == step and tree.n_trees_per_iteration_ == 1
+                        and tree.classes_.tolist() == [0, 1] and payload["optimizer"] is None and
+                        tree.get_params() == model.set_params(max_iter=step).get_params(), "HGB state")
+                model = tree
+            else:
+                model.load_state_dict(payload["model"], strict=True)
+                optimizer.load_state_dict(payload["optimizer"])
+                require(len(optimizer.param_groups) == 1 and optimizer.param_groups[0]["lr"] == cfg["lr"]
+                        and optimizer.param_groups[0]["weight_decay"] == cfg["weight_decay"], "Adam parameters")
+                updates = step*((count+cfg["batch_size"]-1)//cfg["batch_size"])
+                for p in model.parameters():
+                    opt = optimizer.state[p]
+                    require(opt["step"].item() == updates and all(opt[k].shape == p.shape and
+                            torch.isfinite(opt[k]).all().item() for k in ("exp_avg", "exp_avg_sq"))
+                            and torch.isfinite(p).all().item(), "invalid Adam state")
+            generator.bit_generator.state = payload["shuffle"]
+            torch.set_rng_state(payload["torch"])
+            random.setstate(payload["random"])
+            np.random.set_state(payload["numpy"])
+        except (IdentityError, torch.OutOfMemoryError):
+            raise
+        except (FileNotFoundError, KeyError, ValueError, TypeError, IndexError, AttributeError,
+                EOFError, pickle.UnpicklingError, RuntimeError) as exc:
+            quarantine(index, attempt, exc)
+            continue
+        seal(latest, snap)
+        print("restored", method, index, step, flush=True)
+        return model, optimizer, generator, state, snap
+    print("initializing", method, "no verified step", flush=True)
+    return (*initialize(req, method), dict(**identity, step=0, history=[], anchors={}, stale={}, best={}, stop=None), None)
+
+
+def trajectory(req, folder, method, train, val):
+    plan = req["plan"]
+    tree = method == "hgb96"
+    cfg = plan["tree" if tree else "neural"]
     identity = dict(method=method, dataset_sha=req["dataset_sha"], signature=req["signature"],
                     plan_sha=digest(plan))
-    state = dict(**identity, step=0, history=[], anchors={}, stale={}, best={}, stop=None)
-    latest = folder/"latest.json"
-    if latest.exists():
-        snap = read(latest)
-        require(snap["signature"] == req["signature"], "resume signature")
-        payload = torch.load(checked(snap["resume"]), map_location="cpu", weights_only=False)
-        state = payload["state"]
-        require(all(state[k] == v for k, v in identity.items()) and state["step"] == snap["step"] and
-                len(state["history"])*cfg["step"] == state["step"], "wrong trajectory")
-        if tree:
-            model = payload["model"]
-            require(model.n_iter_ == state["step"], "HGB resume")
-        else:
-            model.load_state_dict(payload["model"], strict=True)
-            optimizer.load_state_dict(payload["optimizer"])
-        generator.bit_generator.state = payload["shuffle"]
-        torch.set_rng_state(payload["torch"])
-        random.setstate(payload["random"])
-        np.random.set_state(payload["numpy"])
-        for best in state["best"].values():
-            checked(best["file"])
-        del payload
+    model, optimizer, generator, state, snap = recover(req, folder, method, identity, cfg, len(train[1]))
     start, initial = time.monotonic(), state["step"]
     while not state["stop"]:
         if stopped(req):
@@ -160,26 +230,26 @@ def trajectory(req, folder, method, train, val):
             progress(req, **status, phase="score", split=side, seeds=[42] if side == "train" else SEEDS)
             metrics[side] = score(method, model, data)
         monitor(state, step, metrics["validation"], plan, lambda: save_best(folder, method, model, step))
-        if step >= cfg["minimum"] and min(state["stale"].values()) >= cfg["patience"]:
-            state["stop"] = "early_stop"
-        elif step == plan["maximum"]:
-            state["stop"] = "budget_limit"
         state["step"] = step
+        state["stop"] = stop_reason(state, cfg, plan["maximum"])
         row = dict(step=step, **metrics, stale=state["stale"].copy(), anchors=state["anchors"].copy(),
                    best_steps={k: v["step"] for k, v in state["best"].items()})
         state["history"].append(row)
-        path = folder/f"resume_{step}_{uuid4().hex}.pt"
+        path = folder/f"resume_{step:02d}_{time.time_ns()}_{uuid4().hex}.pt"
         with atomic(path) as file:
             torch.save(dict(state=state, model=model if tree else model.state_dict(),
                             optimizer=None if tree else optimizer.state_dict(), shuffle=generator.bit_generator.state,
                             torch=torch.get_rng_state(), random=random.getstate(), numpy=np.random.get_state()), file)
-        snap = dict(signature=req["signature"], step=step, resume=ref(path))
-        write(latest, snap)
+        snap = dict(**identity, generation=req["generation"], step=step, resume=ref(path), state_sha=digest(state))
+        seal(path.with_suffix(".json"), snap)
+        seal(folder/"latest.json", snap)
         print(method, step, row, flush=True)
         progress(req, method=method, completed=step, phase="saved", current=row, best=state["best"])
-    write(folder/"history.json", state["history"])
+    history = folder/("history_"+req["generation"]+".json")
+    write(history, state["history"])
     return dict(status="trained", step=state["step"], unit="trees" if tree else "epoch",
-                stop=state["stop"], best=state["best"], history=ref(folder/"history.json"), resume=snap["resume"],
+                stop=state["stop"], best=state["best"], history=ref(history), resume=snap["resume"],
+                checkpoint_generation=snap["generation"], step_receipt=snap,
                 balanced_selectable="best_balanced_accuracy" in state["best"])
 
 
@@ -212,7 +282,7 @@ def fit(req, folder):
     if all(r["status"] == "trained" for r in slots.values()):
         choice = min(req["plan"]["priority"],
                      key=lambda m: slots[m]["best"]["best_inflow_mae"]["validation"]["inflow_mae"])
-    lock = dict(key=req["key"], signature=req["signature"], plan_sha=digest(req["plan"]),
+    lock = dict(key=req["key"], generation=req["generation"], signature=req["signature"], plan_sha=digest(req["plan"]),
                 dataset_sha=req["dataset_sha"], train_support=support.tolist(),
                 validation_support=np.bincount(val[1], minlength=2).tolist(), constants=constants,
                 methods=slots, deployment=choice, fit_blocks=[tag_info(b) for b in view["blocks"]])
