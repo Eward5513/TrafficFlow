@@ -99,3 +99,9 @@ cat "$AUDIT/QC.json" "$AUDIT/BLOCKERS.md" "$AUDIT/REPORT.md"
 [完整时序路由与两阶段独立 TSF](oracle_learnability/temporal/README.md)
 固定原 C/E 预测器，比较 40 条轻量、8 条 T-MAE 和 2 条 T-CE 轨迹。
 GPU4 独立入口按对象共享内存，最多同时用四卡，50 条全部必跑，卡时仅作统计。分侧审计与本地结果提交由同一入口完成。
+
+## CPU2 冻结候选审计
+
+[专家功能分化、选择性切换与错误定位](oracle_learnability/expert_function/README.md)
+只读配对 v5 的物理候选、原始窗口和路由决策。在八对象验证锁全部完成后读取测试标签，
+分别报告道路默认、动态切换和双候选后置选择的收益，并定位高代价错选。
