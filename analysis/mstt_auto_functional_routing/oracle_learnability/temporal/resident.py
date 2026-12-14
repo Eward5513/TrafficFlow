@@ -68,5 +68,8 @@ def portion(memory, first, count=1):
 def batch_from(part):
     import torch
 
-    return dict(x=torch.from_numpy(part["values"]), fixed_route_ids=torch.from_numpy(part["fixed"].reshape(W, N)),
+    windows = len(part["values"])
+    require(part["fixed"].size == windows * N, "fixed route alignment")
+    return dict(x=torch.from_numpy(part["values"]),
+                fixed_route_ids=torch.from_numpy(part["fixed"].reshape(windows, N)),
                 **{k: torch.from_numpy(part[k]) for k in CALENDAR})
