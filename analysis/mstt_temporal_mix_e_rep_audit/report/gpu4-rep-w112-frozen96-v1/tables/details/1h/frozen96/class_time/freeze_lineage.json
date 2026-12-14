@@ -1,0 +1,68 @@
+{
+  "parent": {
+    "policy": "adaptive0_best_inflow_freeze_nid_tod_jointhour_v1",
+    "source": {
+      "dataset_id": "variable_1h_p5_p15",
+      "experiment_id": "state_aux_gate_tod8_jointhour8_adaptive0_pretrain",
+      "frequency": "1h",
+      "source": "adaptive0",
+      "run_id": "20261211T225222_4e6e2c79",
+      "epoch": 78,
+      "checkpoint_role": "best_by_inflow",
+      "checkpoint_file": "best_checkpoint.pt",
+      "model_seed": 42,
+      "train_sampling_seed": 42,
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+      "nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "shard_fingerprint": "ab55270d252ba301ee5c2b1193ffa6a89b082aac3f105beb85a82e3c305b7d9c",
+      "draws_sha256": "f583f27d758bf9917310130d4a6a1d8f9773abe57c624621079e2121278784f2"
+    },
+    "hashes": {
+      "nid": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "tod": "06d006fd50bc1adfa04832ca3b97c6aba5f77b8ff2ad58f06e7adbbf36c4ca5d",
+      "jointhour": "3a6decd4717db9b0b90cc7ed6ee9d99d59b14eaf58d0e36017cebecdc6f19454"
+    },
+    "data_file_sha256": "419065e95b2a5109ea84655db88ebc16f3fa6ade67548a6860f28b26ebdbb318",
+    "normalization_sha256": "b974994fed8e5beb33846150d7cbccaf2aa302b14739ffa7404ec84adb98332a",
+    "input_scaler_sha256": "015ea53f571525ae7897a810661a1c495f5170318829b8040b8bfe9393abfa66",
+    "target_scaler_sha256": "30aab999e5e55f8b3dcabb71e1b0ba30343c953c639a0b6aa8e783c42f92c5c5",
+    "config_sha256": "4368e0dd78d7b710ae3a94619cb08037ce19b6a0fb2ec5606c3ecae09472e424"
+  },
+  "random_before_copy": {
+    "nid": "b19b4471a30077a320198315eb44ee43160c1e425c0a445345c023f6a487fe82",
+    "tod": "2cb0c27269110d831e83c9881ae858c9d563e19a7413316eb18d82642e9ebc66",
+    "jointhour": "b07b0a0bfd2e4bdf5195a7282f436d8279531a2b131ad468f3a19a9b26c95631"
+  },
+  "copied": {
+    "nid": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+    "tod": "06d006fd50bc1adfa04832ca3b97c6aba5f77b8ff2ad58f06e7adbbf36c4ca5d",
+    "jointhour": "3a6decd4717db9b0b90cc7ed6ee9d99d59b14eaf58d0e36017cebecdc6f19454"
+  },
+  "comparisons": {
+    "nid": {
+      "equal": true,
+      "max_abs": 0.0,
+      "requires_grad": false,
+      "name": "embedding.node_embedding.weight"
+    },
+    "tod": {
+      "equal": true,
+      "max_abs": 0.0,
+      "requires_grad": false,
+      "name": "embedding.time_tables.tod"
+    },
+    "jointhour": {
+      "equal": true,
+      "max_abs": 0.0,
+      "requires_grad": false,
+      "name": "embedding.time_tables.jointhour"
+    }
+  }
+}

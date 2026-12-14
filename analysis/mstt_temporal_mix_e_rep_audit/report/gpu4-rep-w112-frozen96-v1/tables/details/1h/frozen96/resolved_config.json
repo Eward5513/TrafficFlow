@@ -1,0 +1,1093 @@
+{
+  "adaptive_embedding_dim": null,
+  "adaptive_embedding_fusion": "concat",
+  "adaptive_embedding_index_mode": "relative_position",
+  "allow_tf32": false,
+  "amp": "none",
+  "architecture": {
+    "attention_inner_dim": 96,
+    "attention_layout": "factorized_ts",
+    "backbone_ffn_count": 1,
+    "backbone_mode": "shared",
+    "block_order": [
+      "T",
+      "S",
+      "FFN"
+    ],
+    "branch_count": 1,
+    "d_model": 96,
+    "embedding": {
+      "adaptive": {
+        "enabled": false,
+        "fusion": null,
+        "index_mode": null,
+        "initialization": null,
+        "logical_axes": null,
+        "parameters": 0,
+        "physical_layout": null,
+        "shape": null,
+        "status": "disabled"
+      },
+      "backbone_mode": "shared",
+      "base_output_dim": 64,
+      "class_time": {
+        "PE_parameters": 96,
+        "PE_shape": [
+          12,
+          8
+        ],
+        "ST_parameters": 4608,
+        "ST_shape": [
+          4,
+          48,
+          24
+        ],
+        "class_sizes": [
+          409,
+          395,
+          156,
+          446
+        ],
+        "enabled": true,
+        "identity": {
+          "class_time_class_count": 4,
+          "class_time_config_sha256": "43bb8a7037d796b9bdd05fced6a33527698fa6a439ac236ffda39b1602562b1c",
+          "class_time_dim": 24,
+          "class_time_frequency": "1h",
+          "class_time_ids_array_sha256": "046f14df7fa2862d9c61fdbe71bc07a2e3c12b12029fb27844b7f25be14f41cf",
+          "class_time_ids_sha256": "36fad793153ac457de0a4668489f4f4ee48381d2a103758f03001326193b16c6",
+          "class_time_init_seed": 42,
+          "class_time_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+          "class_time_preprocess": "raw",
+          "class_time_source_checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+          "class_time_source_nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+          "class_time_source_run_id": "20261211T225222_4e6e2c79",
+          "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1"
+        },
+        "index": {
+          "PE": "t",
+          "ST": "class_ids[n], 24 * day_type[b,t] + time_of_day[b,t] // 12"
+        },
+        "initialization": {
+          "PE_seed": 43,
+          "ST_seed": 42,
+          "bound": 0.011499064780761868,
+          "bound_source": "xavier_uniform of [12,1406,32]",
+          "distribution": "uniform",
+          "generator": "independent CPU generators"
+        },
+        "parameters": 4704,
+        "slices": {
+          "class_time": [
+            64,
+            88
+          ],
+          "joint_hour": [
+            56,
+            64
+          ],
+          "node": [
+            32,
+            48
+          ],
+          "tod": [
+            48,
+            56
+          ],
+          "value": [
+            0,
+            32
+          ],
+          "window_position": [
+            88,
+            96
+          ]
+        }
+      },
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "joint_hour",
+        "class_time",
+        "window_position"
+      ],
+      "concat_widths": {
+        "class_time": 24,
+        "joint_hour": 8,
+        "node": 16,
+        "tod": 8,
+        "value": 32,
+        "window_position": 8
+      },
+      "enabled": {
+        "dow": false,
+        "node": true,
+        "tod": false,
+        "value": true,
+        "week": false
+      },
+      "fusion": "concat",
+      "identity_pretrain": {
+        "axis": "none",
+        "enabled": false
+      },
+      "inflow_statistics": {
+        "daily_parameters": 0,
+        "enabled": false,
+        "hourly_parameters": 0,
+        "status": "disabled"
+      },
+      "output_dim": 96,
+      "value_embedding": {
+        "aux_channels": 2,
+        "branch_width": 8,
+        "expert_count": 1,
+        "formula": "2*sigmoid",
+        "gate_module": "AuxiliaryStateGate",
+        "gate_output_dim": 32,
+        "init": "identity",
+        "input_channels": 6,
+        "mode": "state_aux_gate",
+        "output_dim": 32,
+        "state_branch_count": 4,
+        "value_width": 32
+      },
+      "widths": {
+        "dow": 0,
+        "node": 16,
+        "time": 16,
+        "tod": 0,
+        "value": 32
+      }
+    },
+    "ffn_hidden_dims": [
+      176
+    ],
+    "ffn_projections": {
+      "gate": [
+        96,
+        176
+      ],
+      "output": [
+        176,
+        96
+      ],
+      "value": [
+        96,
+        176
+      ]
+    },
+    "head": {
+      "expert_count": 1,
+      "in_features": 1152,
+      "norm": "RMSNorm",
+      "out_features": 4,
+      "shared_norm": true,
+      "type": "flatten"
+    },
+    "head_projection": [
+      1152,
+      4
+    ],
+    "independent_ffn_count": 1,
+    "joint_attention_count": 0,
+    "joint_obs_lower_bound": {
+      "enabled": false,
+      "lower_bound": "max(0, x_raw[-1, :4])",
+      "parameters": 0,
+      "state_order": [
+        "inflow",
+        "outflow",
+        "accumulation_start",
+        "accumulation_end"
+      ]
+    },
+    "parameter_count_without_tsf_io_gate": 164264,
+    "projection_feature_source": "encoded last step",
+    "projection_mlp": {
+      "hidden_dim": 32,
+      "input_dim": 100,
+      "joint_obs_lower_bound": false,
+      "output_dim": 4
+    },
+    "raw_channel_order": [
+      "inflow",
+      "outflow",
+      "accumulation_start",
+      "accumulation_end"
+    ],
+    "road_class_experts": {
+      "definition": "",
+      "enabled": false,
+      "ffn": false,
+      "head": false,
+      "initialization": {
+        "enabled": false
+      },
+      "sha256": "",
+      "value": false
+    },
+    "spatial_attention_count": 1,
+    "spatial_head_dim": 24,
+    "spatial_num_heads": 4,
+    "stock_head": null,
+    "temporal_attention_count": 1,
+    "temporal_causal_mask": false,
+    "temporal_head_dim": 24,
+    "temporal_num_heads": 4,
+    "total_parameters": 164264,
+    "trainable_parameters": [
+      {
+        "name": "embedding.value_mlps.0.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.first.weight",
+        "numel": 64,
+        "shape": [
+          32,
+          2
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.first.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.last.weight",
+        "numel": 1024,
+        "shape": [
+          32,
+          32
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.last.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "blocks.0.temporal_norm.weight",
+        "numel": 96,
+        "shape": [
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.qkv.weight",
+        "numel": 27648,
+        "shape": [
+          288,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.out_proj.weight",
+        "numel": 9216,
+        "shape": [
+          96,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.q_norm.weight",
+        "numel": 24,
+        "shape": [
+          24
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.k_norm.weight",
+        "numel": 24,
+        "shape": [
+          24
+        ]
+      },
+      {
+        "name": "blocks.0.spatial_norm.weight",
+        "numel": 96,
+        "shape": [
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.qkv.weight",
+        "numel": 27648,
+        "shape": [
+          288,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.out_proj.weight",
+        "numel": 9216,
+        "shape": [
+          96,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.q_norm.weight",
+        "numel": 24,
+        "shape": [
+          24
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.k_norm.weight",
+        "numel": 24,
+        "shape": [
+          24
+        ]
+      },
+      {
+        "name": "blocks.0.ffn_norm.weight",
+        "numel": 96,
+        "shape": [
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_gate.weight",
+        "numel": 16896,
+        "shape": [
+          176,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_value.weight",
+        "numel": 16896,
+        "shape": [
+          176,
+          96
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_out.weight",
+        "numel": 16896,
+        "shape": [
+          96,
+          176
+        ]
+      },
+      {
+        "name": "head.norm.weight",
+        "numel": 96,
+        "shape": [
+          96
+        ]
+      },
+      {
+        "name": "head.proj.weight",
+        "numel": 4608,
+        "shape": [
+          4,
+          1152
+        ]
+      },
+      {
+        "name": "head.proj.bias",
+        "numel": 4,
+        "shape": [
+          4
+        ]
+      },
+      {
+        "name": "class_time.st_table",
+        "numel": 4608,
+        "shape": [
+          4,
+          48,
+          24
+        ]
+      },
+      {
+        "name": "class_time.pe_table",
+        "numel": 96,
+        "shape": [
+          12,
+          8
+        ]
+      },
+      {
+        "name": "projection.mlp.0.weight",
+        "numel": 3200,
+        "shape": [
+          32,
+          100
+        ]
+      },
+      {
+        "name": "projection.mlp.0.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "projection.mlp.2.weight",
+        "numel": 128,
+        "shape": [
+          4,
+          32
+        ]
+      },
+      {
+        "name": "projection.mlp.2.bias",
+        "numel": 4,
+        "shape": [
+          4
+        ]
+      }
+    ],
+    "tsf_block_count": 1,
+    "tsf_io_gate": {
+      "enabled": false,
+      "parameter_increment": 0,
+      "parameters": 0
+    },
+    "tsf_mode": "shared"
+  },
+  "attention_dropout": 0.1,
+  "attention_head_dim": null,
+  "attention_layout": "factorized_ts",
+  "attention_order": "TS",
+  "base_embedding_dim": 64,
+  "batch_size": 16,
+  "calendar_sha256": "982df7d4c0958824fbe65a7e02a8aa9e0296551425e8b4d675874cb828bff951",
+  "channel_balance": "none",
+  "checkpoint_selection": "mean_validation_mae",
+  "chunked_eval": true,
+  "class_time_class_count": 4,
+  "class_time_config_sha256": "43bb8a7037d796b9bdd05fced6a33527698fa6a439ac236ffda39b1602562b1c",
+  "class_time_dim": 24,
+  "class_time_frequency": "1h",
+  "class_time_ids_array_sha256": "046f14df7fa2862d9c61fdbe71bc07a2e3c12b12029fb27844b7f25be14f41cf",
+  "class_time_ids_sha256": "36fad793153ac457de0a4668489f4f4ee48381d2a103758f03001326193b16c6",
+  "class_time_init_seed": 42,
+  "class_time_manifest_path": "xuancheng26/training_data_3s/shared/road_classes/temporal_mix_e_adaptive0_single_frequency_v1/1h/raw/k_4/manifest.json",
+  "class_time_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+  "class_time_parent": {
+    "config_sha256": "4368e0dd78d7b710ae3a94619cb08037ce19b6a0fb2ec5606c3ecae09472e424",
+    "data_file_sha256": "419065e95b2a5109ea84655db88ebc16f3fa6ade67548a6860f28b26ebdbb318",
+    "hashes": {
+      "jointhour": "3a6decd4717db9b0b90cc7ed6ee9d99d59b14eaf58d0e36017cebecdc6f19454",
+      "nid": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "tod": "06d006fd50bc1adfa04832ca3b97c6aba5f77b8ff2ad58f06e7adbbf36c4ca5d"
+    },
+    "input_scaler_sha256": "015ea53f571525ae7897a810661a1c495f5170318829b8040b8bfe9393abfa66",
+    "normalization_sha256": "b974994fed8e5beb33846150d7cbccaf2aa302b14739ffa7404ec84adb98332a",
+    "policy": "adaptive0_best_inflow_freeze_nid_tod_jointhour_v1",
+    "source": {
+      "checkpoint_file": "best_checkpoint.pt",
+      "checkpoint_role": "best_by_inflow",
+      "checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+      "dataset_id": "variable_1h_p5_p15",
+      "draws_sha256": "f583f27d758bf9917310130d4a6a1d8f9773abe57c624621079e2121278784f2",
+      "epoch": 78,
+      "evaluation_sampling_seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "experiment_id": "state_aux_gate_tod8_jointhour8_adaptive0_pretrain",
+      "frequency": "1h",
+      "model_seed": 42,
+      "nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+      "run_id": "20261211T225222_4e6e2c79",
+      "shard_fingerprint": "ab55270d252ba301ee5c2b1193ffa6a89b082aac3f105beb85a82e3c305b7d9c",
+      "source": "adaptive0",
+      "train_sampling_seed": 42
+    },
+    "target_scaler_sha256": "30aab999e5e55f8b3dcabb71e1b0ba30343c953c639a0b6aa8e783c42f92c5c5"
+  },
+  "class_time_preprocess": "raw",
+  "class_time_source_checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+  "class_time_source_nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+  "class_time_source_run_id": "20261211T225222_4e6e2c79",
+  "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1",
+  "clip_grad_norm": 5.0,
+  "conservation_lambda": 0.1,
+  "conservation_mode": "projected",
+  "d_model": 96,
+  "daily_statistics_embedding_dim": 0,
+  "data_root": "xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data",
+  "data_validation": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data/validation_summary.json",
+  "dataset_id": "variable_1h_p5_p15",
+  "day_type_sha256": {
+    "train": "0fd05dc3eb883bd50e3a5c5b2e49ce7fb41b67047fac32a8e7ac74f233fb8890",
+    "validation": "dadb0b054c26e90c0eb2c7a14bfe9be06c719bb120d82ae31a9e25de0b135620"
+  },
+  "definition_sha256": "7f06ff3fa2fc3aae487c0a87b858a4624f01a1d4f68a7eb27c96544600495a2f",
+  "device": "cuda:0",
+  "dow_embedding_dim": 0,
+  "dropout": 0.1,
+  "early_stop_patience": null,
+  "embedding": {
+    "adaptive": {
+      "enabled": false,
+      "fusion": null,
+      "index_mode": null,
+      "initialization": null,
+      "logical_axes": null,
+      "parameters": 0,
+      "physical_layout": null,
+      "shape": null,
+      "status": "disabled"
+    },
+    "backbone_mode": "shared",
+    "base_output_dim": 64,
+    "class_time": {
+      "PE_parameters": 96,
+      "PE_shape": [
+        12,
+        8
+      ],
+      "ST_parameters": 4608,
+      "ST_shape": [
+        4,
+        48,
+        24
+      ],
+      "class_sizes": [
+        409,
+        395,
+        156,
+        446
+      ],
+      "enabled": true,
+      "identity": {
+        "class_time_class_count": 4,
+        "class_time_config_sha256": "43bb8a7037d796b9bdd05fced6a33527698fa6a439ac236ffda39b1602562b1c",
+        "class_time_dim": 24,
+        "class_time_frequency": "1h",
+        "class_time_ids_array_sha256": "046f14df7fa2862d9c61fdbe71bc07a2e3c12b12029fb27844b7f25be14f41cf",
+        "class_time_ids_sha256": "36fad793153ac457de0a4668489f4f4ee48381d2a103758f03001326193b16c6",
+        "class_time_init_seed": 42,
+        "class_time_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+        "class_time_preprocess": "raw",
+        "class_time_source_checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+        "class_time_source_nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+        "class_time_source_run_id": "20261211T225222_4e6e2c79",
+        "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1"
+      },
+      "index": {
+        "PE": "t",
+        "ST": "class_ids[n], 24 * day_type[b,t] + time_of_day[b,t] // 12"
+      },
+      "initialization": {
+        "PE_seed": 43,
+        "ST_seed": 42,
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of [12,1406,32]",
+        "distribution": "uniform",
+        "generator": "independent CPU generators"
+      },
+      "parameters": 4704,
+      "slices": {
+        "class_time": [
+          64,
+          88
+        ],
+        "joint_hour": [
+          56,
+          64
+        ],
+        "node": [
+          32,
+          48
+        ],
+        "tod": [
+          48,
+          56
+        ],
+        "value": [
+          0,
+          32
+        ],
+        "window_position": [
+          88,
+          96
+        ]
+      }
+    },
+    "concat_order": [
+      "value",
+      "node",
+      "tod",
+      "joint_hour",
+      "class_time",
+      "window_position"
+    ],
+    "concat_widths": {
+      "class_time": 24,
+      "joint_hour": 8,
+      "node": 16,
+      "tod": 8,
+      "value": 32,
+      "window_position": 8
+    },
+    "enabled": {
+      "dow": false,
+      "node": true,
+      "tod": false,
+      "value": true,
+      "week": false
+    },
+    "fusion": "concat",
+    "identity_pretrain": {
+      "axis": "none",
+      "enabled": false
+    },
+    "inflow_statistics": {
+      "daily_parameters": 0,
+      "enabled": false,
+      "hourly_parameters": 0,
+      "status": "disabled"
+    },
+    "output_dim": 96,
+    "value_embedding": {
+      "aux_channels": 2,
+      "branch_width": 8,
+      "expert_count": 1,
+      "formula": "2*sigmoid",
+      "gate_module": "AuxiliaryStateGate",
+      "gate_output_dim": 32,
+      "init": "identity",
+      "input_channels": 6,
+      "mode": "state_aux_gate",
+      "output_dim": 32,
+      "state_branch_count": 4,
+      "value_width": 32
+    },
+    "widths": {
+      "dow": 0,
+      "node": 16,
+      "time": 16,
+      "tod": 0,
+      "value": 32
+    }
+  },
+  "embedding_dropout": 0.1,
+  "embedding_dropout_scope": "base",
+  "embedding_fusion": "concat",
+  "epochs": 100,
+  "eval_batch_size": 32,
+  "evaluation_sampling_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "experiment_id": "state_aux_gate_nid16_tod8_jointhour8_st24_pe8_d96_frozen_base_single_raw_k4",
+  "ffn_hidden_dim": 176,
+  "ffn_placement": "after_spatial",
+  "fixed_zero_tail_dim": 0,
+  "forecast_horizon": 0,
+  "forecast_input_source": "",
+  "forecast_sample_protocol": "",
+  "graph_path": "xuancheng26/training_data_3s/graph/r_graph.npz",
+  "head_type": "flatten",
+  "hourly_statistics_embedding_dim": 0,
+  "huber_delta": 1.0,
+  "identity_init_seed": 42,
+  "inflow_statistics_path": "",
+  "inflow_statistics_sha256": "",
+  "input_channels": 6,
+  "input_normalization": {
+    "channels": [
+      {
+        "channel": "inflow",
+        "formula": "(x_raw - mu) / std",
+        "index": 0,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "outflow",
+        "formula": "(x_raw - mu) / std",
+        "index": 1,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "accumulation_start",
+        "formula": "(x_raw - mu) / std",
+        "index": 2,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "accumulation_end",
+        "formula": "(x_raw - mu) / std",
+        "index": 3,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "average_speed_raw",
+        "formula": "(x_raw - mu) / std",
+        "index": 4,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "speed_observation_count",
+        "formula": "(x_raw - mu) / std",
+        "index": 5,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      }
+    ],
+    "fit_seed": null,
+    "mode": "zscore",
+    "model_input": "stored NPZ x (published per-channel Z-score)",
+    "not_refit_on": [
+      "sampling_seed_43",
+      "validation",
+      "test",
+      "evaluation_sampling_seeds_42_to_46"
+    ],
+    "target_scaler_modified": false,
+    "x_raw_preserved": true
+  },
+  "input_normalization_mode": "zscore",
+  "input_normalization_parameters": "",
+  "input_normalization_sha256": "",
+  "input_scale_divisors": [],
+  "input_type": "all_sp_c",
+  "input_window": 12,
+  "joint_obs_lower_bound": false,
+  "learning_rate": 0.001,
+  "loss": "mae_raw",
+  "lr_min": 1e-06,
+  "lr_scheduler": "cosine",
+  "lr_warmup_epochs": 5,
+  "lr_warmup_init": 1e-06,
+  "max_eval_batches": null,
+  "max_train_batches": null,
+  "model_config": {
+    "adaptive_embedding_dim": null,
+    "adaptive_embedding_fusion": "concat",
+    "adaptive_embedding_index_mode": "relative_position",
+    "attention_dropout": 0.1,
+    "attention_head_dim": null,
+    "attention_layout": "factorized_ts",
+    "attention_order": "TS",
+    "base_embedding_dim": 64,
+    "class_time_class_count": 4,
+    "class_time_config_sha256": "43bb8a7037d796b9bdd05fced6a33527698fa6a439ac236ffda39b1602562b1c",
+    "class_time_dim": 24,
+    "class_time_frequency": "1h",
+    "class_time_ids_array_sha256": "046f14df7fa2862d9c61fdbe71bc07a2e3c12b12029fb27844b7f25be14f41cf",
+    "class_time_ids_sha256": "36fad793153ac457de0a4668489f4f4ee48381d2a103758f03001326193b16c6",
+    "class_time_init_seed": 42,
+    "class_time_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+    "class_time_preprocess": "raw",
+    "class_time_source_checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+    "class_time_source_nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+    "class_time_source_run_id": "20261211T225222_4e6e2c79",
+    "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1",
+    "conservation_mode": "projected",
+    "d_model": 96,
+    "daily_statistics_embedding_dim": 0,
+    "dow_embedding_dim": 0,
+    "dropout": 0.1,
+    "embedding_dropout": 0.1,
+    "embedding_dropout_scope": "base",
+    "embedding_fusion": "concat",
+    "ffn_hidden_dim": 176,
+    "ffn_placement": "after_spatial",
+    "fixed_zero_tail_dim": 0,
+    "head_type": "flatten",
+    "hourly_statistics_embedding_dim": 0,
+    "identity_init_seed": 42,
+    "in_channels": 6,
+    "input_window": 12,
+    "joint_obs_lower_bound": false,
+    "node_embedding_dim": 16,
+    "norm_eps": 1e-06,
+    "num_heads": 4,
+    "num_layers": 1,
+    "num_nodes": 1406,
+    "out_channels": 4,
+    "pretrain_id_axis": "none",
+    "projection_mlp_hidden_dim": 32,
+    "road_class_count": 4,
+    "road_class_definition": "",
+    "road_class_expert_ffn": false,
+    "road_class_expert_head": false,
+    "road_class_expert_value": false,
+    "road_class_routing_enabled": false,
+    "road_class_sha256": "",
+    "rope_base": 10000.0,
+    "spatial_attention": "global",
+    "spatial_checkpoint": true,
+    "spatial_chunk_size": 64,
+    "spatial_num_heads": null,
+    "staged_id_stage": "none",
+    "steps_per_day": 288,
+    "temporal_num_heads": null,
+    "time_layout": "tod_jointhour",
+    "tod_embedding_dim": 0,
+    "tsf_io_gate": false,
+    "tsf_io_gate_hidden_dim": 32,
+    "tsf_io_gate_init": "zero_last_sigmoid_half",
+    "tsf_mode": "shared",
+    "use_adaptive_embedding": false,
+    "use_class_time_embedding": true,
+    "use_dow": false,
+    "use_edge_type_bias": false,
+    "use_gated_attention": false,
+    "use_inflow_statistics_embedding": false,
+    "use_node_embedding": true,
+    "use_qk_norm": true,
+    "use_rope": true,
+    "use_tod": false,
+    "value_embedding_dim": 32,
+    "value_embedding_mode": "state_aux_gate",
+    "window_position_dim": 8,
+    "window_position_init_seed": 43
+  },
+  "model_name": "MSTT",
+  "model_seed": 42,
+  "monitor_enabled": true,
+  "monitor_legacy_level": null,
+  "monitor_level": 4,
+  "monitor_mechanism_epochs": [
+    1,
+    5,
+    20,
+    50,
+    100
+  ],
+  "monitor_module_interval": 5,
+  "monitor_probe_size": 4,
+  "monitor_schema_version": 2,
+  "monitor_source": "monitor_enabled",
+  "monitor_update_sample_interval": 25,
+  "n_his": 12,
+  "node_embedding_dim": 16,
+  "node_mapping": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data/node_mapping.csv",
+  "norm_eps": 1e-06,
+  "normalization": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data/state_normalization.json",
+  "normalization_sha256": "b974994fed8e5beb33846150d7cbccaf2aa302b14739ffa7404ec84adb98332a",
+  "num_heads": 4,
+  "num_layers": 1,
+  "num_nodes": 1406,
+  "num_workers": 0,
+  "observation_keys": [
+    "p5_p15"
+  ],
+  "output_channels": 4,
+  "output_root": "xuancheng26/training_results_3s/MSTT/v0.2_concat_A2A_projected",
+  "output_steps": 1,
+  "penetration": "p5_p15",
+  "physical_definition_version": "independent_fcd_v1",
+  "pretrain_id_axis": "none",
+  "projection_consistency_weight": 0.0,
+  "projection_mlp_hidden_dim": 32,
+  "projection_raw_loss_weight": 0.5,
+  "projection_supervision": "all",
+  "r_nodes": "xuancheng26/training_data_3s/graph/r_nodes.csv",
+  "reconstructor_run_id": "",
+  "reference_config_path": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "road_class_count": 4,
+  "road_class_definition": "",
+  "road_class_expert_ffn": false,
+  "road_class_expert_head": false,
+  "road_class_expert_value": false,
+  "road_class_path": "",
+  "road_class_routing_enabled": false,
+  "road_class_sha256": "",
+  "rope_base": 10000.0,
+  "run_id": "20261213T154225_6709cf94_d96",
+  "sampling_root": "xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds",
+  "save_test_predictions": true,
+  "save_validation_predictions": false,
+  "schedule_sha256": "572eb4fd67a7b5fdd9a25a3b52f358d7a72515c178cac03215c57782d8943686",
+  "seed": 42,
+  "selection_metric": "mean_validation_mae",
+  "smoke": false,
+  "spatial": {
+    "branch_count": 1,
+    "checkpoint": true,
+    "chunk_size": 64,
+    "edge_type_bias": "not_applicable",
+    "graph_mask": false,
+    "keys_per_query": 1406,
+    "spatial_direction": "not_applicable",
+    "type": "global"
+  },
+  "spatial_attention": "global",
+  "spatial_checkpoint": true,
+  "spatial_chunk_size": 64,
+  "spatial_direction": "bidirectional",
+  "spatial_num_heads": null,
+  "split_manifest": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_1h_p5_p15/sampling_seeds/seed_42/flow/window_data/split_manifest.json",
+  "staged_id_stage": "none",
+  "staged_parent_checkpoint": "",
+  "staged_parent_run_dir": "",
+  "staged_parent_run_id": "",
+  "staged_parent_sha256": "",
+  "steps_per_day": 288,
+  "target_mode": "last-observed-step",
+  "target_type": "all",
+  "task": "AllSpC2All",
+  "temporal_num_heads": null,
+  "time_layout": "tod_jointhour",
+  "tod_embedding_dim": 0,
+  "train_sampling_seed": 42,
+  "tsf_io_gate": false,
+  "tsf_io_gate_hidden_dim": 32,
+  "tsf_io_gate_init": "zero_last_sigmoid_half",
+  "tsf_mode": "shared",
+  "use_adaptive_embedding": false,
+  "use_class_time_embedding": true,
+  "use_dow": false,
+  "use_edge_type_bias": false,
+  "use_gated_attention": false,
+  "use_inflow_statistics_embedding": false,
+  "use_node_embedding": true,
+  "use_qk_norm": true,
+  "use_rope": true,
+  "use_tod": false,
+  "value_embedding_dim": 32,
+  "value_embedding_mode": "state_aux_gate",
+  "weight_decay": 0.0001,
+  "window_position_dim": 8,
+  "window_position_init_seed": 43,
+  "window_storage": "mapped"
+}
