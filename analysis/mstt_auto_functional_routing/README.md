@@ -93,3 +93,9 @@ launch_afr_gpu4 --resume
 "${AFR[@]}" --resume --stage report
 cat "$AUDIT/QC.json" "$AUDIT/BLOCKERS.md" "$AUDIT/REPORT.md"
 ```
+
+## AFR v5
+
+[完整时序路由与两阶段独立 TSF](oracle_learnability/temporal/README.md)
+固定原 C/E 预测器，比较 40 条轻量、8 条 T-MAE 和 2 条 T-CE 轨迹。
+GPU4 全流程、48 卡时账本、分侧审计、恢复与本地结果提交均使用独立入口。
