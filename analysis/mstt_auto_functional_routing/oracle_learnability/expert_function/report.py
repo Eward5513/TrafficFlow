@@ -7,7 +7,7 @@ import shutil
 from ..cost_sensitive.report import merge
 from ..frozen.store import KEYS, SIDES, checked, ref
 from ..protocol import N, SIZE, W, read, require, sha, write
-from .design import HERE, PLAN
+from .design import HERE, PLAN, POINT_IDS, TARGETS
 
 
 def collect(raw, batch):
@@ -82,9 +82,15 @@ def figures(raw, key, spec, load):
     for stage in ("pre", "post"):
         chosen = spec["selection"]["inflow"][stage+"_ROAD-COST"]
         r = curves[(curves.scope == "pooled") & (curves.target == "inflow") & (curves.curve == chosen["curve"])]
-        axes[1].plot(r.coverage, r.net, "o-", label=stage)
-        pt = r[r["index"] == chosen["index"]]
-        axes[1].scatter(pt.coverage, pt.net, s=90, facecolors="none", edgecolors="k")
+        require(len(r) == len(POINT_IDS) and set(r.point_id) == set(POINT_IDS), "plot policy coverage")
+        series = r[r.point_id != "zero"].sort_values("requested")
+        line, = axes[1].plot(series.coverage, series.net, "o-", label=stage)
+        zero = r[r.point_id == "zero"]
+        axes[1].scatter(zero.coverage, zero.net, marker="D", s=45, color=line.get_color(),
+                        edgecolors="white", label=stage+" > 0", zorder=3)
+        pt = r[r.point_id == chosen["point_id"]]
+        require(len(pt) == 1 and pt["index"].iat[0] == chosen["index"], "plot selection")
+        axes[1].scatter(pt.coverage, pt.net, s=115, facecolors="none", edgecolors="k", zorder=4)
     axes[1].set_xscale("symlog", linthresh=.001)
     axes[1].axhline(0, color="grey", lw=.8)
     axes[1].set(xlabel="Actual coverage", ylabel="Net gain vs ROAD-COST", title="Validation-locked cutoffs")
@@ -112,6 +118,19 @@ def fmt(x):
     return "缺" if pd.isna(x) else f"{x:.6f}"
 
 
+def describe(choice):
+    cut = choice["threshold"]
+    if cut == "none":
+        rule = "不切换"
+    elif cut == "all":
+        rule = "全切换，允许预测收益非正时切换"
+    else:
+        rule = f"预测收益 > {cut!r}"
+        if choice["allows_nonpositive"]:
+            rule += "，允许预测收益非正时切换"
+    return f"{choice['default']} 默认，{choice['name']}，{choice['point_id']}（{rule}）"
+
+
 def narrative(raw, specs, qc):
     import pandas as pd
     from functools import lru_cache
@@ -135,12 +154,24 @@ def narrative(raw, specs, qc):
              "以验证集选定的方法和阈值读取测试结果。既有测试结果已公开，本次属于探索性复核。"
              "所有增益均按基准减当前计算，正值表示改善。专家编号只在同一对象内比较。", "",
              "## 测试流入 MAE", "",
-             "|对象|TimeE|固定|融合|Oracle|道路投票|道路代价|输入最优|输入选择性|后置最优|后置选择性|v5 最优|静态收益|输入选择性相对道路增益|相对固定兑现率|",
-             "|---|"+"---:|"*14]
+             "|对象|TimeE|固定|融合|Oracle|道路投票|道路代价|输入最优|输入整体|后置最优|后置整体|v5 最优|输入道路起点|后置道路起点|输入整体兑现率|后置整体兑现率|",
+             "|---|"+"---:|"*15]
+    gains = ["", "## 测试收益", "",
+             "静态收益为全局固定减道路默认。路内动态收益为道路默认减以道路默认为起点的锁定策略。"
+             "整体收益为全局固定减跨默认择优的策略。两种策略分别在验证集选择，静态和路内收益之和未必等于整体收益。",
+             "每行按同一目标选择切换策略并评分，GLOBAL 始终沿用验证流入锁。", "",
+             "|对象|目标|道路静态|输入路内动态|输入整体|后置路内动态|后置整体|", "|---|---|"+"---:|"*5]
+    gain_fields = ("static_gain", "within_road_dynamic_gain", "overall_policy_gain",
+                   "post_within_road_dynamic_gain", "post_overall_policy_gain")
+    def gain_row(key, target, values):
+        prefix = "" if target == "inflow" else "task_"
+        gains.append(f"|{key}|{target}|"+"|".join(fmt(values[prefix+k]) for k in gain_fields)+"|")
     details, tasks, plots, summary = [], [], [], []
     for key in KEYS:
         if key not in qc["objects"]:
-            lines.append("|"+key+"|"+"缺|"*14)
+            lines.append("|"+key+"|"+"缺|"*15)
+            for target in TARGETS:
+                gains.append(f"|{key}|{target}|"+"缺|"*5)
             continue
         spec = specs[key]
         choice = spec["selection"]["inflow"]
@@ -151,23 +182,56 @@ def narrative(raw, specs, qc):
         v5 = row(method, "archive")
         pre, post = row(choice["pre"]), row(choice["post"])
         best, later = row("select-pre_any"), row("select-post_any")
+        within, post_within = row("select-pre_ROAD-COST"), row("select-post_ROAD-COST")
         road, vote = row("ROAD-COST"), row("ROAD-VOTE")
         values = dict(timee=road.timee, fixed=road.fixed, blend=road.blend, oracle=road.oracle,
                       vote=vote.inflow, road=road.inflow, pre=pre.inflow, selective=best.inflow,
-                      post=post.inflow, selective_post=later.inflow, v5=v5.inflow, static=road.static_gain,
-                      dynamic=best.dynamic_gain, recovery=best.recovery)
+                      post=post.inflow, selective_post=later.inflow, v5=v5.inflow,
+                      selective_road=within.inflow, selective_post_road=post_within.inflow,
+                      recovery=best.recovery, post_recovery=later.recovery)
         lines.append("|"+key+"|"+"|".join(map(fmt, values.values()))+"|")
-        summary.append(dict(key=key, **values))
+        improvements, policies = {}, {}
+        for target in TARGETS:
+            prefix = "" if target == "inflow" else "task_"
+            baseline = row("ROAD-COST", target)
+            require(baseline.support == row("GLOBAL", target).support == 25*SIZE, "baseline support")
+            improvements[prefix+"static_gain"] = baseline[prefix+"static_gain"]
+            for stage in ("pre", "post"):
+                name = prefix+("" if stage == "pre" else "post_")
+                for default, field in (("ROAD-COST", "within_road_dynamic_gain"), ("any", "overall_policy_gain")):
+                    label = f"{stage}_{default}"
+                    policy = row("select-"+label, target)
+                    require(policy.support == baseline.support, "policy support")
+                    improvements[name+field] = policy[prefix+field]
+                    locked = spec["selection"][target][label]
+                    for k in ("default", "name", "point_id", "threshold", "threshold_sign", "allows_nonpositive"):
+                        policies[prefix+label+"_"+k] = locked[k]
+            gain_row(key, target, improvements)
+        summary.append(dict(key=key, **values, **improvements, **policies,
+                            pre_any_vs_road_gain=-best.vs_road, post_any_vs_road_gain=-later.vs_road))
         tasks.append("|"+key+"|"+"|".join(map(fmt, (road.task_fixed, road.task_oracle, road.task,
             best.task, row("select-pre_any", "task").task, v5.task, best.final_inflow, best.final_outflow,
             best.final_accumulation_start, best.final_accumulation_end, best.objective)))+"|")
-        selected = choice["pre_ROAD-COST"]
-        curve = one(load("selective_switching", key), target="inflow", scope="pooled",
-                    curve=selected["curve"], index=selected["index"])
         by_day = load("metrics_by_day_seed", key)
-        days = by_day[(by_day.scope == "date") & (by_day.method == "select-pre_ROAD-COST")
-                      & (by_day.fit_target == "inflow")]
-        require(len(days) == 5, "test days")
+        curves = load("selective_switching", key)
+        policy_notes = []
+        for stage, title in (("pre", "输入"), ("post", "双候选后置")):
+            selected = choice[stage+"_ROAD-COST"]
+            curve = one(curves, target="inflow", scope="pooled", curve=selected["curve"],
+                        point_id=selected["point_id"])
+            days = by_day[(by_day.scope == "date") & (by_day.method == "select-"+stage+"_ROAD-COST")
+                          & (by_day.fit_target == "inflow")]
+            require(len(days) == 5 and days.support.sum() == curve.support == 25*SIZE, "test days")
+            locked = spec["curves"]["inflow"][selected["curve"]]
+            validation_gain = locked["validation_gain"][locked["point_ids"].index(selected["point_id"])]
+            balance = ("测试没有切换，路内增量为零。" if curve.switches == 0 else
+                       "测试切换收益超过损害。" if curve.net > 0 else "测试切换收益未超过损害。")
+            policy_notes.append(f"- {title}整体策略为 {describe(choice[stage+'_any'])}。"
+                                f"单独锁定的道路起点策略为 {describe(selected)}。"
+                                f"后者验证净收益 {fmt(validation_gain)}，测试覆盖 {fmt(curve.coverage)}，"
+                                f"收益 {fmt(curve.benefit)}，损害 {fmt(curve.harm)}，净收益 {fmt(curve.net)}，"
+                                f"正收益日期 {int((days.within_road_dynamic_gain > 0).sum())}/5，"
+                                f"剩余空间 {fmt(curve.cost-curve.oracle)}。{balance}")
         groups = load("expert_conditional", key)
         primary = groups[groups.field.isin(["observed", "density", "period", "indegree", "outdegree",
                                           "speed", "trend", "rest"])]
@@ -207,14 +271,12 @@ def narrative(raw, specs, qc):
         joint = joint[(joint.method == method) & (joint.axis == "road*tod")]
         top = joint.groupby(["road_id", "tod"]).risk.mean().idxmax()
         risk = joint[(joint.road_id == top[0]) & (joint.tod == top[1])]
-        locked = spec["curves"]["inflow"][selected["curve"]]
         observed = one(groups, field="observed", group=0)
         signals = load("score_cost_relationship", key)
         signals = signals[signals.method == method].sort_values("group")
         val_road = one(load("rule_metrics", key, "validation"), method="ROAD-COST", fit_target="inflow")
-        costs = load("selective_switching", key)
-        costs = costs[(costs.curve == selected["curve"]) & (costs.target == "inflow") &
-                      (costs.scope == "pooled") & costs.requested.isin([.001, .01, .1])]
+        costs = curves[(curves.curve == choice["pre_ROAD-COST"]["curve"]) & (curves.target == "inflow") &
+                       (curves.scope == "pooled") & curves.requested.isin([.001, .01, .1])]
         details.extend(["", "### "+key, "",
             f"- 两候选流入平均绝对距离从 raw {fmt(raw_g.abs_diff)} 到 final {fmt(g.abs_diff)}，"
             f"投影后偏差分别为 {fmt(g.bias)}、{fmt(h.bias)}，夹住真值的比例 {fmt(g.between)}。"
@@ -228,15 +290,9 @@ def narrative(raw, specs, qc):
             f"{fmt(weighted_change(-1))} / {fmt(weighted_change(1))}。道路先验验证 / 测试收益 "
             f"{fmt(val_road.static_gain)} / {fmt(road.static_gain)}。静态拓扑规则与单独时间规则的测试 MAE "
             f"{fmt(row('STATIC').inflow)} / {fmt(row('TIME').inflow)}。",
-            f"- 验证选出输入 {choice['pre']}、后置 {choice['post']}、v5 {method}。"
-            f"输入选择性总方案为 {choice['pre_any']['curve']} 第 {choice['pre_any']['index']} 档。"
-            f"单独以道路代价为默认，{selected['curve']} 第 {selected['index']} 档验证净收益 "
-            f"{fmt(locked['validation_gain'][selected['index']])}，测试覆盖 {fmt(curve.coverage)}，"
-            f"收益 {fmt(curve.benefit)}，损害 {fmt(curve.harm)}，净收益 {fmt(curve.net)}，"
-            f"正收益日期 {int((days.dynamic_gain > 1e-10).sum())}/5，剩余空间 {fmt(curve.cost-curve.oracle)}。"
-            + ("验证选择保留默认，未取得新的切换证据。" if selected["index"] == 0 else
-               "测试有益切换抵过损害。" if curve.net > 0 else "测试有益切换未能抵过损害。"),
-            "- 同一曲线在验证目标 0.1%、1%、10% 档的测试实际覆盖与净收益依次为 "
+            f"- 验证选出输入 {choice['pre']}、后置 {choice['post']}、v5 {method}。",
+            *policy_notes,
+            "- 输入侧道路起点曲线在验证目标 0.1%、1%、10% 档的测试实际覆盖与净收益依次为 "
             + "、".join(f"{fmt(v.coverage)} 与 {fmt(v.net)}" for v in costs.itertuples())+"。"
             f"v5 最低和最高非空分数箱的平均 D 为 {fmt(signals.iloc[0].D)} 和 {fmt(signals.iloc[-1].D)}。"
             + ("相对道路默认，主要代价来自错失机会。" if miss.regret >= harm.regret else
@@ -287,25 +343,36 @@ def narrative(raw, specs, qc):
         plots.extend(figures(raw, key, spec, load))
     write(raw/"figures.json", plots)
     if summary:
-        pd.DataFrame(summary).to_csv(raw/"summary.csv", index=False)
+        frame = pd.DataFrame(summary)
+        frame.to_csv(raw/"summary.csv", index=False)
+        means = frame.mean(numeric_only=True)
+        for target in TARGETS:
+            gain_row("对象等权均值", target, means)
         metrics = data("rule_metrics")
-        fields = ["inflow", "task", "rmse", "wape", "inflow_regret", "dynamic_gain", "recovery"]
+        fields = ["inflow", "task", "rmse", "wape", "inflow_regret", "dynamic_gain", "recovery",
+                  "static_gain", "within_road_dynamic_gain", "overall_policy_gain",
+                  "task_static_gain", "task_within_road_dynamic_gain", "task_overall_policy_gain"]
         macro = metrics.groupby(["split", "family", "method", "fit_target"])[fields].mean()
         macro["objects"] = metrics.groupby(["split", "family", "method", "fit_target"]).size()
         macro.to_csv(raw/"macro_metrics.csv")
-    lines.extend(["", "## 四状态对照", "",
+    lines.extend([*gains, "", "## 四状态对照", "",
         "|对象|固定任务|任务 Oracle|流入道路规则任务|流入选择性任务|任务选择性任务|v5 任务|流入|流出|期初存量|期末存量|物理目标|",
         "|---|"+"---:|"*11, *tasks,
-        "后五列使用流入输入侧选择性方案。融合为软组合，硬路由兑现率以固定误差减 Oracle 为分母，空间 ≤1e−10 留空。",
-        "", "## 分工、兑现与错误位置", "图中圈出验证选定的覆盖档。热图按验证总 regret 取前 24 条道路，颜色为高 gap 额外代价除以单元全部支持。", *details,
+        "后五列使用输入侧以流入为目标的整体策略。融合为软组合，硬路由兑现率以固定误差减 Oracle 为分母，空间 ≤1e−10 留空。",
+        "", "## 分工、兑现与错误位置", "",
+        "切换图展示道路默认下的测试结果。折线连接原覆盖档，菱形为预测收益严格大于零的独立策略，"
+        "圆圈标出验证选定点。预测为正仍可能产生实际损害。负阈值和全切换允许预测收益非正时切换。"
+        "热图按验证总 regret 取前 24 条道路，颜色为高 gap 额外代价除以单元全部支持。", *details,
         "", "## 结论与边界", ""])
     if summary:
-        frame = pd.DataFrame(summary)
         lines.extend([f"- 功能差异由同一物理样本上的输出、投影差异及条件成本支持。各对象的方向和偏移见上节，"
                       "不能从候选距离或赢家频数推断网络内部机制。",
-                      f"- 固定到道路默认有正收益的对象 {int((frame.static > 1e-10).sum())}/{len(frame)}，"
-                      f"输入选择性进一步超过道路默认的对象 {int((frame.dynamic > 1e-10).sum())}/{len(frame)}。"
-                      "后置选择依赖两个候选，不能由此推出节省前向计算。",
+                      f"- 按测试流入 MAE，道路固定分配超过全局固定的对象 {int((frame.static_gain > 0).sum())}/{len(frame)}。"
+                      f"输入侧路内动态收益为正的对象 {int((frame.within_road_dynamic_gain > 0).sum())}/{len(frame)}，"
+                      f"整体收益为正的对象 {int((frame.overall_policy_gain > 0).sum())}/{len(frame)}。",
+                      f"- 按测试流入 MAE，双候选后置路内动态收益为正的对象 {int((frame.post_within_road_dynamic_gain > 0).sum())}/{len(frame)}，"
+                      f"整体收益为正的对象 {int((frame.post_overall_policy_gain > 0).sum())}/{len(frame)}。"
+                      "后置选择依赖两个候选，不能据此推断仅用输入可得相同收益或节省前向计算。",
                       "- 上述逐对象定位分开了难预测道路和错选成本。重点复核验证冻结后仍集中的位置，"
                       "并比较错失和有损切换贡献。日期是重复单位，五次抽样共享日期和模型。"])
     lines.extend(["- 硬选择稳定无法证明未用时间。有限规则的负结果不能排除其他可见信息的作用。"
@@ -323,6 +390,9 @@ def publish(raw, signature, batch, barrier):
         for side, item in sides.items():
             require(item["rows"] == SIZE*(25 if side == "test" else 20)
                     and item["routers"] == (8 if key in ("C_30min", "C_day") else 7)
+                    and tuple(item["point_ids"]) == POINT_IDS
+                    and item["tables"]["selective_switching"] == sum(len(v) for v in specs[key]["curves"].values())
+                    *len(POINT_IDS)*(1+len(item["dates"]))
                     and item["tables"]["router_error_decomposition"] == 16*item["routers"], key)
     count = sum(s["test"]["routers"] for s in checks.values())
     qc = dict(generation=raw.name, status="complete" if complete else "partial", passed=complete,

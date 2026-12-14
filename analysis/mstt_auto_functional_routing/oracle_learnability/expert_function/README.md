@@ -53,11 +53,30 @@ find "$T" -name progress.json -printf '%T@ %p\n' | sort -nr | head
 ## 预先规定的统计与规则
 
 - final、raw 已是物理量。流入用 FP64 绝对误差。task 用原 FP32 四状态 final MAE 加 0.5×raw MAE，按行升为双精度汇总，同时重算物理 objective。D 为误差 0 减误差 1。精确平局按原 fixed bit，production 继续使用包含等号的 1e−6×(1+最大绝对损失) 近似平局。v5 用 logits argmax，并列给 0。仅当 FP64 p1 舍入到 .5 而 margin 为正时移至向上相邻值。E_day 直接重放原验证 MAE、BA 锁与 force 常数，严格大于阈值才选 1。MAE/ST 分数没有校准保证。
-- GLOBAL 沿用验证流入锁，四状态共用该选择。另给训练常量和验证 task 常量。融合在验证上用专家 1 权重 0 到 1、间隔 .05 核对，单独计算。TimeE 取 v5 对齐的 Base 配对表，只有验证和测试流入。ROAD-VOTE 按目标精确赢家多数，ROAD-production 按生产标签，ROAD-COST 直接按训练道路平均 D。所有规则严格正值选 1，并列选 0。正式路网必须同序同集，遇到未知道路拒绝对齐，不能按位置猜测。离线查表若某条已知路无支持则退至全局。
+- GLOBAL 沿用验证流入锁，四状态共用该选择。另给训练常量和验证 task 常量。融合在验证上用专家 1 权重 0 到 1、间隔 .05 核对，单独计算。TimeE 取 v5 对齐的 Base 配对表，只有验证和测试流入。ROAD-VOTE 按目标精确赢家多数，ROAD-production 按生产标签，ROAD-COST 直接按训练道路平均 D。直接按预测 D 决策时严格正值选 1，并列选 0。选择性切换在阈值处保留默认专家。正式路网必须同序同集，遇到未知道路拒绝对齐，不能按位置猜测。离线查表若某条已知路无支持则退至全局。
 - TIME、STATIC、OBS、ROAD 和 +CANDIDATE 各表的条件与父级顺序见 design.TABLES，依次追加字段。STATIC 只用已核实的有向图入度、出度，未推断道路等级。两套方案依次为最小支持 20、伪计数 50、原 D，及最小支持 50、伪计数 200、按训练 |D| 的 .995 分位对称截断。根为相应全局均值。低支持直接回退父均值，其余取 (组内和+伪计数×父均值)/(支持+伪计数)。验证以原始未截断目标选方案，平局留先。每列索引从零开始，按字段顺序以 widths 为进制从左至右折叠。parameters 中按 目标_方案序号_字段序列 查分数，后缀 _n 查支持。detail 中 cells 表保留出现的条件、支持、预测 D、实际 D、误差和相对道路收益。
 - 两个岭回归分别用 PRE 和 PRE+POST，按训练道路内去均值联合消去道路固定效应，以路内标准差缩放，平方误差和加 1000 倍标准化系数平方和。锁中为原单位系数和道路截距。没有将道路标签均值作为二阶段特征，不做目标编码。训练指标为拟合内描述。两目标独立拟合，以各自验证代价最小锁定输入侧、后置方法和 v5 原验证流入最佳方法。平局保留声明顺序。
 - PRE 用末步四量、速度及快照数，count=0 时速度为填充值，联合 available 标记，速度分箱独立缺失组。12 步摘要含有效率、流入零比例、count 和、均值、标准差、末步减前 11 步均值、流入同类差、末 3 步减首 3 步流入均值、流入标准差和末步流入减流出。时间含 TOD 正余弦、arranged_rest 和早晚高峰。period 1 为 [07,09)，2 为 [17,19)，3 为 [22,06)，0 为其余。POST 追加 final 流入两值、有符号差、绝对差和两支投影绝对修正，order 表示预测 1 大于预测 0。使用后置规则需要双候选。
 - observed 为末步观测流入 0、1–2、≥3，zero=1 表示零。density、trend 分别按有效比例、流入趋势。连续量按训练四分位去重右闭分箱，真值零、速度缺失、局部流量比例分母为零分别单列 0 组。真实四量、计划 p、观测与真实流入比、gap、真值几何和赢家仅事后解释。局部观测比例不能当成逐车采样概率。geometry 组 0 同高估，1 同低估，2 夹住真值且预测 0≤1，3 其余。训练仿射拟合仅用于诊断，预测 0 方差过小时斜率留空。
-- 两种默认下，若默认 0 则切换分数为预测 D，默认 1 则取负。输入侧取验证最佳条件规则、ROAD-TIME-OBS、ROAD-OBS、联合岭和 ROAD-COST 去重，后置取联合查表与岭。覆盖档按不切换、0.1%、0.5%、1%、2%、5%、10%、20%、50%、全切换排序，中间档用验证分数 1−覆盖率分位，严格大于才切换。并列整组保留。先按默认分别选择，再跨默认按验证总成本选择 any。测试不匹配覆盖率。曲线 benefit、harm、net 均为全量贡献，switch_space 为切换内原默认到行 Oracle 的条件空间。正确切换含 bit 平局判定，正收益单独计数。
+- inflow 和 task 各自在 GLOBAL、ROAD-COST 两种默认下计算预测切换收益。默认 0 时取预测 D，默认 1 时取其负值。PRE 取验证最佳条件规则、ROAD-TIME-OBS、ROAD-OBS、联合岭和 ROAD-COST 去重，POST 取联合查表与岭。两者各自按默认选择，再跨默认按验证总成本选择 any。测试沿用锁定的规则、默认和阈值，不匹配覆盖率。
+- 保留原顺序 none、0.1%、0.5%、1%、2%、5%、10%、20%、50%、all。中间档用验证分数 1−覆盖率分位。末尾独立候选 `point_id=zero` 预先规定 `threshold=0`，不指定覆盖率（requested 留空），同样参与验证选择。数值阈值均用预测收益严格大于阈值才切换，等于阈值整组留在默认。threshold_sign 标记 positive、zero、negative 或端点 none、all。负阈值和全切换的 allows_nonpositive 为真，可强制切换预测收益非正的样本。预测收益为正也可能产生实际损害。
+- selection.json 每条曲线的 point_ids、thresholds、validation_gain 一一对应。选中项记录 default、name、curve、point_id、index、阈值属性和验证代价。parameters.npz 仍只保存拟合查表数组，由 parameters_sha 绑定。阶段签名包含 PLAN 和源码摘要，旧收据不能复用。评分只对数值边界排序去重，以左插入位置统计严格超过的边界数，再还原各档身份。相同分位阈值及与 zero 重合的档位各自保留。QC 逐曲线核对各日期和 pooled 的 11 个点，并核对零阈值逐日期采样块的切换数及净收益。图中原档连线，菱形为 zero，圆圈按验证锁的 point_id 标注。
+- selective_switching 用全量 support 计算实际 coverage、benefit、harm、net 和 cost（流入 MAE 或 task 代价）。beneficial、harmful 按切换后的实际正、负收益计次，精确平局两者都不计，correct 仍按 fixed bit 判断。net 为 benefit 减 harm，等于 default_cost 减 cost。default_recovery 为 net 除以默认至 Oracle 的空间，recovery 以 GLOBAL 为参照。switch_space 为切换内原默认到行 Oracle 的条件空间。
 - pooled 以原始充分统计量合并，WAPE 为百分数。vs 为当前减对照，收益为对照减当前。空间 ≤1e−10 或缺类时相应比率留空。macro_metrics 单列对象等权。逐日逐采样、按日和按采样分别为 daily、date、seed。分解表 category 按默认与路由相对精确赢家的四种组合，cost、oracle、regret、gain 已除以全量支持，精确平局可有错选且代价为零。高代价严格超过原验证流入 gap q75，验证 q90/q95/q99 和分数十分位保留并列边界，右闭，空组不输出。
-- sampling_stability 的 agreement 为严格同号最大票数，0 表示有精确平局，high_draws 为五次中高代价次数。sampling_pairs 的 sign_product 为 −1 翻转、0 平局、1 同号。within_road_stability 只比较同日同 seed 相邻 5 分钟。分组 Oracle 和测试热点仅事后解释。代价集中度按组总 regret 降序、并列原序，组数向上取整。validation 排名在锁中，TOD 排名索引加 11 得绝对时隙。road_id 必须按字符串读取。detail 下 NPZ 每列同名数组，无 pickle，分母为 support，贡献列已按全侧加权。figures.json 绑定图源和图文件 SHA。每个条件分区独立核对支持和可加性，不应跨分区求和。
+- sampling_stability 的 agreement 为严格同号最大票数，0 表示有精确平局，high_draws 为五次中高代价次数。sampling_pairs 的 sign_product 为 −1 翻转、0 平局、1 同号。分组 Oracle 和测试热点仅事后解释。代价集中度按组总 regret 降序、并列原序，组数向上取整。validation 排名在锁中，TOD 排名索引加 11 得绝对时隙。road_id 必须按字符串读取。detail 下 NPZ 每列同名数组，无 pickle，分母为 support，贡献列已按全侧加权。figures.json 绑定图源和图文件 SHA。每个条件分区独立核对支持和可加性，不应跨分区求和。
+- within_road_stability 只比较同日、同采样 seed、同路相邻 5 分钟。分母为全部相邻对，每路每日期采样块 276 对。high_missed 要求当前 gap 严格超过该目标锁定阈值、精确赢家改变、路由未变且当前选错。winner_change 按精确赢家 bit 判断，前一刻精确平局时 fixed bit 也可能造成变化，不能据此认定功能切换。sign_change 含进入或离开零，strict_sign_flip 只计 D 两端非零且异号。production 近似平局标签另计。
+- hotspots_by_date 逐日汇总。设当日采样数为 S（训练 1，验证和测试 5），道路、TOD、道路×TOD 的单元支持数依次为 277×S、1406×S、S。组合表按道路优先、每路 slot 11–287 排列，紧凑位置为 节点序号×277+(slot−11)，与原始日块的行号分开。
+
+## 选择性收益的读法
+
+在同一对象、split、目标和完整支持上计算以下收益，正值表示代价下降。
+
+|字段|输入侧 PRE 的计算|
+|---|---|
+|static_gain|cost(GLOBAL) − cost(ROAD-COST)|
+|within_road_dynamic_gain|cost(ROAD-COST) − cost(select-pre_ROAD-COST)|
+|overall_policy_gain|cost(GLOBAL) − cost(select-pre_any)|
+
+POST 将两项选择策略中的 pre 换为 post，依赖双候选预测。any 可以选择 GLOBAL 起点，整体收益不一定等于静态与路内动态收益之和。道路起点零切换的路内收益为零。正收益对象数按对应字段严格大于零统计。日期为重复单位，五次采样共享同一训练模型。
+
+summary.csv 与 REPORT.md 列出两目标测试收益和两种信息集。summary 中流入 PRE 用上表字段，POST 的两项策略收益加 post_ 前缀，task 在相应字段最前加 task_。pre_any_vs_road_gain 和 post_any_vs_road_gain 保留流入整体策略相对道路默认的诊断。rule_metrics、metrics_by_day_seed 和对象等权 macro_metrics 按 method 区分 PRE/POST，路内和整体收益只填对应策略且拟合目标与评分目标相同的行。旧 dynamic_gain 仍是任意方法相对 ROAD-COST 的差值，不能一概解释为路内切换收益。
