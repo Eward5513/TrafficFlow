@@ -99,7 +99,8 @@ R="$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s"
 OPS="$R/operations/mstt_auto_functional_routing/$B"
 ```
 
-首次前台或独立会话启动二选一。可用 `--gpu-jobs 1`、`--io-jobs 1` 下调并发。
+首次启动时确认没有同批次控制器、`batch.json` 或占用的正式 run 目录。前台或独立会话二选一。
+可用 `--io-jobs 1` 将 CPU 重 I/O 降到一路，GPU 派发始终按空卡动态决定。
 
 ```bash
 "${STACK[@]}"
@@ -108,6 +109,9 @@ OPS="$R/operations/mstt_auto_functional_routing/$B"
 ```
 
 独立会话返回的 PID 和 launch 日志仅表示已创建子进程。检查最新 heartbeat、PID 启动时钟、活动阶段、等待原因和签名收据。
+`status.json` 的 `gpus.visible` 记录物理编号、UUID、空闲显存、计算模式和计算 PID。
+`eligible` 和 `ready` 是本轮派发前的候选卡和就绪 GPU 任务数，`active` 是派发后的活动 GPU 数。
+结合 `lock_conflicts`、`recheck_failed`、`query_error` 和每个对象的 `wait` 判断等待原因。
 将下方 ATTEMPT 设为 status.json 中相应 active 条目的 attempt 目录。
 
 ```bash
@@ -127,6 +131,9 @@ find "$OPS/receipts" -name '*.json'
 ```bash
 "${STACK[@]}" --stop
 "${STACK[@]}" --resume --detach
+"${STACK[@]}" --resume --stage fit
+"${STACK[@]}" --resume --stage test_data
+"${STACK[@]}" --resume --stage finish
 "${STACK[@]}" --resume --stage publish
 "${STACK[@]}" --resume --stage archive
 "${STACK[@]}" --resume --stage report
@@ -139,11 +146,34 @@ find "$OPS/receipts" -name '*.json'
 检查 `controller_failure.json`、`status.json`、`attempts/<key>/<stage>/<generation>/` 下的请求、日志和收据。
 前台退出码 0 表示所请求阶段完成，2 表示存在阻断，3 表示已停止派发。启动或锁检查失败也可能非零退出。
 
+### 训练封存和恢复
+
+[恢复校验](recovery.py) 使用同批次的签名收据和相同 run ID。实现指纹不匹配的旧批次不能直接续跑。
+
+|中断位置|同批次恢复行为|
+|---|---|
+|fit 尚未提交第 100 轮|按 last 的 committed epoch 截断监控，保留计数与异常。未恢复的影子 moment 窗口标记为中断。|
+|已提交 epoch 99，缺 fit 收据|核对 last 中的训练封存、赢家 SHA、历史和初始化。仅安装与提交完全一致的 pending 赢家，按需补训练结束标记和封存收据。已有可信封存时可以无 last 恢复选轮。|
+|test_data 已完成|核对 prepare、fit、test_data 的完整依赖链、两个验证赢家、scaler 和训练、测试包。将 `stack_selection`、相对输出根的 `stack_test_manifest` 和 `stack_test_sha256` 一次原子写入 `resolved_config.json`，已有冲突立即阻断。|
+|finish 首次或部分评分后重试|有 last 时核验 epoch 99、优化器、调度器和 RNG。无 last 时要求独立封存及完整训练证据。两条路径都严格加载两套赢家，复用同身份预测，只补缺失评分、关联或验收。没有优化器更新。|
+|已完成评分|复核正式 metadata、预测、监控和原 run contract，补缺失阶段收据。发布或归档失败只恢复对应阶段。|
+
+fit 在最终 checkpoint 提交前调用 tracker 的正常结束方法，按实测最后 lag 关闭活动窗口，刷写 JSONL，
+重建派生 CSV，并写入 `monitoring/summary.json` 的 `train_monitor_sealed` 状态。此时
+`associations_written=false`，不打开测试数据。最终 last 保存这份摘要和训练期实测 metadata。
+`training_seal.json` 将它们与历史、配置、初始化、赢家和监控文件摘要绑定，fit 选轮锁记录该文件的 SHA。
+缺失可信封存依据、训练耗时或参数量时阻断。禁止使用通用 finish 或 replay 入口绕过阶段收据。
+
+finish 保留训练 manifest、覆盖计数、耗时和资源记录。只在封存的机制记录末尾写入一次主赢家审计。
+五采样验证和测试关联完成后，监控才进入 `completed`。评分进程的耗时和资源另记在
+`run_metadata.json`。报告复核 100 轮 health、每轮 333 次更新、训练和验证各 5,320 窗口，
+并核对 33,300 步、更新采样计划、lag 关闭记录和封存摘要。
+
 ### 资源、目录与验收
 
-- 每 20 秒轮询。最多 4 个独占 GPU worker，取得共享 UUID 锁后复查无计算进程且空闲至少 12,000 MiB。每进程只暴露一个 UUID。无空卡等待。
-- 重 I/O 同时最多 2 个，含预加载至首次验证完成、准备、评分及发布验收。每 worker 最多 15 算子线程，按 affinity 和 cgroup 缩减，预留一个 CPU，整体上限 120。实际默认最多 4 个 GPU 与 2 个 CPU worker，合计至多 90 个算子线程。
-- 依据当前可用内存和 cgroup 取一半可用量、扣除系统保留量后的余额、768 GiB 三者的最小值，每 worker 预算 32 GiB，另留 2 GiB。首次 CPU2 可用空间须超过 48 GiB，恢复须超过 8 GiB，派发随并发再检查，checkout 预留 2 GiB。日序列驻留内存，监控按大小、时间和 epoch 刷写，恢复状态按原协议持久化。
+- 每 20 秒枚举全部设备，优先派发就绪的 fit 和 finish。仅选择计算模式可用、无计算进程、空闲至少 12,000 MiB 的卡。在全机共享 UUID 锁内复查同卡，子进程只暴露一个 UUID 并持锁到退出。实际并发由可用空卡、就绪任务和硬件资源共同决定，空卡释放后下一轮自动补位。
+- 仅 CPU 的 prepare、test_data、publish、archive 和 report 共用默认两路重 I/O 配额。GPU 预加载、训练和评分均不占该配额。算子线程按 affinity 和 cgroup 可用 CPU 预留一个系统 CPU 后取上限 120。按可见卡、未完成对象及 CPU 阶段需求为后续 worker 留份额，每项 1–15 线程，启动前分配互不重叠的 CPU。
+- 依据当前可用内存和 cgroup 取一半可用量、扣除系统保留量后的余额、768 GiB 三者的最小值。新 worker 预算 32 GiB，活动 worker 仅预留 32 GiB 与当前 RSS 的正差，另留 2 GiB。首次 CPU2 可用空间须超过 48 GiB，恢复须超过 8 GiB，派发随并发再检查，checkout 预留 2 GiB。日序列驻留内存，监控 JSONL 按大小、时间和 epoch 刷写，派生 CSV 每轮和封存时重建。
 - 控制与日志在 `$OPS`。CPU2 上的 `$R/audits/mstt_auto_functional_routing/$B/<stage>/<key>/<generation>/` 保存衍生包、归档验收清单与汇总原件。子进程的 task_runtime 暂存根为 `$TRAFFICFLOW_OUTPUT_ROOT/.trafficflow-scratch/$B`。训练目录继续按 `$R/datasets/<dataset>/physical_independent_fcd_v1/MSTT/in_afr_stack_inflow__out_inflow/p5_p15/<experiment>/seed_42/<run_id>/` 发布。检查点、监控、预测和训练原件留在 CPU2。
 - `report/combined/<generation>` 的审查副本交付到本工作树 `analysis/mstt_auto_functional_routing/report/gpu4/<批次>/<代次>/`。含 REPORT、QC、BLOCKERS、实验/来源/数据/模型/scaler/阶段清单、选轮锁、训练历史、汇总和逐采样及逐日配对 CSV。沿用 SHA 和分片重组清单，每片至多 89,999,999 字节。默认不提交，绝不 push。
 

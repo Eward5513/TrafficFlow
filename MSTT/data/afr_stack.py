@@ -18,6 +18,7 @@ from reimplementation.common.utils.hashing import sha256_file
 WINDOWS = 266
 NODES = 1406
 PROTOCOL = "afr_stack_inflow_12_last_v1"
+FINISH_FIELDS = ("stack_selection", "stack_test_manifest", "stack_test_sha256")
 
 
 def check(ok, detail):
@@ -82,11 +83,14 @@ class Package:
               and scaler["fit_split"] == "train" and scaler["slots"] == [11, 287]
               and np.all(np.asarray(scaler["std"]) > 0), "scaler")
         self.check_days(doc, ("train", "validation"))
-        if cfg.get("stack_test_manifest"):
+        if any(k in cfg for k in FINISH_FIELDS):
             path, test = self.manifest(cfg, "stack_test")
             h = hashlib.sha256(json.dumps(doc, sort_keys=True, allow_nan=False).encode()).hexdigest()
             check(test["package_sha"] == h and test["job"] == job
                   and test["selection"] == cfg["stack_selection"] and test["view_sha"] == doc["view_sha"]
+                  and test["selection"]["package"] == cfg["stack_sha256"]
+                  and test["selection"]["run_id"] == job["run_id"]
+                  and test["checkpoint_sha"] == doc["checkpoint_sha"]
                   and test["scaler_sha256"] == self.parameter_sha256, "test lock")
             self.check_days(test, ("test",))
             self.test = path, test
@@ -179,13 +183,39 @@ def capture(run, loader, split, packed):
           and np.array_equal(packed["y_raw"], ds.y_raw), split)
     path = capture_path(run.capture_root or run.run_dir/"_capture", run.capture_role, run.capture_sha, split, ds.seed)
     write_arrays(path, dict(packed, dates=ds.dates, day_type=ds.day_type, nodes=np.asarray(ds.package.nodes)))
-    identity = dict(run_id=run.config["run_id"], checkpoint_sha256=run.capture_sha, checkpoint_role=run.capture_role,
-                    split=split, seed=ds.seed, sample_count=len(ds), stack_sha256=run.config["stack_sha256"])
+    identity = archive_identity(run.config, run.capture_role, split, ds.seed)
+    check(identity["checkpoint_sha256"] == run.capture_sha and identity["sample_count"] == len(ds), path)
     write_identity(path, identity)
     return dict(identity, prediction_file=str(path))
 
 
-def initialization(run_dir, model, optimizer):
+def archive_identity(cfg, role, split, seed):
+    lock = cfg["stack_selection"]
+    return dict(run_id=cfg["run_id"], checkpoint_sha256=lock[role]["sha256"], checkpoint_role=role,
+                split=split, seed=seed, sample_count={"validation": 1064, "test": 1330}[split],
+                stack_sha256=cfg["stack_sha256"], stack_test_sha256=cfg["stack_test_sha256"],
+                training_seal_sha256=lock["seal"])
+
+
+def check_archives(directory, cfg, *, complete):
+    from MSTT.prediction_archive import capture_path
+
+    lock = cfg["stack_selection"]
+    for role, root in (("inflow", directory), ("by_loss", directory/"by_loss")):
+        if role == "by_loss" and lock[role]["epoch"] == lock["inflow"]["epoch"]:
+            continue
+        for split in ("validation", "test"):
+            for seed in SAMPLING_SEEDS:
+                expected = archive_identity(cfg, role, split, seed)
+                source = capture_path(directory/"_capture", role, expected["checkpoint_sha256"], split, seed)
+                dest = root/"predictions"/f"seed_{seed}"/f"{split}.npz"
+                for path in (source, dest):
+                    side = path.with_suffix(".identity.json")
+                    if side.exists() or (complete and path == dest):
+                        check(json.loads(side.read_text(encoding="utf-8")) == expected, side)
+
+
+def initialization(run_dir, model, optimizer, *, verify_only=False):
     from MSTT.model.functional_routing import digest
     from reimplementation.common.utils.atomic_io import atomic_write_json
 
@@ -202,7 +232,7 @@ def initialization(run_dir, model, optimizer):
                     parameters={k: dict(shape=list(p.shape), count=p.numel(), dtype=str(p.dtype),
                                         sha256=digest([(k, p)])) for k, p in params.items()})
     path = run_dir/"initialization.json"
-    if path.exists():
+    if verify_only or path.exists():
         check(identity == json.loads(path.read_text(encoding="utf-8")), "initialization changed")
     else:
         atomic_write_json(path, identity)
@@ -215,6 +245,8 @@ def check_identity(run, payload):
     cfg = run.config
     saved = payload["config"]
     check(payload["task"] == AFR_STACK.name and payload["graph_sha256"] == run.graph_info["graph_sha256"]
+          and payload["penetration_rate"] == run.rate and payload["seed"] == run.seed
+          and payload["stack_initialization_sha256"] == sha256_file(run.run_dir/"initialization.json")
           and payload["stack_state_sha256"] == digest(payload["model_state_dict"].items())
           and payload["data_file_sha256"] == cfg["stack_sha256"]
           and payload["normalization_sha256"] == run.package["state_normalization_sha256"], "checkpoint inputs")
@@ -229,9 +261,12 @@ def check_identity(run, payload):
 
 def check_winner(run, payload, role, sha):
     check_identity(run, payload)
+    check(payload["selection_rule"] == {"inflow": "best_by_inflow", "by_loss": "best_by_loss"}[role], role)
     lock = run.config.get("stack_selection")
     if lock:
-        check(lock[role]["sha256"] == sha and payload["epoch"] == lock[role]["epoch"], role)
+        check(lock[role]["sha256"] == sha and payload["epoch"] == lock[role]["epoch"]
+              and payload["selection_metric_value"] == lock[role]["value"]
+              and payload["stack_initialization_sha256"] == lock["initialization"], role)
 
 
 def check_resume(run, payload, optimizer, scheduler):

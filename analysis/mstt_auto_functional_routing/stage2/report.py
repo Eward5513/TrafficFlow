@@ -53,7 +53,7 @@ def check_run(job, done):
     key = job["key"]
     require(set(done) == set(STAGES), key)
     run = output_root()/job["result_rel"]
-    require(accepted(run, job, done) == done["finish"], key)
+    require(accepted(run, job, done, audit=True) == done["finish"], key)
     archive = read(checked(done["archive"]))
     require(archive["official"] == str(run) and archive["files"] == {
         str(p.relative_to(run)): dict(bytes=p.stat().st_size, sha256=sha(p))
@@ -108,7 +108,8 @@ def predictions(run, split, seed, days, package, lock):
     side = read(path.with_suffix(".identity.json"))
     require(side["seed"] == seed and side["split"] == split and side["sample_count"] == len(days)*WINDOWS
             and side["run_id"] == package["job"]["run_id"] and side["checkpoint_sha256"] == lock["inflow"]["sha256"]
-            and side["stack_sha256"] == lock["package"] and side["checkpoint_role"] == "inflow", path)
+            and side["stack_sha256"] == lock["package"] and side["checkpoint_role"] == "inflow"
+            and side["training_seal_sha256"] == lock["seal"], path)
     count = len(days)*WINDOWS
     with np.load(path, allow_pickle=False) as data:
         require(data["nodes"].tolist() == package["nodes"]

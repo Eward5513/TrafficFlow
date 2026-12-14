@@ -29,16 +29,43 @@ POLL = 20
 PRIVATE = 32*GIB
 
 
-def lease_idle():
-    for idx, card in query_gpus().items():
-        if card["pids"] or card["memory_free"] < 12000:
-            continue
-        lease = GpuLease(card["uuid"])
-        if not lease.acquire(dict(batch=BATCH, pid=os.getpid(), time=time.time())):
-            continue
-        fresh = query_gpus().get(idx)
-        if fresh and fresh["uuid"] == lease.uuid and not fresh["pids"] and fresh["memory_free"] >= 12000:
-            return lease
+def idle(card):
+    mode = card["compute_mode"].lower().replace(" ", "_")
+    return (card["uuid"].startswith("GPU-") and mode in ("default", "exclusive_process")
+            and not card["pids"] and card["memory_free"] is not None and card["memory_free"] >= 12000)
+
+
+def inventory(active):
+    snapshot = dict(visible={}, eligible=[], lock_conflicts=[], recheck_failed=[], ready=0)
+    try:
+        cards = query_gpus(check_compute_mode=True)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        snapshot["query_error"] = repr(exc)
+        return snapshot
+    for idx, card in cards.items():
+        uuid = card["uuid"]
+        snapshot["visible"][uuid] = dict(index=idx, free_mib=card["memory_free"],
+                                         mode=card["compute_mode"], pids=sorted(card["pids"]))
+        if uuid not in active and idle(card):
+            snapshot["eligible"].append(uuid)
+    return snapshot
+
+
+def lease_idle(snapshot, candidates):
+    while candidates:
+        uuid = candidates.pop(0)
+        idx = snapshot["visible"][uuid]["index"]
+        lease = GpuLease(uuid)
+        try:
+            if not lease.acquire(dict(batch=BATCH, pid=os.getpid(), time=time.time())):
+                snapshot["lock_conflicts"].append(uuid)
+                continue
+            fresh = query_gpus(check_compute_mode=True).get(idx)
+            if fresh and fresh["uuid"] == uuid and idle(fresh):
+                return lease
+            snapshot["recheck_failed"].append(uuid)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            snapshot["recheck_failed"].append(f"{uuid}: {exc!r}")
         lease.release()
 
 
@@ -61,7 +88,7 @@ def worker(path):
         if stage in GPU:
             lock = gpu_lock_dir()/(req["uuid"]+".lock")
             require(os.path.samestat(os.fstat(req["gpu_fd"]), lock.stat()), "GPU lock")
-        os.sched_setaffinity(0, req["cpus"])
+        require(set(os.sched_getaffinity(0)) == set(req["cpus"]), "worker affinity")
         temp = Path(os.environ["TMPDIR"])
         check_mount(temp)
         require(temp == ops/"temp"/req["generation"], temp)
@@ -86,6 +113,7 @@ def worker(path):
             from .report import report
             product = report(identity, req["done"], req["errors"], folder, tick, req["commit_results"])
         else:
+            require(receipts(identity, key) == req["done"], "upstream receipts changed")
             product = execute(stage, identity["plan"]["jobs"][key], req["done"], folder, tick)
         require(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024 <= PRIVATE, "RSS over budget")
         require(identity["plan"] == plan(), "implementation changed during stage")
@@ -152,13 +180,19 @@ class Queue:
                            gpu_fd=gpu_fd, signature=signature(self.identity, key, stage, done),
                            errors=self.errors, commit_results=self.args.commit_results))
         env = environment(self.ops/"temp"/token, len(cpus), uuid)
+        if lease:
+            env["TRAFFICFLOW_PHYSICAL_GPU_INDEX"] = str(self.gpus["visible"][uuid]["index"])
         cmd = [sys.executable, "-B", "-u", "-m", __package__, "--worker", str(request)]
         with (attempt/"worker.log").open("xb") as log:
-            proc = subprocess.Popen(cmd, cwd=code_root(), env=env, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                    pass_fds=(fd, gpu_fd) if lease else (fd,))
-        if lease:
-            lease.handle.close()
+            # Bind before exec so even native pools opened at import inherit the allocation.
+            original = os.sched_getaffinity(0)
+            try:
+                os.sched_setaffinity(0, cpus)
+                proc = subprocess.Popen(cmd, cwd=code_root(), env=env, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                        pass_fds=(fd, gpu_fd) if lease else (fd,))
+            finally:
+                os.sched_setaffinity(0, original)
         self.processes[key] = proc
         self.active[key] = dict(pid=proc.pid, start_ticks=start_ticks(proc.pid), uuid=uuid, stage=stage,
                                 attempt=str(attempt), cpus=cpus, started=time.time())
@@ -185,31 +219,51 @@ class Queue:
 
     def admit(self, key, stage):
         active = list(self.active.values())
+        cpu_active = sum(x["stage"] not in GPU for x in active)
+        if stage not in GPU and cpu_active >= self.args.io_jobs:
+            return "CPU-only heavy I/O"
         hw = resources()
-        if hw["budget"] < (len(active)+1)*PRIVATE+2*GIB:
-            return "memory"
-        require(shutil.disk_usage(output_root()).free >= (8+4*len(active))*GIB, "CPU2 capacity")
+        # MemAvailable and cgroup headroom already exclude resident pages.
+        growth = sum(max(0, PRIVATE - rss_bytes(x["pid"])) for x in active)
+        need = growth + PRIVATE + 2*GIB
+        if hw["budget"] < need:
+            return f"memory: need {need} bytes including future growth, budget {hw['budget']}"
+        check_mount(self.ops)
+        if shutil.disk_usage(output_root()).free < (8+4*len(active))*GIB:
+            return "CPU2 capacity"
         busy = {c for x in active for c in x["cpus"]}
         free = sorted(os.sched_getaffinity(0)-busy)
-        room = min(120, hw["cpus"]-1)-len(busy)
-        cpus = free[:max(0, min(15, room))]
-        if not cpus:
-            return "CPU"
-        # Fit is heavy up to the first validation pass (all draws then resident).
-        if sum(x["stage"] != "fit" or not x.get("resident") for x in active) >= self.args.io_jobs:
-            return "I/O"
+        room = min(len(free), min(120, hw["cpus"]-1)-len(busy))
+        if room < 1:
+            return "CPU affinity or cgroup quota"
+        # Reserve shares for other objects even while their prepare is running or
+        # another controller holds a visible card. No resizing live thread pools.
+        gpu_active = len(active)-cpu_active
+        remaining = sum(k not in self.errors and "finish" not in done for k, done in self.done.items())
+        gpu_slots = min(remaining, len(self.gpus["visible"])) if self.args.stage in ("all", *GPU) else 0
+        cpu_slots = self.args.io_jobs if self.args.stage not in GPU else 0
+        shares = max(0, gpu_slots-gpu_active) + max(0, cpu_slots-cpu_active)
+        cpus = free[:max(1, min(15, room//max(1, shares)))]
         lease = None
         if stage in GPU:
-            if sum(bool(x["uuid"]) for x in active) >= self.args.gpu_jobs:
-                return "GPU limit"
-            lease = lease_idle()
+            lease = lease_idle(self.gpus, self.candidates)
             if not lease:
-                return "waiting for idle UUID"
-        self.launch(key, stage, cpus, lease)
+                if "query_error" in self.gpus:
+                    return "GPU query: "+self.gpus["query_error"]
+                if self.gpus["lock_conflicts"] or self.gpus["recheck_failed"]:
+                    return "no lease: UUID locked or idle recheck failed"
+                return "no remaining idle UUID with 12000 MiB free"
+        try:
+            self.launch(key, stage, cpus, lease)
+        finally:
+            if lease:
+                # After Popen only the child holds the flock. Never LOCK_UN its shared fd.
+                lease.handle.close()
 
     def status(self, phase, wait):
+        self.gpus["active"] = sum(bool(x["uuid"]) for x in self.active.values())
         body = dict(phase=phase, pid=os.getpid(), start_ticks=start_ticks(os.getpid()), sid=os.getsid(0),
-                    heartbeat=time.time(), active=self.active, wait=wait, resources=resources(),
+                    heartbeat=time.time(), active=self.active, wait=wait, resources=resources(), gpus=self.gpus,
                     completed={k: list(v) for k, v in self.done.items()}, errors=self.errors, report=self.reported)
         write(self.ops/"status.json", body)
         write(self.ops/"heartbeat", str(body["heartbeat"]))
@@ -219,12 +273,15 @@ class Queue:
         while True:
             check_mount(self.ops)
             self.poll()
+            self.gpus = inventory({x["uuid"] for x in self.active.values()})
+            self.candidates = list(self.gpus["eligible"])
             for key, entry in self.active.items():
                 if entry["stage"] == "fit" and not entry.get("resident"):
                     path = Path(entry["attempt"])/"progress.json"
                     entry["resident"] = path.exists() and read(path)["phase"] == "resident"
             wait = {}
             if not self.stop.exists():
+                ready = []
                 for key in sorted(self.done, key=lambda k: -len(self.done[k])):
                     done = self.done[key]
                     if key in self.errors or key in self.active or len(done) == len(STAGES):
@@ -234,10 +291,15 @@ class Queue:
                         if which == "report" or STAGES.index(which) > len(done):
                             self.errors[key] = f"missing {stage}"
                         continue
+                    ready.append((key, stage))
+                self.gpus["ready"] = sum(stage in GPU for _, stage in ready)
+                for key, stage in sorted(ready, key=lambda item: item[1] not in GPU):
+                    if self.stop.exists():
+                        break
                     reason = self.admit(key, stage)
                     if reason:
                         wait[key] = reason
-                if (not self.active and not wait and which in ("all", "report")
+                if (not self.stop.exists() and not self.active and not wait and which in ("all", "report")
                         and not self.reported and "combined" not in self.errors):
                     reason = self.admit("combined", "report")
                     if reason:
@@ -255,7 +317,6 @@ class Queue:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("all", *STAGES, "report"), default="all")
-    parser.add_argument("--gpu-jobs", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--io-jobs", type=int, choices=(1, 2), default=2)
     for flag in ("resume", "detach", "stop", "commit-results"):
         parser.add_argument("--"+flag, action="store_true")

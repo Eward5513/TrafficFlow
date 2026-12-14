@@ -946,6 +946,12 @@ def commit_epoch_checkpoints(
     save = afr_runtime.checkpoint if afr_runtime.direct() else save_checkpoint
     for path, body in staged:
         save(path, body)
+    if payload.get("task") == "AFRStack2I" and "stack_training" in payload:
+        # Bind the exact files before the last commit, including a pending epoch-99 winner.
+        payload = dict(payload, stack_winners={
+            "inflow": _file_sha256(run_dir / (PENDING_INFLOW_FILE if inflow_payload else BEST_BY_INFLOW_FILE)),
+            "by_loss": _file_sha256(run_dir / (PENDING_LOSS_FILE if loss_payload else BEST_BY_LOSS_FILE)),
+        })
     save(run_dir / "last_checkpoint.pt", payload)
     if inflow_payload is not None:
         os.replace(run_dir / PENDING_INFLOW_FILE, run_dir / BEST_BY_INFLOW_FILE)
@@ -1537,8 +1543,8 @@ def _install_role_captures(run_dir: Path, *, role: str, sha: str, seeds: list[in
         )
 
 
-def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
-    """Complete the missing final artifacts of a run whose training ended and whose last checkpoint is gone.
+def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) -> dict[str, Any]:
+    """Complete missing final artifacts. Only sealed stage2 runs may still have a committed last.
 
     The order follows the formal end of ``train_task``: archives for the inflow winner, the by_loss
     evaluation, ``checkpoint_comparison.json``, monitoring, then acceptance. Only missing pieces are
@@ -1548,6 +1554,19 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    stack = config.get("task") == "AFRStack2I"
+    if stack or stack_run is not None:
+        from MSTT.data.afr_stack import FINISH_FIELDS, check, check_archives, check_resume, check_winner, initialization
+        from MSTT.afr_runtime import flush as flush_stack
+        started = time.perf_counter()
+        check(stack and stack_run is not None and stack_run.run_dir == run_dir
+              and stack_run.task.name == config["task"] and stack_run.input_normalization.test is not None
+              and all(config[k] == stack_run.config[k] for k in (*FINISH_FIELDS, "run_id", "stack_sha256")),
+              "use stage2 finish with authenticated receipts")
+        seal = run_dir / "training_seal.json"
+        check(_file_sha256(seal) == config["stack_selection"]["seal"], seal)
+        training = contract.read_object(seal)["training"]
+        check_archives(run_dir, config, complete=False)
     if config.get("result_write_mode") == "direct_final":
         from MSTT.afr_runtime import check_mount, direct, flush
         if not direct():
@@ -1558,7 +1577,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     verdict = contract.assess_run(run_dir)
     if verdict["phase"] == "complete":
         return {"run_dir": run_dir.as_posix(), "status": "already_complete", "checkpoint_sha256": verdict.get("checkpoint_sha")}
-    if verdict["phase"] != "finish":
+    if verdict["phase"] != "finish" and not (
+        stack and verdict["phase"] == "resume" and verdict["last_epoch"] == 99
+    ):
         raise ReimplementationError(f"{run_dir.name}: cannot finish from phase {verdict['phase']}: {verdict.get('reason')}")
     rows = contract.history_rows(run_dir)
     meta = contract.read_object(run_dir / "run_metadata.json")
@@ -1576,22 +1597,40 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     sha, loss_sha, same_epoch = str(status["checkpoint_sha"]), str(status["loss_sha"]), bool(status["same_epoch"])
     steps = contract.plan_steps(run_dir, status)
     loss_dir = run_dir / "by_loss"
+    if stack:
+        model = stack_run.build_model()
+        optimizer = build_optimizer(model, config)
+        initialization(run_dir, model, optimizer, verify_only=True)
+        check(model.parameter_count() == meta["parameter_count"] == training["metadata"]["parameter_count"]
+              and all(meta[k] == config[k] for k in FINISH_FIELDS), "sealed metadata")
+        if (run_dir / contract.LAST).exists():
+            last = load_checkpoint(run_dir / contract.LAST, map_location="cpu")
+            check_resume(stack_run, last, optimizer, build_scheduler(optimizer, config))
+            check(last["epoch"] == 99 and last["history"] == rows, "final committed epoch")
+            model.load_state_dict(last["model_state_dict"], strict=True)
+            del last
+        del optimizer
+        for role, name, identity in (("by_loss", contract.LOSS, loss_sha), ("inflow", contract.BEST, sha)):
+            winner = load_checkpoint(run_dir / name, map_location="cpu")
+            check_winner(stack_run, winner, role, identity)
+            model.load_state_dict(winner["model_state_dict"], strict=True)
+        del winner
     if steps["install_root"]:
         _install_role_captures(run_dir, role="inflow", sha=sha, seeds=seeds, counts=counts, destination=run_dir)
     if steps["install_loss"]:
         _install_role_captures(run_dir, role="by_loss", sha=loss_sha, seeds=seeds, counts=counts, destination=loss_dir)
 
     inflow_numbers = loss_numbers = None
-    run = model = None
+    run = None
     device_name = str(device or config.get("device") or "cuda:0")
-    if steps["eval_inflow"] or steps["eval_loss"]:
+    if stack:
+        run = stack_run
+        cfg = run.config
+    elif steps["eval_inflow"] or steps["eval_loss"]:
         cfg = dict(config)
         cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
         cfg.setdefault("window_storage", "mapped")
         cfg["device"] = device_name
-        if cfg["task"] == "AFRStack2I":
-            from data_root import parse_canonical_run
-            cfg["output_root"] = parse_canonical_run(run_dir)["results_root"]
         run = TaskRun(
             cfg, task=str(cfg["task"]), rate=str(cfg["penetration"]),
             output_root=Path(str(cfg["output_root"])), splits=("validation",),
@@ -1604,21 +1643,21 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         applicable = str(rows[0].get("inflow_rule") or "applicable") == "applicable"
         expected_inflow = earliest_minimum(rows, "selection_value") if applicable else earliest_minimum(rows, "val_objective_loss")
         expected_loss = earliest_minimum(rows, "val_objective_loss")
-        model = run.build_model()
+        if not stack:
+            model = run.build_model()
         run.capture_predictions = True
         limit = cfg.get("max_eval_batches")
 
         def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
             checkpoint = load_checkpoint(path, map_location=run.device)
-            if run.task.name == "AFRStack2I":
-                from MSTT.data.afr_stack import check_winner
+            if stack:
                 check_winner(run, checkpoint, role, role_sha)
-            model.load_state_dict(checkpoint["model_state_dict"])
+            model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
             if role == "inflow" and applicable:
                 _check_reloaded_metric("inflow_mae", float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
-            if role == "by_loss":
+            if role == "by_loss" or (stack and same_epoch):
                 _check_reloaded_metric("objective_loss", float(validation_metrics["objective_loss"]), float(expected_loss["val_objective_loss"]))
             if validation_metrics["sample_count"] != counts["validation"]:
                 raise ReimplementationError(f"{role} validation evaluated {validation_metrics['sample_count']} != {counts['validation']}")
@@ -1655,7 +1694,25 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
             inflow_test_packed=inflow_numbers[2], loss_test_packed=loss_numbers[2],
             same_epoch=same_epoch,
         )
-    if steps["monitoring"]:
+    if stack:
+        check_archives(run_dir, config, complete=True)
+        for root, metric, role in ((run_dir, "inflow_mae", "inflow"), (loss_dir, "objective_loss", "by_loss")):
+            value = contract.read_object(root / "validation_metrics.json")[metric]
+            check(math.isfinite(value), metric)
+            _check_reloaded_metric(metric, value, config["stack_selection"][role]["value"])
+    if stack and steps["monitoring"]:
+        from MSTT.monitoring import RunMonitor
+
+        winner = load_checkpoint(run_dir / contract.BEST, map_location="cpu")
+        check_winner(run, winner, "inflow", _file_sha256(run_dir / contract.BEST))
+        model.load_state_dict(winner["model_state_dict"], strict=True)
+        monitor = RunMonitor(run, model, train_data_sha256=config["stack_sha256"])
+        try:
+            monitor.finish_stack(model, training["monitor"])
+        finally:
+            flush_stack()
+            monitor.close()
+    elif steps["monitoring"]:
         from MSTT.monitoring import replay_level4
 
         summary = replay_level4(run_dir, device=device_name)
@@ -1668,7 +1725,19 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         raise ReimplementationError(
             f"{run_dir.name} is still incomplete: " + "; ".join(f"{key}: {value}" for key, value in sorted(after["missing"].items()))
         )
-    if counts is not None:
+    if stack:
+        from reimplementation.common.experiment_protocol import gpu_runtime_info
+
+        flush_stack()
+        after["counts"] = training["metadata"]["sample_counts"]
+        # A crash between recording measurements and acceptance needs only acceptance.
+        if steps["needs_model"] or "scoring_process_seconds" not in meta:
+            seconds = time.perf_counter() - started
+            meta.update(scoring_process_seconds=seconds,
+                        scoring_resources={**gpu_runtime_info(run.device), **peak_memory_mb(run.device)},
+                        total_experiment_wall_time_sec=training["metadata"]["total_experiment_wall_time_sec"] + seconds)
+            atomic_write_json(run_dir / "run_metadata.json", meta)
+    elif counts is not None:
         after["counts"] = counts
     contract.accept_run(run_dir, config=config, rows=rows, status=after)
     return {"run_dir": run_dir.as_posix(), "status": "completed", "checkpoint_sha256": sha}
@@ -1708,6 +1777,42 @@ def _write_reference_config_diff(run_dir: Path, saved: Mapping[str, Any]) -> Non
     )
 
 
+def _stack_training_record(run, model, monitor, history, clock, previous_wall_seconds):
+    """Commit fit measurements with epoch 99, before either process can disappear."""
+    training = monitor.seal_stack_training()
+    clock.mark_train_end()
+    clock.mark_experiment_end()
+    cfg = run.config
+    best = earliest_minimum(history, "selection_value")
+    meta = build_run_metadata(
+        model=MODEL_NAME, penetration=run.rate, seed=run.seed, device=run.device,
+        parameter_count=model.parameter_count(), training_loss=objective_description(run.criterion, cfg),
+        optimizer="AdamW", initial_lr=cfg["learning_rate"], scheduler="libcity_cosine_warmup",
+        max_epochs=cfg["epochs"], epochs_executed=len(history), best_epoch=best["epoch"],
+        best_metric=best["selection_value"], early_stopping=False, early_stopping_patience=None,
+        selection_metric=cfg["selection_metric"], clock=clock,
+    )
+    duration = sum(row["epoch_total_seconds"] for row in history)
+    meta.update(
+        status="weights_ready", archive_protocol="chunked_monitor_v1", checkpoint_format=CHECKPOINT_FORMAT,
+        task=run.task.name, input_type=run.task.input_type, target_type=run.task.target_type,
+        smoke=False, early_stopped=False, epochs_in_history=len(history), total_epochs_executed=len(history),
+        train_wall_time_sec=duration, average_epoch_time_sec=duration / len(history),
+        train_wall_scope="sum of recorded epoch durations including validation",
+        total_experiment_wall_time_sec=previous_wall_seconds + meta["total_experiment_wall_time_sec"],
+        code_version=CODE_VERSION, graph={k: v for k, v in run.graph_info.items() if k != "node_ids"},
+        data_file_sha256=cfg["stack_sha256"], device_info=run.device_info,
+        selection_prediction="final", effective_selection_metric="val_inflow_mae",
+        **{k: cfg[k] for k in ("run_id", "dataset_id", "experiment_id", "physical_definition_version",
+                              "input_normalization_sha256", "stack_manifest", "stack_sha256", "amp", "batch_size")},
+        **{k: run.package[k] for k in ("sample_counts", "state_normalization_sha256", "split_manifest_sha256")},
+        **conservation_settings(cfg), **model_reports(model),
+    )
+    for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
+        meta[key] = max([meta[key]] + [row[key] for row in history])
+    return dict(monitor=training, metadata=meta, history_sha256=_file_sha256(run.run_dir / "training_history.json"))
+
+
 def train_task(
     config: Mapping[str, Any],
     *,
@@ -1727,6 +1832,8 @@ def train_task(
     validate_tsf_mode(config, task_spec(task))
     output_root = conservation_output_root(config, output_root)
     planned_dir = run_directory(output_root, rate, task_spec(task).name, int(config["seed"]), config)
+    if task == "AFRStack2I" and ("stack_selection" in config or (planned_dir / "training_seal.json").exists()):
+        raise ReimplementationError("sealed AFRStack2I training must use stage2 finish")
     from reimplementation.common.data.sampling_seeds import protect_historical_results
     protect_historical_results(planned_dir)
     stored_config = planned_dir / "resolved_config.json"
@@ -1832,6 +1939,7 @@ def train_task(
         from MSTT.data.afr_stack import check_resume, check_winner, initialization
         from MSTT.model.functional_routing import digest as state_digest
         initialization(run_dir, model, optimizer)
+        init_sha = _file_sha256(run_dir / "initialization.json")
     amp = str(cfg["amp"])
     grad_scaler = torch.amp.GradScaler("cuda", enabled=amp == "fp16" and run.device.type == "cuda")
     train_loader = run.loaders["train"]
@@ -1843,6 +1951,9 @@ def train_task(
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
         if stack:
             check_resume(run, payload, optimizer, scheduler)
+            if payload["epoch"] >= 99 or payload["stack_initialization_sha256"] != init_sha:
+                raise ReimplementationError("AFRStack2I fit requires an unfinished checkpoint and matching initialization")
+            progress = payload["stack_progress"]
         assert_conservation_checkpoint(payload, cfg, normalization_sha256=run.package["state_normalization_sha256"])
         assert_checkpoint_compatible(
             payload,
@@ -1934,7 +2045,8 @@ def train_task(
     def checkpoint_payload(epoch: int) -> dict[str, Any]:
         return {
             "model_state_dict": model.state_dict(),
-            **({"stack_state_sha256": state_digest(model.state_dict().items())} if stack else {}),
+            **(dict(stack_state_sha256=state_digest(model.state_dict().items()),
+                    stack_initialization_sha256=init_sha, stack_progress=monitor.stack_progress()) if stack else {}),
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": None if scheduler is None else scheduler.state_dict(),
             "grad_scaler_state_dict": grad_scaler.state_dict() if grad_scaler.is_enabled() else None,
@@ -1987,6 +2099,7 @@ def train_task(
         from MSTT.monitor_functional_routing import RoutingMonitor
         run.routing_monitor = RoutingMonitor(run, model, history, resume_path)
     training_finalized = False
+    stack_sealed = False
     reset_peak_memory(run.device)
     clock.mark_train_start()
     early_stopped = False
@@ -2003,6 +2116,8 @@ def train_task(
         monitor.prepare(snapshot_init=start_epoch == 0)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
+            if stack:
+                monitor.resume_stack_progress(progress)
             if joint_active(model):
                 joint_identity.on_resume(run, model, start_epoch)
             if slot_monitor is not None:
@@ -2159,7 +2274,12 @@ def train_task(
                 f"{'*' if improved else ''}{'L' if loss_improved else ''} {row['epoch_total_seconds']:.1f}s",
                 flush=True,
             )
+            if stack and epoch == epochs - 1:
+                fit_record = _stack_training_record(run, model, monitor, history, clock, previous_wall_seconds)
+                stack_sealed = True
             current_payload = checkpoint_payload(epoch)
+            if stack and epoch == epochs - 1:
+                current_payload["stack_training"] = fit_record
             inflow_body = None
             loss_body = stamp_checkpoint(current_payload, "best_by_loss", objective_value) if loss_improved else None
             if inflow_applicable and improved:
@@ -2225,10 +2345,7 @@ def train_task(
             for role, checkpoint, name in (("inflow", inflow_ckpt, BEST_BY_INFLOW_FILE),
                                            ("by_loss", loss_ckpt, BEST_BY_LOSS_FILE)):
                 check_winner(run, checkpoint, role, _file_sha256(run_dir / name))
-            if "stack_selection" not in cfg:
-                # The controller seals both winners and prepares test on CPU. Keep last for
-                # the ordinary zero-additional-epochs resume and final scoring path.
-                return {"run_dir": str(run_dir), "status": "selection_ready"}
+            return {"run_dir": str(run_dir), "status": "selection_ready"}
         limit = cfg.get("max_eval_batches")
         run.capture_predictions = bool(cfg.get("chunked_eval"))
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
@@ -2354,15 +2471,6 @@ def train_task(
             },
         )
         metadata["total_epochs_executed"] = len(history)
-        if stack:
-            # The scoring process resumes at epoch 100 without taking an optimizer step.
-            metadata["scoring_process_seconds"] = metadata["total_experiment_wall_time_sec"]
-            metadata["epochs_executed"] = len(history)
-            metadata["train_wall_time_sec"] = sum(row["epoch_total_seconds"] for row in history)
-            metadata["average_epoch_time_sec"] = metadata["train_wall_time_sec"] / len(history)
-            metadata["train_wall_scope"] = "sum of recorded epoch durations including validation"
-            metadata["stack_selection"] = cfg["stack_selection"]
-            metadata["stack_test_sha256"] = cfg["stack_test_sha256"]
         metadata["total_experiment_wall_time_sec"] += previous_wall_seconds
         for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
             metadata[key] = max([metadata.get(key) or 0.0] + [row.get(key) or 0.0 for row in history])
@@ -2419,7 +2527,7 @@ def train_task(
                 "archive_protocol": "chunked_monitor_v1" if cfg.get("chunked_eval") and cfg.get("monitor_enabled") else None,
             })
             atomic_write_json(run_dir / "run_metadata.json", failure)
-            if monitor.active():
+            if monitor.active() and not stack_sealed:
                 monitor.fail(exc)
         raise
     finally:
