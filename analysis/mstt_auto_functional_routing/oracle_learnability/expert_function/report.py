@@ -279,7 +279,7 @@ def narrative(raw, specs, qc):
                        (curves.scope == "pooled") & curves.requested.isin([.001, .01, .1])]
         details.extend(["", "### "+key, "",
             f"- 两候选流入平均绝对距离从 raw {fmt(raw_g.abs_diff)} 到 final {fmt(g.abs_diff)}，"
-            f"投影后偏差分别为 {fmt(g.bias)}、{fmt(h.bias)}，夹住真值的比例 {fmt(g.between)}。"
+            f"投影后偏差分别为 {fmt(g.bias)}、{fmt(h.bias)}，夹住真值的比例 {fmt(g['between'])}。"
             f"训练仿射关系的测试残差 MAE 为 {fmt(g.affine_mae)}。按样本占比乘路内偏移绝对值排序，"
             f"首个输入条件为 {signal.field} 组 {int(signal.group)}（n={int(signal.support)}），"
             f"平均 D 为 {fmt(signal.inflow_D)}，扣除训练道路均值后为 {fmt(signal.inflow_within)}。"
