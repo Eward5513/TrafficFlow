@@ -130,3 +130,7 @@ directories were removed from the data disk after the five-seed metrics were cop
 [AFR v4 独立完整表征分类](../analysis/mstt_auto_functional_routing/oracle_learnability/full_representation/README.md)
 使用独立入口和 `model/input_router.py`，从原始 12 步观测联合训练输入表征与分类头。
 原专家和 v3 监督只读。正式执行、恢复、审计与单独提交结果的命令见该说明。
+
+[AFR v5 完整时序路由与两阶段独立 TSF](../analysis/mstt_auto_functional_routing/oracle_learnability/temporal/README.md)
+使用独立的 `model/temporal_router/`。冻结原 C/E 预测，比较时间平均、展开和可训练前缀副本。
+启动、恢复与审计命令见该说明。
