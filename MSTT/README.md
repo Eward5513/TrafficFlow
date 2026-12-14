@@ -134,3 +134,8 @@ directories were removed from the data disk after the five-seed metrics were cop
 [AFR v5 完整时序路由与两阶段独立 TSF](../analysis/mstt_auto_functional_routing/oracle_learnability/temporal/README.md)
 使用独立的 `model/temporal_router/`。冻结原 C/E 预测，比较时间平均、展开和可训练前缀副本。
 启动、恢复与审计命令见该说明。
+
+## AFR 双专家离线特征回归
+
+[GPU4 第二阶段计划与命令](../analysis/mstt_auto_functional_routing/stage2/README.md) 使用专用任务
+`AFRStack2I`，由独立控制器解析 `configs/afr_stack.json`。复用普通 MSTT 单变量回归与正式暂存发布，保留旧任务枚举和 AFR 直写限制。

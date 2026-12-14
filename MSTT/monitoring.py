@@ -132,7 +132,8 @@ def _git_revision() -> str:
 def _append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
     line = json.dumps(_py(record), ensure_ascii=False, sort_keys=True) + "\n"
     from MSTT import afr_runtime
-    if afr_runtime.direct():
+    stack_root = os.getenv("MSTT_STACK_MONITOR_ROOT")
+    if afr_runtime.direct() or (stack_root and path.is_relative_to(stack_root)):
         afr_runtime.append(path, line)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1568,6 +1569,8 @@ class RunMonitor:
         self._val_root = val_root
 
     def _input_scaler_note(self) -> dict[str, Any]:
+        if self.run.task.name == "AFRStack2I":
+            return self.run.input_normalization.record()
         try:
             from reimplementation.common.data.state_windows import all_sp_c_normalization_file
 
@@ -1962,6 +1965,8 @@ class RunMonitor:
         )
 
     def _observation_spans(self, window_root: Path, split: str) -> list[dict[str, Any]]:
+        if self.run.task.name == "AFRStack2I":
+            return self.run.input_normalization.spans(split)
         if int(self.run.config.get("forecast_horizon") or 0) == 1:
             from MSTT.data.forecast import forecast_index_spans
 
@@ -1988,6 +1993,10 @@ class RunMonitor:
         forecast = int(self.run.config.get("forecast_horizon") or 0) == 1
         ram_probe = (getattr(self.run, "validation_cache", None) is not None
                      and split in self.run.datasets and probe.get("sampling_seed") == 42)
+        if self.run.task.name == "AFRStack2I":
+            if split not in self.run.datasets:
+                self.run.datasets.update(self.run._open_splits((split,)))
+            ram_probe = probe["sampling_seed"] == self.run.datasets[split].seed
         if split == "train" or ram_probe or (forecast and split in getattr(self.run, "datasets", {})):
             item = self.run.datasets[split][int(probe["sample_index"])]
             batch = {}
@@ -3079,12 +3088,11 @@ class RunMonitor:
         known: set[int] = set()
         for span in spans:
             incoming = window / self.run.rate / split / span["date"] / f"{self.run.task.input_type}.npz"
-            with np.load(incoming, mmap_mode="r") as payload:
-                observed = (
-                    np.asarray(payload["x_raw"][:, -1, :, 4:6], dtype=np.float32)
-                    if int(payload["x_raw"].shape[-1]) >= 6
-                    else None
-                )
+            observed = None
+            if self.run.task.name != "AFRStack2I":
+                with np.load(incoming, mmap_mode="r") as payload:
+                    if int(payload["x_raw"].shape[-1]) >= 6:
+                        observed = np.asarray(payload["x_raw"][:, -1, :, 4:6], dtype=np.float32)
             global_index = span["start"] + np.arange(span["count"], dtype=np.int64)
             known.update(int(item) for item in global_index.tolist())
             present = [int(item) for item in global_index.tolist() if int(item) in position]
@@ -3317,6 +3325,9 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
+    if saved["task"] == "AFRStack2I":
+        from MSTT.data.afr_stack import restore
+        restore(config, saved)
     if device is not None:
         config["device"] = device
     identity = parse_canonical_run(run_dir)
@@ -3325,6 +3336,10 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     run = TaskRun(config, task=saved["task"], rate=saved["penetration"], output_root=output_root, splits=("train", "validation"))
     run.run_dir = run_dir
     checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
+    if saved["task"] == "AFRStack2I":
+        from MSTT.data.afr_stack import check_winner
+        from MSTT.run_contract import sha256_file
+        check_winner(run, checkpoint, "inflow", sha256_file(run_dir / "best_checkpoint.pt"))
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
     model.load_state_dict(checkpoint["model_state_dict"])
