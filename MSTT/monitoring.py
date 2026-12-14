@@ -1071,6 +1071,8 @@ class RunMonitor:
             UPDATE_SAMPLES_JSONL, MOMENT_LAGS_JSONL,
         ):
             removed += _truncate_jsonl(self.directory / name, committed_epoch_index)
+        if self.run.task.name == "AFRStack2I":
+            removed += _truncate_jsonl(self.directory / "ffn_capacity.jsonl", committed_epoch_index)
         if self._tracker is not None:
             self._tracker.interrupt(committed_epoch_index)
         kept_lags = self._read_jsonl(MOMENT_LAGS_JSONL)
@@ -1133,7 +1135,7 @@ class RunMonitor:
             for row in health
             if isinstance(row.get("monitor_seconds_cumulative"), (int, float))
         ]
-        if cumulative:
+        if cumulative and not (self.run.task.name == "AFRStack2I" and hasattr(self, "_preserved_summary")):
             self.monitor_seconds = max(self.monitor_seconds, max(cumulative))
         summary_path = self.directory / "summary.json"
         if summary_path.is_file():
@@ -1356,6 +1358,58 @@ class RunMonitor:
         if self.road_experts is not None:
             self.road_experts.finish()
 
+    def stack_progress(self):
+        """Checkpoint counters, never the shadow moments of open windows."""
+        return dict(coverage=self._update_monitor_manifest()["coverage"],
+                    successful_steps=self._tracker.successful_steps,
+                    monitor_seconds=self.monitor_seconds, anomalies=list(self.anomalies))
+
+    def resume_stack_progress(self, progress):
+        # truncate() has already marked any open windows interrupted on disk.
+        tracker = self._ensure_tracker()
+        counts = progress["coverage"]
+        for key in ("samples_written", "lags_written", "anchors_opened", "anchors_untracked",
+                    "skipped_steps", "windows_capped"):
+            setattr(tracker, key, counts[key])
+        tracker.windows_interrupted = counts["windows_interrupted"] + counts["active_windows"]
+        tracker.successful_steps = progress["successful_steps"]
+        tracker.anomalies = list(counts["anomalies"])
+        self.monitor_seconds = max(self.monitor_seconds, progress["monitor_seconds"])
+        self.anomalies.extend(a for a in progress["anomalies"] if a not in self.anomalies)
+
+    def seal_stack_training(self):
+        """Close real windows before committing the last epoch. No prediction access."""
+        from MSTT.afr_runtime import flush
+        from MSTT.run_contract import sha256_file
+
+        if self.level != 4 or self._tracker is None or self.associations_written:
+            raise RuntimeError("AFRStack2I needs a live training monitor")
+        started = self._clock()
+        for row in self._tracker.finish():
+            _append_jsonl(self.directory / MOMENT_LAGS_JSONL, row)
+        flush()
+        self._rewrite_update_tables()
+        self.monitor_seconds += self._clock() - started
+        self._summary("train_monitor_sealed")
+        summary = json.loads((self.directory / "summary.json").read_text(encoding="utf-8"))
+        files = {"manifest.json", "health.jsonl", "module_stats.jsonl", "ffn_capacity.jsonl",
+                 "mechanisms.jsonl", *summary["update_monitor"]["outputs"].values()}
+        files.update(str(p.relative_to(self.directory)) for p in (self.directory / "channels").glob("*.npz"))
+        return dict(summary=summary, files={name: sha256_file(self.directory / name) for name in sorted(files)},
+                    mechanism_bytes=(self.directory / "mechanisms.jsonl").stat().st_size)
+
+    def finish_stack(self, model, training):
+        """Read the sealed probe plan. Only the best mechanism and associations are new."""
+        manifest = json.loads((self.directory / "manifest.json").read_text(encoding="utf-8"))
+        self._preserved_summary = training["summary"]
+        self.probes = manifest["probes"]
+        self.road_index = [row["index"] for row in manifest["query_roads"]]
+        self.node_ids = _read_node_ids(Path(self.run.package["node_mapping"]))
+        if (self.directory / "mechanisms.jsonl").stat().st_size == training["mechanism_bytes"]:
+            self.on_best(model)
+        self.on_predictions_ready(model)
+        self.finish(replay=True)
+
     def fail(self, exc: BaseException) -> None:
         if not self.active():
             return
@@ -1431,7 +1485,7 @@ class RunMonitor:
         for row in rows:
             destination = MOMENT_LAGS_JSONL if row.get("anchor_id") else UPDATE_SAMPLES_JSONL
             _append_jsonl(self.directory / destination, row)
-        if rows:
+        if rows and self.run.task.name != "AFRStack2I":
             self._rewrite_update_tables()
         self.monitor_seconds += time.perf_counter() - started
         del epoch, step_index
@@ -1444,7 +1498,8 @@ class RunMonitor:
         row = tracker.observe_after_step(model, skipped=skipped)
         if row is not None:
             _append_jsonl(self.directory / UPDATE_SAMPLES_JSONL, row)
-            self._rewrite_update_tables()
+            if self.run.task.name != "AFRStack2I":
+                self._rewrite_update_tables()
         self.monitor_seconds += time.perf_counter() - started
 
     def release_update_scratch(self) -> None:
@@ -2704,7 +2759,14 @@ class RunMonitor:
             "probes": details,
             "task_gradient": gradient,
         }
-        _append_jsonl(self.directory / "mechanisms.jsonl", record)
+        path = self.directory / "mechanisms.jsonl"
+        if phase == "best" and self.run.task.name == "AFRStack2I":
+            # Atomically extend the sealed prefix. A retry sees either zero or one best row.
+            record["checkpoint_sha256"] = self.run.config["stack_selection"]["inflow"]["sha256"]
+            line = json.dumps(_py(record), ensure_ascii=False, sort_keys=True) + "\n"
+            atomic_write_text(path, path.read_text(encoding="utf-8") + line)
+        else:
+            _append_jsonl(path, record)
         if epoch_index is not None:
             self.mechanism_epochs_done.append(int(epoch_index))
         self.monitor_seconds += self._clock() - started
@@ -3306,6 +3368,13 @@ class RunMonitor:
         from reimplementation.common.experiment_protocol import peak_memory_mb
 
         payload.update(peak_memory_mb(self._device()))
+        if replay and self.run.task.name == "AFRStack2I":
+            for key in ("rss_mb", "peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
+                payload["replay"][key] = payload[key]
+                payload[key] = prior[key]
+            payload["training_seal_sha256"] = self.run.config["stack_selection"]["seal"]
+            payload["replay"]["stack_test_sha256"] = self.run.config["stack_test_sha256"]
+            payload["replay"]["checkpoint_sha256"] = self.run.config["stack_selection"]["inflow"]["sha256"]
         atomic_write_json(self.directory / "summary.json", _py(payload))
 
 
@@ -3321,13 +3390,12 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     from data_root import parse_canonical_run
 
     raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    if raw.get("task") == "AFRStack2I":
+        raise RuntimeError("AFRStack2I replay requires the stage2 finish receipts")
     saved = with_legacy_defaults(raw)
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
-    if saved["task"] == "AFRStack2I":
-        from MSTT.data.afr_stack import restore
-        restore(config, saved)
     if device is not None:
         config["device"] = device
     identity = parse_canonical_run(run_dir)
@@ -3336,10 +3404,6 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     run = TaskRun(config, task=saved["task"], rate=saved["penetration"], output_root=output_root, splits=("train", "validation"))
     run.run_dir = run_dir
     checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
-    if saved["task"] == "AFRStack2I":
-        from MSTT.data.afr_stack import check_winner
-        from MSTT.run_contract import sha256_file
-        check_winner(run, checkpoint, "inflow", sha256_file(run_dir / "best_checkpoint.pt"))
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
     model.load_state_dict(checkpoint["model_state_dict"])

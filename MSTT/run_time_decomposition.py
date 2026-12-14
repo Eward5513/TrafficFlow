@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -198,9 +199,21 @@ def pressure_full() -> float:
     return 0.0
 
 
-def query_gpus() -> dict[int, dict]:
+def query_gpus(*, check_compute_mode: bool = False) -> dict[int, dict]:
+    def reading(raw):
+        if not check_compute_mode:
+            return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            return None
+        return value if math.isfinite(value) else None
+
+    fields = "index,uuid,memory.used,memory.free,utilization.gpu"
+    if check_compute_mode:
+        fields += ",compute_mode"
     listed = subprocess.run(
-        ["nvidia-smi", "--query-gpu=index,uuid,memory.used,memory.free,utilization.gpu", "--format=csv,noheader,nounits"],
+        ["nvidia-smi", "--query-gpu="+fields, "--format=csv,noheader,nounits"],
         check=True, capture_output=True, text=True,
     )
     apps = subprocess.run(
@@ -211,12 +224,20 @@ def query_gpus() -> dict[int, dict]:
     for line in listed.stdout.splitlines():
         if not line.strip():
             continue
-        index, uuid, used, free, util = [part.strip() for part in line.split(",")]
+        parts = [part.strip() for part in line.split(",")]
+        if check_compute_mode:
+            # A device without usable telemetry must not hide other healthy cards.
+            if len(parts) != 6 or not parts[0].isdigit():
+                continue
+            mode = parts.pop()
+        index, uuid, used, free, util = parts
         cards[int(index)] = {
-            "uuid": uuid, "memory_used": float(used), "memory_free": float(free),
-            "util": float(util), "pids": set(),
+            "uuid": uuid, "memory_used": reading(used), "memory_free": reading(free),
+            "util": reading(util), "pids": set(),
         }
         by_uuid[uuid] = int(index)
+        if check_compute_mode:
+            cards[int(index)]["compute_mode"] = mode
     for line in apps.stdout.splitlines():
         if not line.strip():
             continue
