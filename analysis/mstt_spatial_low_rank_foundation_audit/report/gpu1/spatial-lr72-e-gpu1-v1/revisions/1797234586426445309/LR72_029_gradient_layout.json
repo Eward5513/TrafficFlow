@@ -1,0 +1,470 @@
+{
+  "schema": 2,
+  "model": "LR72_029",
+  "checkpoint_sha256": "7d962f2063b8f42e4af321846e8cd4cbecc762ea7687eff3bf9f949ca37759a2",
+  "parameters": [
+    {
+      "name": "q_norm.weight",
+      "offset": 0,
+      "length": 24,
+      "shape": [
+        24
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "k_norm.weight",
+      "offset": 24,
+      "length": 24,
+      "shape": [
+        24
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.left",
+      "offset": 48,
+      "length": 9216,
+      "shape": [
+        4,
+        96,
+        24
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.right",
+      "offset": 9264,
+      "length": 9216,
+      "shape": [
+        4,
+        24,
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.router.0.weight",
+      "offset": 18480,
+      "length": 768,
+      "shape": [
+        8,
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.router.0.bias",
+      "offset": 19248,
+      "length": 8,
+      "shape": [
+        8
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.router.2.weight",
+      "offset": 19256,
+      "length": 768,
+      "shape": [
+        96,
+        8
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.router.2.bias",
+      "offset": 20024,
+      "length": 96,
+      "shape": [
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "dense.k",
+      "offset": 20120,
+      "length": 9216,
+      "shape": [
+        96,
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "dense.q",
+      "offset": 29336,
+      "length": 9216,
+      "shape": [
+        96,
+        96
+      ],
+      "dtype": "torch.float32"
+    }
+  ],
+  "groups": {
+    "spatial": [
+      [
+        0,
+        38552
+      ]
+    ],
+    "q_norm": [
+      [
+        0,
+        24
+      ]
+    ],
+    "k_norm": [
+      [
+        24,
+        48
+      ]
+    ],
+    "projections": [
+      [
+        48,
+        18480
+      ],
+      [
+        20120,
+        38552
+      ]
+    ],
+    "vo": [
+      [
+        48,
+        20120
+      ]
+    ],
+    "vo.left": [
+      [
+        48,
+        9264
+      ]
+    ],
+    "vo.factors": [
+      [
+        48,
+        18480
+      ]
+    ],
+    "vo.h0": [
+      [
+        48,
+        2352
+      ],
+      [
+        9264,
+        11568
+      ],
+      [
+        19256,
+        19448
+      ],
+      [
+        20024,
+        20048
+      ]
+    ],
+    "vo.left.h0": [
+      [
+        48,
+        2352
+      ]
+    ],
+    "vo.h1": [
+      [
+        2352,
+        4656
+      ],
+      [
+        11568,
+        13872
+      ],
+      [
+        19448,
+        19640
+      ],
+      [
+        20048,
+        20072
+      ]
+    ],
+    "vo.left.h1": [
+      [
+        2352,
+        4656
+      ]
+    ],
+    "vo.h2": [
+      [
+        4656,
+        6960
+      ],
+      [
+        13872,
+        16176
+      ],
+      [
+        19640,
+        19832
+      ],
+      [
+        20072,
+        20096
+      ]
+    ],
+    "vo.left.h2": [
+      [
+        4656,
+        6960
+      ]
+    ],
+    "vo.h3": [
+      [
+        6960,
+        9264
+      ],
+      [
+        16176,
+        18480
+      ],
+      [
+        19832,
+        20024
+      ],
+      [
+        20096,
+        20120
+      ]
+    ],
+    "vo.left.h3": [
+      [
+        6960,
+        9264
+      ]
+    ],
+    "vo.right": [
+      [
+        9264,
+        18480
+      ]
+    ],
+    "vo.right.h0": [
+      [
+        9264,
+        11568
+      ]
+    ],
+    "vo.right.h1": [
+      [
+        11568,
+        13872
+      ]
+    ],
+    "vo.right.h2": [
+      [
+        13872,
+        16176
+      ]
+    ],
+    "vo.right.h3": [
+      [
+        16176,
+        18480
+      ]
+    ],
+    "routers": [
+      [
+        18480,
+        20120
+      ]
+    ],
+    "vo.router": [
+      [
+        18480,
+        20120
+      ]
+    ],
+    "vo.router.0.weight": [
+      [
+        18480,
+        19248
+      ]
+    ],
+    "vo.router.shared": [
+      [
+        18480,
+        19256
+      ]
+    ],
+    "vo.router.0.bias": [
+      [
+        19248,
+        19256
+      ]
+    ],
+    "vo.router.2.weight": [
+      [
+        19256,
+        20024
+      ]
+    ],
+    "vo.router.h0": [
+      [
+        19256,
+        19448
+      ],
+      [
+        20024,
+        20048
+      ]
+    ],
+    "vo.router.2.weight.h0": [
+      [
+        19256,
+        19448
+      ]
+    ],
+    "vo.router.h1": [
+      [
+        19448,
+        19640
+      ],
+      [
+        20048,
+        20072
+      ]
+    ],
+    "vo.router.2.weight.h1": [
+      [
+        19448,
+        19640
+      ]
+    ],
+    "vo.router.h2": [
+      [
+        19640,
+        19832
+      ],
+      [
+        20072,
+        20096
+      ]
+    ],
+    "vo.router.2.weight.h2": [
+      [
+        19640,
+        19832
+      ]
+    ],
+    "vo.router.h3": [
+      [
+        19832,
+        20024
+      ],
+      [
+        20096,
+        20120
+      ]
+    ],
+    "vo.router.2.weight.h3": [
+      [
+        19832,
+        20024
+      ]
+    ],
+    "vo.router.2.bias": [
+      [
+        20024,
+        20120
+      ]
+    ],
+    "vo.router.2.bias.h0": [
+      [
+        20024,
+        20048
+      ]
+    ],
+    "vo.router.2.bias.h1": [
+      [
+        20048,
+        20072
+      ]
+    ],
+    "vo.router.2.bias.h2": [
+      [
+        20072,
+        20096
+      ]
+    ],
+    "vo.router.2.bias.h3": [
+      [
+        20096,
+        20120
+      ]
+    ],
+    "k": [
+      [
+        20120,
+        29336
+      ]
+    ],
+    "k.h0": [
+      [
+        20120,
+        22424
+      ]
+    ],
+    "k.h1": [
+      [
+        22424,
+        24728
+      ]
+    ],
+    "k.h2": [
+      [
+        24728,
+        27032
+      ]
+    ],
+    "k.h3": [
+      [
+        27032,
+        29336
+      ]
+    ],
+    "q": [
+      [
+        29336,
+        38552
+      ]
+    ],
+    "q.h0": [
+      [
+        29336,
+        31640
+      ]
+    ],
+    "q.h1": [
+      [
+        31640,
+        33944
+      ]
+    ],
+    "q.h2": [
+      [
+        33944,
+        36248
+      ]
+    ],
+    "q.h3": [
+      [
+        36248,
+        38552
+      ]
+    ]
+  },
+  "units": "half-open offsets into flat float32 VJP; groups overlap"
+}

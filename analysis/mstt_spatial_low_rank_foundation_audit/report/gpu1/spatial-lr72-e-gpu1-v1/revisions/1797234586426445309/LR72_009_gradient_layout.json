@@ -1,0 +1,266 @@
+{
+  "schema": 2,
+  "model": "LR72_009",
+  "checkpoint_sha256": "f17aee01c8dc4789c6c437027aad85383bbbea4b0ec80fdc6858d4429b023bbe",
+  "parameters": [
+    {
+      "name": "q_norm.weight",
+      "offset": 0,
+      "length": 24,
+      "shape": [
+        24
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "k_norm.weight",
+      "offset": 24,
+      "length": 24,
+      "shape": [
+        24
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.left",
+      "offset": 48,
+      "length": 6144,
+      "shape": [
+        4,
+        96,
+        16
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "factors.vo.right",
+      "offset": 6192,
+      "length": 6144,
+      "shape": [
+        4,
+        16,
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "dense.k",
+      "offset": 12336,
+      "length": 9216,
+      "shape": [
+        96,
+        96
+      ],
+      "dtype": "torch.float32"
+    },
+    {
+      "name": "dense.q",
+      "offset": 21552,
+      "length": 9216,
+      "shape": [
+        96,
+        96
+      ],
+      "dtype": "torch.float32"
+    }
+  ],
+  "groups": {
+    "spatial": [
+      [
+        0,
+        30768
+      ]
+    ],
+    "q_norm": [
+      [
+        0,
+        24
+      ]
+    ],
+    "k_norm": [
+      [
+        24,
+        48
+      ]
+    ],
+    "projections": [
+      [
+        48,
+        30768
+      ]
+    ],
+    "vo": [
+      [
+        48,
+        12336
+      ]
+    ],
+    "vo.left": [
+      [
+        48,
+        6192
+      ]
+    ],
+    "vo.factors": [
+      [
+        48,
+        12336
+      ]
+    ],
+    "vo.h0": [
+      [
+        48,
+        1584
+      ],
+      [
+        6192,
+        7728
+      ]
+    ],
+    "vo.left.h0": [
+      [
+        48,
+        1584
+      ]
+    ],
+    "vo.h1": [
+      [
+        1584,
+        3120
+      ],
+      [
+        7728,
+        9264
+      ]
+    ],
+    "vo.left.h1": [
+      [
+        1584,
+        3120
+      ]
+    ],
+    "vo.h2": [
+      [
+        3120,
+        4656
+      ],
+      [
+        9264,
+        10800
+      ]
+    ],
+    "vo.left.h2": [
+      [
+        3120,
+        4656
+      ]
+    ],
+    "vo.h3": [
+      [
+        4656,
+        6192
+      ],
+      [
+        10800,
+        12336
+      ]
+    ],
+    "vo.left.h3": [
+      [
+        4656,
+        6192
+      ]
+    ],
+    "vo.right": [
+      [
+        6192,
+        12336
+      ]
+    ],
+    "vo.right.h0": [
+      [
+        6192,
+        7728
+      ]
+    ],
+    "vo.right.h1": [
+      [
+        7728,
+        9264
+      ]
+    ],
+    "vo.right.h2": [
+      [
+        9264,
+        10800
+      ]
+    ],
+    "vo.right.h3": [
+      [
+        10800,
+        12336
+      ]
+    ],
+    "k": [
+      [
+        12336,
+        21552
+      ]
+    ],
+    "k.h0": [
+      [
+        12336,
+        14640
+      ]
+    ],
+    "k.h1": [
+      [
+        14640,
+        16944
+      ]
+    ],
+    "k.h2": [
+      [
+        16944,
+        19248
+      ]
+    ],
+    "k.h3": [
+      [
+        19248,
+        21552
+      ]
+    ],
+    "q": [
+      [
+        21552,
+        30768
+      ]
+    ],
+    "q.h0": [
+      [
+        21552,
+        23856
+      ]
+    ],
+    "q.h1": [
+      [
+        23856,
+        26160
+      ]
+    ],
+    "q.h2": [
+      [
+        26160,
+        28464
+      ]
+    ],
+    "q.h3": [
+      [
+        28464,
+        30768
+      ]
+    ]
+  },
+  "units": "half-open offsets into flat float32 VJP; groups overlap"
+}
