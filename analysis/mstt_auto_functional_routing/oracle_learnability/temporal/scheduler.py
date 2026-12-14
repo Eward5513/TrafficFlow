@@ -1,4 +1,5 @@
 """One bounded admission queue across all stages, with durable worker registration."""
+import errno
 import os
 from pathlib import Path
 import resource
@@ -13,17 +14,21 @@ from data_root import code_root
 from task_runtime import gpu_lock_dir
 from MSTT.afr_runtime import GIB, check_mount
 from MSTT.run_time_decomposition import GpuLease, query_gpus, rss_bytes, start_ticks
-from ..frozen.inventory import file_stamp
+from ..frozen.inventory import SHARD, file_stamp
 from ..frozen.runtime import versions
-from ..frozen.store import IdentityError, checked, ref, seal, unseal
+from ..frozen.store import IdentityError, checked, ref, seal, tag, unseal
 from ..protocol import digest, read, require, write
 from ..run import usage
 from ..full_representation.design import git
 from ..full_representation.scheduler import environment, live, resources, validate_sources
-from .budget import BudgetStop, Ledger, arm
-from .design import BATCH, FIT, GPU, LIGHT, MAE, STAGES, VERSION, fingerprint, inventory, paths, plan, review4
+from . import resident
+from .design import (BATCH, FIT, GPU, LIGHT, MAE, STAGES, VERSION, fingerprint, inventory, paths, plan,
+                     review4, test_score_root)
 
-GPU_WORKERS, CPU_WORKERS = 4, 8
+GPU_WORKERS, CPU_WORKERS = plan()["gpu_workers"], 8
+SHARED = ("prepare", "cache", "rebuild", *FIT, "score")
+PRIVATE = 32*GIB
+HEADROOM = 2*GIB
 POLL = 20
 
 
@@ -44,8 +49,7 @@ def verify_slot(slot):
     archive = slot["archive"]
     require(set(archive) == {"history.json", "resolved_config.json", "selection.json", "source_manifest.json"},
             "archive inventory")
-    for item in archive.values():
-        checked(item)
+    checked(archive["resolved_config.json"])
     source = read(checked(archive["source_manifest.json"]))
     require(source["checkpoint_sha"] == slot["checkpoint_sha"]
             and read(checked(source["request"]))["signature"] == slot["signature"]
@@ -57,9 +61,9 @@ def verify_slot(slot):
     require(slot["status"] == "trained" and slot["archive_verified"] and
             len(slot["history"]) == slot["step"] and slot["stop"], "incomplete training")
     if slot["method"] in LIGHT:
-        require(10 <= slot["step"] <= 50, "MLP budget")
+        require(10 <= slot["step"] <= 50, "MLP epochs")
     else:
-        require(slot["step"] == 100, "TSF budget")
+        require(slot["step"] == 100, "TSF epochs")
     best = slot["best"][MAE]
     checked(best["file"])
     row = min(slot["history"], key=lambda r: r["validation"]["inflow_mae"])
@@ -69,21 +73,35 @@ def verify_slot(slot):
 def verify_files(stage, files):
     for item in files.values():
         checked(item)
-    if stage == "source":
+    if stage == "prepare":
+        require(read(checked(files["prepared.json"]))["blocks"] == 40, "preparation coverage")
+    elif stage == "rebuild":
+        require(read(checked(files["recomputed.json"]))["verified"] == 40, "recomputation coverage")
+    elif stage == "source":
         validate_sources(files["dataset.json"])
     elif stage in FIT:
         for method in (LIGHT if stage == "light" else [stage]):
             verify_slot(read(checked(files[method+".json"])))
     elif stage in ("cache", "test"):
-        rows = read(checked(files["cache.json"]))["blocks"]
-        require(len(rows) == (25 if stage == "test" else 40), "cache coverage")
-        for r in rows:
-            for item in (r["file"], r["flat"]):
-                require(file_stamp(Path(item["path"])) == item["gpu4_stamp"], item["path"])
-            require(not r["qc"]["issues"], "replay failure")
-    elif stage == "score":
+        doc = read(checked(files["cache.json"]))
+        dataset = read(checked(doc["dataset"]))
+        blocks = [b for b in dataset["blocks"] if (b["split"] == "test") == (stage == "test")]
+        require(len(blocks) == (25 if stage == "test" else 40) and doc["flat_archived"] is False
+                and doc["checkpoint_sha"] == dataset["checkpoint_sha"] and doc["implementation"]
+                and doc["tap"] == plan()["positions"][dataset["key"][0]], "cache coverage")
+        for b, r in zip(blocks, doc["blocks"], strict=True):
+            item = r["file"]
+            require(file_stamp(Path(item["path"])) == item["gpu4_stamp"] and item["arrays"] == SHARD, item["path"])
+            require(r["block"] == tag(b) and r["source"] == digest(b) and r["sequence_sha"] == b.get("sequence_sha", r["sequence_sha"])
+                    and "flat" not in r and r["flat_schema"] == resident.FLAT and set(r["physical_sha"]) == set(SHARD)
+                    and all(len(h) == 64 for h in (r["flat_sha"], r["sequence_sha"], *r["physical_sha"].values()))
+                    and not r["qc"]["issues"], "feature evidence")
+    if stage in ("score", "test"):
         doc = read(checked(files["decision_manifest.json"]))
-        require(len(doc["files"]) == (25 if doc["split"] == "test" else 20), "score coverage")
+        require((doc["split"] == "test") == (stage == "test")
+                and len(doc["files"]) == (25 if stage == "test" else 20), "score coverage")
+        if stage == "test":
+            require(doc["cache"] == files["cache.json"], "streamed test identity")
         for entry in doc["files"]:
             item = entry["file"]
             require(file_stamp(Path(item["path"])) == item["gpu4_stamp"], item["path"])
@@ -121,7 +139,8 @@ def source(req, folder):
 def compute(req, folder):
     stage = req["stage"]
     import torch
-    torch.set_num_threads(len(req["cpus"]))
+    helpers = {"test": 2, "score": 1, "cache": 1, "rebuild": 1}.get(stage, 0)
+    torch.set_num_threads(max(1, len(req["cpus"])-helpers))
     torch.set_num_interop_threads(1)
     if stage in GPU:
         require(torch.cuda.device_count() == 1 and os.environ["CUDA_VISIBLE_DEVICES"] == req["uuid"], "GPU mapping")
@@ -130,7 +149,10 @@ def compute(req, folder):
         torch.backends.cudnn.allow_tf32 = False
     if stage == "source":
         return source(req, folder)
-    if stage in ("cache", "test"):
+    if stage == "prepare":
+        from .cache import prepare
+        return prepare(req, folder)
+    if stage in ("cache", "test", "rebuild"):
         from .cache import cache
         return cache(req, folder)
     if stage in FIT:
@@ -170,7 +192,6 @@ def worker(request):
         require(checked(registration["request"]) == request and request == Path(req["attempt"])/"request.json",
                 "launch identity")
         if stage in GPU:
-            arm(req)
             lock = gpu_lock_dir()/(req["uuid"]+".lock")
             require(os.path.samestat(os.fstat(req["fd"]), lock.stat()), "inherited GPU lock")
         os.sched_setaffinity(0, req["cpus"])
@@ -179,6 +200,8 @@ def worker(request):
         folder.mkdir(parents=True)
         partial = compute(req, folder)
         files = {str(p.relative_to(folder)): ref(p) for p in sorted(folder.rglob("*")) if p.is_file()}
+        if stage == "test":
+            files["decision_manifest.json"] = ref(test_score_root(req)/req["generation"]/"decision_manifest.json")
         verify_files(stage, files)
         verify_request(req)
         if stage in GPU:
@@ -186,8 +209,6 @@ def worker(request):
             result["gpu_peak_bytes"] = torch.cuda.max_memory_allocated()
         require(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024 <= req["memory_bytes"], "RSS limit")
         result.update(files=files, status="partial" if partial else "complete")
-    except BudgetStop as exc:
-        result.update(status="budget_blocked", error=str(exc))
     except InterruptedError:
         result.update(status="stopped")
     except Exception as exc:
@@ -196,7 +217,7 @@ def worker(request):
     result.update(usage(start, cpu), ended=time.time(), end_monotonic=time.monotonic())
     check_mount(attempt)
     seal(attempt/"receipt.json", result)
-    return {"complete": 0, "partial": 0, "stopped": 3, "blocked": 2, "budget_blocked": 4}[result["status"]]
+    return {"complete": 0, "partial": 0, "stopped": 3, "blocked": 2}[result["status"]]
 
 
 class Queue:
@@ -204,8 +225,8 @@ class Queue:
         self.ops, self.audit, _ = paths()
         self.session = session
         self.stop = self.ops/"STOP"
-        self.ledger = Ledger(self.ops)
-        self.todo, self.results, self.failures, self.signatures = {}, {}, {}, {}
+        self.shared, self.lifecycle = {}, {}
+        self.todo, self.results, self.signatures = {}, {}, {}
         self.active = {}
         self.children = {}
         self.blocked = {}
@@ -213,8 +234,8 @@ class Queue:
         self.registry = self.ops/"active.json"
         self.owner = dict(pid=os.getpid(), start_ticks=start_ticks(os.getpid()), session=str(session))
         hw = resources()
-        self.budget = hw["budget"]
-        require(self.budget >= 18*GIB and hw["cpus"] >= 2, "insufficient host resources")
+        self.memory_limit = hw["budget"]  # v4 host RAM allowance, in bytes
+        require(self.memory_limit >= PRIVATE+HEADROOM and hw["cpus"] >= 2, "insufficient host resources")
         self.cpus = sorted(os.sched_getaffinity(0))[:hw["cpus"]]
         os.sched_setaffinity(0, self.cpus)
         self.versions = versions()
@@ -228,8 +249,6 @@ class Queue:
                 if self.active:
                     time.sleep(POLL)
             self.persist()
-        for token in self.ledger.rows:
-            self.ledger.finish(token, "controller_lost", recovered=True)
 
     def persist(self):
         seal(self.registry, dict(batch=BATCH, workers=self.active))
@@ -242,10 +261,14 @@ class Queue:
             active[k] = dict(e, rss=rss_bytes(e["pid"]), progress=read(progress) if progress.exists() else {})
         now = time.time()
         write(self.ops/"status.json", dict(**self.owner, phase=phase, time=now, wait=wait,
-              active=active, gpu=self.ledger.summary(), pending=list(self.todo), blocked=self.blocked, packages=self.packages, resources=resources(), budget=self.budget))
+              active=active, pending=list(self.todo), blocked=self.blocked, packages=self.packages,
+              resources=resources(), memory_limit=self.memory_limit, shared=self.lifecycle,
+              shared_allocated_bytes=sum(os.fstat(f.fileno()).st_blocks*512 for f in self.shared.values()),
+              tmpfs_free_bytes=resident.capacity().free if self.shared else None,
+              completed_gpu_hours=sum(r["seconds"] for r in self.results.values() if r["uuid"])/3600))
         write(self.ops/"heartbeat", str(now))
 
-    def launch(self, name, spec, cpus, cap, lease, seconds, start):
+    def launch(self, name, spec, cpus, cap, lease):
         stage, key, signature = spec["stage"], spec["key"], spec["signature"]
         token = uuid4().hex
         attempt = self.ops/"attempts"/stage/key/signature/token
@@ -256,17 +279,29 @@ class Queue:
         req = dict(spec, attempt=str(attempt), generation=token, folder=str(folder), cpus=cpus, uuid=uuid,
                    commit=self.commit,
                    fd=fd, stop=str(self.stop), memory_bytes=cap)
-        if lease:
-            req["deadline"] = start+seconds
-            self.ledger.reserve(req, seconds, start)
+        inherited = [fd] if lease else []
+        if stage in SHARED:
+            obj = key.split(".")[0]
+            ram_fd = self.shared[obj].fileno()
+            stat = os.fstat(ram_fd)
+            req.update(memory_bytes=cap+resident.BYTES, shared_identity=[stat.st_dev, stat.st_ino, stat.st_size])
+            req["resident_log"] = str(self.session/"resident.json")
+            if stage != "prepare":
+                prepared = read(checked(self.results["prepare/"+obj]["files"]["prepared.json"]))
+                require(prepared["shared"] == req["shared_identity"]
+                        and prepared["dataset"] == self.results["source/"+obj]["files"]["dataset.json"],
+                        "resident preparation identity")
+            inherited.append(ram_fd)
         path = attempt/"request.json"
         write(path, req)
         env = environment(self.ops/"temp"/token, len(cpus), uuid)
+        if stage in SHARED:
+            env["AFR5_RAM_FD"] = str(ram_fd)
         argv = [sys.executable, "-B", "-u", "-m", __package__, "--worker", str(path)]
         with (attempt/"worker.log").open("xb") as log:
             proc = subprocess.Popen(argv, cwd=code_root(), env=env, stdin=subprocess.PIPE,
                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                    pass_fds=(fd,) if lease else ())
+                                    pass_fds=tuple(inherited))
         if lease:
             lease.handle.close()
         ticks = start_ticks(proc.pid)
@@ -307,11 +342,19 @@ class Queue:
                     versions=self.versions, inputs=inputs, plan=plan())
         spec.update(signature=digest(spec))
         self.signatures[name] = spec["signature"]
-        result = self.reuse(spec)
+        result = None if stage in ("prepare", "rebuild") else self.reuse(spec)
         if result:
             self.results[name] = result
         elif enabled:
             self.todo[name] = spec
+            obj = key.split(".")[0]
+            # A durable manifest never implies that a previous process still owns RAM.
+            if stage in ("cache", *FIT, "score") and "prepare/"+obj not in self.signatures:
+                dataset = self.results["source/"+obj]["files"]["dataset.json"]
+                self.need("prepare", obj, dict(dataset=dataset), True)
+                if stage != "cache":
+                    cache = self.results["cache/"+obj]["files"]["cache.json"]
+                    self.need("rebuild", obj, dict(dataset=dataset, cache=cache), True)
         else:
             self.blocked[name] = "missing or invalid prerequisite"
         return result
@@ -322,8 +365,6 @@ class Queue:
             if proc.poll() is None:
                 continue
             spec = self.todo[name]
-            if entry["uuid"]:
-                self.ledger.finish(entry["generation"], f"exit_{proc.returncode}")
             del self.active[name], self.children[name]
             self.persist()
             path = Path(entry["request"]["path"]).parent/"receipt.json"
@@ -337,43 +378,54 @@ class Queue:
                 del self.todo[name]
             except (OSError, IdentityError, ValueError, KeyError, TypeError) as exc:
                 write(self.session/(entry["generation"]+"_failure.json"), dict(reason=repr(exc), path=str(path)))
-                if self.stop.exists():
-                    continue
-                if proc.returncode == 4:
-                    # An exhausted slice may be resumed. Avoid repeated reloads with no progress.
-                    if self.ledger.rows[entry["generation"]]["seconds"] < 60:
-                        self.blocked[name] = "budget_blocked"
-                        del self.todo[name]
-                    continue
-                self.failures[name] = self.failures.get(name, 0)+1
-                if self.failures[name] >= 3:
-                    self.blocked[name] = repr(exc)
-                    del self.todo[name]
+                self.blocked[name] = repr(exc)
+                del self.todo[name]
 
-    def dispatch(self, reserve):
+    def release_idle(self):
+        pending = {spec["key"].split(".")[0] for spec in self.todo.values()}
+        for key in list(self.shared):
+            if key not in pending:
+                self.shared.pop(key).close()
+                self.lifecycle[key].update(released=time.time(), stopped=self.stop.exists(), failed=any(
+                    name.split("/")[-1].split(".")[0] == key for name in self.blocked))
+                write(self.session/"resident.json", self.lifecycle)
+
+    def dispatch(self):
         if self.stop.exists():
             if not self.active:
+                self.todo.clear()
+                self.release_idle()
                 raise InterruptedError("STOP")
             self.beat("draining")
             time.sleep(POLL)
             return
         wait = {}
-        priority = ("report", "T-MAE", "score", "test", "light", "cache", "T-CE", "audit", "threshold", "source")
+        priority = ("report", "score", "T-MAE", "T-CE", "light", "test", "cache", "rebuild",
+                    "audit", "threshold", "prepare", "source")
         for name in sorted(self.todo, key=lambda n: priority.index(self.todo[n]["stage"])):
             if name in self.active or self.stop.exists():
                 continue
             spec = self.todo[name]
             stage = spec["stage"]
+            obj = spec["key"].split(".")[0]
             gpu = stage in GPU
+            if gpu and stage in SHARED:
+                deps = ["prepare/"+obj]
+                if stage in (*FIT, "score") and "rebuild/"+obj in self.signatures:
+                    deps.append("rebuild/"+obj)
+                if any(n in self.blocked for n in deps):
+                    self.blocked[name] = "resident input failed"
+                    del self.todo[name]
+                    continue
+                if any(n not in self.results for n in deps):
+                    continue
             cards = sum(bool(e["uuid"]) for e in self.active.values())
             if (gpu and cards >= GPU_WORKERS) or (not gpu and len(self.active)-cards >= CPU_WORKERS):
                 continue
-            running = [self.todo[n]["stage"] for n in self.active]
-            if stage in ("cache", "test") and any(s in ("cache", "test") for s in running):
-                wait[name] = "CPU2 cache writer"
-                continue
-            if stage in ("light", "score") and any(s in ("light", "score") for s in running):
-                wait[name] = "CPU2 sequence reader"
+            # Limit simultaneous CPU2 bulk streams, independently of compute-only fits.
+            bulk = ("source", "prepare", "cache", "test", "score", "audit", "threshold")
+            if stage in bulk and sum(self.todo[n]["stage"] in bulk for n in self.active) >= 2:
+                wait[name] = "CPU2 I/O"
                 continue
             hw = resources()
             used = {c for e in self.active.values() for c in e["cpus"]}
@@ -386,32 +438,40 @@ class Queue:
             else:
                 threads = max(1, total//(16 if has_gpu else 8))
             cpus = free[:threads]
-            cap = (104 if stage == "light" else 32)*GIB
-            reserved = sum(e["cap"] for e in self.active.values())
-            if cap > self.budget-2*GIB or total < 1:
-                self.blocked[name] = "insufficient cgroup or memory budget"
+            private = HEADROOM + sum(e["cap"] for e in self.active.values()) + PRIVATE
+            extra = resident.BYTES if stage == "prepare" else 0
+            if extra+PRIVATE+HEADROOM > min(hw["total"]//2, hw["total"]-hw["reserve"]) or total < 1:
+                self.blocked[name] = "insufficient cgroup or host memory"
                 del self.todo[name]
                 continue
-            if not cpus or reserved+cap+2*GIB > min(self.budget, hw["available"]-hw["reserve"]):
+            self.memory_limit = max(self.memory_limit, hw["budget"])
+            # MemAvailable/cgroup already reflect allocated shmem. Charge it
+            # once against the session ceiling, not once per mapping.
+            if (not cpus or private+extra+len(self.shared)*resident.BYTES > self.memory_limit
+                    or private+extra > hw["available"]-hw["reserve"]):
                 wait[name] = "CPU/RAM"
                 continue
-            seconds = 0
-            if gpu:
-                # Protect future test extraction and scoring. Admission of extras is deferred by the DAG.
-                left = self.ledger.summary()["remaining_seconds"]
-                if stage not in ("score", "test"):
-                    left -= reserve
-                seconds = min(int(left), 5*3600 if stage.startswith("T-") else 3600)
-                minimum = 600 if stage in FIT else 300
-                if seconds < minimum:
-                    if cards:
-                        wait[name] = "pending reservation release"
-                    else:
-                        self.blocked[name] = "budget_blocked"
-                        del self.todo[name]
+            if stage == "prepare":
+                capacity = resident.capacity()
+                if resident.BYTES+HEADROOM > capacity.total:
+                    self.blocked[name] = "tmpfs too small for one object"
+                    del self.todo[name]
                     continue
+                if len(self.shared) >= GPU_WORKERS or capacity.free < resident.BYTES+HEADROOM:
+                    wait[name] = "resident objects/tmpfs"
+                    continue
+                try:
+                    self.shared[obj] = resident.allocate()
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOSPC, errno.ENOMEM):
+                        raise
+                    wait[name] = str(exc)
+                    continue
+                stat = os.fstat(self.shared[obj].fileno())
+                self.lifecycle[obj] = dict(allocated=time.time(), bytes=stat.st_size,
+                                           allocated_bytes=stat.st_blocks*512, device=stat.st_dev, inode=stat.st_ino)
+                write(self.session/"resident.json", self.lifecycle)
             check_mount(self.ops)
-            start = time.monotonic()
             lease = lease_idle() if gpu else None
             if gpu and not lease:
                 wait[name] = "idle GPU"
@@ -420,7 +480,7 @@ class Queue:
                 if lease:
                     lease.release()
                 break
-            self.launch(name, spec, cpus, cap, lease, seconds, start)
+            self.launch(name, spec, cpus, PRIVATE, lease)
         self.beat("running", wait)
         if self.active or wait:
             time.sleep(5 if self.active else POLL)

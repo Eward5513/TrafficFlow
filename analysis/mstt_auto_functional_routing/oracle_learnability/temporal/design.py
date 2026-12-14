@@ -3,7 +3,7 @@ from pathlib import Path
 
 from data_root import code_root, xuancheng26_training_results_3s_root
 from ..frozen.inventory import extraction_code
-from ..frozen.store import KEYS
+from ..frozen.store import KEYS, stopped
 from ..full_representation import design as v4
 from ..protocol import CHANNELS, NAME, read, require, sha
 
@@ -15,10 +15,14 @@ HERE = Path(__file__).resolve().parent
 LIGHT = ["M16", "M64", "F16", "F64", "F64-MAE"]
 EXTRA = ("C_30min", "C_day")
 FIT = ("light", "T-MAE", "T-CE")
-GPU = ("cache", *FIT, "test", "score")
-STAGES = ("source", *GPU, "audit", "threshold", "report")
-LIMIT = 48 * 3600
+GPU = ("cache", "rebuild", *FIT, "test", "score")
+STAGES = ("source", "prepare", *GPU, "audit", "threshold", "report")
 MAE = v4.MAE
+
+
+def boundary(req):
+    if stopped(req):
+        raise InterruptedError("STOP")
 
 
 def methods(key):
@@ -46,13 +50,18 @@ def plan():
                 tsf=dict(batch_size=16, eval_batch_size=32, optimizer="AdamW", learning_rate=.001,
                          weight_decay=.0001, clip_grad_norm=5., epochs=100, lr_scheduler="cosine",
                          lr_min=1e-6, lr_warmup_epochs=5, lr_warmup_init=1e-6),
-                gpu_hours=dict(total=48, shared=8, main=32, supplemental=8, concurrency=4))
+                gpu_workers=4, storage="shared tmpfs train/validation, streamed test, physical archives on CPU2")
 
 
 def paths():
     base = xuancheng26_training_results_3s_root()
     return (base/"operations"/NAME/BATCH, base/"audits"/NAME/BATCH,
             code_root()/"analysis"/NAME/"report/gpu4"/BATCH)
+
+
+def test_score_root(req):
+    # Fused test runs share a generation, retaining the separate score tree.
+    return paths()[1]/"score"/(req["key"]+".test")/req["signature"]
 
 
 def review4():
@@ -75,9 +84,10 @@ def inventory():
 
 
 def fingerprint(stage):
-    common = ["design", "scheduler", "__init__", "__main__", "budget"]
+    common = ["design", "scheduler", "__init__", "__main__", "resident"]
     extra = (["cache", "fit"] if stage in FIT else
-             dict(source=[], cache=["cache"], test=["cache"], score=["cache", "fit", "score"],
+             dict(source=[], prepare=["cache"], cache=["cache"], rebuild=["cache"],
+                  test=["cache", "fit", "score"], score=["cache", "fit", "score"],
                   audit=["audit", "cache"], threshold=["audit"], report=["report"])[stage])
     files = [HERE/(name+".py") for name in common+extra]
     files.extend(HERE.parent/(n+".py") for n in ("cost_sensitive/repair", "full_representation/source",

@@ -98,4 +98,4 @@ cat "$AUDIT/QC.json" "$AUDIT/BLOCKERS.md" "$AUDIT/REPORT.md"
 
 [完整时序路由与两阶段独立 TSF](oracle_learnability/temporal/README.md)
 固定原 C/E 预测器，比较 40 条轻量、8 条 T-MAE 和 2 条 T-CE 轨迹。
-GPU4 全流程、48 卡时账本、分侧审计、恢复与本地结果提交均使用独立入口。
+GPU4 独立入口按对象共享内存，最多同时用四卡，50 条全部必跑，卡时仅作统计。分侧审计与本地结果提交由同一入口完成。

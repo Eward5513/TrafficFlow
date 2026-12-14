@@ -20,10 +20,10 @@ from .scheduler import Queue, verify_files, verify_slot, worker
 
 
 def deliver_package(queue, package, upstream, provenance):
-    request = dict(upstream=upstream, errors=queue.blocked.copy(), ledger=ref(queue.ledger.path), **provenance)
+    request = dict(upstream=upstream, errors=queue.blocked.copy(), resident=queue.lifecycle, **provenance)
     queue.need("report", package, request, True)
     while queue.todo:
-        queue.dispatch(0)
+        queue.dispatch()
         queue.poll()
     r = queue.results.get("report/"+package)
     require(r, f"{package} report failed: {queue.blocked}")
@@ -88,7 +88,7 @@ def select(queue, key, dataset, cache, stages):
         if r:
             slots.update({m: r["files"][m+".json"] for m in (LIGHT if stage == "light" else [stage])})
         elif stage == "light":
-            # A later method may have exhausted the budget. Preserve completed trajectories.
+            # Preserve completed trajectories if a later method failed.
             signature = queue.signatures.get(stage+"/"+key)
             if not signature:
                 continue
@@ -125,7 +125,7 @@ def select(queue, key, dataset, cache, stages):
 
 def pipeline(queue, args):
     provenance = dict(review=inventory(), mapping=mapping())
-    locks, datasets = {}, {}
+    locks, datasets, ready = {}, {}, set()
     phases = ["source", "cache", "fit", "test", "score", "audit", "threshold", "report"]
     target = phases.index("report" if args.stage == "all" else args.stage)
 
@@ -134,10 +134,6 @@ def pipeline(queue, args):
 
     def done(name):
         return name in queue.blocked or name in queue.results
-
-    def primary_done(k):
-        return ("source/"+k in queue.blocked or "cache/"+k in queue.blocked or
-                all(done(stage+"/"+k) for stage in FIT[:2]))
 
     def advance(key):
         src = queue.need("source", key, provenance, enabled("source"))
@@ -151,36 +147,29 @@ def pipeline(queue, args):
             return
         train = cache["files"]["cache.json"]
         inputs = dict(dataset=dataset, cache=train, checkpoint_sha=datasets[key]["checkpoint_sha"])
-        for stage in FIT[:2]:
+        stages = FIT if key in EXTRA else FIT[:2]
+        for stage in stages:
             queue.need(stage, key, inputs, enabled("fit"))
-        if not primary_done(key):
+        if not all(done(stage+"/"+key) for stage in stages):
             return
-        stages = list(FIT[:2])
-        if key in EXTRA:
-            if not all(primary_done(k) for k in KEYS):
-                return
-            stages.append("T-CE")
-            queue.need("T-CE", key, inputs, enabled("fit"))
-            if not done("T-CE/"+key):
-                return
         if key not in locks:
             try:
                 locks[key] = select(queue, key, dataset, train, stages)
+                if locks[key] and not read(checked(locks[key]))["missing"]:
+                    ready.add(key)
             except (ValueError, KeyError, OSError) as exc:
                 queue.blocked["selection/"+key] = repr(exc)
                 locks[key] = None
         lock = locks[key]
-        if not lock or target == 2:
+        if key not in ready or target == 2:
             return
         test = queue.need("test", key, dict(dataset=dataset, selection=lock), enabled("test"))
         if target == 3:
             return
         for split in ("train", "validation", "test"):
-            if split == "test" and not test:
-                continue
             name = key+"."+split
-            data = test["files"]["cache.json"] if split == "test" else train
-            score = queue.need("score", name, dict(selection=lock, cache=data, split=split), enabled("score"))
+            score = test if split == "test" else queue.need(
+                "score", name, dict(selection=lock, cache=train, split=split), enabled("score"))
             if score and target >= 5:
                 queue.need("audit", name, dict(decisions=score["files"]["decision_manifest.json"],
                                                review=provenance["review"]), enabled("audit"))
@@ -191,22 +180,20 @@ def pipeline(queue, args):
                 name = key+"."+side
                 if "audit/"+name not in queue.results:
                     return
-                inputs[side] = queue.results["score/"+name]["files"]["decision_manifest.json"]
+                scored = test if side == "test" else queue.results["score/"+name]
+                inputs[side] = scored["files"]["decision_manifest.json"]
                 inputs[side+"_metrics"] = queue.results["audit/"+name]["files"]["classifier_metrics.csv"]
             queue.need("threshold", key, inputs, enabled("threshold"))
 
     while True:
         queue.poll()
         if not queue.stop.exists():
-            # A second pass allows deferred supplements after the final primary receipt was reused.
-            for key in (*KEYS, *EXTRA):
+            for key in KEYS:
                 advance(key)
+            queue.release_idle()
         if not queue.todo and not queue.stop.exists():
             break
-        reserve = sum(600 for key in KEYS if not done("test/"+key))
-        reserve += sum(200 for key in KEYS for split in ("train", "validation", "test")
-                       if not done("score/"+key+"."+split))
-        queue.dispatch(reserve)
+        queue.dispatch()
     write(queue.session/"selections.json", locks)
     if target < 7:
         return
@@ -264,14 +251,14 @@ def main():
             seal(marker, contract)
         if args.resume and (ops/"STOP").exists():
             os.rename(ops/"STOP", ops/("STOP."+uuid4().hex))
-        need_gib = 1400 if args.stage in ("all", "cache") else (550 if args.stage == "test" else 100)
+        need_gib = 320 if args.stage in ("all", "cache") else 100
         require(shutil.disk_usage(ops).free >= need_gib*GIB and shutil.disk_usage(archive.parent).free >= 4*GIB,
                 "insufficient CPU2 or checkout space")
         session = ops/"sessions"/uuid4().hex
         write(session/"plan.json", plan())
         queue = Queue(session)
         write(session/"launch.json", dict(**queue.owner, args=vars(args), implementation=queue.codes,
-              commit=git("rev-parse", "HEAD"), mapping=mapping(), budget=queue.budget, cpus=queue.cpus))
+              commit=git("rev-parse", "HEAD"), mapping=mapping(), memory_limit=queue.memory_limit, cpus=queue.cpus))
         try:
             pipeline(queue, args)
         except InterruptedError:

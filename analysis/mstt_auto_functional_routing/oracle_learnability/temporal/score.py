@@ -1,15 +1,15 @@
 """Fixed checkpoint replay. Each intervention changes one slot of the router only."""
-from uuid import uuid4
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
 from MSTT.model.temporal_router import TemporalRouter
-from ..frozen.store import arrays, checked, progress, seal, tag, unseal
-from ..protocol import SIZE, read, require, write
-from .budget import boundary
-from .cache import frozen_identity, predictor, stamp
-from .design import MAE
-from .fit import day, logits_for
+from ..frozen.store import checked, progress, seal, tag
+from ..protocol import SIZE, digest, read, require, write
+from .cache import archive_arrays, frozen_identity, predictor
+from .design import boundary, MAE, methods
+from .fit import data_view, logits_for
+from .resident import batch_from, mapping, portion
 
 
 @torch.inference_mode()
@@ -38,64 +38,73 @@ def intervene(model, data, base, size):
     return rows
 
 
-def score(req, folder):
-    inp = req["inputs"]
-    lock = read(checked(inp["selection"]))
-    cache = read(checked(inp["cache"]))
-    view = read(checked(lock["dataset"]))
-    require(cache["dataset"] == lock["dataset"] and lock["key"] == view["key"], "scoring identity")
-    ctx = predictor(view)
-    require(frozen_identity(ctx.model) == cache["frozen_sha"], "frozen model mismatch")
+def load_models(ctx, lock):
+    require(set(lock["methods"]) == set(methods(lock["key"])) and not lock["missing"], "selection coverage")
     models = {}
     for method, item in lock["methods"].items():
         best = read(checked(item))["best"][MAE]
         model = TemporalRouter(method, ctx.model)
         model.load_state_dict(torch.load(checked(best["file"]), map_location="cpu", weights_only=True), strict=True)
         models[method] = model.cuda().eval()
-    tsf = any(m.startswith("T-") for m in models)
-    light = any(not m.startswith("T-") for m in models)
-    index = {r["block"]: r for r in cache["blocks"]}
+    return models
+
+
+@torch.inference_mode()
+def score_day(req, ctx, models, batch, labels, flat):
+    data = data_view(ctx, labels, batch, flat)
+    data["flat"] = data["flat"].cuda()
+    data["mean"] = data["mean"].cuda()
+    outputs, effects = {}, {}
+    for m, model in models.items():
+        size = req["plan"]["tsf"]["eval_batch_size"] if model.encoder else req["plan"]["light"]["batch_size"]
+        logits = logits_for(model, m, data, size)
+        prefix = m+"_"+MAE+"_"
+        outputs[prefix+"logits"] = logits.cpu().numpy()
+        outputs[prefix+"route"] = logits.argmax(1).byte().cpu().numpy()
+        outputs[prefix+"probability"] = logits.double().softmax(1).cpu().numpy()
+        if m.startswith("F"):
+            effects[m] = intervene(model, data, logits, size)
+    error = data["error"].numpy()
+    outputs.update(error=error, delta=error[:, 1]-error[:, 0], inflow=data["inflow"].numpy())
+    return outputs, effects
+
+
+def persist_decisions(dest, signature, row, b, outputs, effects):
+    entry = dict(signature=signature, block=tag(b), candidate_sha=row["file"]["sha256"],
+                 target_sha=b["target_sha"], sequence_sha=row["sequence_sha"], interventions=effects,
+                 file=archive_arrays(dest/"decisions.npz", outputs))
+    seal(dest/"done.json", entry)
+    return entry
+
+
+def score(req, folder):
+    inp = req["inputs"]
+    lock = read(checked(inp["selection"]))
+    cache = read(checked(inp["cache"]))
+    view = read(checked(lock["dataset"]))
+    require(cache["dataset"] == lock["dataset"] and lock["key"] == view["key"]
+            and lock["cache"] == inp["cache"] and inp["split"] in ("train", "validation"), "scoring identity")
+    ctx = predictor(view)
+    require(frozen_identity(ctx.model) == cache["frozen_sha"], "frozen model mismatch")
+    models = load_models(ctx, lock)
+    memory = mapping(req)
     entries = []
-    for b in view["blocks"]:
-        if b["split"] != inp["split"]:
-            continue
-        boundary(req, 90)
-        row = index[tag(b)]
-        progress(req, phase="score", completed=len(entries), block=tag(b))
-        identity = dict(signature=req["signature"], block=tag(b), candidate_sha=row["file"]["sha256"],
-                        target_sha=b["target_sha"], sequence_sha=row["sequence_sha"])
-        base = folder.parent/"days"/tag(b)
-        for marker in sorted(base.glob("*/done.json")):
-            try:
-                entry = unseal(marker, identity)
-                require(stamp(entry["file"]) == entry["file"], "changed decision")
-                checked(entry["file"])
-                break
-            except (ValueError, FileNotFoundError, KeyError) as exc:
-                print("invalid decision", marker, repr(exc), flush=True)
-        else:
-            data = day(ctx, view, b, row, tsf, light)
-            if light:
-                data["flat"] = data["flat"].cuda()
-                data["mean"] = data["mean"].cuda()
-            outputs, effects = {}, {}
-            for m, model in models.items():
-                size = req["plan"]["tsf"]["eval_batch_size"] if model.encoder else req["plan"]["light"]["batch_size"]
-                logits = logits_for(model, m, data, size)
-                prefix = m+"_"+MAE+"_"
-                outputs[prefix+"logits"] = logits.cpu().numpy()
-                outputs[prefix+"route"] = logits.argmax(1).byte().cpu().numpy()
-                outputs[prefix+"probability"] = logits.double().softmax(1).cpu().numpy()
-                if m.startswith("F"):
-                    effects[m] = intervene(model, data, logits, size)
-            error = data["error"].numpy()
-            outputs.update(error=error, delta=error[:, 1]-error[:, 0], inflow=data["inflow"].numpy())
-            dest = base/uuid4().hex
-            entry = dict(**identity, interventions=effects, file=stamp(arrays(dest/"decisions.npz", outputs)))
-            checked(entry["file"])
-            seal(dest/"done.json", entry)
-            del data
-        entries.append(entry)
-    require(len(entries) == (25 if inp["split"] == "test" else 20)
-            and frozen_identity(ctx.model) == cache["frozen_sha"], "incomplete scoring")
+    pending = None
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        for i, row in enumerate(cache["blocks"]):
+            b = view["blocks"][i]
+            if b["split"] != inp["split"]:
+                continue
+            boundary(req)
+            require(tag(b) == row["block"] and digest(b) == row["source"]
+                    and b["sequence_sha"] == row["sequence_sha"], "resident alignment")
+            progress(req, phase="score", completed=i%20, block=tag(b))
+            part = portion(memory, i)
+            outputs, effects = score_day(req, ctx, models, batch_from(part), part, part["flat"])
+            if pending is not None:
+                entries.append(pending.result())
+            dest = folder.parent/"days"/tag(b)/req["generation"]
+            pending = writer.submit(persist_decisions, dest, req["signature"], row, b, outputs, effects)
+        entries.append(pending.result())
+    require(len(entries) == 20 and frozen_identity(ctx.model) == cache["frozen_sha"], "incomplete scoring")
     write(folder/"decision_manifest.json", dict(**inp, files=entries))

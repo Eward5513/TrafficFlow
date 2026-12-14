@@ -1,5 +1,6 @@
 """Assemble a review generation from verified CPU2 originals, including partial runs."""
 from collections import defaultdict
+from pathlib import Path
 import shutil
 from statistics import mean, stdev
 
@@ -8,7 +9,7 @@ import torch
 from ..cost_sensitive.report import merge
 from ..frozen.store import KEYS, SIDES, checked, ref, tag
 from ..protocol import SIZE, read, records, require, table, write
-from .design import HERE, LIGHT, LIMIT, MAE, methods
+from .design import HERE, LIGHT, MAE, methods
 from .scheduler import verify_files, verify_slot
 
 
@@ -103,7 +104,7 @@ def summaries(folder, metrics, details, matrix, errors):
 def narrative(qc, matrix, metrics, details, pairs):
     lines = ["# AFR v5 完整时序与独立 TSF", "",
              f"状态 {qc['status']}，训练 {qc['trained']}/50，完成分侧审计 {qc['audits']}/24。"
-             f"已计 {qc['gpu_hours']:.4f} / 48 卡时。缺口和停止原因见 BLOCKERS.md。",
+             f"已验收 GPU 阶段共用 {qc['gpu_hours']:.4f} 卡时，仅作统计。缺口和停止原因见 BLOCKERS.md。",
              "原 v2 仍为 partial。C_1h 沿用已验证的 56 个 v2 日块和 9 个 v3 补缺块。",
              "主结果用验证流入 MAE 选轮，logits 并列选专家 0。差值为当前减对照，负值表示误差更低。",
              f"阈值附录完成 {qc['thresholds']}/8 个对象，只用验证选择阈值。",
@@ -145,8 +146,8 @@ def report(req, folder):
     inp = req["inputs"]
     errors = inp["errors"].copy()
     upstream = inp["upstream"]
-    ledger = read(checked(inp["ledger"]))
     results = upstream["results"]
+    lifetime = dict(session=inp["resident"], original={})
     sources, caches, decisions, tables, resources = {}, {}, {}, defaultdict(list), []
     thresholds = {}
     for name, result in sorted(results.items()):
@@ -158,6 +159,14 @@ def report(req, folder):
             sources[key] = read(checked(files["dataset.json"]))
         elif stage in ("cache", "test"):
             caches[name] = read(checked(files["cache.json"]))
+            if stage == "cache":
+                doc = caches[name]
+                record = read(Path(doc["resident_log"]))[key]
+                require([record[k] for k in ("device", "inode", "bytes")] == doc["shared_identity"],
+                        "resident log identity")
+                lifetime["original"][key] = record
+            else:
+                decisions[key+".test"] = read(checked(files["decision_manifest.json"]))
         elif stage == "score":
             decisions[key] = read(checked(files["decision_manifest.json"]))
         elif stage in ("audit", "threshold"):
@@ -188,11 +197,13 @@ def report(req, folder):
     for key, doc in decisions.items():
         k, split = key.split(".")
         require(doc["selection"] == upstream["selections"][k] and doc["split"] == split, "barrier identity")
-    if ledger["used_hours"] > LIMIT/3600 or ledger["outstanding_hours"]:
-        errors["budget"] = "overrun or unclosed reservation"
+    gpu = [dict(generation=r["generation"], stage=r["stage"], key=r["key"], uuid=r["uuid"],
+                seconds=r["seconds"], hours=r["seconds"]/3600, peak_bytes=r["gpu_peak_bytes"])
+           for r in resources if r["uuid"]]
+    hours = sum(r["hours"] for r in gpu)
     passed = not errors and trained == 50 and audits == len(decisions) == 24 and len(caches) == 16 and len(thresholds) == 8
     qc = dict(generation=req["generation"], package=req["key"], status="complete" if passed else "partial",
-              passed=passed, trained=trained, audits=audits, thresholds=len(thresholds), gpu_hours=ledger["used_hours"], blockers=errors)
+              passed=passed, trained=trained, audits=audits, thresholds=len(thresholds), gpu_hours=hours, blockers=errors)
     write(folder/"QC.json", qc)
     write(folder/"REPORT.md", narrative(qc, matrix, metrics, details, rows("paired_comparisons.csv")))
     write(folder/"BLOCKERS.md", "# "+qc["status"]+"\n\n"+("\n".join(f"- {k} {v}" for k, v in errors.items()) or "无"))
@@ -204,11 +215,12 @@ def report(req, folder):
                                          for k, lock in locks.items()})
     write(folder/"decision_manifest.json", decisions)
     write(folder/"threshold_lock.json", thresholds)
-    write(folder/"gpu_hours.json", ledger)
+    write(folder/"gpu_hours.json", dict(completed_hours=hours, workers=gpu))
+    write(folder/"resident.json", lifetime)
     if resources:
         table(folder/"resources.csv", resources)
-    if ledger["attempts"]:
-        table(folder/"gpu_hours.csv", [dict(generation=k, **v) for k, v in ledger["attempts"].items()])
+    if gpu:
+        table(folder/"gpu_hours.csv", gpu)
     if caches:
         table(folder/"replay_qc.csv", [dict(task=k, block=row["block"], seconds=row["seconds"],
               mean_max=row["qc"]["mean_max"], flips=row["qc"]["flips"], adjudication_issues=row["qc"]["issues"],
