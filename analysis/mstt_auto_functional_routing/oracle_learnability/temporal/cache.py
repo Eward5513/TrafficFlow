@@ -1,8 +1,9 @@
 """Daily FP32 taps, physical candidates and input identities. Test needs a sealed selection."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import io
 from pathlib import Path
 import time
-from uuid import uuid4
 
 import numpy as np
 import torch
@@ -11,16 +12,16 @@ from MSTT.functional_routing import dual, losses, winners
 from MSTT.model.functional_routing import choose, digest as tensor_digest
 from MSTT.model.temporal_router import flatten, hard_st, tensors
 from ..cost_sensitive.repair import adjudicate, daily
-from ..cost_sensitive.source import validate_arrays, validated
+from ..cost_sensitive.source import validate_arrays
 from ..evidence import locate
 from ..frozen.extract import METRICS, restore, windows
 from ..frozen.inventory import SHARD, file_stamp
-from ..frozen.store import arrays, atomic, checked, progress, ref, seal, tag, unseal
-from ..full_representation.source import unchanged
+from ..frozen.store import atomic, checked, progress, ref, seal, tag
+from ..full_representation.source import context, unchanged
 from ..protocol import GRID, N, SIZE, W, digest, read, require, sha, write
 from ..samples import array_sha, errors, evaluate, near, winner
-from .budget import boundary
-from .design import v4
+from .design import boundary, methods, test_score_root, v4
+from .resident import CALENDAR, FLAT, batch_from, mapping, portion
 
 
 def frozen_identity(model):
@@ -57,12 +58,11 @@ def original_inputs(ctx, view, b):
 
 
 @torch.inference_mode()
-def extract(ctx, batch, y, last):
+def extract(ctx, batch, y, last, flat):
     model = ctx.model
     c = ctx.cfg["functional_routing"] == "ffn_competition"
     tap = model.blocks[0].ffn_norm if c else model.head.norm
     inputs, means, chunks = [], [], []
-    flat = np.empty((SIZE, 1152), np.float32)
     hook = tap.register_forward_hook(lambda m, args, z: inputs.append(z))
     try:
         for i in range(0, W, 16):
@@ -103,7 +103,7 @@ def extract(ctx, batch, y, last):
     x.update(error=e, delta=e[:, 1]-e[:, 0], inflow=winner(e, x["fixed"]), exact=winner(x["loss"], x["fixed"]),
              inflow_near=near(e), inflow_tie=e[:, 0] == e[:, 1], task_tie=x["loss"][:, 0] == x["loss"][:, 1])
     require(np.isfinite(flat).all(), "nonfinite sequence")
-    return x, flat
+    return x
 
 
 def replay(x, old, view):
@@ -130,93 +130,164 @@ def stamp(item):
     return dict(item, gpu4_stamp=file_stamp(Path(item["path"])))
 
 
-def read_flat(row):
-    item = row["flat"]
+def archive_arrays(path, values):
+    """Hash the serialized buffer locally. The CPU audit verifies the stored bytes on consumption."""
+    schema = {}
+    for k, v in values.items():
+        require(len(v) == SIZE and v.dtype.kind in "fiub" and np.isfinite(v).all(), k)
+        schema[k] = [list(v.shape), str(v.dtype)]
+    with io.BytesIO() as buf:
+        np.savez(buf, **values)
+        with buf.getbuffer() as payload:
+            checksum = hashlib.sha256(payload).hexdigest()
+            with atomic(path) as f:
+                require(f.write(payload) == len(payload), "short archive write")
+            require(path.stat().st_size == len(payload), "archive size")
+            return stamp(dict(path=str(path), bytes=len(payload), sha256=checksum, arrays=schema))
+
+
+def verified_arrays(item):
+    """Hash and decode the very same bytes, including on a cold NFS read."""
     unchanged([item])
-    a = np.load(item["path"], allow_pickle=False)
-    require(a.shape == (SIZE, 1152) and a.dtype == np.float32 and array_sha(a) == row["flat_sha"], "flat SHA")
-    return a
+    buf = Path(item["path"]).read_bytes()
+    require(len(buf) == item["bytes"] and hashlib.sha256(buf).hexdigest() == item["sha256"], "archive SHA")
+    with np.load(io.BytesIO(buf), allow_pickle=False) as z:
+        values = {k: z[k] for k in z.files}
+    unchanged([item])
+    return values
 
 
 def candidates(row, b):
     require(row["block"] == tag(b) and row["source"] == digest(b), "candidate alignment")
-    return validated(dict(b, file=row["file"]))
+    x = verified_arrays(row["file"])
+    validate_arrays(x, b)
+    return x
 
 
-def previous(base, identity):
-    for marker in sorted(base.glob("*/done.json"), reverse=True):
-        try:
-            row = unseal(marker, identity)
-            for item in ("flat", "file"):
-                checked(row[item])
-            unchanged([row["flat"], row["file"]])
-            return row
-        except (ValueError, KeyError, FileNotFoundError) as exc:
-            print("invalid day", marker, repr(exc), flush=True)
+def inputs_for_day(ctx, view, b):
+    batch, y, last, h = original_inputs(ctx, view, b)
+    old = verified_arrays(b["file"])
+    validate_arrays(old, b)
+    require(np.array_equal(old["fixed"], batch["fixed_route_ids"].numpy().reshape(-1))
+            and np.array_equal(old["y"], y.reshape(SIZE, 4))
+            and np.array_equal(old["x"], last.reshape(SIZE, 3)), "sample order")
+    return batch, old, h
 
 
-def persist_day(dest, identity, h, flat, x, qc, start):
-    with atomic(dest/"flat.npy") as f:
-        np.save(f, flat, allow_pickle=False)
-    flat_file = stamp(ref(dest/"flat.npy"))
-    row = dict(**identity, sequence_sha=h, flat_sha=array_sha(flat), flat=flat_file, qc=qc,
-               file=stamp(arrays(dest/"physical.npz", x)))
+def prepare(req, folder):
+    """Stage windows and historical replay inputs before requesting a card."""
+    view = read(checked(req["inputs"]["dataset"]))
+    ctx = context(view)
+    memory = mapping(req)
+    for i, b in enumerate(view["blocks"][:40]):
+        boundary(req)
+        require(b["split"] == ("train" if i < 20 else "validation"), "split order")
+        progress(req, phase="prepare", completed=i, block=tag(b))
+        batch, old, h = inputs_for_day(ctx, view, b)
+        require(h == b["sequence_sha"] and array_sha(np.abs(old["delta"])) == b["gap_sha"], "reference identity")
+        part = portion(memory, i)
+        for k, v in old.items():
+            part[k][:] = v
+        for k in CALENDAR:
+            part[k][:] = batch[k].numpy()
+        part["values"][:] = batch["x"].numpy()
+        del old, batch
+    write(folder/"prepared.json", dict(dataset=req["inputs"]["dataset"], blocks=40, shared=req["shared_identity"]))
+
+
+def persist_day(dest, identity, h, flat, x, qc, start, expected, scored):
+    # Hash the actual resident representation once. Never give a temporary
+    # feature a permanent archive reference.
+    row = dict(**identity, sequence_sha=h, flat_sha=array_sha(flat), flat_schema=FLAT,
+               physical_sha={k: array_sha(v) for k, v in x.items()}, qc=qc)
+    if expected is not None:
+        require(all(row[k] == expected[k] for k in ("source", "block", "sequence_sha", "flat_sha", "physical_sha")),
+                "recomputed features or candidates differ")
+        return expected, None
+    row["file"] = archive_arrays(dest/"physical.npz", x)
     require(row["file"]["arrays"] == SHARD, "day schema")
-    read_flat(row)
-    checked(row["file"])
     row["seconds"] = time.monotonic()-start
-    row["write_and_replay_mib_s"] = (flat_file["bytes"]+row["file"]["bytes"])/(2**20*row["seconds"])
     seal(dest/"done.json", row)
-    return row
+    entry = None
+    if scored:
+        from .score import persist_decisions
+        score_dest, b, outputs, effects = scored
+        entry = persist_decisions(score_dest, identity["signature"], row, b, outputs, effects)
+    return row, entry
 
 
 def cache(req, folder):
-    # The single writer holds at most one previous day alongside the current extraction.
-    with ThreadPoolExecutor(max_workers=1) as writer:
-        extract_days(req, folder, writer)
+    # At most one pending archive and one prefetched test input.
+    with ThreadPoolExecutor(max_workers=1) as reader, ThreadPoolExecutor(max_workers=1) as writer:
+        extract_days(req, folder, reader, writer)
 
 
-def extract_days(req, folder, writer):
-    pending = None
+def extract_days(req, folder, reader, writer):
     test = req["stage"] == "test"
     inp = req["inputs"]
     view = read(checked(inp["dataset"]))
-    if test:
-        lock = read(checked(inp["selection"]))
-        require(lock["methods"] and lock["dataset"] == inp["dataset"], "test before lock")
     blocks = [b for b in view["blocks"] if (b["split"] == "test") == test]
     require(len(blocks) == (25 if test else 40), "split")
+    if test:
+        from .score import load_models, score_day
+        lock = read(checked(inp["selection"]))
+        require(set(lock["methods"]) == set(methods(view["key"])) and lock["dataset"] == inp["dataset"]
+                and lock["key"] == view["key"] and not lock["missing"], "test before complete selection")
+        host = context(view)
+        ready = reader.submit(inputs_for_day, host, view, blocks[0])
+    else:
+        memory = mapping(req)
     ctx = predictor(view)
     initial = frozen_identity(ctx.model)
-    rows, observations = [], []
+    if test:
+        models = load_models(ctx, lock)
+        require(initial == read(checked(lock["cache"]))["frozen_sha"], "test predictor")
+    prior = read(checked(inp["cache"])) if req["stage"] == "rebuild" else None
+    if prior:
+        require(prior["dataset"] == inp["dataset"] and initial == prior["frozen_sha"], "resident source")
+    rows, observations, entries = [], [], []
     grid = np.zeros(len(GRID))
     task_gaps = []
+    pending = None
     for i, b in enumerate(blocks):
-        boundary(req, 120)
-        progress(req, phase="cache", completed=i, block=tag(b))
+        boundary(req)
+        progress(req, phase=req["stage"], completed=i, block=tag(b))
+        start = time.monotonic()
         identity = dict(signature=req["signature"], block=tag(b), source=digest(b))
-        root = folder.parent/"days"/tag(b)
-        row = previous(root, identity)
-        if row is None:
-            start = time.monotonic()
-            batch, y, last, h = original_inputs(ctx, view, b)
-            old = validated(b)
-            x, flat = extract(ctx, batch, y, last)
-            validate_arrays(x, b)
-            qc = replay(x, old, view)
-            dest = root/uuid4().hex
-            write(dest/"replay.json", qc)
-            require(not qc["issues"], f"failed replay {dest}")
-            if pending is not None:
-                rows.append(pending.result())
-            pending = writer.submit(persist_day, dest, identity, h, flat, x, qc, start)
-            del flat, old, batch
+        dest = folder.parent/"days"/tag(b)/req["generation"]
+        if test:
+            batch, old, h = ready.result()
+            ready = (reader.submit(inputs_for_day, host, view, blocks[i+1]) if i+1 < len(blocks) else None)
+            flat = np.empty((SIZE, 1152), np.float32)
         else:
-            if pending is not None:
-                rows.append(pending.result())
-                pending = None
-            x = candidates(row, b)
+            part = portion(memory, i)
+            batch = batch_from(part)
+            old = {k: part[k] for k in SHARD}
+            h, flat = b["sequence_sha"], part["flat"]
+        x = extract(ctx, batch, old["y"].reshape(W, 1, N, 4), old["x"], flat)
+        validate_arrays(x, b)
+        qc = replay(x, old, view)
+        if qc["issues"]:
+            write(dest/"replay.json", qc)
+            raise ValueError(f"failed replay {dest}")
+        if not test:
+            # After comparison the reference storage becomes the one shared
+            # copy of the v5 candidates and compact mean.
+            for k in SHARD:
+                old[k][:] = x[k]
+            x = old
+        scored = None
+        if test:
+            score_dest = test_score_root(req)/"days"/tag(b)/req["generation"]
+            scored = (score_dest, b, *score_day(req, ctx, models, batch, x, flat))
+        if pending is not None:
+            row, entry = pending.result()
             rows.append(row)
+            if test:
+                entries.append(entry)
+        expected = prior["blocks"][i] if prior else None
+        pending = writer.submit(persist_day, dest, identity, h, flat, x, qc, start, expected, scored)
+        del flat, old, batch, scored
         if b["split"] == "train":
             observations.append(x["x"])
         elif b["split"] == "validation":
@@ -224,17 +295,30 @@ def extract_days(req, folder, writer):
             a, z = x["final"][:, :, 0].astype(float).T
             for j, p in enumerate(GRID):
                 grid[j] += np.abs((1-p)*a+p*z-x["y"][:, 0]).sum()
-    if pending is not None:
-        rows.append(pending.result())
+        del x
+    row, entry = pending.result()
+    rows.append(row)
     require([r["block"] for r in rows] == list(map(tag, blocks)), "writer order")
     require(initial == frozen_identity(ctx.model), "predictor changed")
+    if prior:
+        write(folder/"recomputed.json", dict(cache=inp["cache"], verified=len(rows)))
+        return
     doc = dict(dataset=inp["dataset"], frozen_sha=initial, blocks=rows, schema=req["plan"]["cache"],
-               physical=SHARD, target_scaler=[np.asarray(t).tolist() for t in ctx.target])
+               tap=req["plan"]["positions"][view["key"][0]], checkpoint_sha=view["checkpoint_sha"],
+               implementation=req["code"], feature_storage="streamed_test" if test else "shared_tmpfs",
+               flat_archived=False, physical=SHARD, target_scaler=[np.asarray(t).tolist() for t in ctx.target])
     if not test:
+        doc.update(resident_log=req["resident_log"], shared_identity=req["shared_identity"])
         obs = np.concatenate(observations)
         doc["observed_cuts"] = {k: np.unique(np.quantile(obs[:, j], [.25, .5, .75])).tolist()
                                 for j, k in enumerate(("inflow", "speed", "count"))}
         doc["constants"] = dict(view["constants"], fixed=int(np.argmin(grid[[0, -1]])),
                                 blend=GRID[grid.argmin()], task_cuts=np.unique(np.quantile(
                                     np.concatenate(task_gaps), [.25, .5, .75])).tolist())
+    else:
+        doc["lifetime"] = "one scoring day plus at most one archive in flight, drained before receipt"
     write(folder/"cache.json", doc)
+    if test:
+        entries.append(entry)
+        write(test_score_root(req)/req["generation"]/"decision_manifest.json",
+              dict(selection=inp["selection"], split="test", cache=ref(folder/"cache.json"), files=entries))

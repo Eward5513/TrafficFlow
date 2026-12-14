@@ -11,29 +11,22 @@ from torch.nn import functional as F
 from MSTT.model.functional_routing import digest as tensor_digest
 from MSTT.model.temporal_router import TemporalRouter, flatten, objective, tensors
 from MSTT.trainer import _day_type, build_optimizer, build_scheduler, time_features
-from ..frozen.fit import monitor, stop_reason
+from ..frozen.fit import monitor
 from ..frozen.store import atomic, checked, progress, ref, seal, unseal
 from ..protocol import N, SIZE, W, digest, read, require, write
 from ..samples import array_sha
-from .budget import boundary
-from .cache import candidates, frozen_identity, original_inputs, predictor, read_flat
-from .design import LIGHT, MAE
+from .cache import frozen_identity, predictor
+from .design import LIGHT, MAE, boundary
+from .resident import batch_from, mapping, portion
 
 
-def windows(ctx, view, b, row):
-    batch, _, _, h = original_inputs(ctx, view, b)
-    require(h == row["sequence_sha"], "window input differs from cached prediction")
-    tod, dow = time_features(batch, 12)
-    return dict(values=batch["x"], tod=tod, dow=dow, kind=_day_type(ctx.model, batch))
-
-
-def day(ctx, view, b, row, temporal, light):
-    labels = candidates(row, b)
+def data_view(ctx, labels, batch=None, flat=None):
     data = {k: torch.from_numpy(labels[k]) for k in ("raw", "final", "production", "y", "error", "inflow")}
-    if light:
-        data.update(mean=torch.from_numpy(labels["mean96"]), flat=torch.from_numpy(read_flat(row)))
-    if temporal:
-        data.update(windows(ctx, view, b, row))
+    if flat is not None:
+        data.update(mean=torch.from_numpy(labels["mean96"]), flat=torch.from_numpy(flat))
+    if batch is not None:
+        tod, dow = time_features(batch, 12)
+        data.update(values=batch["x"], tod=tod, dow=dow, kind=_day_type(ctx.model, batch))
     return data
 
 
@@ -206,8 +199,7 @@ def trajectory(req, root, method, ctx, data, flat):
         torch.set_rng_state(payload["cpu_rng"])
         torch.cuda.set_rng_state(payload["cuda_rng"])
     while not state["stop"]:
-        estimate = state["history"][-1]["seconds"]*1.4 if state["history"] else 120
-        boundary(req, estimate)
+        boundary(req)
         step = state["step"]+1
         progress(req, phase="train", method=method, epoch=step)
         start = time.monotonic()
@@ -224,8 +216,10 @@ def trajectory(req, root, method, ctx, data, flat):
                    frozen_grads_none=True, gpu_peak=torch.cuda.max_memory_allocated(), best_step=state["best"][MAE]["step"])
         state["history"].append(row)
         state["step"] = step
-        state["stop"] = (("epoch_limit" if step == cfg["epochs"] else None) if scheduler else
-                         stop_reason(state, cfg, cfg["epochs"]))
+        if not scheduler and step >= cfg["minimum"] and min(state["stale"].values()) >= cfg["patience"]:
+            state["stop"] = "early_stop"
+        elif step == cfg["epochs"]:
+            state["stop"] = "epoch_limit"
         last = save(dest/"resume.pt", dict(identity=identity, state=state, model=model.state_dict(),
                     optimizer=opt.state_dict(), scheduler=scheduler.state_dict() if scheduler else None,
                     cpu_rng=torch.get_rng_state(), cuda_rng=torch.cuda.get_rng_state()))
@@ -260,21 +254,12 @@ def fit(req, folder):
     require(cache["frozen_sha"] == frozen_identity(ctx.model), "frozen identity")
     tsf = req["stage"] != "light"
     methods = [req["stage"]] if tsf else LIGHT
+    memory = mapping(req)
     data = {}
-    for i, (b, row) in enumerate(zip(view["blocks"][:40], cache["blocks"], strict=True)):
-        boundary(req, 90)
-        progress(req, phase="load", completed=i)
-        split = b["split"]
-        require(split == ("train" if i < 20 else "validation"), "fit view")
-        values = day(ctx, view, b, row, tsf, not tsf)
-        portion = data.setdefault(split, {})
-        for k, value in values.items():
-            n = len(value)
-            if k not in portion:
-                portion[k] = value.new_empty((20*n, *value.shape[1:]))
-            portion[k][i%20*n:(i%20+1)*n].copy_(value)
-        del values
-    flat = read_flat(cache["blocks"][0]) if tsf else None
+    for i, split in enumerate(("train", "validation")):
+        part = portion(memory, i*20, 20)
+        data[split] = data_view(ctx, part, batch_from(part) if tsf else None, None if tsf else part["flat"])
+    flat = memory["flat"][:16*N] if tsf else None
     from .scheduler import verify_slot
     for method in methods:
         root = folder.parent/"epochs"/method

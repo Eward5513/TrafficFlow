@@ -4,12 +4,11 @@ from collections import defaultdict
 import numpy as np
 
 from ..cost_sensitive.evaluate import day_stats, groups, pool, ratio
-from ..frozen.store import checked, load, progress, tag
+from ..frozen.store import checked, progress, tag
 from ..full_representation.evaluate import by_group, historical
 from ..protocol import SIZE, STATES, read, records, require, table, write
-from .budget import boundary
-from .cache import candidates
-from .design import MAE, review4
+from .cache import candidates, verified_arrays
+from .design import boundary, MAE, review4
 
 PAIRS = [("F16", "M16"), ("F64", "M64"), ("M64", "M16"), ("F64", "F16"),
          ("F64-MAE", "F64"), ("T-MAE", "F64-MAE"), ("T-CE", "F64"), ("T-MAE", "T-CE")]
@@ -141,10 +140,10 @@ def audit(req, folder):
         progress(req, phase="audit", block=tag(b), completed=i)
         row = cached[tag(b)]
         require(entry["block"] == tag(b) and entry["candidate_sha"] == row["file"]["sha256"]
-                and entry["target_sha"] == b["target_sha"], "decision pairing")
+                and entry["sequence_sha"] == row["sequence_sha"] and entry["target_sha"] == b["target_sha"],
+                "decision pairing")
         x = candidates(row, b)
-        checked(entry["file"])
-        saved = load(entry)
+        saved = verified_arrays(entry["file"])
         require(all(np.array_equal(x[k], saved[k]) for k in ("error", "delta", "inflow")), "threshold panel")
         for m, route, p in decisions(x, saved, lock):
             parts[m].append(part(x, route, p, lock["constants"]))
