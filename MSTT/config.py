@@ -45,6 +45,8 @@ class TaskSpec:
 
     @property
     def input_channels(self) -> tuple[str, ...]:
+        if self.input_type == "afr_stack_inflow":
+            return ("observed_inflow", "expert0_final_inflow", "expert1_final_inflow")
         if self.input_type == "all":
             return STATE_CHANNELS
         if self.input_type == "all_sp_c":
@@ -87,7 +89,13 @@ TASKS: dict[str, TaskSpec] = {
 }
 
 
+# Controller-only. Keep legacy CLI choices and loops over TASKS unchanged.
+AFR_STACK = TaskSpec("AFRStack2I", "afr_stack_inflow", "inflow")
+
+
 def task_spec(name: str) -> TaskSpec:
+    if name == AFR_STACK.name:
+        return AFR_STACK
     if name not in TASKS:
         raise ValueError(f"unknown task {name!r}; choose from {list(TASKS)}")
     return TASKS[name]

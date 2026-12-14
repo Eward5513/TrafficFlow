@@ -88,8 +88,8 @@ from reimplementation.common.utils.reproducibility import seed_everything
 from reimplementation.common.utils.structured_logging import JsonlLogger
 
 def selects_inflow_mae(task: TaskSpec) -> bool:
-    """Four-state and six-channel inputs that predict inflow select on inflow MAE."""
-    return task.input_type in {"all", "all_sp_c"} and "inflow" in task.output_channels
+    """Use the inflow winner slot for multivariate tasks predicting inflow."""
+    return task.input_type in {"all", "all_sp_c", "afr_stack_inflow"} and "inflow" in task.output_channels
 
 
 BATCH_KEYS = (
@@ -532,7 +532,7 @@ class TaskRun:
         from data_root import SAMPLING_SEEDS
 
         from MSTT.afr_runtime import direct
-        if direct() or config.get("result_write_mode") == "direct_final":
+        if direct() or config.get("result_write_mode") == "direct_final" or task == "AFRStack2I":
             from data_root import bind_runtime_config
             config = bind_runtime_config(dict(config))
         official_output = dict(config).get("official_output_root")
@@ -570,9 +570,14 @@ class TaskRun:
             direction=str(config["spatial_direction"]),
         )
         self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
-        self.input_normalization = load_input_normalization(
-            self.config, task=self.task, data_root=self.data_root, rate=self.rate,
-        )
+        if self.task.name == "AFRStack2I":
+            from MSTT.data.afr_stack import Package
+
+            self.input_normalization = Package(self)
+        else:
+            self.input_normalization = load_input_normalization(
+                self.config, task=self.task, data_root=self.data_root, rate=self.rate,
+            )
         self.config["input_normalization_mode"] = self.input_normalization.mode
         self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
         self.config["input_normalization"] = self.input_normalization.record()
@@ -639,6 +644,13 @@ class TaskRun:
         return self.mean_y, self.std_y
 
     def _open_splits(self, splits: tuple[str, ...]):
+        if self.task.name == "AFRStack2I":
+            from MSTT.data.afr_stack import Windows
+            from MSTT.time_calendar import digest_of_labels
+
+            datasets = {s: Windows(self.input_normalization, s) for s in splits}
+            self.config.setdefault("day_type_sha256", {}).update({s: digest_of_labels(d) for s, d in datasets.items()})
+            return datasets
         from MSTT.data.forecast import RECON_SOURCE, NextStepForecastDataset, build_reconstruction_cache, forecast_enabled
 
         if not forecast_enabled(self.config):
@@ -827,6 +839,10 @@ class TaskRun:
         )
         metrics["sample_count"] = int(packed["pred_raw"].shape[0])
         metrics["split"] = split
+        if self.task.name == "AFRStack2I" and self.capture_predictions:
+            from MSTT.data.afr_stack import capture
+
+            packed = capture(self, loader, split, packed)
         return metrics, packed
 
     def selection_value(self, metrics: Mapping[str, Any]) -> float:
@@ -1573,6 +1589,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
         cfg.setdefault("window_storage", "mapped")
         cfg["device"] = device_name
+        if cfg["task"] == "AFRStack2I":
+            from data_root import parse_canonical_run
+            cfg["output_root"] = parse_canonical_run(run_dir)["results_root"]
         run = TaskRun(
             cfg, task=str(cfg["task"]), rate=str(cfg["penetration"]),
             output_root=Path(str(cfg["output_root"])), splits=("validation",),
@@ -1591,6 +1610,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
         def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
             checkpoint = load_checkpoint(path, map_location=run.device)
+            if run.task.name == "AFRStack2I":
+                from MSTT.data.afr_stack import check_winner
+                check_winner(run, checkpoint, role, role_sha)
             model.load_state_dict(checkpoint["model_state_dict"])
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
@@ -1694,6 +1716,7 @@ def train_task(
     output_root: Path,
     overwrite: bool = False,
     resume: Path | None = None,
+    stack_resident=None,
 ) -> dict[str, Any]:
     config = canonical_normalization_config(dict(config))
     validate_config(config)
@@ -1737,7 +1760,9 @@ def train_task(
         }
     atomic_write_json(run_dir / "input_normalization.json", normalization_record)
     smoke = is_smoke(cfg)
-    data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
+    stack = run.task.name == "AFRStack2I"
+    data_sha = cfg["stack_sha256"] if stack else train_data_sha256(
+        run.data_root, run.rate, run.task, run.package["days"]["train"])
     run.data_file_sha256 = data_sha
     model = run.build_model()
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
@@ -1803,6 +1828,10 @@ def train_task(
     }
     optimizer = build_optimizer(model, cfg)
     scheduler = build_scheduler(optimizer, cfg)
+    if stack:
+        from MSTT.data.afr_stack import check_resume, check_winner, initialization
+        from MSTT.model.functional_routing import digest as state_digest
+        initialization(run_dir, model, optimizer)
     amp = str(cfg["amp"])
     grad_scaler = torch.amp.GradScaler("cuda", enabled=amp == "fp16" and run.device.type == "cuda")
     train_loader = run.loaders["train"]
@@ -1812,6 +1841,8 @@ def train_task(
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
+        if stack:
+            check_resume(run, payload, optimizer, scheduler)
         assert_conservation_checkpoint(payload, cfg, normalization_sha256=run.package["state_normalization_sha256"])
         assert_checkpoint_compatible(
             payload,
@@ -1903,6 +1934,7 @@ def train_task(
     def checkpoint_payload(epoch: int) -> dict[str, Any]:
         return {
             "model_state_dict": model.state_dict(),
+            **({"stack_state_sha256": state_digest(model.state_dict().items())} if stack else {}),
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": None if scheduler is None else scheduler.state_dict(),
             "grad_scaler_state_dict": grad_scaler.state_dict() if grad_scaler.is_enabled() else None,
@@ -2019,6 +2051,10 @@ def train_task(
                 afr_runtime.check_mount(run_dir)
             val_metrics, val_packed = run.evaluate(model, "validation", cfg.get("max_eval_batches"))
             validation_seeds = validation_seed_report(val_packed)
+            if stack:
+                stack_validation = val_packed["sampling_metrics"]["per_seed"]
+                if stack_resident is not None and epoch == start_epoch:
+                    stack_resident()
             if run.routing_monitor:
                 online_validation = val_packed["sampling_metrics"]["per_seed"]
             val_packed.pop("sampling_predictions", None)
@@ -2085,6 +2121,10 @@ def train_task(
                     for field in fields + (("route_0", "route_1") if model.routed else ()):
                         row[f"validation_seed_{seed}_{field}"] = values[field]
                 run.routing_monitor.finish(model, row)
+            if stack:
+                for seed, metrics in stack_validation.items():
+                    for field in ("rmse", "wape", "sample_count"):
+                        row[f"validation_seed_{seed}_{field}"] = metrics[field]
             history.append(row)
             epochs_this_process += 1
             if monitor.active():
@@ -2181,6 +2221,14 @@ def train_task(
             raise ReimplementationError(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
+        if stack:
+            for role, checkpoint, name in (("inflow", inflow_ckpt, BEST_BY_INFLOW_FILE),
+                                           ("by_loss", loss_ckpt, BEST_BY_LOSS_FILE)):
+                check_winner(run, checkpoint, role, _file_sha256(run_dir / name))
+            if "stack_selection" not in cfg:
+                # The controller seals both winners and prepares test on CPU. Keep last for
+                # the ordinary zero-additional-epochs resume and final scoring path.
+                return {"run_dir": str(run_dir), "status": "selection_ready"}
         limit = cfg.get("max_eval_batches")
         run.capture_predictions = bool(cfg.get("chunked_eval"))
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
@@ -2306,6 +2354,15 @@ def train_task(
             },
         )
         metadata["total_epochs_executed"] = len(history)
+        if stack:
+            # The scoring process resumes at epoch 100 without taking an optimizer step.
+            metadata["scoring_process_seconds"] = metadata["total_experiment_wall_time_sec"]
+            metadata["epochs_executed"] = len(history)
+            metadata["train_wall_time_sec"] = sum(row["epoch_total_seconds"] for row in history)
+            metadata["average_epoch_time_sec"] = metadata["train_wall_time_sec"] / len(history)
+            metadata["train_wall_scope"] = "sum of recorded epoch durations including validation"
+            metadata["stack_selection"] = cfg["stack_selection"]
+            metadata["stack_test_sha256"] = cfg["stack_test_sha256"]
         metadata["total_experiment_wall_time_sec"] += previous_wall_seconds
         for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
             metadata[key] = max([metadata.get(key) or 0.0] + [row.get(key) or 0.0 for row in history])

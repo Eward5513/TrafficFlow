@@ -60,6 +60,9 @@ def main(argv=None) -> dict:
     saved = with_legacy_defaults(raw)
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
+    if saved["task"] == "AFRStack2I":
+        from MSTT.data.afr_stack import restore
+        restore(config, saved)
     # Nested model_config is the built model. Every MSTTConfig field is restored
     # from it. A top-level value that disagrees with that nested field is an error.
     try:
@@ -83,6 +86,10 @@ def main(argv=None) -> dict:
         or Path(checkpoint_path).name == "best_by_loss_checkpoint.pt"
     )
     reeval_dir = run_dir / ("reeval_by_loss" if loss_role else "reeval")
+    if saved["task"] == "AFRStack2I":
+        from MSTT.data.afr_stack import check_winner
+        from MSTT.run_contract import sha256_file
+        check_winner(run, checkpoint, "by_loss" if loss_role else "inflow", sha256_file(checkpoint_path))
     assert_conservation_checkpoint(checkpoint, config, normalization_sha256=run.package["state_normalization_sha256"])
     if checkpoint.get("task") != run.task.name or checkpoint.get("penetration_rate") != run.rate:
         raise SystemExit("checkpoint task/penetration does not match the run directory")

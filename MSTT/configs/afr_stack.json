@@ -1,0 +1,25 @@
+{
+  "parent": "time_decomposition/tod_jointhour.json",
+  "overrides": {
+    "value_embedding_mode": "joint_linear",
+    "conservation_mode": "none",
+    "conservation_lambda": 0.0,
+    "projection_raw_loss_weight": 0.0,
+    "window_storage": "ram",
+    "save_validation_predictions": true
+  },
+  "sources": {
+    "C": {"expert": "ffn_competition", "experiment_id": "timee_stack_c_ffn_competition_inflow"},
+    "E": {"expert": "head_competition", "experiment_id": "timee_stack_e_head_competition_inflow"}
+  },
+  "runs": {
+    "C_30min": "afr_stack_stage2_gpu4_c_30min_42_v1",
+    "E_30min": "afr_stack_stage2_gpu4_e_30min_42_v1",
+    "C_1h": "afr_stack_stage2_gpu4_c_1h_42_v1",
+    "E_1h": "afr_stack_stage2_gpu4_e_1h_42_v1",
+    "C_2h": "afr_stack_stage2_gpu4_c_2h_42_v1",
+    "E_2h": "afr_stack_stage2_gpu4_e_2h_42_v1",
+    "C_day": "afr_stack_stage2_gpu4_c_day_42_v1",
+    "E_day": "afr_stack_stage2_gpu4_e_day_42_v1"
+  }
+}
