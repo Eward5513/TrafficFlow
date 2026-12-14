@@ -1,0 +1,332 @@
+{
+  "protocol": "afr_temporal_flatten_two_stage_v5",
+  "batch": "timee_afr_v5_temporal_flatten_two_stage_gpu4",
+  "slots": [
+    [
+      "C_30min",
+      "M16"
+    ],
+    [
+      "C_30min",
+      "M64"
+    ],
+    [
+      "C_30min",
+      "F16"
+    ],
+    [
+      "C_30min",
+      "F64"
+    ],
+    [
+      "C_30min",
+      "F64-MAE"
+    ],
+    [
+      "C_30min",
+      "T-MAE"
+    ],
+    [
+      "C_30min",
+      "T-CE"
+    ],
+    [
+      "C_1h",
+      "M16"
+    ],
+    [
+      "C_1h",
+      "M64"
+    ],
+    [
+      "C_1h",
+      "F16"
+    ],
+    [
+      "C_1h",
+      "F64"
+    ],
+    [
+      "C_1h",
+      "F64-MAE"
+    ],
+    [
+      "C_1h",
+      "T-MAE"
+    ],
+    [
+      "C_2h",
+      "M16"
+    ],
+    [
+      "C_2h",
+      "M64"
+    ],
+    [
+      "C_2h",
+      "F16"
+    ],
+    [
+      "C_2h",
+      "F64"
+    ],
+    [
+      "C_2h",
+      "F64-MAE"
+    ],
+    [
+      "C_2h",
+      "T-MAE"
+    ],
+    [
+      "C_day",
+      "M16"
+    ],
+    [
+      "C_day",
+      "M64"
+    ],
+    [
+      "C_day",
+      "F16"
+    ],
+    [
+      "C_day",
+      "F64"
+    ],
+    [
+      "C_day",
+      "F64-MAE"
+    ],
+    [
+      "C_day",
+      "T-MAE"
+    ],
+    [
+      "C_day",
+      "T-CE"
+    ],
+    [
+      "E_30min",
+      "M16"
+    ],
+    [
+      "E_30min",
+      "M64"
+    ],
+    [
+      "E_30min",
+      "F16"
+    ],
+    [
+      "E_30min",
+      "F64"
+    ],
+    [
+      "E_30min",
+      "F64-MAE"
+    ],
+    [
+      "E_30min",
+      "T-MAE"
+    ],
+    [
+      "E_1h",
+      "M16"
+    ],
+    [
+      "E_1h",
+      "M64"
+    ],
+    [
+      "E_1h",
+      "F16"
+    ],
+    [
+      "E_1h",
+      "F64"
+    ],
+    [
+      "E_1h",
+      "F64-MAE"
+    ],
+    [
+      "E_1h",
+      "T-MAE"
+    ],
+    [
+      "E_2h",
+      "M16"
+    ],
+    [
+      "E_2h",
+      "M64"
+    ],
+    [
+      "E_2h",
+      "F16"
+    ],
+    [
+      "E_2h",
+      "F64"
+    ],
+    [
+      "E_2h",
+      "F64-MAE"
+    ],
+    [
+      "E_2h",
+      "T-MAE"
+    ],
+    [
+      "E_day",
+      "M16"
+    ],
+    [
+      "E_day",
+      "M64"
+    ],
+    [
+      "E_day",
+      "F16"
+    ],
+    [
+      "E_day",
+      "F64"
+    ],
+    [
+      "E_day",
+      "F64-MAE"
+    ],
+    [
+      "E_day",
+      "T-MAE"
+    ]
+  ],
+  "keys": [
+    "C_30min",
+    "C_1h",
+    "C_2h",
+    "C_day",
+    "E_30min",
+    "E_1h",
+    "E_2h",
+    "E_day"
+  ],
+  "stages": [
+    "source",
+    "prepare",
+    "cache",
+    "rebuild",
+    "light",
+    "T-MAE",
+    "T-CE",
+    "test",
+    "score",
+    "audit",
+    "threshold",
+    "report"
+  ],
+  "references": [
+    "4a51969aeed933d60da37bd8f7fff3d896772106",
+    "ede423bc2c2bc11efaa55e1312acce3653c7ce3d"
+  ],
+  "generations": [
+    "cc17d47e17494db88a9c3276e75e801b",
+    "f364d9cf43bb4014a7f12a3172113517"
+  ],
+  "model_seed": 42,
+  "shuffle_seed": 42,
+  "train_seed": 42,
+  "fixed_route_seed": 20261212,
+  "schedule_seed": 42,
+  "scoring_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "channels": [
+    "inflow",
+    "outflow",
+    "accumulation_start",
+    "accumulation_end",
+    "average_speed_raw",
+    "speed_observation_count"
+  ],
+  "cache": "FP32 [277*1406,1152] by split/seed/date/slot 11..287/node, time then channel",
+  "inputs": "AllSpC2All zscore, TOD8 + arranged_rest*24+hour, Adaptive32",
+  "heads": {
+    "M16": [
+      96,
+      16,
+      2
+    ],
+    "M64": [
+      96,
+      64,
+      2
+    ],
+    "F16": [
+      1152,
+      16,
+      2
+    ],
+    "F64": [
+      1152,
+      64,
+      2
+    ],
+    "F64-MAE": [
+      1152,
+      64,
+      2
+    ],
+    "T-MAE": [
+      1152,
+      64,
+      2
+    ],
+    "T-CE": [
+      1152,
+      64,
+      2
+    ]
+  },
+  "positions": {
+    "C": "blocks.0.ffn_norm",
+    "E": "head.norm"
+  },
+  "candidates": "two physical raw/final predictions per road-window; zeros included",
+  "ce": "unweighted original production winner, near <= 1e-6*(1+max abs loss) to fixed bit",
+  "mae": "hard ST on candidates, four-state final MAE + 0.5 raw MAE",
+  "inference": "argmax logits, ties to 0",
+  "precision": "FP32, no AMP/TF32, FP64 inflow aggregation",
+  "selection": "earliest strict validation inflow minimum, equal five seeds",
+  "light": {
+    "batch_size": 16384,
+    "optimizer": "Adam",
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "minimum": 10,
+    "epochs": 50,
+    "patience": 8,
+    "delta": 1e-05
+  },
+  "tsf": {
+    "batch_size": 16,
+    "eval_batch_size": 32,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "clip_grad_norm": 5.0,
+    "epochs": 100,
+    "lr_scheduler": "cosine",
+    "lr_min": 1e-06,
+    "lr_warmup_epochs": 5,
+    "lr_warmup_init": 1e-06
+  },
+  "gpu_workers": 4,
+  "storage": "shared tmpfs train/validation, streamed test, physical archives on CPU2"
+}
