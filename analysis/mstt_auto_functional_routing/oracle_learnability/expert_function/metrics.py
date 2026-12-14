@@ -5,9 +5,9 @@ import numpy as np
 
 from ..frozen.classifiers import classification
 from ..protocol import SIZE, STATES, records, require
-from .design import COVER, DEFAULTS, TARGETS, review
+from .design import DEFAULTS, TARGETS, review
 from .panel import close, day_sums, defaults, grouped, ratio
-from .rules import benefit, switched
+from .rules import benefit, points, switched
 
 
 def confusion(y, route):
@@ -49,10 +49,11 @@ class Metrics:
         self.refs = {}
         for t, c in p.cost.items():
             terms = [c.select(self.defaults[t][name]) for name in DEFAULTS]+[p.soft[t], c.oracle]
-            sums = np.stack([day_sums(v) for v in terms])
+            # Use the same block reduction as record() so an unchanged route gives exactly zero gain.
+            sums = [day_sums(v) for v in terms]
             for scope, ids in self.scopes:
                 base = self.base[scope] if t == "inflow" and p.split != "train" else None
-                self.refs[t, scope] = (*list(sums[:, ids].sum(1)/(len(ids)*SIZE)), base)
+                self.refs[t, scope] = tuple(v[ids].sum()/(len(ids)*SIZE) for v in sums)+(base,)
         self.denom = day_sums(np.abs(p.x["y"][:, 0]))
 
     def record(self, method, fit_target, route, family="rule"):
@@ -98,6 +99,13 @@ class Metrics:
             for t in TARGETS:
                 sub = {}
                 comparisons(sub, row[t], self.refs[t, scope])
+                # dynamic_gain is the historical comparison to ROAD-COST for any row.
+                # Only the matching target and locked policy identify the two gains below.
+                if family == "selective" and t == fit_target:
+                    if method.endswith("_ROAD-COST"):
+                        sub["within_road_dynamic_gain"] = sub["road_cost"]-row[t]
+                    elif method.endswith("_any"):
+                        sub["overall_policy_gain"] = sub["fixed"]-row[t]
                 if hard:
                     close(sub["oracle"]+row[t+"_regret"], row[t], method)
                 else:
@@ -118,10 +126,11 @@ class Metrics:
                         close(row[name], float(old[old_field]), (method, scope, name))
             daily.append(row)
         pooled = daily.pop()
+        gains = [k for k in pooled if k.endswith("_gain")]
         for scope in ("date", "daily", "seed"):
             rows = [r for r in daily if r["scope"] == scope]
             require(sum(r["support"] for r in rows) == p.n, scope)
-            for k in ("inflow", "task", "squared_error", "dynamic_gain", "task_dynamic_gain"):
+            for k in ("inflow", "task", "squared_error", *gains):
                 def value(r):
                     return r["rmse"]**2 if k == "squared_error" else r[k]
                 close(sum(value(r)*r["support"] for r in rows)/p.n, value(pooled), scope)
@@ -173,18 +182,30 @@ class Metrics:
         base = self.defaults[t][rule["default"]]
         value = benefit(pred, base)
         actual = benefit(c.d, base)
-        limits = rule["thresholds"]
-        # Ascending bin j exceeds exactly j finite thresholds, including repeated cuts.
-        ids = np.searchsorted(limits[-2:0:-1], value)
-        width = len(limits)-1
+        policies = points(rule)
+        # Bin j exceeds exactly j distinct finite cuts. A score equal to a cut
+        # stays below that switch boundary. Restore policy order after summation.
+        cuts = sorted({v["threshold"] for v in policies.values() if v["threshold"] not in ("none", "all")})
+        ids = np.searchsorted(cuts, value, side="left")
+        width = len(cuts)+1
+        columns = {cut: len(cuts)-j for j, cut in enumerate(cuts)}
+        columns.update(none=0, all=width)
+        order = [columns[v["threshold"]] for v in policies.values()]
         ids += np.repeat(np.arange(len(p.blocks))*width, SIZE)
         def totals(weights):
             by_block = grouped(ids, weights, len(p.blocks)*width).reshape(-1, width)
-            return np.column_stack([np.zeros(len(p.blocks)), np.cumsum(by_block[:, ::-1], axis=1)])
+            tail = np.column_stack([np.zeros(len(p.blocks)), np.cumsum(by_block[:, ::-1], axis=1)])
+            return tail[:, order]
         switched_loss = c.select(~base)
         sums = [totals(v) for v in (None, actual > 0, actual < 0, np.maximum(actual, 0),
                                     np.maximum(-actual, 0), switched_loss, c.oracle, ~base == c.winner)]
-        by_date = []
+        zero = policies["zero"]["index"]
+        require(np.all(sums[0][:, policies["none"]["index"]] == 0)
+                and np.all(sums[0][:, policies["all"]["index"]] == SIZE), "coverage endpoints")
+        require(np.array_equal(sums[0][:, zero], day_sums(value > 0)), "strict zero coverage")
+        close((sums[3][:, zero]-sums[4][:, zero])/SIZE, day_sums(np.where(value > 0, actual, 0.))/SIZE,
+              "zero switch net")
+        by_date, pooled = [], {}
         for scope, blocks in self.scopes:
             if scope[0] not in ("date", "pooled"):
                 continue
@@ -197,26 +218,36 @@ class Metrics:
             else:
                 close(np.sum(by_date, axis=0)/n, stats/n, "switch dates")
             for i, (count, good, bad, pos, neg, err, oracle, correct) in enumerate(stats):
+                point = policies[rule["point_ids"][i]]
                 gain = (pos-neg)/n
                 close((err-oracle)/n, neg/n, "switch regret")
                 row = dict(**self.meta, target=t, curve=title, scope=scope[0], date=scope[1], stage=rule["stage"],
-                           index=i, requested=COVER[i], threshold=limits[i], support=n, switches=int(count),
+                           default=rule["default"], name=rule["name"], **point, support=n, switches=int(count),
                            coverage=count/n, correct=ratio(correct, count), positive_rate=ratio(good, count),
                            beneficial=int(good), harmful=int(bad), benefit=pos/n, harm=neg/n, net=gain,
                            switch_cost=ratio(err, count), switch_oracle=ratio(oracle, count),
                            switch_space=ratio(pos, count), default_cost=default,
                            default_recovery=ratio(gain, default-ref[3]))
                 comparisons(row, default-gain, ref)
-                if p.split == "validation" and scope[0] == "pooled":
-                    close(gain, rule["validation_gain"][i], title)
+                if scope[0] == "pooled":
+                    pooled[point["point_id"]] = row
+                    if p.split == "validation":
+                        close(gain, rule["validation_gain"][i], title)
                 self.tables["selective_switching"].append(row)
         for label, choice in self.spec["selection"][t].items():
             if isinstance(choice, dict) and choice["curve"] == title:
-                i = choice["index"]
-                route = base ^ switched(value, limits[i])
+                point = policies[choice["point_id"]]
+                require(all(choice[k] == v for k, v in point.items())
+                        and choice["default"] == rule["default"] and choice["name"] == rule["name"]
+                        and label in (rule["stage"]+"_any", rule["stage"]+"_"+rule["default"]), label)
+                mask = switched(value, point["threshold"])
+                route = base ^ mask
                 row = self.record("select-"+label, t, route, "selective")
-                close(row[t], self.tables["selective_switching"][-len(COVER)+i]["cost"], label)
+                measured = pooled[point["point_id"]]
+                require(mask.sum() == measured["switches"], label)
+                close(row[t], measured["cost"], label)
                 if label.endswith("_ROAD-COST"):
+                    close(row[("" if t == "inflow" else "task_")+"within_road_dynamic_gain"], measured["net"], label)
                     self.switched_groups(t, label, base, route, save)
                 if p.split == "validation":
                     close(row[t], choice["validation_cost"], label)

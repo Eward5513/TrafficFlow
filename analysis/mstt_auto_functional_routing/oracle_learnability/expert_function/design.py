@@ -16,6 +16,8 @@ STAGES = ("prepare", "lock", "score")
 TARGETS = ("inflow", "task")
 DEFAULTS = ("GLOBAL", "ROAD-COST")
 COVER = (0., .001, .005, .01, .02, .05, .1, .2, .5, 1.)
+# Preserve coverage indices and tie priority. The final point has no coverage target.
+POINT_IDS = ("none", *(f"coverage_{x:g}" for x in COVER[1:-1]), "all", "zero")
 TAILS = (.01, .05, .1)
 # Ordered from parent to child. Only these fields may enter a fitted lookup.
 TABLES = {
@@ -37,7 +39,8 @@ PRE = (*OBS, "sin_tod", "cos_tod", "rest", "morning", "evening")
 POST = ("prediction0", "prediction1", "difference", "disagreement", "projection0", "projection1")
 OPTIONS = ((20, 50, None), (50, 200, .995))
 PLAN = dict(batch=BATCH, source=SOURCE, commit=BASE, generation=GEN, keys=KEYS,
-            targets=TARGETS, defaults=DEFAULTS, coverage=COVER, concentration=TAILS,
+            targets=TARGETS, defaults=DEFAULTS, coverage=COVER, point_ids=POINT_IDS,
+            zero_threshold=0., concentration=TAILS,
             tables=TABLES, options=OPTIONS, ridge=RIDGE, penalty=1000, pre=PRE, post=POST,
             stages=STAGES, cost="D=loss0-loss1", boundary="strict >, keep ties together")
 

@@ -205,9 +205,11 @@ def transitions(metrics, method, route, target):
     g, h = pair(c.gap)
     prev, winner = pair(c.winner)
     high = h > metrics.spec["gap_bins"][target][0]
-    values = dict(route_change=a != b, sign_change=u != v, ties=(u == 0) | (v == 0),
+    # Exact winners use the fixed bit at ties. A strict sign flip excludes both tie endpoints.
+    values = dict(route_change=a != b, sign_change=u != v, strict_sign_flip=u*v < 0, ties=(u == 0) | (v == 0),
                   winner_change=prev != winner, gap=h, abs_gap_change=np.abs(h-g),
-                  high=high, high_change=high & (prev != winner), high_missed=high & (a == b) & (prev != winner),
+                  high=high, high_change=high & (prev != winner),
+                  high_missed=high & (a == b) & (prev != winner) & (b != winner),
                   regret=h*(b != winner), regret_after_change=h*(b != winner)*(a != b),
                   gap_on_change=h*(a != b), gain_on_change=h*((a != winner).astype(float)-(b != winner)))
     meta = dict(**metrics.meta, method=method, target=target)

@@ -2,7 +2,7 @@
 import numpy as np
 
 from ..protocol import GRID, require, write
-from .design import COVER, DEFAULTS, OPTIONS, POST, PRE, RIDGE, TABLES, TARGETS
+from .design import COVER, DEFAULTS, OPTIONS, POINT_IDS, POST, PRE, RIDGE, TABLES, TARGETS
 from .panel import Panel, combine, defaults, grouped, mean_by, ranks
 
 
@@ -90,7 +90,24 @@ def benefit(pred, default):
 
 def thresholds(value):
     inner = np.quantile(value, 1-np.asarray(COVER[1:-1]))
-    return ["none", *inner.tolist(), "all"]
+    return ["none", *inner.tolist(), "all", 0.]
+
+
+def points(rule):
+    """Keep distinct identities even when a validation quantile equals the fixed zero cut."""
+    require(tuple(rule["point_ids"]) == POINT_IDS, "threshold protocol")
+    result = {}
+    for i, (name, cut, requested) in enumerate(zip(POINT_IDS, rule["thresholds"], (*COVER, None), strict=True)):
+        if name in ("none", "all"):
+            require(cut == name, name)
+            sign = name
+        else:
+            require(np.isfinite(cut) and (name != "zero" or cut == 0.), name)
+            sign = "negative" if cut < 0 else "positive" if cut > 0 else "zero"
+        result[name] = dict(point_id=name, index=i, requested=requested, threshold=cut,
+                            threshold_sign=sign, allows_nonpositive=sign in ("negative", "all"))
+    require(len(rule["validation_gain"]) == len(result), "threshold gains")
+    return result
 
 
 def switched(value, cut):
@@ -166,14 +183,17 @@ def fit(train, val, folder, tick):
                     limits = thresholds(value)
                     actual = benefit(z.d, route)
                     gains = [float(actual[switched(value, t)].sum()/val.n) for t in limits]
-                    curves[baseline+"/"+name] = dict(stage=stage, default=baseline, name=name,
+                    curves[baseline+"/"+name] = dict(stage=stage, default=baseline, name=name, point_ids=POINT_IDS,
                         thresholds=limits, validation_gain=gains, baseline_loss=float(z.select(route).mean()))
             for baseline in (*DEFAULTS, "any"):
                 choices = [(row["baseline_loss"]-gain, k, i) for k, row in curves.items()
                            if row["stage"] == stage and baseline in ("any", row["default"])
                            for i, gain in enumerate(row["validation_gain"])]
                 cost, curve, index = min(choices, key=lambda x: x[0])
-                selected[stage+"_"+baseline] = dict(curve=curve, index=index, validation_cost=cost)
+                rule = curves[curve]
+                point = points(rule)[rule["point_ids"][index]]
+                selected[stage+"_"+baseline] = dict(curve=curve, default=rule["default"], name=rule["name"],
+                                                     validation_cost=cost, **point)
     for m, route in val.routers():
         tick("validation rank "+m)
         spec["score_bins"][m] = np.quantile(val.scores[m], np.arange(1, 10)/10).tolist()

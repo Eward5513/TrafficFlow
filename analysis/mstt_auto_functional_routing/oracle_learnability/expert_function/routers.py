@@ -182,16 +182,22 @@ def localize(metrics, method, route, save):
                "opportunity", "missed", "high", "high_wrong", "high_regret", "high_gain", "wrong")}
     joint = p.index["road"]*288+p.index["tod"]
     f = frame_for("road*tod", joint, compact)
-    require(len(f) == SIZE and (f.support == len(p.blocks)).all(), "road x TOD")
+    # Supported cells are compacted in road-major order, unlike the slot-major day blocks.
+    require(len(f) == SIZE and (f.support == len(p.blocks)).all()
+            and np.array_equal(f.road_id, np.repeat(p.nodes, W))
+            and np.array_equal(f.tod, np.tile(np.arange(11, 288), N)), "road x TOD")
     save("road_time_errors_"+method+"_road_tod", f)
     indices = np.argsort(-f.regret.to_numpy(), kind="stable")[:20]
-    for (scope, date, _), blocks in p.scopes:
+    for (scope, date, _), blocks in metrics.scopes:
         if scope != "date":
             continue
+        require(len(blocks) == (1 if p.split == "train" else 5)
+                and all(p.blocks[i]["date"] == date for i in blocks)
+                and len({p.blocks[i]["seed"] for i in blocks}) == len(blocks), "hotspot date coverage")
         for axis, pos in (("road", 1), ("tod", 2), ("road*tod", None)):
             def collapse(v):
                 cube = v.reshape(-1, W, N)[blocks]
-                return (cube.mean(axis=(0, pos)) if pos else cube.mean(axis=0).T.ravel()[indices])
+                return (cube.mean(axis=(0, pos)) if pos is not None else cube.mean(axis=0).T.ravel()[indices])
             a, b = collapse(regret), collapse(high*regret)
             selected = (indices if pos is None else np.argsort(-a, kind="stable")[:20])
             if pos is not None:
@@ -203,8 +209,9 @@ def localize(metrics, method, route, save):
             n = len(blocks)*({1: W, 2: N, None: 1}[pos])
             for i, risk, h in zip(selected, a, b, strict=True):
                 metrics.tables["hotspots_by_date"].append(dict(**meta, axis=axis, date=date,
-                    road_id=p.nodes[i//W if pos is None else i] if pos != 2 else "",
-                    tod=i%W+11 if pos != 1 else "", support=n, risk=risk, high_risk=h,
+                    road_id=f.road_id.iat[i] if pos is None else (p.nodes[i] if axis == "road" else ""),
+                    tod=f.tod.iat[i] if pos is None else (i+11 if axis == "tod" else ""),
+                    support=n, risk=risk, high_risk=h,
                     contribution=risk*n/(SIZE*len(blocks))))
     for t in p.cost:
         transitions(metrics, method, route, t)
