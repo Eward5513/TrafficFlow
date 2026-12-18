@@ -9,7 +9,7 @@ from data_root import new_run_id, output_root
 from task_runtime import read_publish_status
 from MSTT import run_temporal_mix_e_stage2 as queue
 from MSTT.class_time_data import (
-    INPUT_REL, SNAPSHOT, canonical_parent, install_package, load_package, representation_jobs, require, wide_jobs,
+    D80_ARM, INPUT_REL, SNAPSHOT, canonical_parent, install_package, load_package, representation_jobs, require, wide_jobs,
 )
 from MSTT.time_calendar import CALENDAR
 from analysis.mstt_temporal_mix_e_stage2_audit.common import (
@@ -42,6 +42,14 @@ def archive_one(control, job):
         receipt = control / "receipts" / (key + ".json")
         rel = str(path.relative_to(output_root()))
         publication = read_publish_status(run)
+        if job.get("d_model") == 80 and (not publication or publication.get("phase") != "published"
+                                         or publication.get("cleanup") != "done"):
+            # Recover a rename followed by a failed receipt/cleanup without retraining.
+            from MSTT.train import _mstt_contract
+            from task_runtime import publish_result
+            publish_result(run, rel, contract=_mstt_contract)
+            publication = read_publish_status(run)
+            check(publication, "missing publication receipt")
         if publication:
             require((publication["phase"], publication["result_rel"]), ("published", rel), "publication")
         files = archive.inventory(path)
@@ -182,10 +190,12 @@ def stage(study, mounts):
     require(sha(transfer), old["transfer_sha256"], "prior inventory")
     os.environ["MSTT_REP_INPUT_SHA"] = old["transfer_sha256"]
     records = read(transfer)
-    write(ops/"capacity.json", capacity(mounts, records))
-    specs = list(representation_jobs())
-    sources = pinned(study, wide_jobs(), old)
+    write(ops/"capacity.json", capacity(mounts, records, d80=study.d80))
+    specs = list(representation_jobs(d80=study.d80))
+    sources = pinned(study, specs if study.d80 else wide_jobs(), old)
     for job in specs:
+        if study.d80:
+            sources[job["key"]]["kind"] = D80_ARM
         if job.get("policy"):
             freq, key = job["frequency"], job["key"]
             wide = sources[freq+"/width112"]
@@ -241,7 +251,7 @@ def stage(study, mounts):
                         "parent resolved configuration")
             require(binding, job.get("binding", binding), key)
             job.update(binding=binding, ready=True)
-            existing = queue.canonical_result(job, output_root(), job["run_id"] if matrix.exists() else None)
+            existing = queue.canonical_result(job, output_root(), job["run_id"] if study.d80 or matrix.exists() else None)
             if existing:
                 job.update(run_id=existing.name, official_run=str(existing), status="completed", reason="accepted")
                 archive_one(ops, job)
@@ -254,7 +264,7 @@ def stage(study, mounts):
         except (Exception, SystemExit) as exc:
             job.update(status="blocked", reason=str(exc))
         queue.save_state(ops, jobs)
-    require(len({j["run_id"] for j in jobs}), 8, "eight distinct run IDs")
+    require(len({j["run_id"] for j in jobs}), len(specs), "distinct run IDs")
     immutable(matrix, [dict(s, run_id=j["run_id"]) for s, j in zip(specs, jobs, strict=True)])
     write(ops/"sources.json", sources)
     return jobs, sources, packages, old

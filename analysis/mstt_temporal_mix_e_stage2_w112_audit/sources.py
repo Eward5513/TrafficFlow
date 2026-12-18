@@ -298,6 +298,9 @@ def freeze(study, args, jobs, sources, packages, old, identity, resources):
                                 conditions={k: conditions(item) for k, item in sources.items()},
                                 test_selection=["test_windows", "test_gradient_windows"],
                                 geometry_weights=["uniform", "train_product", "validation_product"])
+    if getattr(study, "d80", False):
+        plan["protocol"].update(gradient_per_seed=0, test_selection=["test_windows"],
+                                conditions={k: conditions(item) for k, item in sources.items() if item["gpu_audit"]})
     pairs = study.control / "pairs" / (digest(sources) + ".json")
     if pairs.exists():
         require(read(pairs), sources, "immutable pairs")

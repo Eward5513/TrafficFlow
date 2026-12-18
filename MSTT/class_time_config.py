@@ -21,6 +21,8 @@ CLASS_TIME_DEFAULTS = {
 
 
 def stage_widths(width):
+    if width == 80:
+        return dict(d_model=80, base_embedding_dim=56, node_embedding_dim=16, class_time_dim=16)
     if width not in (96, 112):
         raise ValueError(f"unsupported Stage 2 width {width}")
     return dict(d_model=width, base_embedding_dim=width-32, node_embedding_dim=width-80)
@@ -30,6 +32,8 @@ def channels(config):
     widths = dict(value=config["value_embedding_dim"], node=config["node_embedding_dim"],
                   tod=8, joint_hour=8, class_time=config["class_time_dim"],
                   window_position=config["window_position_dim"])
+    if config["time_layout"] == "tod_only":
+        del widths["joint_hour"]
     slices = {}
     start = 0
     for name, size in widths.items():
@@ -39,16 +43,27 @@ def channels(config):
 
 
 def parameter_total(config):
-    return {96: 164264, 112: 223192}[config["d_model"]] + (config["class_time_class_count"] - 4) * 48 * 24
+    # Independent shape check against the actual parameters counted on the model.
+    d = config["d_model"]
+    value = 4 * (2*8 + 9*8) + 3*32 + 33*32
+    tables = 1406*config["node_embedding_dim"] + 288*8
+    if config["time_layout"] == "tod_jointhour":
+        tables += 48*8
+    tail = config["class_time_class_count"]*48*config["class_time_dim"] + 12*8
+    attention = 2 * (4*d*d + 2*(d//4))
+    norms_and_ffn = 4*d + 3*d*176
+    head = 12*d*4 + 4
+    projection = (d+4+1)*32 + 33*4
+    return value + tables + tail + attention + norms_and_ffn + head + projection
 
 
 def validate_layout(config) -> int:
     if not config["use_class_time_embedding"]:
         return 0
     required = {
-        "time_layout": "tod_jointhour", "num_nodes": 1406, "input_window": 12,
-        "steps_per_day": 288, **stage_widths(config["d_model"]),
-        "class_time_dim": 24, "window_position_dim": 8,
+        "time_layout": "tod_only" if config["d_model"] == 80 else "tod_jointhour",
+        "num_nodes": 1406, "input_window": 12, "steps_per_day": 288,
+        "window_position_dim": 8, **stage_widths(config["d_model"]),
         "value_embedding_dim": 32,
         "tod_embedding_dim": 0, "dow_embedding_dim": 0, "use_tod": False, "use_dow": False,
         "embedding_fusion": "concat", "embedding_dropout_scope": "base",
@@ -66,10 +81,11 @@ def validate_layout(config) -> int:
         "spatial_checkpoint": True, "use_qk_norm": True, "use_rope": True,
         "projection_mlp_hidden_dim": 32, "use_edge_type_bias": False, "use_gated_attention": False,
     }
+    required.setdefault("class_time_dim", 24)
     differences = {key: (config.get(key), value) for key, value in required.items() if config.get(key) != value}
     if differences:
-        raise ValueError(f"ST24 + PE8 layout mismatch (got, expected): {differences}")
-    allowed = (4, 5) if config["d_model"] == 112 else (4, 5, 7)
+        raise ValueError(f"ST + PE8 layout mismatch (got, expected): {differences}")
+    allowed = (4, 5) if config["d_model"] in (80, 112) else (4, 5, 7)
     if type(config["class_time_class_count"]) is not int or config["class_time_class_count"] not in allowed:
-        raise ValueError(f"ST24 requires a class count in {allowed}")
-    return 32
+        raise ValueError(f"ST requires a class count in {allowed}")
+    return config["class_time_dim"] + config["window_position_dim"]

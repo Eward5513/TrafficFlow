@@ -1,4 +1,4 @@
-"""GPU4 two-arm study. All mutable batch state except the global GPU locks is on CPU2."""
+"""GPU4 representation studies. All mutable batch state except the global GPU locks is on CPU2."""
 import os
 from pathlib import Path
 
@@ -8,13 +8,15 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import Audit, check
 from analysis.mstt_temporal_mix_e_stage2_w112_audit import PRIOR, Study as WideStudy
 
 BATCH = "gpu4-rep-w112-frozen96-v1"
+D80_BATCH = "gpu4-rep-d80-st16-nojh-v1"
 
 
 class Study(WideStudy):
     dual = True
 
     def __init__(self, batch=BATCH):
-        check(batch == BATCH, batch)
+        check(batch in (BATCH, D80_BATCH), batch)
+        self.d80 = batch == D80_BATCH
         self.name = batch
         self.root = tasks_root().parent / "audits" / batch
         self.control = self.root / "control"

@@ -65,15 +65,16 @@ def decompose(w, pc, pq):
         time_marginal=max(np.max(np.abs(np.einsum("j,ijd->id", pq, v))) for v in (t, interaction)),
         cross=max(abs(inner(a, b)) for a, b in combinations(parts.values(), 2)),
         energy_residual=abs(centered - sum(energy.values())))
+    check(abs(inner(w, w) - inner(mu, mu) - centered) < 1e-10, "ST mean energy closure")
     check(max(residual.values()) < 1e-10, residual)
     metrics = dict(**energy, centered=centered, mean_energy=inner(mu, mu), total=inner(w, w), **residual,
                    **{k + "_share": ratio(v, centered) for k, v in energy.items()})
     return dict(mu=mu, **parts), metrics
 
 
-def st_analysis(out, result, name, w, train):
+def st_analysis(out, result, name, w, train, width):
     size = len(w)
-    require(w.shape, (len(train["pc"]), 48, 24), "ST")
+    require(w.shape, (len(train["pc"]), 48, width), "ST")
     for mode in WEIGHTS:
         pc, pq = ((np.full(size, 1/size), np.full(48, 1/48)) if mode == "uniform"
                   else (train["pc"], train["pq"]))
@@ -94,7 +95,7 @@ def st_analysis(out, result, name, w, train):
                 extra["class_cosines"] = cosine_pairs(flat)
             cap = {"space": size-1, "time": 47, "interaction": (size-1)*47}.get(key)
             result["st_spectrum"].append(dict(**tag, component=key,
-                                              **spectrum(x.reshape(-1, 24), cap), **extra))
+                                              **spectrum(x.reshape(-1, width), cap), **extra))
 
 
 def cosine_pairs(x):
@@ -191,15 +192,19 @@ def compare(tables, labels, job, out, result, curves, mean, days, references):
                 with np.load(references[ref] / f"{name}.npz") as src:
                     base = dict(src)
             for key in base:
+                if key not in arr:
+                    continue
                 x, y = arr[key], base[key]
                 records.append(dict(snapshot=name, table=key, reference=ref,
                                     cka=cka(x.reshape(-1, x.shape[-1]), y.reshape(-1, y.shape[-1]))))
         for mode in WEIGHTS:
             with np.load(out / f"{name}_{mode}.npz") as comp:
                 t = comp["time"][0]
-                for key, aligned in (("jointhour", arr["jointhour"]),
+                for key, aligned in (("jointhour", arr.get("jointhour")),
                                      ("tod_hour", np.tile(arr["tod"].reshape(24, 12, 8).mean(1), (2, 1))),
                                      ("nid", arr["nid"])):
+                    if aligned is None:
+                        continue
                     shared = comp["space"][labels, 0] if key == "nid" else t
                     records.append(dict(snapshot=name, table=key, reference="st_" + mode, cka=cka(aligned, shared)))
     if not job.get("fixed_labels_only"):
@@ -273,14 +278,14 @@ def analyze(audit, key, out, references):
         path = audit.run(key) / "time_tables_init.npz"
         require(sha(path), job["time_init_sha256"], "time table initialization")
         with np.load(path) as src:
-            initial.update({k: src[k].astype(float) for k in ("tod", "jointhour")})
+            initial.update({k: src[k].astype(float) for k in tables[MAIN] if k in ("tod", "jointhour")})
     if package_key(job):
         summary["train_days"] = dict(work=int(days[0]), rest=int(days[1]))
         labels = run.class_time_ids
         snapshots, train, logs = evidence(audit.run(key), out, labels, data, job, tables)
         summary.update(logs)
         for name, arr in {**snapshots, **tables}.items():
-            st_analysis(out, result, name, arr["st"], train)
+            st_analysis(out, result, name, arr["st"], train, run.config["class_time_dim"])
             pe_analysis(result, name, arr["pe"], snapshots.get("init", {}).get("pe"))
         if "init" in snapshots:
             init = snapshots["init"]["nid"]
@@ -289,6 +294,24 @@ def analyze(audit, key, out, references):
                     cka=cka(arr["nid"], init), displacement=np.linalg.norm(arr["nid"]-init)))
         initial.update(snapshots.get("init", {}))
         compare(tables, labels, job, out, result, curves, mean, days, references)
+    if getattr(audit, "d80", False) and job["kind"] == "stage2_96":
+        from analysis.mstt_temporal_mix_e_stage2_w112_audit.compare import original_rows
+
+        leaf = job["package_key"]
+        historical = read(audit.prior.report/"manifest.json")
+        require(historical["sources"][leaf]["checkpoints"], job["checkpoints"], "D96 roles")
+        verified = historical["verified"]["static/"+leaf]
+        require(verified["status"], "done", "historical static shard")
+        prior = original_rows(audit.prior.report, leaf, "st_decomposition.csv", verified["files"])
+        by_snapshot = {(r["snapshot"], r["weight"]): r for r in prior}
+        for row in result["st_decomposition"]:
+            if row["snapshot"] not in (MAIN, LOSS):
+                continue
+            original = by_snapshot[row["snapshot"], row["weight"]]
+            for field in ("space", "time", "interaction", "mean_energy", "total"):
+                check(np.isclose(row[field], float(original[field]), atol=1e-10, rtol=1e-8), field)
+            result["historical_st"].append(original)
+        summary["prior_st_sha256"] = verified["files"]["st_decomposition.csv"]
     if job.get("source_id"):
         for row in result["representation_spectrum"]:
             name = row["table"]
@@ -300,7 +323,10 @@ def analyze(audit, key, out, references):
                 row.update(displacement=np.linalg.norm(delta), displacement_rms=np.sqrt(np.mean(delta**2)))
     if getattr(audit, "dual", False):
         from analysis.mstt_temporal_mix_e_rep_audit.geometry import extend
-        extend(audit, key, out, result, initial, tables, run.class_time_ids)
+        selected = dict(tables)
+        if getattr(audit, "d80", False) and package_key(job) and "epoch_099" in snapshots:
+            selected["epoch_099"] = snapshots["epoch_099"]
+        extend(audit, key, out, result, initial, selected, run.class_time_ids)
     for name, records in result.items():
         csv_table(out / f"{name}.csv", records)
     return summary

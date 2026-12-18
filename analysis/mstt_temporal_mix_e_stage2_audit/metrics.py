@@ -1,10 +1,7 @@
 """Pair every archive against a common dated window index and accumulate additive moments."""
 from collections import defaultdict
 from contextlib import contextmanager
-from pathlib import Path
-import shutil
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from io import BytesIO
 
 import numpy as np
 
@@ -84,21 +81,29 @@ def archive(audit, key, role, split, seed, data, save_validation):
         for field in ("day_index", "target_slot", "window_start_slot", "sample_index"):
             expected = np.arange(len(data)) if field == "sample_index" else getattr(data, field)
             check(np.array_equal(src[field].reshape(-1), expected), f"{file} {field}")
-    with TemporaryDirectory() as temp, ZipFile(file) as zipped:
+        # A seed is bounded by the verified split size. Keep ordinary arrays in
+        # RAM, close the ZIP before yielding, and never unlink a mapped view on NFS.
         arrays = {}
         fields = ["pred_raw", "y_raw"]
-        if save_validation and ("raw_pred_physical.npy" in zipped.namelist() or job.get("gpu_audit")
-                                or not getattr(audit, "dual", False)):
+        if (save_validation or getattr(audit, "d80", False)) and (
+                "raw_pred_physical" in src.files or job.get("gpu_audit") or not getattr(audit, "dual", False)):
             fields.append("raw_pred_physical")
         for field in fields:
-            dst = (save_validation if save_validation and field != "y_raw" else Path(temp)) / f"{field}.npy"
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with zipped.open(field + ".npy") as source, dst.open("wb") as target:
-                shutil.copyfileobj(source, target, length=2**20)
-            arr = np.load(dst, mmap_mode="r")
+            size = src.zip.getinfo(field + ".npy").file_size
+            check(size <= min(256 * 2**20, len(data)*1406*4*8 + 65536), (file, field, size))
+            blob = src.zip.read(field + ".npy")
+            with BytesIO(blob) as stream:
+                arr = np.load(stream, allow_pickle=False)
             check(arr.shape in ((len(data), 1, 1406, 4), (len(data), 1406, 4)), (file, arr.shape))
+            if save_validation and field != "y_raw":
+                save_validation.mkdir(parents=True, exist_ok=True)
+                (save_validation / f"{field}.npy").write_bytes(blob)
+            del blob
             arrays[field] = arr.reshape(len(data), 1406, 4)
+    try:
         yield arrays, grade
+    finally:
+        arrays.clear()
 
 
 def grouped(pred, data, records, thresholds, road_bins, labels):
@@ -156,6 +161,25 @@ def grouped(pred, data, records, thresholds, road_bins, labels):
     return result
 
 
+def physical_diagnostics(arrays):
+    from MSTT.utils.conservation_evaluation import negative_statistics
+
+    stats = {}
+    for field, prefix in (("pred_raw", ""), ("raw_pred_physical", "raw_")):
+        if field not in arrays:
+            continue
+        x = arrays[field]
+        residual = np.abs(x[..., 3] - x[..., 2] - x[..., 0] + x[..., 1])
+        values = negative_statistics(x)
+        for channel, metrics_by_channel in values.pop("negative_by_channel").items():
+            for metric, value in metrics_by_channel.items():
+                values[f"{channel}_negative_{metric}"] = value
+        values.update(conservation_mae=float(residual.mean(dtype=float)),
+                      conservation_max_abs=float(residual.max()))
+        stats.update({prefix+k: v for k, v in values.items()})
+    return stats
+
+
 def score(audit, key, out):
     job = audit.sources[key]
     freq = job["frequency"]
@@ -177,7 +201,7 @@ def score(audit, key, out):
             continue
         if status["status"] == "verified_input":
             labels[candidate] = np.load(getattr(audit, "packages", audit.input / INPUT_REL) / candidate / "road_class_ids.npy")
-    qc = []
+    qc, diagnostics = [], []
     if dual:
         same = read(path / "checkpoint_comparison.json")["same_epoch"]
         if package:
@@ -190,18 +214,23 @@ def score(audit, key, out):
             require(official["sampling_seeds"], list(SEEDS), "metric seeds")
             require(official["std_ddof"], 1, "seed std")
             result = defaultdict(list)
+            physical = []
             for pos, seed in enumerate(SEEDS):
                 if role == LOSS and same:
                     for name, groups in main.items():
                         result[name].append(groups[pos])
+                    if getattr(audit, "d80", False):
+                        physical.append(main_physical[pos])
                     grade = "same_predictions_as:" + MAIN
                 else:
                     data = open_data(audit, freq, split, seed)
                     gpu = job.get("gpu_audit", job["kind"] == "stage2")
                     keep = out / f"seed_{seed}" if gpu and split == "validation" and role == MAIN else None
-                    if rep:
+                    if rep and (gpu or not getattr(audit, "d80", False)):
                         keep = out / role / split / f"seed_{seed}"
                     with archive(audit, key, role, split, seed, data, keep) as (src, grade):
+                        if getattr(audit, "d80", False):
+                            physical.append(physical_diagnostics(src))
                         if role == MAIN or job.get("source_id"):
                             groups = grouped(src, data, index[split, seed], thresholds, bins, labels)
                             if rep and "raw_pred_physical" in src:
@@ -225,6 +254,16 @@ def score(audit, key, out):
                 qc.append(dict(split=split, role=role, seed=seed, windows=len(index[split, seed]), evidence=grade))
             if role == MAIN:
                 main = result
+                main_physical = physical
+            if physical:
+                require(len(physical), len(SEEDS), "physical coverage")
+                fields = sorted(set.intersection(*(set(r) for r in physical)))
+                for seed, row in zip(SEEDS, physical):
+                    diagnostics.append(dict(role=role, split=split, sampling_seed=str(seed), **row))
+                for label in ("mean", "std"):
+                    values = {k: [r[k] for r in physical] for k in fields}
+                    diagnostics.append(dict(role=role, split=split, sampling_seed=label, **{
+                        k: float(np.mean(v) if label == "mean" else np.std(v, ddof=1)) for k, v in values.items()}))
             for label, _, values in aggregate(np.stack(result["all"])):
                 if label == "pooled":
                     continue
@@ -235,4 +274,7 @@ def score(audit, key, out):
                         check(value is not None and abs(expected-value) <= 1e-4,
                               (role, split, label, state, metric, expected, value))
             np.savez(out / f"{role}_{split}.npz", **{k: np.stack(v) for k, v in result.items() if len(v) == len(SEEDS)})
+    if diagnostics:
+        from .common import csv_table
+        csv_table(out/"physical_diagnostics.csv", diagnostics)
     return dict(archives=qc)

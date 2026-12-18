@@ -77,7 +77,11 @@ def restore(audit, key, role, device):
     params = dict(model.named_parameters())
     shapes = dict(nid=(1406, 32 if raw["d_model"] == 112 else 16), tod=(288, 8), jointhour=(48, 8))
     if stage:
-        shapes.update(st=(job["k"], 48, 24), pe=(12, 8))
+        if raw["time_layout"] == "tod_only":
+            from MSTT.class_time_runtime import d80_parameters
+            require(d80_parameters(raw, model), meta["d80_parameters"], "D80 restored structure")
+            del shapes["jointhour"]
+        shapes.update(st=(job["k"], 48, raw["class_time_dim"]), pe=(12, 8))
         require(model.embedding_summary()["class_time"]["slices"], channels(raw)[1], "embedding layout")
     tables = {name: params[TABLES[name]] for name in shapes}
     for name, table in tables.items():

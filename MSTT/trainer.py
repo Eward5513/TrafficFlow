@@ -581,6 +581,7 @@ class TaskRun:
         self.config["input_normalization"] = self.input_normalization.record()
         self.datasets = self._open_splits(tuple(splits))
         self.capture_predictions = False
+        self.evaluation_seconds = {}
         self.capture_root = None
         self.loaders = {
             split: build_loader(
@@ -705,6 +706,9 @@ class TaskRun:
             assert_checkpoint(payload, self.config, self.class_time_ids, self.class_time_manifest, role=role)
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
+        timed = self.capture_predictions and self.config.get("time_layout") == "tod_only"
+        if timed:
+            started = time.perf_counter()
         if split not in self.loaders:
             from MSTT.data.forecast import RECON_SOURCE, ensure_test_cache, forecast_enabled
 
@@ -724,6 +728,8 @@ class TaskRun:
             packed = evaluate_sampling_normalized(self.loaders[split], one, self.input_normalization)
         metrics = packed["metrics"]
         metrics.update(sampling_history(packed["sampling_metrics"]) if split == "validation" else {})
+        if timed:
+            self.evaluation_seconds[self.capture_role+"/"+split] = time.perf_counter() - started
         return metrics, packed
 
     def _evaluate_single(self, model, split, loader, limit):
@@ -1897,6 +1903,9 @@ def train_task(
             run.class_time_manifest, cfg["class_time_manifest_sha256"],
         ) | {key: saved_config[key] for key in ("class_time_manifest_path", "class_time_config_sha256")}
         class_time_metadata["operator_threads"] = torch.get_num_threads()
+        if cfg["d_model"] == 80:
+            from MSTT.class_time_runtime import d80_parameters
+            class_time_metadata["d80_parameters"] = d80_parameters(cfg, model)
         run.class_time_evidence = TrainingEvidence(run, model, optimizer, start_epoch)
         class_time_metadata["trainable_parameters"] = run.class_time_evidence.layout["trainable"]
         class_time_metadata["frozen_parameters"] = run.class_time_evidence.layout["frozen"]
@@ -2264,6 +2273,8 @@ def train_task(
             same_epoch=same_epoch,
         )
         clock.mark_experiment_end()
+        if run.evaluation_seconds:
+            class_time_metadata["evaluation_seconds"] = run.evaluation_seconds
         metadata = build_run_metadata(
             model=MODEL_NAME,
             penetration=run.rate,

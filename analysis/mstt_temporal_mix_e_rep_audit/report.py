@@ -14,7 +14,7 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import (
 from analysis.mstt_temporal_mix_e_stage2_audit.metrics import METRICS, output_rows, aggregate, numbers
 from analysis.mstt_temporal_mix_e_stage2_audit.report import collect_shards, group_tables
 from analysis.mstt_temporal_mix_e_stage2_w112_audit.compare import compare
-from . import Study
+from . import BATCH, Study
 from .delivery import deliver
 from .functional import conditions
 from .summary import describe
@@ -22,6 +22,12 @@ from .summary import describe
 
 def variants(study, key, role, split, base, refs, out, tables):
     job = study.sources[key]
+    class_flow = {}
+    if study.d80 and job["gpu_audit"]:
+        ids = np.load(study.packages/job["package_key"]/"road_class_ids.npy")
+        with np.load(study.cache/"traffic.npz") as traffic:
+            flow = traffic["mean"]
+        class_flow = {i: float(flow[ids == i].mean()) for i in range(job["k"])}
     for prefix in ("", "raw_"):
         column = prefix+"all"
         tag = dict(key=key, role=role, split=split, output="raw" if prefix else "final")
@@ -32,6 +38,16 @@ def variants(study, key, role, split, base, refs, out, tables):
         other = {k: v[column] for k, v in refs.items() if column in v.files}
         for ref, sums in other.items():
             check(np.array_equal(sums[..., 3:], values[..., 3:]), (key, ref, column))
+        if study.d80 and job["gpu_audit"]:
+            for group in ("inflow", "class", "target", "count"):
+                name = prefix + (job["package_key"] + ":" if group == "class" else "") + group
+                paired = {k: v[name] for k, v in refs.items() if name in v.files}
+                for row in output_rows(base[name], range(base[name].shape[1]), paired):
+                    if row["state"] == "inflow" and row["sampling_seed"] in ("pooled", "mean"):
+                        if group == "class":
+                            row.update(train_inflow=class_flow[row["group"]],
+                                       lowest_class=class_flow[row["group"]] == min(class_flow.values()))
+                        tables["flow_bias"].append(dict(**tag, grouping=group, **row))
         if prefix:
             for row in output_rows(values, ["all"], other):
                 for ref in other:
@@ -88,12 +104,14 @@ def audit_coverage(study, done, out, tables):
                 for name in (*FILES, "manifest.json"):
                     shutil.copyfile(study.packages/leaf/name, folder/name)
 
-    require(len(jobs), 8, "queue size")
+    require(len(jobs), 4 if study.d80 else 8, "queue size")
     for job in jobs:
         key = job["key"]
         entry = study.sources[key]
         add(key, "training", entry["trained"], job.get("reason"))
-        add(key, "publication", entry["bound"] and job["status"] == "completed")
+        if study.d80:
+            add(key, "evaluation", entry["bound"], entry.get("reason"))
+        add(key, "publication", entry["bound"] and job["status"] == "completed", entry.get("reason"))
         receipt = ops/"receipts"/(key+".json")
         rec = archive.get(key, {})
         ok = (rec.get("status") == "archived_on_cpu2" and rec.get("run_id") == job["run_id"]
@@ -111,6 +129,9 @@ def audit_coverage(study, done, out, tables):
         add(key, "new_source" if new else "historical_source", job["bound"], job.get("reason"))
         info = coverage["jobs"][key] = {}
         for stage in ("static", "prediction", "gpu"):
+            if stage == "gpu" and study.d80 and not new:
+                info[stage] = {"skipped": "historical reference"}
+                continue
             state = done.get(stage+"/"+key)
             info[stage] = state["summary"] if state else {"missing": True}
             add(key, stage, bool(state), job.get("reason"))
@@ -132,6 +153,12 @@ def audit_coverage(study, done, out, tables):
                          "checkpoint_comparison.json", "class_time_errors.json", "time_tables_init.npz"):
                 if (path/name).is_file():
                     shutil.copyfile(path/name, detail/name)
+            if study.d80:
+                for folder in ("", "by_loss"):
+                    for split in SPLITS:
+                        source = path/folder/f"{split}_sampling_metrics.json"
+                        (detail/folder).mkdir(exist_ok=True)
+                        shutil.copyfile(source, detail/folder/source.name)
             if job["package_key"]:
                 for file in (path/"monitoring/class_time").glob("*"):
                     if file.suffix in (".npz", ".json"):
@@ -140,7 +167,16 @@ def audit_coverage(study, done, out, tables):
             meta = read(path/"run_metadata.json")
             tables["cost"].append(dict(key=key, seconds=meta.get("total_experiment_wall_time_sec"),
                 peak_mb=meta.get("peak_gpu_memory_allocated_mb"), gpu=meta.get("gpu_name"),
-                train_threads=meta.get("operator_threads"), inference_seconds=None))
+                train_threads=meta.get("operator_threads"), evaluation_seconds=meta.get("evaluation_seconds"),
+                inference_seconds=meta.get("evaluation_seconds", {}).get("inflow/test", meta.get("test_inference_sec")),
+                train_wall_seconds=meta.get("train_wall_time_sec"),
+                peak_reserved_mb=meta.get("peak_gpu_memory_reserved_mb")))
+        if study.d80 and "prediction/"+key in done:
+            physical = list(rows(study.shard("prediction", key)/"physical_diagnostics.csv"))
+            tables["physical_diagnostics"].extend(dict(key=key, **r) for r in physical)
+            add(key, "physical", len(physical) == 2*2*(len(SEEDS)+2) and
+                all(r.get("conservation_mae") and (not new or r.get("raw_conservation_mae")) for r in physical),
+                "incomplete physical diagnostics")
         if job["package_key"] and not static.get("missing"):
             coverage["classification"][key] = {k: job[k] for k in (
                 "source_id", "frequency", "run_id", "package_key", "package_sha256", "checkpoints")}
@@ -158,10 +194,20 @@ def audit_coverage(study, done, out, tables):
                 for seed in SEEDS:
                     add(key, "prediction_archive", sum(r["seed"] == seed for r in records) == 1, **tags, seed=seed)
                 tables["archive_coverage"].extend(dict(key=key, **r) for r in records)
+                if study.d80 and not new:
+                    continue
                 summary = gpu.get("roles", {}).get(role+"/"+split, {})
                 for name in conditions(job):
                     add(key, "gpu_condition", name in summary.get("conditions", []), **tags, condition=name)
-                add(key, "gpu_gradient", summary.get("gradient_windows") == 20, **tags)
+                if study.d80:
+                    add(key, "gpu_probes", summary.get("windows") == 128 and
+                        summary.get("probes_sha256") == done["prepare/"+job["frequency"]]["summary"]["files"][
+                            "windows.csv" if split == "validation" else "test_windows.csv"], **tags)
+                    if summary:
+                        tables["replay_cost"].append(dict(key=key, **tags, seconds=summary["replay_seconds"],
+                            reused_role=summary.get("same_predictions_as"), batch_size=1))
+                else:
+                    add(key, "gpu_gradient", summary.get("gradient_windows") == 20, **tags)
                 add(key, "gpu_replay", set(summary.get("replay", {})) == set(map(str, SEEDS)), **tags)
                 if not summary:
                     continue
@@ -171,7 +217,10 @@ def audit_coverage(study, done, out, tables):
                 dest.mkdir(parents=True)
                 for file in src.glob("*.csv"):
                     shutil.copyfile(file, dest/file.name)
-                for file in ("gpu_intervention_summary", "gpu_baseline_reconciliation", "embedding_gradient_summary"):
+                files = ["gpu_intervention_summary", "gpu_baseline_reconciliation"]
+                if not study.d80:
+                    files.append("embedding_gradient_summary")
+                for file in files:
                     for r in rows(src/(file+".csv")):
                         if file == "gpu_intervention_summary" and r["sampling_seed"] != "mean":
                             continue
@@ -243,7 +292,7 @@ def main():
     from MSTT.utils.threads import apply_thread_cap
     apply_thread_cap()
     csv.field_size_limit(90_000_000)
-    study = Study().load()
+    study = Study(sys.argv[1] if len(sys.argv) > 1 else BATCH).load()
     done = read(study.control/"verified.json")
     out = study.root/"reports"/str(time.time_ns())
     out.mkdir(parents=True)
@@ -260,8 +309,12 @@ def main():
     coverage = audit_coverage(study, done, out, tables)
     collect_shards(study, done, out, coverage, tables)
     compare(study, done, out, tables)
-    paired_gradients(study, done, out)
-    describe(study, coverage, tables, out)
+    if study.d80:
+        from .d80 import describe_d80
+        describe_d80(study, coverage, tables, out)
+    else:
+        paired_gradients(study, done, out)
+        describe(study, coverage, tables, out)
     for name, records in tables.items():
         csv_table(out/"tables"/(name+".csv"), records)
     write(out/"coverage.json", coverage)

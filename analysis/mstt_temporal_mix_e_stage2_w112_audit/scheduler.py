@@ -22,7 +22,7 @@ def authorized(cards, requested):
     return indices
 
 
-def slots(leases, active, args):
+def slots(leases, active, args, wanted=None):
     cards = query_gpus(timeout=15)
     available = []
     limit = args["gpu_audit_slots_per_card"]
@@ -34,6 +34,8 @@ def slots(leases, active, args):
         check(any(int(cards[i]["memory_total"].split()[0]) >= 8192 for i in indices),
               "no authorized GPU meets the single-worker memory budget")
     for index in indices:
+        if wanted is not None and len(available) >= wanted:
+            break
         card = cards[index]
         uuid = card["uuid"]
         ours = {child.pid for child, record in active.items() if record["gpu"] == uuid}
@@ -151,7 +153,8 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                 ready = []
                 if pending and time.monotonic() >= retry_at:
                     try:
-                        ready = slots(leases, active, args)
+                        wanted = min(len(pending), limit-len(active)) if getattr(study, "d80", False) else None
+                        ready = slots(leases, active, args, wanted)
                         failures = 0
                     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                         failures += 1
@@ -165,7 +168,7 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                     wait = "waiting for an authorized UUID lock or free audit slot"
             if args.get("dual") and pending:
                 from analysis.mstt_temporal_mix_e_rep_audit.resources import admission
-                cap = admission(study.control, stage, count, len(active))
+                cap = admission(study.control, stage, count, len(active), limit)
                 ready = ready[:max(0, min(limit, cap)-len(active))]
                 if not ready and not wait:
                     wait = "CPU, RAM or I/O admission"
@@ -176,7 +179,8 @@ def dispatch(study, stage, keys, verified, controller, update, report_only):
                 path = study.root / "workers" / stage / key
                 path.mkdir(parents=True, exist_ok=True)
                 log = path / f"{time.time_ns()}.log"
-                env = runtime_env(task_id="w112-" + digest([study.name, stage, key])[:24])
+                prefix = "d80-" if getattr(study, "d80", False) else "w112-"
+                env = runtime_env(task_id=prefix + digest([study.name, stage, key])[:24])
                 env.update(threads(count), CUDA_VISIBLE_DEVICES=gpu or "", CUDA_DEVICE_ORDER="PCI_BUS_ID")
                 fds = (controller.fileno(),) + ((leases[gpu].fileno(),) if gpu else ())
                 worker = type(study).__module__ + ".worker" if args.get("dual") else __package__+".scheduler"
@@ -206,9 +210,10 @@ def pipeline(study, controller, update, report_only):
     paired = [k for k in keys if study.sources[k]["kind"] == "stage2_96"]
     new = [k for k in keys if study.sources[k]["gpu_audit"]]
     dual = study.config["args"].get("dual")
-    check((len(controls), len(paired), len(new)) == (8, 4, 8 if dual else 4), "unexpected study matrix")
+    historical_gpu = dual and not getattr(study, "d80", False)
+    check((len(controls), len(paired), len(new)) == (8, 4, 8 if historical_gpu else 4), "unexpected study matrix")
     for stage, group in (("prepare", study.config["datasets"]), ("static", controls), ("static", paired),
-                         ("static", new), ("prediction", keys), ("gpu", keys if dual else new)):
+                         ("static", new), ("prediction", keys), ("gpu", keys if historical_gpu else new)):
         if study.stop.exists() and not report_only:
             return
         update(study, stage)

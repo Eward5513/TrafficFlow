@@ -64,8 +64,7 @@ def deliver(study, out):
     check(all(p.stat().st_size <= LIMIT for p in stage.rglob("*") if p.is_file()), "oversize delivery")
     previous = parent / f".previous-{time.time_ns()}"
     if study.report.exists():
-        from . import BATCH
-        check(not study.report.is_symlink() and read(study.report/"coverage.json")["batch"] == BATCH,
+        check(not study.report.is_symlink() and read(study.report/"coverage.json")["batch"] == study.name,
               "unrelated report")
         previous_files = read(study.report/"delivery.json")["files"]
         expected = {}

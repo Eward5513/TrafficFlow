@@ -192,7 +192,9 @@ class InputEmbedding(nn.Module):
         if self.identity_axis != STAGED_AXIS and self.staged_stage != "none":
             raise ValueError(f"staged_stage={self.staged_stage!r} requires identity_axis={STAGED_AXIS!r}")
         if self.identity_axis == "none":
-            time_dim = 16 if self.time_layout != "tod_dow" else 0
+            from MSTT.time_tables import time_width
+
+            time_dim = time_width(self.time_layout)
             self.widths = embedding_widths(
                 fusion, d_model, value_dim, node_dim, tod_dim, dow_dim, time_dim=time_dim,
             )
@@ -961,8 +963,8 @@ def embedding_widths(
     if extra:
         if widths["tod"] or widths["dow"]:
             raise ValueError("a replacement time layout replaces the TOD and DOW channels")
-        if extra != 16:
-            raise ValueError(f"the replacement time block is 16 wide, got {extra}")
+        if extra not in (8, 16):
+            raise ValueError(f"the replacement time block must be 8 or 16 wide, got {extra}")
         widths["time"] = extra
     total = sum(widths.values())
     if total != d_model:
