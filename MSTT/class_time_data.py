@@ -1,4 +1,4 @@
-"""Portable ST24 label contract shared by preparation, training and acceptance."""
+"""Portable Stage 2 label contract shared by preparation, training and acceptance."""
 
 from __future__ import annotations
 
@@ -76,6 +76,8 @@ def experiment_id(preprocess, k, width=96, *, frozen=False):
     if frozen:
         require(width, 96, "frozen Stage 2 width")
         return f"state_aux_gate_nid16_tod8_jointhour8_st24_pe8_d96_frozen_base_single_{preprocess}_k{k}"
+    if width == 80:
+        return f"state_aux_gate_nid16_tod8_st16_pe8_d80_no_jointhour_single_{preprocess}_k{k}"
     if width == 112:
         return f"state_aux_gate_nid32_tod8_jointhour8_st24_pe8_d112_single_{preprocess}_k{k}"
     return f"state_aux_gate_tod8_jointhour8_st24_pe8_single_{preprocess}_k{k}"
@@ -94,7 +96,18 @@ def wide_jobs():
     return [dict(j, key=j["frequency"] + "/width112") for j in matrix["jobs"]]
 
 
-def representation_jobs():
+D80_ARM = "d80_nojh_st16"
+
+
+def representation_jobs(*, d80=False):
+    if d80:
+        arms = read_json(CODE / "MSTT/configs/temporal_mix_e_rep/d80.json")
+        require(arms, {D80_ARM: dict(**stage_widths(80), time_layout="tod_only", window_position_dim=8,
+                                     initialization="fresh")}, "D80 representation")
+        for job in wide_jobs():
+            yield dict(job, key=job["frequency"] + "/" + D80_ARM, **arms[D80_ARM],
+                       experiment_id=experiment_id(job["preprocess"], job["k"], 80))
+        return
     arms = read_json(CODE / "MSTT/configs/temporal_mix_e_rep/arms.json")
     require(arms, {"width112": {"d_model": 112, "initialization": "fresh"},
                    "frozen96": {"d_model": 96, "policy": FROZEN}}, "representation arms")
@@ -130,8 +143,8 @@ def reference_values():
 
 
 def expected_values(frequency, preprocess, k, width=96, *, parent=None):
-    if width == 112 or parent is not None:
-        require((preprocess, k), W112[frequency][:2], "fixed W112 classification")
+    if width in (80, 112) or parent is not None:
+        require((preprocess, k), W112[frequency][:2], "fixed Stage 2 classification")
     if parent is not None:
         require(parent["policy"], FROZEN, "freeze policy")
         for field in ("data_file_sha256", "normalization_sha256", "input_scaler_sha256",
@@ -140,6 +153,7 @@ def expected_values(frequency, preprocess, k, width=96, *, parent=None):
         require(set(parent["hashes"]), {"nid", "tod", "jointhour"}, "frozen tables")
         require(all(is_sha(v) for v in parent["hashes"].values()), True, "parent table hashes")
     return {**reference_values(), **stage_widths(width),
+            **({"time_layout": "tod_only"} if width == 80 else {}),
             **({"class_time_parent": parent} if parent is not None else {}),
             "experiment_id": experiment_id(preprocess, k, width, frozen=parent is not None),
             "dataset_id": DATASETS[frequency],
@@ -287,9 +301,9 @@ def dataset_identity(frequency, graph_path, r_nodes_path, window_root, graph_inf
 
 def verify_binding(config, task, rate, graph_info=None, *, package_dir=None):
     validate_binding_config(config, portable=package_dir is not None)
-    require(task, TASK, "ST24 task")
-    require(rate, RATE, "ST24 observation key")
-    require(config["physical_definition_version"], PHYSICAL, "ST24 physical version")
+    require(task, TASK, "Stage 2 task")
+    require(rate, RATE, "Stage 2 observation key")
+    require(config["physical_definition_version"], PHYSICAL, "Stage 2 physical version")
     frequency = config["class_time_frequency"]
     if package_dir is not None:
         directory = Path(package_dir)

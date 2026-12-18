@@ -1,4 +1,6 @@
 """Full replay and matched diagnostic probes on disposable eval models."""
+import time
+
 import numpy as np
 import torch
 
@@ -16,6 +18,15 @@ from analysis.mstt_temporal_mix_e_stage2_audit.worker import inventory
 
 
 def conditions(job):
+    if job["d_model"] == 80:
+        names = ("nid", "tod", "st", "pe")
+        plan = ["baseline", *("zero_"+n for n in names), *("mean_"+n for n in names)]
+        plan += [f"permute_{n}_{seed}" for n in ("nid", "tod", "pe") for seed in SEEDS[:3]]
+        plan += ["permute_st_42", "swap_class", "swap_hour"]
+        for mode in WEIGHTS:
+            plan += [f"st_{mode}_drop_{part}" for part in ("space", "time", "interaction")]
+            plan += ["mu_interaction_"+mode, "pure_interaction_"+mode]
+        return plan + [f"st_svd_{rank}" for rank in (16, 12, 8, 4)]
     base = ["nid", "tod", "jointhour"]
     if job["package_key"]:
         plan = list(CONDITIONS) + ["interaction_only_"+mode for mode in WEIGHTS]
@@ -39,6 +50,21 @@ def replacement(name, original, maps, parts):
         return {key: x.reshape(-1, x.shape[-1]).mean(0).expand_as(x)}
     if name == "permute_adaptive_42":
         return {"adaptive": original["adaptive"][:, maps["permute_nid_42"]["index"]]}
+    if name.startswith("st_svd_"):
+        rank = int(name.rsplit("_", 1)[1])
+        st = original["st"]
+        x = st.cpu().double().numpy().reshape(-1, st.shape[-1])
+        mean = x.mean(axis=0)
+        u, s, vh = np.linalg.svd(x-mean, full_matrices=False)
+        check(0 < rank <= len(s), rank)
+        value = mean + (u[:, :rank]*s[:rank]) @ vh[:rank]
+        if rank == len(s):
+            check(np.allclose(value, x, atol=1e-10, rtol=0), "full rank reconstruction")
+        return {"st": st.new_tensor(value).reshape_as(st)}
+    if name.startswith(("mu_interaction_", "pure_interaction_")):
+        p = parts[name.split("_", 2)[2]]
+        value = p["interaction"] + p["mu"] if name.startswith("mu_") else p["interaction"]
+        return {"st": original["st"].new_tensor(value)}
     if name.startswith("interaction_only_"):
         p = parts[name.removeprefix("interaction_only_")]
         return {"st": original["st"].new_tensor(p["mu"] + p["interaction"])}
@@ -46,7 +72,7 @@ def replacement(name, original, maps, parts):
         return {"st": original["st"].roll(1, dims=0)}
     if name == "swap_hour":
         x = original["st"]
-        return {"st": x.reshape(len(x), 2, 24, 24).roll(1, dims=2).reshape_as(x)}
+        return {"st": x.reshape(len(x), 2, 24, x.shape[-1]).roll(1, dims=2).reshape_as(x)}
     if name == "permute_st_42":
         x = original["st"]
         return {"st": x.flatten(0, 1)[np.random.default_rng(42).permutation(len(x)*48)].reshape_as(x)}
@@ -59,10 +85,10 @@ def diagnose(study, key, role, split, dest, progress):
     prep = study.prep(freq)
     prefix = "" if split == "validation" else "test_"
     probes = list(rows(prep/(prefix+"windows.csv")))
-    grad = list(rows(prep/(prefix+"gradient_windows.csv")))
+    grad = [] if study.d80 else list(rows(prep/(prefix+"gradient_windows.csv")))
     for seed, count in zip(SEEDS, QUOTAS):
         full, sub = [{r["sample_index"] for r in data if int(r["sampling_seed"]) == seed} for data in (probes, grad)]
-        check(len(full) == count and len(sub) == 4 and sub <= full, "probe membership")
+        check(len(full) == count and len(sub) == (0 if study.d80 else 4) and sub <= full, "probe membership")
     maps = read(prep/"permutations.json")
     for item in maps.values():
         check(digest(item["index"]) == item["sha256"], "permutation")
@@ -76,7 +102,7 @@ def diagnose(study, key, role, split, dest, progress):
         tables["adaptive"] = model.adaptive.adaptive_embedding
     labels = run.class_time_ids
     if labels is None:
-        leaf = study.sources[freq+"/width112"]["package_key"]
+        leaf = study.sources[freq+"/stage2_96"]["package_key"]
         if read(prep/"data.json")["packages"][leaf]["status"] == "verified_input":
             labels = np.load(study.packages/leaf/"road_class_ids.npy")
     datasets = {s: open_data(study, freq, split, s) for s in SEEDS}
@@ -87,7 +113,9 @@ def diagnose(study, key, role, split, dest, progress):
 
     before = weights()
     truth = np.stack([datasets[int(r["sampling_seed"])].y_raw[int(r["sample_index"]), 0] for r in probes])
+    started = time.perf_counter()
     initial = baseline(study, key, run, model, datasets, 1, probes, dest, split=split, role=role)
+    replay_seconds = time.perf_counter() - started
     reference, results, groups = {}, [], []
     plan = conditions(job)
     for name in plan:
@@ -95,6 +123,12 @@ def diagnose(study, key, role, split, dest, progress):
         changes = replacement(name, original, maps, parts)
         distances = {k: float((v-original[k]).norm()) for k, v in changes.items()}
         check(all(np.isfinite(v) for v in distances.values()), f"nonfinite intervention {name}")
+        energy = {}
+        if study.d80:
+            for k, value in changes.items():
+                energy[k] = dict(original=float(original[k].square().sum(-1).mean()),
+                                 replacement=float(value.square().sum(-1).mean()),
+                                 removed=float((value-original[k]).square().sum(-1).mean()))
         with swapped(tables, original, changes):
             pred = initial if not changes else forward_probes(run, model, datasets, 1, probes)
         check(weights() == before, f"parameter hash after {name}")
@@ -105,6 +139,8 @@ def diagnose(study, key, role, split, dest, progress):
             for row in output_rows(sums, names, {"baseline": reference[variant, field]}):
                 row.update(condition=name, variant=variant, grouping=field, replacement_l2=distances,
                            permutation_seed=int(name.split("_")[-1]) if name.startswith("permute_") else None)
+                if study.d80:
+                    row.update(uniform_vector_energy=energy, probe_windows=len(probes))
                 (results if field == "all" else groups).append(row)
         for variant, delta in zip(("final", "raw"), pred-initial):
             for seed in SEEDS:
@@ -117,6 +153,11 @@ def diagnose(study, key, role, split, dest, progress):
     csv_table(dest/"gpu_intervention_groups.csv", groups)
     restored = predict(run, model, datasets[42], [int(probes[0]["sample_index"])])
     check(np.allclose(restored[:, 0], initial[:, 0], atol=PROTOCOL["atol"], rtol=PROTOCOL["rtol"]), "restore QC")
+    if study.d80:
+        check(weights() == before and len(probes) == sum(QUOTAS), "D80 intervention QC")
+        return dict(conditions=plan, windows=len(probes), weights_sha256=before,
+                    replay={str(s): len(d) for s, d in datasets.items()}, replay_seconds=replay_seconds,
+                    probes_sha256=sha(prep/(prefix+"windows.csv")), raw_weight=run.config["projection_raw_loss_weight"])
     # This process owns a disposable model and no optimizer. Enable gradients only after all counterfactuals.
     diagnostic = dict(tables)
     diagnostic.update({n: p for n, p in model.named_parameters() if n.startswith("blocks.") and p.ndim == 2})

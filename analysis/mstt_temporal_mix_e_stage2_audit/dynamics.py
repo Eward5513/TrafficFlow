@@ -83,6 +83,8 @@ def evidence(root, out, labels, data, job, tables):
     counts = logs(monitor, out, history)
     if job.get("gpu_audit"):
         required = {"embedding.node_embedding", "class_time.st_table", "class_time.pe_table"}
+        if job.get("d_model") == 80:
+            required.add("embedding.time_tables")
         if job.get("policy"):
             required.remove("embedding.node_embedding")
         seen = defaultdict(set)

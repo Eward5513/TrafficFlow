@@ -20,7 +20,7 @@ class ClassTimeEmbedding(nn.Module):
             or class_ids.shape != (config.num_nodes,)
             or class_ids.unique().cpu().tolist() != list(range(k))
         ):
-            raise ValueError("ST24 requires a verified int64 road mapping with exactly K nonempty classes")
+            raise ValueError("ST requires a verified int64 road mapping with exactly K nonempty classes")
         self.register_buffer("class_ids", class_ids.detach().clone())
         # Match the global RNG advance of E before constructing the projection.
         nn.init.xavier_uniform_(torch.empty(12, 1406, 32))
@@ -30,7 +30,7 @@ class ClassTimeEmbedding(nn.Module):
             "ST_seed": config.class_time_init_seed, "PE_seed": config.window_position_init_seed,
             "generator": "independent CPU generators",
         }
-        self.st_table = nn.Parameter(torch.empty(k, 48, 24))
+        self.st_table = nn.Parameter(torch.empty(k, 48, config.class_time_dim))
         self.pe_table = nn.Parameter(torch.empty(12, 8))
         with torch.no_grad():
             for table, seed in (
@@ -41,7 +41,7 @@ class ClassTimeEmbedding(nn.Module):
     def forward(self, base, time_of_day, day_type):
         batch, steps, roads, width = base.shape
         if (steps, roads, width) != (12, 1406, self.base_dim):
-            raise ValueError(f"ST24 + PE8 expected base [B,12,1406,{self.base_dim}], got {tuple(base.shape)}")
+            raise ValueError(f"ST + PE8 expected base [B,12,1406,{self.base_dim}], got {tuple(base.shape)}")
         slot, kind = replacement_time_indices(time_of_day, day_type, batch, steps, 288)
         rows = joint_hour_index(slot, kind)
         st = self.st_table[self.class_ids[None, None, :], rows[:, :, None]]

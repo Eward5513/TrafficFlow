@@ -44,7 +44,8 @@ def inspect_run(path, job, anchor):
             require(obj.get(field), value, f"{path} {field}")
     for field, value in dict(physical_definition_version=PHYSICAL, input_window=12, num_nodes=1406,
                              epochs=100, input_normalization_mode="zscore", target_mode="last-observed-step",
-                             input_type="all_sp_c", target_type="all", time_layout="tod_jointhour",
+                             input_type="all_sp_c", target_type="all",
+                             time_layout="tod_only" if job.get("d_model") == 80 else "tod_jointhour",
                              amp="none", allow_tf32=False, loss="mae_raw", channel_balance="none",
                              conservation_mode="projected", projection_supervision="all").items():
         require(cfg.get(field), value, f"{path} {field}")

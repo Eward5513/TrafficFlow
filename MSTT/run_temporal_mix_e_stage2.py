@@ -149,7 +149,17 @@ def bind_job(job, record, environment, ops):
     validate_config(resolved)
     # A prepare-only invocation may run with the historical read-only output root.
     resolve_output_root(resolved)
+    details = {}
+    if resolved["d_model"] == 80:
+        from MSTT.class_time_data import PHYSICAL, RATE, TASK
+        from MSTT.class_time_runtime import d80_parameters
+        from MSTT.trainer import TaskRun
+
+        cpu = dict(resolved, device="cpu", run_id=job["run_id"], physical_definition_version=PHYSICAL)
+        run = TaskRun(cpu, task=TASK, rate=RATE, output_root=ops, splits=())
+        details["model"] = d80_parameters(run.config, run.build_model())
     return {
+        **details,
         "config": str(path), "config_file_sha256": file_digest(path),
         "config_sha256": config["class_time_config_sha256"], "manifest_sha256": sha,
         "label_sha256": manifest["ids_sha256"], "label_array_sha256": manifest["ids_array_sha256"],
@@ -234,7 +244,7 @@ def plan_action(job):
     path = Path(places["temp_run"])
     verdict = assess_run(path, run_id=job["run_id"], epochs=100)
     phase = verdict["phase"]
-    fixed_run = job.get("d_model") == 112 or "policy" in job
+    fixed_run = job.get("d_model") in (80, 112) or "policy" in job
     if fixed_run and phase in ("absent", "fresh") and (
         job.get("checkpoint") or job.get("phase") in ("finish", "finalize", "resume", "publish")
     ):
@@ -493,7 +503,7 @@ def dispatch(args, ops, jobs, stopping, *, select_cards=None, module=MODULE, con
             room, limit_payload = resource_room(jobs, args.train_threads, maximum)
             if dual:
                 running = limit_payload["active_workers"]
-                room &= running < admission(ops, "train", args.train_threads, running)
+                room &= running < admission(ops, "train", args.train_threads, running, maximum)
             if not room:
                 resource_wait = "waiting for CPU/RAM capacity"
                 break

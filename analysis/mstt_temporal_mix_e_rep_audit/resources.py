@@ -63,7 +63,7 @@ def paths():
     return mounts, str(locks)
 
 
-def capacity(mounts, transfer):
+def capacity(mounts, transfer, *, d80=False):
     sizes = defaultdict(int)
     for record in transfer["files"].values():
         for owner in set(record["owners"]):
@@ -71,7 +71,8 @@ def capacity(mounts, transfer):
                 sizes[owner] += record["size"]
     mapped = transfer["mapped_bytes_estimate"]
     # Include temporary and published trees simultaneously, both selectors, replay arrays and report staging.
-    budgets = dict(bulk=mapped + (8*8 + 20*4 + 40)*GIB, output=8*8*GIB)
+    runs, replay = (4, 4) if d80 else (8, 20)
+    budgets = dict(bulk=mapped + (runs*8 + replay*4 + 40)*GIB, output=runs*8*GIB)
     devices = defaultdict(int)
     for key, amount in budgets.items():
         devices[mounts[key]["device"]] += amount
@@ -95,20 +96,23 @@ def cpu_budget():
     return min(112, max(0, cpus - min(16, max(1, cpus//8))))
 
 
-def plan():
+def plan(*, d80=False):
     budget = cpu_budget()
     check(budget >= 3, "insufficient CPU budget")
     stages = {}
-    for name, limit, threads in (("train", 8, 12), ("prepare", 1, 8), ("static", 20, 5),
-                                 ("prediction", 12, 8), ("gpu", 16, 6), ("report", 1, 6)):
+    limits = dict(train=(4, 12), prepare=(1, 8), static=(8, 8), prediction=(8, 12),
+                  gpu=(4, 8), report=(1, 6)) if d80 else dict(
+        train=(8, 12), prepare=(1, 8), static=(20, 5), prediction=(12, 8), gpu=(16, 6), report=(1, 6))
+    for name, (limit, threads) in limits.items():
         count = min(threads, budget-1)
         stages[name] = [min(limit, (budget-1)//count), count]
-    return dict(budget=budget, affinity=sorted(os.sched_getaffinity(0)), stages=stages,
+    reductions = {name: "CPU affinity / cgroup budget" for name in limits if tuple(stages[name]) != limits[name]}
+    return dict(budget=budget, reductions=reductions, affinity=sorted(os.sched_getaffinity(0)), stages=stages,
                 preflight=[2, 1], controller_threads=1, interop=1, dataloader_workers=0,
                 cuda_visible_devices=os.environ.get("CUDA_VISIBLE_DEVICES"))
 
 
-def admission(control, stage, count, active):
+def admission(control, stage, count, active, limit):
     from MSTT.run_time_decomposition import mem_available, cgroup_ancestors
     from MSTT.queue_logic import tightest_remaining
 
@@ -116,12 +120,19 @@ def admission(control, stage, count, active):
     io = Path("/proc/pressure/io")
     pressure = float(io.read_text().splitlines()[-1].split()[1].split("=")[1]) if io.exists() else 0
     reserve = {"train": 12, "prepare": 12, "static": 5, "prediction": 8, "gpu": 6}[stage]*GIB
-    cap = min((cpu_budget()-1)//count, max(0, (ram-4*GIB)//reserve))
+    cpu_cap = (cpu_budget()-1)//count
+    memory_cap = max(0, (ram-4*GIB)//reserve)
+    cap = min(cpu_cap, memory_cap)
+    cap = min(cap, limit)
+    reasons = [name for name, slots in (("CPU", cpu_cap), ("RAM", memory_cap)) if slots < limit]
     if pressure > 10:
         cap = min(cap, 1)
+        reasons.append("I/O pressure")
     now = time.time()
     path = control / "resources.json"
-    if not path.exists() or now - path.stat().st_mtime >= 14:
+    signature = (stage, cap, tuple(reasons))
+    if signature != getattr(admission, "last", None) or now - path.stat().st_mtime >= 14:
+        admission.last = signature
         vm = {k: int(v) for k, v in (line.split() for line in Path("/proc/vmstat").read_text().splitlines())
               if k in ("pswpin", "pswpout", "oom_kill")}
         mountstats = Path("/proc/self/mountstats")
@@ -129,7 +140,8 @@ def admission(control, stage, count, active):
         if mountstats.exists():
             nfs = [s.strip() for s in mountstats.read_text().splitlines()
                    if s.strip().startswith(("bytes:", "READ:", "WRITE:"))]
-        rec = dict(time=now, stage=stage, active=active, limit=cap, ram=ram, constraint=constraint,
+        rec = dict(time=now, stage=stage, active=active, limit=cap, reductions=reasons,
+                   threads=count, ram=ram, constraint=constraint,
                    io_full_avg10=pressure, nfs_counters=nfs, vm=vm)
         write(path, rec)
         with (control / "resources.jsonl").open("a") as stream:

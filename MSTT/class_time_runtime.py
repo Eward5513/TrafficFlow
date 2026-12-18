@@ -1,4 +1,4 @@
-"""Training evidence and checkpoint checks for the ST24 + PE8 run contract."""
+"""Training evidence and checkpoint checks for the ST + PE8 run contract."""
 
 from __future__ import annotations
 
@@ -24,6 +24,28 @@ WINNERS = (("best_by_inflow", "best_checkpoint.pt"), ("best_by_loss", "best_by_l
 TABLES = ("st_table", "pe_table")
 
 
+def d80_parameters(config, model):
+    params = dict(model.named_parameters())
+    require(config.get("class_time_parent"), None, "fresh initialization")
+    require(model.adaptive, None, "no adaptive module")
+    require(set(model.embedding.time_tables.state_dict()), {"tod"}, "independent time tables")
+    shapes = {"embedding.node_embedding.weight": (1406, 16), "embedding.time_tables.tod": (288, 8),
+              "class_time.st_table": (config["class_time_class_count"], 48, 16), "class_time.pe_table": (12, 8)}
+    for name, shape in shapes.items():
+        require(tuple(params[name].shape), shape, name)
+    architecture = model.architecture_summary()
+    for axis in ("temporal", "spatial"):
+        require((architecture[axis+"_num_heads"], architecture[axis+"_head_dim"]), (4, 20), axis)
+    embedding = architecture["embedding"]
+    require((embedding["base_output_dim"], architecture["d_model"]), (56, 80), "D80 widths")
+    require(embedding["concat_widths"], channels(config)[0], "D80 channels")
+    total = sum(p.numel() for p in params.values())
+    trainable = sum(p.numel() for p in params.values() if p.requires_grad)
+    require((total, trainable), (parameter_total(config), total), "D80 parameter count")
+    return dict(total=total, trainable=trainable, tables={n: params[n].numel() for n in shapes},
+                jointhour="absent", adaptive="absent", base=56, d_model=80, heads=4, head_dim=20)
+
+
 def assert_checkpoint(payload, config, labels, manifest, *, role=None):
     identity = payload["config"]
     require(identity.get("class_time_parent"), config.get("class_time_parent"), "checkpoint freeze policy")
@@ -41,31 +63,36 @@ def assert_checkpoint(payload, config, labels, manifest, *, role=None):
         "class_time_config_sha256",
     )
     for key in fields:
-        require(identity.get(key), config[key], f"ST24 checkpoint {key}")
+        require(identity.get(key), config[key], f"ST checkpoint {key}")
     for key, value in {"task": TASK, "penetration_rate": RATE, "physical_definition_version": PHYSICAL,
                        "model_seed": 42, "train_sampling_seed": 42, "evaluation_sampling_seeds": list(EVAL_SEEDS)}.items():
-        require(payload.get(key), value, f"ST24 checkpoint {key}")
+        require(payload.get(key), value, f"ST checkpoint {key}")
     for key in ("schedule_sha256", "calendar_sha256"):
-        require(identity.get(key), manifest[key], f"ST24 checkpoint {key}")
+        require(identity.get(key), manifest[key], f"ST checkpoint {key}")
     key = candidate_key(manifest["frequency"], manifest["preprocess"], manifest["k"])
-    require(Path(identity["class_time_manifest_path"]), INPUT_REL / key / "manifest.json", "ST24 checkpoint label path")
-    require(payload.get("graph_sha256"), manifest["graph_sha256"], "ST24 checkpoint training graph")
+    require(Path(identity["class_time_manifest_path"]), INPUT_REL / key / "manifest.json", "ST checkpoint label path")
+    require(payload.get("graph_sha256"), manifest["graph_sha256"], "ST checkpoint training graph")
     if role is not None:
-        require(payload.get("selection_rule"), role, "ST24 checkpoint selection role")
+        require(payload.get("selection_rule"), role, "ST checkpoint selection role")
     state = payload["model_state_dict"]
     require(tuple(state["embedding.node_embedding.weight"].shape),
             (N_NODES, config["node_embedding_dim"]), "NID checkpoint")
+    if config["d_model"] == 80:
+        require(identity["time_layout"], "tod_only", "checkpoint time layout")
+        require({k for k in state if k.startswith("embedding.time_tables.")},
+                {"embedding.time_tables.tod"}, "checkpoint time tables")
+        require(tuple(state["embedding.time_tables.tod"].shape), (288, 8), "checkpoint TOD")
     saved = state[WEIGHT_KEY].detach().cpu().numpy()
     if (saved.dtype != labels.dtype or not np.array_equal(saved, labels)
             or array_sha256(saved) != config["class_time_ids_array_sha256"]):
-        raise ValueError("ST24 checkpoint buffer differs from the external road-class package")
-    for name, shape in zip(TABLES, ((config["class_time_class_count"], 48, 24), (12, 8))):
+        raise ValueError("ST checkpoint buffer differs from the external road-class package")
+    for name, shape in zip(TABLES, ((config["class_time_class_count"], 48, config["class_time_dim"]), (12, 8))):
         table = state[f"class_time.{name}"]
-        require(tuple(table.shape), shape, f"ST24 checkpoint {name} shape")
+        require(tuple(table.shape), shape, f"ST checkpoint {name} shape")
         if table.dtype != torch.float32 or not bool(table.isfinite().all()):
-            raise ValueError(f"ST24 checkpoint has invalid {name}")
+            raise ValueError(f"ST checkpoint has invalid {name}")
     if any(key.startswith("adaptive.") for key in state):
-        raise ValueError("ST24 checkpoint contains an adaptive embedding")
+        raise ValueError("ST checkpoint contains an adaptive embedding")
 
 
 def table_arrays(module):
@@ -124,13 +151,13 @@ class TrainingEvidence:
         if any(id(param) not in parameters or not param.requires_grad for param in (
             self.module.st_table, self.module.pe_table
         )) or self.module.class_ids.requires_grad or id(self.module.class_ids) in parameters:
-            raise ValueError("ST24 requires trainable ST and PE and a fixed label buffer")
+            raise ValueError("ST requires trainable ST and PE and a fixed label buffer")
         self.first_batch = None
         self.shape_hook = None
 
     def capture_shapes(self, module, inputs, output):
         shape = list(output.shape)
-        self.first_batch["shapes"] = {"base": list(inputs[0].shape), "ST": shape[:-1] + [24],
+        self.first_batch["shapes"] = {"base": list(inputs[0].shape), "ST": shape[:-1] + [module.st_table.shape[-1]],
                                       "PE": shape[:-1] + [8], "hidden": shape}
         self.shape_hook.remove()
         self.shape_hook = None
@@ -165,10 +192,12 @@ class TrainingEvidence:
     def check_first_gradients(self):
         self.verify_labels()
         if "shapes" not in self.first_batch:
-            raise ValueError("first real training batch did not call the ST24 + PE8 module")
+            raise ValueError("first real training batch did not call the ST + PE8 module")
         gradients = {}
         parameters = dict(self.module.named_parameters())
-        if self.model.config.d_model == 112:
+        if self.model.config.d_model == 80:
+            parameters["tod"] = self.model.embedding.time_tables.tod
+        if self.model.config.d_model in (80, 112):
             parameters["nid"] = self.model.embedding.node_embedding.weight
         for name, param in parameters.items():
             touched = self.first_batch["arranged_rest_hour_rows"] if name == "st_table" else None
@@ -185,7 +214,7 @@ class TrainingEvidence:
 
     def verify_labels(self):
         labels = self.module.class_ids.detach().cpu().numpy()
-        require(array_sha256(labels), self.run.config["class_time_ids_array_sha256"], "live ST24 label hash")
+        require(array_sha256(labels), self.run.config["class_time_ids_array_sha256"], "live ST label hash")
 
     @torch.no_grad()
     def before_step(self, step):
@@ -220,7 +249,7 @@ class TrainingEvidence:
         self.verify_labels()
         st = self.sizes[:, None] * self.hour_hits[None, :]
         expected = train_windows * 12 * N_NODES
-        require(int(st.sum()), expected, "ST24 epoch token count")
+        require(int(st.sum()), expected, "ST epoch token count")
         require(self.position_hits.tolist(), [train_windows * N_NODES] * 12, "PE8 epoch token count")
         current = table_arrays(self.module)
         summary = {}
@@ -235,7 +264,8 @@ class TrainingEvidence:
         record = {
             "topology": frozen_base.topology(self.model, self.optimizer, self.run.config),
             "updates": self.updates,
-            "base_l2": {name: float(self.model.get_parameter(name).detach().norm()) for name in sorted(frozen_base.NAMES)},
+            "base_l2": {name: float(self.model.get_parameter(name).detach().norm())
+                        for name in sorted(frozen_base.BASE[k][0] for k in self.initial_base)},
             "base_max_abs_change": {
                 name: float(np.max(np.abs(self.model.get_parameter(frozen_base.BASE[name][0]).detach().cpu().numpy()-val)))
                 for name, val in self.initial_base.items()},
@@ -247,7 +277,11 @@ class TrainingEvidence:
         }
         if (epoch + 1) % 10 == 0:
             path = self.root / f"epoch_{epoch:03d}.npz"
-            atomic_npz(path, **current)
+            snapshot = dict(current)
+            if self.model.config.d_model == 80 and epoch == 99:
+                snapshot.update(nid=self.model.embedding.node_embedding.weight.detach().cpu().numpy(),
+                                tod=self.model.embedding.time_tables.tod.detach().cpu().numpy())
+            atomic_npz(path, **snapshot)
             record["tables_file_sha256"] = file_sha256(path)
         atomic_json(self.root / f"epoch_{epoch:03d}.json", record)
 
@@ -332,7 +366,7 @@ def verify_evidence(directory, config, meta, status, epochs):
     require(meta["graph"]["graph_sha256"], manifest["graph_sha256"], "run graph identity")
     require(meta["split_manifest_sha256"], manifest["split_manifest_sha256"], "run split identity")
     require(meta["evaluation_sampling_seeds"], list(EVAL_SEEDS), "run evaluation seeds")
-    require(epochs, 100, "ST24 training length")
+    require(epochs, 100, "ST training length")
     architecture = meta["architecture"]
     width = config["d_model"]
     for key, value in {
@@ -342,7 +376,7 @@ def verify_evidence(directory, config, meta, status, epochs):
         "head_projection": [12*width, 4],
         "projection_mlp": {"input_dim": width+4, "hidden_dim": 32, "output_dim": 4, "joint_obs_lower_bound": False},
     }.items():
-        require(architecture[key], value, f"ST24 architecture {key}")
+        require(architecture[key], value, f"ST architecture {key}")
     require(architecture["total_parameters"], meta["parameter_count"], "model parameter count")
     embedding = architecture["embedding"]
     widths, slices = channels(config)
@@ -350,7 +384,8 @@ def verify_evidence(directory, config, meta, status, epochs):
     require(embedding["class_time"]["slices"], slices, "embedding slices")
     require(meta["parameter_count"], parameter_total(config), "expected parameter count")
     require((embedding["adaptive"]["enabled"], embedding["adaptive"]["parameters"]), (False, 0), "adaptive parameters")
-    require(embedding["class_time"]["parameters"], len(manifest["class_sizes"]) * 48 * 24 + 96, "tail parameters")
+    tail = len(manifest["class_sizes"]) * 48 * config["class_time_dim"] + 12 * config["window_position_dim"]
+    require(embedding["class_time"]["parameters"], tail, "tail parameters")
     root = directory / EVIDENCE
     first = read_json(root / "first_batch.json")
     parent = config.get("class_time_parent")
@@ -371,21 +406,35 @@ def verify_evidence(directory, config, meta, status, epochs):
         require((last["epoch"], last["evidence"]), (99, layout), "last checkpoint")
         if (directory / "last_checkpoint.pt").exists():
             require(file_sha256(directory / "last_checkpoint.pt"), last["checkpoint_sha256"], "last checkpoint SHA")
-    require(first["shapes"], {k: [config["batch_size"], 12, N_NODES, d] for k, d in
-                              dict(base=width-32, hidden=width, ST=24, PE=8).items()}, "first real batch")
-    if width == 112 or parent:
-        for name in (TABLES if parent else (*TABLES, "nid")):
+    dims = dict(base=config["base_embedding_dim"], hidden=width, ST=config["class_time_dim"], PE=8)
+    require(first["shapes"], {k: [config["batch_size"], 12, N_NODES, d] for k, d in dims.items()}, "first real batch")
+    if width == 80:
+        require((meta["trainable_parameters"], meta["frozen_parameters"]), (meta["parameter_count"], 0),
+                "all parameters trainable")
+        require(meta["d80_parameters"]["total"], meta["parameter_count"], "D80 metadata")
+        with np.load(root / "epoch_099.npz", allow_pickle=False) as last:
+            require(set(last.files), {*TABLES, "nid", "tod"}, "last table set")
+            for name, shape in (("nid", (N_NODES, 16)), ("tod", (288, 8))):
+                require(last[name].shape, shape, f"last {name}")
+    if width in (80, 112) or parent:
+        gradients = TABLES if parent else (*TABLES, "nid")
+        if width == 80:
+            gradients += ("tod",)
+        for name in gradients:
             gradient = first["preclip_gradients"][name]
             require(gradient["finite"] and gradient["visited_l2"] > 0, True, f"gradient {name}")
         initial = read_json(root / "init.json")["initial_array_hashes"]
         with np.load(root / "init.npz") as arrays:
-            for name in (*TABLES, "nid", "tod", "jointhour"):
+            names = (*TABLES, "nid", "tod") if width == 80 else (*TABLES, "nid", "tod", "jointhour")
+            if width == 80:
+                require(set(arrays.files), set(names), "initial table set")
+            for name in names:
                 require(array_sha256(arrays[name]), initial[name], f"initial {name}")
     for name in ("init", "first_batch"):
         require(read_json(root / f"{name}.json")["label_manifest_sha256"], sha, name)
-    require(read_json(root / "init.json")["npz_sha256"], file_sha256(root / "init.npz"), "ST24 initialization")
+    require(read_json(root / "init.json")["npz_sha256"], file_sha256(root / "init.npz"), "ST initialization")
     require(sorted(path.name for path in root.glob("epoch_*.json")),
-            [f"epoch_{epoch:03d}.json" for epoch in range(epochs)], "ST24 evidence epoch coverage")
+            [f"epoch_{epoch:03d}.json" for epoch in range(epochs)], "ST evidence epoch coverage")
     train_windows = meta["sample_counts"]["train"]
     sizes = manifest["class_sizes"]
     for epoch in range(epochs):
@@ -398,11 +447,11 @@ def verify_evidence(directory, config, meta, status, epochs):
                 for name in frozen_base.NAMES:
                     require(sample["parameters"][name], dict(preclip_l2=None, update_l2=0.), name)
         st = np.asarray(record["ST_hits"])
-        require(record["epoch"], epoch, "ST24 epoch index")
-        require(record["label_manifest_sha256"], sha, "ST24 epoch label identity")
-        require(record["windows"], train_windows, "ST24 epoch windows")
-        require(st.shape, (len(sizes), 48), "ST24 epoch lookup shape")
-        require(int(st.sum()), train_windows * 12 * N_NODES, "ST24 epoch lookup total")
+        require(record["epoch"], epoch, "ST epoch index")
+        require(record["label_manifest_sha256"], sha, "ST epoch label identity")
+        require(record["windows"], train_windows, "ST epoch windows")
+        require(st.shape, (len(sizes), 48), "ST epoch lookup shape")
+        require(int(st.sum()), train_windows * 12 * N_NODES, "ST epoch lookup total")
         require(record["PE_hits"], [train_windows * N_NODES] * 12, "PE8 epoch lookup total")
         if (epoch + 1) % 10 == 0:
             require(record["tables_file_sha256"], file_sha256(root / f"epoch_{epoch:03d}.npz"), "epoch table snapshot")

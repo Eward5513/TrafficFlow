@@ -237,7 +237,13 @@ def prepare(audit, freq, out):
                                   schedule=np.unique(np.quantile([r["schedule_p"] for r in records],
                                                                  [.25, .5, .75])).tolist())
             if dual and split == "train":
-                thresholds["target"] = np.unique(np.quantile(data.y_raw[:, 0, :, 0], [.25, .5, .75, .9])).tolist()
+                target = data.y_raw[:, 0, :, 0]
+                if getattr(audit, "d80", False):
+                    positive = target[target > 0]
+                    cuts = np.quantile(positive, [.25, .5, .75, .9]) if positive.size else []
+                    thresholds["target"] = np.unique(np.r_[0, cuts]).tolist()
+                else:
+                    thresholds["target"] = np.unique(np.quantile(target, [.25, .5, .75, .9])).tolist()
             if split == "validation":
                 picked = select(records, quota, "validation")
                 probes.extend(picked)
@@ -273,7 +279,10 @@ def prepare(audit, freq, out):
     if dual:
         check(details.get("prior_probes"), details.get("pairing_error"))
         pool = index
-        for name, size in (("test_windows", QUOTAS), ("test_gradient_windows", [4]*5)):
+        selections = [("test_windows", QUOTAS)]
+        if not getattr(audit, "d80", False):
+            selections.append(("test_gradient_windows", [4]*5))
+        for name, size in selections:
             pool = [r for seed, n in zip(SEEDS, size) for r in select(
                 [x for x in pool if x["split"] == "test" and x["sampling_seed"] == seed], n, name)]
             csv_table(out / (name+".csv"), pool)

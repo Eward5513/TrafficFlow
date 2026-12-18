@@ -19,6 +19,11 @@ uses those same four experiment IDs alongside four D96 runs initialized with
 frozen Adaptive0 node and calendar embeddings. Use its single batch launcher
 for both arms. Never dispatch the overlapping D112 jobs from both queues.
 
+The [GPU4 D80 study](../analysis/mstt_temporal_mix_e_rep_audit/README.md#stage-2-d80)
+uses `bash MSTT/run_temporal_mix_e_rep_d80_gpu4.sh` for four fresh full-training runs.
+Only the independent time table changes to `tod_only`. The ST16 lookup still uses
+48 official work/rest hours. The old two-arm launcher keeps its original batch.
+
 ## Layout
 
 ```text

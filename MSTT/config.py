@@ -390,7 +390,7 @@ _CHOICES = {
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
     "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod"),
-    "time_layout": ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour"),
+    "time_layout": ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour", "tod_only"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
@@ -799,7 +799,9 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
     if layout == "tod_dow":
         return
     adaptive = bool(config.get("use_adaptive_embedding"))
-    adaptive0 = layout == "tod_jointhour" and not adaptive
+    if layout == "tod_only" and not config.get("use_class_time_embedding"):
+        raise ValueError("tod_only requires the Stage 2 ST day-type index")
+    adaptive0 = layout in ("tod_jointhour", "tod_only") and not adaptive
     expected = {
         "d_model": 64 if adaptive0 and not config.get("use_class_time_embedding") else 96,
         "base_embedding_dim": 64,
@@ -963,6 +965,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
     )
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths
+        from MSTT.time_tables import time_width
 
         axis = str(config.get("pretrain_id_axis") or "none")
         if axis == "none":
@@ -975,7 +978,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
                 config["node_embedding_dim"],
                 config["tod_embedding_dim"],
                 config["dow_embedding_dim"],
-                time_dim=16 if str(config.get("time_layout") or "tod_dow") != "tod_dow" else 0,
+                time_dim=time_width(config.get("time_layout") or "tod_dow"),
             )
         elif axis == "staged_nid_tid":
             _validate_staged_identity(config, base_dim)

@@ -1,4 +1,4 @@
-"""GPU4 two-arm batch. Only all/resume detach. The child owns the controller lock."""
+"""GPU4 representation batches. Only all/resume detach. The child owns the controller lock."""
 import argparse
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ from MSTT import run_temporal_mix_e_stage2 as queue
 from MSTT.run_temporal_mix_e_stage2_w112 import status, update
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, sha, write
 from analysis.mstt_temporal_mix_e_stage2_audit.run import code_identity, threads
-from analysis.mstt_temporal_mix_e_rep_audit import Study
+from analysis.mstt_temporal_mix_e_rep_audit import BATCH, D80_BATCH, Study
 from analysis.mstt_temporal_mix_e_rep_audit.resources import paths, plan, authorized
 
 MODULE = "MSTT.run_temporal_mix_e_rep_gpu4"
@@ -21,6 +21,7 @@ AUDIT = "analysis.mstt_temporal_mix_e_rep_audit"
 
 def parse():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--d80", action="store_true")
     modes = parser.add_subparsers(dest="command", required=True)
     for name in ("all", "status", "stop", "resume", "query", "report"):
         cmd = modes.add_parser(name)
@@ -42,6 +43,9 @@ def identity(study, mounts, locks):
     for folder in (study.report.parents[1], code_root()/"analysis/mstt_temporal_mix_e_stage2_w112_audit",
                    code_root()/"analysis/mstt_temporal_mix_e_stage2_single_frequency"):
         files.update({str(p.relative_to(code_root())): sha(p) for p in folder.glob("*.py")})
+    if study.d80:
+        wrapper = Path(__file__).with_name("run_temporal_mix_e_rep_d80_gpu4.sh")
+        files[wrapper.name] = sha(wrapper)
     return dict(code_identity(), implementation=files, wrapper=sha(Path(__file__).with_suffix(".sh")),
                 prior=sha(study.prior.report/"manifest.json"), roots=runtime_roots(), locks=locks,
                 mounts={k: [r["source"], r["path"], r["server_path"]] for k, r in mounts.items()})
@@ -58,13 +62,13 @@ def execute(study, command, controller, mounts, locks):
     current = identity(study, mounts, locks)
     settings = study.control / "settings.json"
     report_only = command.command == "report"
-    resources = plan()
+    resources = plan(d80=study.d80)
     if command.command == "all":
         check(not settings.exists(), "batch already exists, use resume")
         cards = query_gpus(timeout=15)
         allowed = authorized(cards, command.gpus)
         args = dict(gpus=",".join(cards[i]["uuid"] for i in allowed), dual=True,
-                    poll_seconds=15, gpu_batch_size=1, gpu_audit_slots_per_card=2, job=None)
+                    poll_seconds=15, gpu_batch_size=1, gpu_audit_slots_per_card=1 if study.d80 else 2, job=None)
         write(settings, dict(args=args, identity=current, sha256=digest([args, current])))
     else:
         saved = read(settings)
@@ -102,7 +106,7 @@ def execute(study, command, controller, mounts, locks):
         return 2
     update(study, "report")
     env = dict(os.environ, **threads(resources["stages"]["report"][1]), CUDA_VISIBLE_DEVICES="")
-    code = subprocess.call([sys.executable, "-m", AUDIT+".report"], env=env, cwd=code_root(),
+    code = subprocess.call([sys.executable, "-m", AUDIT+".report", study.name], env=env, cwd=code_root(),
                            pass_fds=(controller.fileno(),))
     summary = read(study.report/"coverage.json") if code in (0, 3, 4) else {}
     terminal = {0: "complete", 3: "partial", 4: "blocked"}.get(code, "failed")
@@ -116,7 +120,12 @@ def main():
     os.environ.update(threads(1))
     command = parse()
     mounts, locks = paths()
-    study = Study()
+    study = Study(D80_BATCH if command.d80 else BATCH)
+    if study.d80 and command.command in ("all", "resume"):
+        if command.command == "all":
+            check(command.gpus or os.environ.get("CUDA_VISIBLE_DEVICES"), "specify authorized GPUs")
+        stats = os.statvfs(locks)
+        check(stats.f_bavail > 0 and stats.f_favail > 0, "no local space for GPU locks or publish receipts")
     study.control.mkdir(parents=True, exist_ok=True)
     runtime = study.root / "runtime"
     runtime.mkdir(exist_ok=True)
