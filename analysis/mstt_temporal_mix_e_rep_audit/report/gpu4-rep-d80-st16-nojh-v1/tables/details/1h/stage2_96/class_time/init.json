@@ -1,0 +1,82 @@
+{
+  "label_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+  "npz_sha256": "d94c1ac744704ca03b5bb7db09a9edc5ce89936d9cc8c55fc805f114354bbd3c",
+  "model_seed": 42,
+  "initial_array_hashes": {
+    "st_table": "e927d91cfb533321eeac025104497ccd27a8b7fc44ee7d6576452f3fcd403f6a",
+    "pe_table": "d2a8d12c6ff15530d2000810d7aa707faada1d3536da326f39cd16fcd4aff7f8",
+    "nid": "b19b4471a30077a320198315eb44ee43160c1e425c0a445345c023f6a487fe82"
+  },
+  "enabled": true,
+  "index": {
+    "ST": "class_ids[n], 24 * day_type[b,t] + time_of_day[b,t] // 12",
+    "PE": "t"
+  },
+  "ST_shape": [
+    4,
+    48,
+    24
+  ],
+  "PE_shape": [
+    12,
+    8
+  ],
+  "ST_parameters": 4608,
+  "PE_parameters": 96,
+  "parameters": 4704,
+  "class_sizes": [
+    409,
+    395,
+    156,
+    446
+  ],
+  "initialization": {
+    "distribution": "uniform",
+    "bound": 0.011499064780761868,
+    "bound_source": "xavier_uniform of [12,1406,32]",
+    "ST_seed": 42,
+    "PE_seed": 43,
+    "generator": "independent CPU generators"
+  },
+  "identity": {
+    "class_time_class_count": 4,
+    "class_time_dim": 24,
+    "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1",
+    "class_time_frequency": "1h",
+    "class_time_preprocess": "raw",
+    "class_time_manifest_sha256": "5bff8380a506f21d1e2d3c8781369dccbac79d10448b8f74560054bfdb193ccb",
+    "class_time_ids_sha256": "36fad793153ac457de0a4668489f4f4ee48381d2a103758f03001326193b16c6",
+    "class_time_ids_array_sha256": "046f14df7fa2862d9c61fdbe71bc07a2e3c12b12029fb27844b7f25be14f41cf",
+    "class_time_source_run_id": "20261211T225222_4e6e2c79",
+    "class_time_source_checkpoint_sha256": "f2d6e91939a52b4b61ddf8caae45266854708efbae969371c9177c6d949207c1",
+    "class_time_source_nid_sha256": "0404a51552057b68038625b6cc89531b6d4945f3919a8aff39b58086d425c21d",
+    "class_time_config_sha256": "8a9c4796b88cbab3e72e170433f770bb97b6e8ded3429c17c8b05f626232f54c",
+    "class_time_init_seed": 42
+  },
+  "slices": {
+    "value": [
+      0,
+      32
+    ],
+    "node": [
+      32,
+      48
+    ],
+    "tod": [
+      48,
+      56
+    ],
+    "joint_hour": [
+      56,
+      64
+    ],
+    "class_time": [
+      64,
+      88
+    ],
+    "window_position": [
+      88,
+      96
+    ]
+  }
+}

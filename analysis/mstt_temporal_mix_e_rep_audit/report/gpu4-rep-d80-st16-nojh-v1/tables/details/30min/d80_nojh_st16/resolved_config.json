@@ -1,0 +1,1064 @@
+{
+  "adaptive_embedding_dim": null,
+  "adaptive_embedding_fusion": "concat",
+  "adaptive_embedding_index_mode": "relative_position",
+  "allow_tf32": false,
+  "amp": "none",
+  "architecture": {
+    "attention_inner_dim": 80,
+    "attention_layout": "factorized_ts",
+    "backbone_ffn_count": 1,
+    "backbone_mode": "shared",
+    "block_order": [
+      "T",
+      "S",
+      "FFN"
+    ],
+    "branch_count": 1,
+    "d_model": 80,
+    "embedding": {
+      "adaptive": {
+        "enabled": false,
+        "fusion": null,
+        "index_mode": null,
+        "initialization": null,
+        "logical_axes": null,
+        "parameters": 0,
+        "physical_layout": null,
+        "shape": null,
+        "status": "disabled"
+      },
+      "backbone_mode": "shared",
+      "base_output_dim": 56,
+      "class_time": {
+        "PE_parameters": 96,
+        "PE_shape": [
+          12,
+          8
+        ],
+        "ST_parameters": 3840,
+        "ST_shape": [
+          5,
+          48,
+          16
+        ],
+        "class_sizes": [
+          165,
+          361,
+          292,
+          144,
+          444
+        ],
+        "enabled": true,
+        "identity": {
+          "class_time_class_count": 5,
+          "class_time_config_sha256": "0c3ffe6b38fb55980245f35aa41b6e43edfa1d1be04051c71cc336fac5c50341",
+          "class_time_dim": 16,
+          "class_time_frequency": "30min",
+          "class_time_ids_array_sha256": "ba7fd6da23fd800376df877f722aac1dd8ae97834a42647a64bba654a45684d7",
+          "class_time_ids_sha256": "2367003b84473d533b888d03a56733c15d3ac9a1f4354d3ff5a8f09103d68c72",
+          "class_time_init_seed": 42,
+          "class_time_manifest_sha256": "158393e00c4395cd2a736af2873face2f972b0d355eb5f5593193b47ad32b44b",
+          "class_time_preprocess": "raw",
+          "class_time_source_checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+          "class_time_source_nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+          "class_time_source_run_id": "20261211T225222_42a57aa9",
+          "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1"
+        },
+        "index": {
+          "PE": "t",
+          "ST": "class_ids[n], 24 * day_type[b,t] + time_of_day[b,t] // 12"
+        },
+        "initialization": {
+          "PE_seed": 43,
+          "ST_seed": 42,
+          "bound": 0.011499064780761868,
+          "bound_source": "xavier_uniform of [12,1406,32]",
+          "distribution": "uniform",
+          "generator": "independent CPU generators"
+        },
+        "parameters": 3936,
+        "slices": {
+          "class_time": [
+            56,
+            72
+          ],
+          "node": [
+            32,
+            48
+          ],
+          "tod": [
+            48,
+            56
+          ],
+          "value": [
+            0,
+            32
+          ],
+          "window_position": [
+            72,
+            80
+          ]
+        }
+      },
+      "concat_order": [
+        "value",
+        "node",
+        "tod",
+        "class_time",
+        "window_position"
+      ],
+      "concat_widths": {
+        "class_time": 16,
+        "node": 16,
+        "tod": 8,
+        "value": 32,
+        "window_position": 8
+      },
+      "enabled": {
+        "dow": false,
+        "node": true,
+        "tod": false,
+        "value": true,
+        "week": false
+      },
+      "fusion": "concat",
+      "identity_pretrain": {
+        "axis": "none",
+        "enabled": false
+      },
+      "inflow_statistics": {
+        "daily_parameters": 0,
+        "enabled": false,
+        "hourly_parameters": 0,
+        "status": "disabled"
+      },
+      "output_dim": 80,
+      "value_embedding": {
+        "aux_channels": 2,
+        "branch_width": 8,
+        "expert_count": 1,
+        "formula": "2*sigmoid",
+        "gate_module": "AuxiliaryStateGate",
+        "gate_output_dim": 32,
+        "init": "identity",
+        "input_channels": 6,
+        "mode": "state_aux_gate",
+        "output_dim": 32,
+        "state_branch_count": 4,
+        "value_width": 32
+      },
+      "widths": {
+        "dow": 0,
+        "node": 16,
+        "time": 8,
+        "tod": 0,
+        "value": 32
+      }
+    },
+    "ffn_hidden_dims": [
+      176
+    ],
+    "ffn_projections": {
+      "gate": [
+        80,
+        176
+      ],
+      "output": [
+        176,
+        80
+      ],
+      "value": [
+        80,
+        176
+      ]
+    },
+    "head": {
+      "expert_count": 1,
+      "in_features": 960,
+      "norm": "RMSNorm",
+      "out_features": 4,
+      "shared_norm": true,
+      "type": "flatten"
+    },
+    "head_projection": [
+      960,
+      4
+    ],
+    "independent_ffn_count": 1,
+    "joint_attention_count": 0,
+    "joint_obs_lower_bound": {
+      "enabled": false,
+      "lower_bound": "max(0, x_raw[-1, :4])",
+      "parameters": 0,
+      "state_order": [
+        "inflow",
+        "outflow",
+        "accumulation_start",
+        "accumulation_end"
+      ]
+    },
+    "parameter_count_without_tsf_io_gate": 130776,
+    "projection_feature_source": "encoded last step",
+    "projection_mlp": {
+      "hidden_dim": 32,
+      "input_dim": 84,
+      "joint_obs_lower_bound": false,
+      "output_dim": 4
+    },
+    "raw_channel_order": [
+      "inflow",
+      "outflow",
+      "accumulation_start",
+      "accumulation_end"
+    ],
+    "road_class_experts": {
+      "definition": "",
+      "enabled": false,
+      "ffn": false,
+      "head": false,
+      "initialization": {
+        "enabled": false
+      },
+      "sha256": "",
+      "value": false
+    },
+    "spatial_attention_count": 1,
+    "spatial_head_dim": 20,
+    "spatial_num_heads": 4,
+    "stock_head": null,
+    "temporal_attention_count": 1,
+    "temporal_causal_mask": false,
+    "temporal_head_dim": 20,
+    "temporal_num_heads": 4,
+    "total_parameters": 130776,
+    "trainable_parameters": [
+      {
+        "name": "embedding.value_mlps.0.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.0.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.1.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.2.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.0.weight",
+        "numel": 8,
+        "shape": [
+          8,
+          1
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.0.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.2.weight",
+        "numel": 64,
+        "shape": [
+          8,
+          8
+        ]
+      },
+      {
+        "name": "embedding.value_mlps.3.2.bias",
+        "numel": 8,
+        "shape": [
+          8
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.first.weight",
+        "numel": 64,
+        "shape": [
+          32,
+          2
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.first.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.last.weight",
+        "numel": 1024,
+        "shape": [
+          32,
+          32
+        ]
+      },
+      {
+        "name": "embedding.auxiliary_gate.last.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "embedding.node_embedding.weight",
+        "numel": 22496,
+        "shape": [
+          1406,
+          16
+        ]
+      },
+      {
+        "name": "embedding.time_tables.tod",
+        "numel": 2304,
+        "shape": [
+          288,
+          8
+        ]
+      },
+      {
+        "name": "blocks.0.temporal_norm.weight",
+        "numel": 80,
+        "shape": [
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.qkv.weight",
+        "numel": 19200,
+        "shape": [
+          240,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.out_proj.weight",
+        "numel": 6400,
+        "shape": [
+          80,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.q_norm.weight",
+        "numel": 20,
+        "shape": [
+          20
+        ]
+      },
+      {
+        "name": "blocks.0.temporal.k_norm.weight",
+        "numel": 20,
+        "shape": [
+          20
+        ]
+      },
+      {
+        "name": "blocks.0.spatial_norm.weight",
+        "numel": 80,
+        "shape": [
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.qkv.weight",
+        "numel": 19200,
+        "shape": [
+          240,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.out_proj.weight",
+        "numel": 6400,
+        "shape": [
+          80,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.q_norm.weight",
+        "numel": 20,
+        "shape": [
+          20
+        ]
+      },
+      {
+        "name": "blocks.0.spatial.k_norm.weight",
+        "numel": 20,
+        "shape": [
+          20
+        ]
+      },
+      {
+        "name": "blocks.0.ffn_norm.weight",
+        "numel": 80,
+        "shape": [
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_gate.weight",
+        "numel": 14080,
+        "shape": [
+          176,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_value.weight",
+        "numel": 14080,
+        "shape": [
+          176,
+          80
+        ]
+      },
+      {
+        "name": "blocks.0.ffn.w_out.weight",
+        "numel": 14080,
+        "shape": [
+          80,
+          176
+        ]
+      },
+      {
+        "name": "head.norm.weight",
+        "numel": 80,
+        "shape": [
+          80
+        ]
+      },
+      {
+        "name": "head.proj.weight",
+        "numel": 3840,
+        "shape": [
+          4,
+          960
+        ]
+      },
+      {
+        "name": "head.proj.bias",
+        "numel": 4,
+        "shape": [
+          4
+        ]
+      },
+      {
+        "name": "class_time.st_table",
+        "numel": 3840,
+        "shape": [
+          5,
+          48,
+          16
+        ]
+      },
+      {
+        "name": "class_time.pe_table",
+        "numel": 96,
+        "shape": [
+          12,
+          8
+        ]
+      },
+      {
+        "name": "projection.mlp.0.weight",
+        "numel": 2688,
+        "shape": [
+          32,
+          84
+        ]
+      },
+      {
+        "name": "projection.mlp.0.bias",
+        "numel": 32,
+        "shape": [
+          32
+        ]
+      },
+      {
+        "name": "projection.mlp.2.weight",
+        "numel": 128,
+        "shape": [
+          4,
+          32
+        ]
+      },
+      {
+        "name": "projection.mlp.2.bias",
+        "numel": 4,
+        "shape": [
+          4
+        ]
+      }
+    ],
+    "tsf_block_count": 1,
+    "tsf_io_gate": {
+      "enabled": false,
+      "parameter_increment": 0,
+      "parameters": 0
+    },
+    "tsf_mode": "shared"
+  },
+  "attention_dropout": 0.1,
+  "attention_head_dim": null,
+  "attention_layout": "factorized_ts",
+  "attention_order": "TS",
+  "base_embedding_dim": 56,
+  "batch_size": 16,
+  "calendar_sha256": "982df7d4c0958824fbe65a7e02a8aa9e0296551425e8b4d675874cb828bff951",
+  "channel_balance": "none",
+  "checkpoint_selection": "mean_validation_mae",
+  "chunked_eval": true,
+  "class_time_class_count": 5,
+  "class_time_config_sha256": "0c3ffe6b38fb55980245f35aa41b6e43edfa1d1be04051c71cc336fac5c50341",
+  "class_time_dim": 16,
+  "class_time_frequency": "30min",
+  "class_time_ids_array_sha256": "ba7fd6da23fd800376df877f722aac1dd8ae97834a42647a64bba654a45684d7",
+  "class_time_ids_sha256": "2367003b84473d533b888d03a56733c15d3ac9a1f4354d3ff5a8f09103d68c72",
+  "class_time_init_seed": 42,
+  "class_time_manifest_path": "xuancheng26/training_data_3s/shared/road_classes/temporal_mix_e_adaptive0_single_frequency_v1/30min/raw/k_5/manifest.json",
+  "class_time_manifest_sha256": "158393e00c4395cd2a736af2873face2f972b0d355eb5f5593193b47ad32b44b",
+  "class_time_parent": null,
+  "class_time_preprocess": "raw",
+  "class_time_source_checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+  "class_time_source_nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+  "class_time_source_run_id": "20261211T225222_42a57aa9",
+  "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1",
+  "clip_grad_norm": 5.0,
+  "conservation_lambda": 0.1,
+  "conservation_mode": "projected",
+  "d_model": 80,
+  "daily_statistics_embedding_dim": 0,
+  "data_root": "xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data",
+  "data_validation": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data/validation_summary.json",
+  "dataset_id": "variable_30min_p5_p15",
+  "day_type_sha256": {
+    "train": "0fd05dc3eb883bd50e3a5c5b2e49ce7fb41b67047fac32a8e7ac74f233fb8890",
+    "validation": "dadb0b054c26e90c0eb2c7a14bfe9be06c719bb120d82ae31a9e25de0b135620"
+  },
+  "definition_sha256": "7f06ff3fa2fc3aae487c0a87b858a4624f01a1d4f68a7eb27c96544600495a2f",
+  "device": "cuda:0",
+  "dow_embedding_dim": 0,
+  "dropout": 0.1,
+  "early_stop_patience": null,
+  "embedding": {
+    "adaptive": {
+      "enabled": false,
+      "fusion": null,
+      "index_mode": null,
+      "initialization": null,
+      "logical_axes": null,
+      "parameters": 0,
+      "physical_layout": null,
+      "shape": null,
+      "status": "disabled"
+    },
+    "backbone_mode": "shared",
+    "base_output_dim": 56,
+    "class_time": {
+      "PE_parameters": 96,
+      "PE_shape": [
+        12,
+        8
+      ],
+      "ST_parameters": 3840,
+      "ST_shape": [
+        5,
+        48,
+        16
+      ],
+      "class_sizes": [
+        165,
+        361,
+        292,
+        144,
+        444
+      ],
+      "enabled": true,
+      "identity": {
+        "class_time_class_count": 5,
+        "class_time_config_sha256": "0c3ffe6b38fb55980245f35aa41b6e43edfa1d1be04051c71cc336fac5c50341",
+        "class_time_dim": 16,
+        "class_time_frequency": "30min",
+        "class_time_ids_array_sha256": "ba7fd6da23fd800376df877f722aac1dd8ae97834a42647a64bba654a45684d7",
+        "class_time_ids_sha256": "2367003b84473d533b888d03a56733c15d3ac9a1f4354d3ff5a8f09103d68c72",
+        "class_time_init_seed": 42,
+        "class_time_manifest_sha256": "158393e00c4395cd2a736af2873face2f972b0d355eb5f5593193b47ad32b44b",
+        "class_time_preprocess": "raw",
+        "class_time_source_checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+        "class_time_source_nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+        "class_time_source_run_id": "20261211T225222_42a57aa9",
+        "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1"
+      },
+      "index": {
+        "PE": "t",
+        "ST": "class_ids[n], 24 * day_type[b,t] + time_of_day[b,t] // 12"
+      },
+      "initialization": {
+        "PE_seed": 43,
+        "ST_seed": 42,
+        "bound": 0.011499064780761868,
+        "bound_source": "xavier_uniform of [12,1406,32]",
+        "distribution": "uniform",
+        "generator": "independent CPU generators"
+      },
+      "parameters": 3936,
+      "slices": {
+        "class_time": [
+          56,
+          72
+        ],
+        "node": [
+          32,
+          48
+        ],
+        "tod": [
+          48,
+          56
+        ],
+        "value": [
+          0,
+          32
+        ],
+        "window_position": [
+          72,
+          80
+        ]
+      }
+    },
+    "concat_order": [
+      "value",
+      "node",
+      "tod",
+      "class_time",
+      "window_position"
+    ],
+    "concat_widths": {
+      "class_time": 16,
+      "node": 16,
+      "tod": 8,
+      "value": 32,
+      "window_position": 8
+    },
+    "enabled": {
+      "dow": false,
+      "node": true,
+      "tod": false,
+      "value": true,
+      "week": false
+    },
+    "fusion": "concat",
+    "identity_pretrain": {
+      "axis": "none",
+      "enabled": false
+    },
+    "inflow_statistics": {
+      "daily_parameters": 0,
+      "enabled": false,
+      "hourly_parameters": 0,
+      "status": "disabled"
+    },
+    "output_dim": 80,
+    "value_embedding": {
+      "aux_channels": 2,
+      "branch_width": 8,
+      "expert_count": 1,
+      "formula": "2*sigmoid",
+      "gate_module": "AuxiliaryStateGate",
+      "gate_output_dim": 32,
+      "init": "identity",
+      "input_channels": 6,
+      "mode": "state_aux_gate",
+      "output_dim": 32,
+      "state_branch_count": 4,
+      "value_width": 32
+    },
+    "widths": {
+      "dow": 0,
+      "node": 16,
+      "time": 8,
+      "tod": 0,
+      "value": 32
+    }
+  },
+  "embedding_dropout": 0.1,
+  "embedding_dropout_scope": "base",
+  "embedding_fusion": "concat",
+  "epochs": 100,
+  "eval_batch_size": 32,
+  "evaluation_sampling_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "experiment_id": "state_aux_gate_nid16_tod8_st16_pe8_d80_no_jointhour_single_raw_k5",
+  "ffn_hidden_dim": 176,
+  "ffn_placement": "after_spatial",
+  "fixed_zero_tail_dim": 0,
+  "forecast_horizon": 0,
+  "forecast_input_source": "",
+  "forecast_sample_protocol": "",
+  "graph_path": "xuancheng26/training_data_3s/graph/r_graph.npz",
+  "head_type": "flatten",
+  "hourly_statistics_embedding_dim": 0,
+  "huber_delta": 1.0,
+  "identity_init_seed": 42,
+  "inflow_statistics_path": "",
+  "inflow_statistics_sha256": "",
+  "input_channels": 6,
+  "input_normalization": {
+    "channels": [
+      {
+        "channel": "inflow",
+        "formula": "(x_raw - mu) / std",
+        "index": 0,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "outflow",
+        "formula": "(x_raw - mu) / std",
+        "index": 1,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "accumulation_start",
+        "formula": "(x_raw - mu) / std",
+        "index": 2,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "accumulation_end",
+        "formula": "(x_raw - mu) / std",
+        "index": 3,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "average_speed_raw",
+        "formula": "(x_raw - mu) / std",
+        "index": 4,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      },
+      {
+        "channel": "speed_observation_count",
+        "formula": "(x_raw - mu) / std",
+        "index": 5,
+        "kind": "affine",
+        "method": "M1_existing_zscore",
+        "note": "the stored NPZ x is already this Z-score; it is not recomputed"
+      }
+    ],
+    "fit_seed": null,
+    "mode": "zscore",
+    "model_input": "stored NPZ x (published per-channel Z-score)",
+    "not_refit_on": [
+      "sampling_seed_43",
+      "validation",
+      "test",
+      "evaluation_sampling_seeds_42_to_46"
+    ],
+    "target_scaler_modified": false,
+    "x_raw_preserved": true
+  },
+  "input_normalization_mode": "zscore",
+  "input_normalization_parameters": "",
+  "input_normalization_sha256": "",
+  "input_scale_divisors": [],
+  "input_type": "all_sp_c",
+  "input_window": 12,
+  "joint_obs_lower_bound": false,
+  "learning_rate": 0.001,
+  "loss": "mae_raw",
+  "lr_min": 1e-06,
+  "lr_scheduler": "cosine",
+  "lr_warmup_epochs": 5,
+  "lr_warmup_init": 1e-06,
+  "max_eval_batches": null,
+  "max_train_batches": null,
+  "model_config": {
+    "adaptive_embedding_dim": null,
+    "adaptive_embedding_fusion": "concat",
+    "adaptive_embedding_index_mode": "relative_position",
+    "attention_dropout": 0.1,
+    "attention_head_dim": null,
+    "attention_layout": "factorized_ts",
+    "attention_order": "TS",
+    "base_embedding_dim": 56,
+    "class_time_class_count": 5,
+    "class_time_config_sha256": "0c3ffe6b38fb55980245f35aa41b6e43edfa1d1be04051c71cc336fac5c50341",
+    "class_time_dim": 16,
+    "class_time_frequency": "30min",
+    "class_time_ids_array_sha256": "ba7fd6da23fd800376df877f722aac1dd8ae97834a42647a64bba654a45684d7",
+    "class_time_ids_sha256": "2367003b84473d533b888d03a56733c15d3ac9a1f4354d3ff5a8f09103d68c72",
+    "class_time_init_seed": 42,
+    "class_time_manifest_sha256": "158393e00c4395cd2a736af2873face2f972b0d355eb5f5593193b47ad32b44b",
+    "class_time_preprocess": "raw",
+    "class_time_source_checkpoint_sha256": "dd05f91d8ff66eb3eebb01e8e543705e32af9e4f5b629ec87851ec63052fced6",
+    "class_time_source_nid_sha256": "4d39dd2cdf663852e0b4408983148237ca50eb9d542393593db760931855ed51",
+    "class_time_source_run_id": "20261211T225222_42a57aa9",
+    "class_time_version": "temporal_mix_e_adaptive0_single_frequency_v1",
+    "conservation_mode": "projected",
+    "d_model": 80,
+    "daily_statistics_embedding_dim": 0,
+    "dow_embedding_dim": 0,
+    "dropout": 0.1,
+    "embedding_dropout": 0.1,
+    "embedding_dropout_scope": "base",
+    "embedding_fusion": "concat",
+    "ffn_hidden_dim": 176,
+    "ffn_placement": "after_spatial",
+    "fixed_zero_tail_dim": 0,
+    "head_type": "flatten",
+    "hourly_statistics_embedding_dim": 0,
+    "identity_init_seed": 42,
+    "in_channels": 6,
+    "input_window": 12,
+    "joint_obs_lower_bound": false,
+    "node_embedding_dim": 16,
+    "norm_eps": 1e-06,
+    "num_heads": 4,
+    "num_layers": 1,
+    "num_nodes": 1406,
+    "out_channels": 4,
+    "pretrain_id_axis": "none",
+    "projection_mlp_hidden_dim": 32,
+    "road_class_count": 4,
+    "road_class_definition": "",
+    "road_class_expert_ffn": false,
+    "road_class_expert_head": false,
+    "road_class_expert_value": false,
+    "road_class_routing_enabled": false,
+    "road_class_sha256": "",
+    "rope_base": 10000.0,
+    "spatial_attention": "global",
+    "spatial_checkpoint": true,
+    "spatial_chunk_size": 64,
+    "spatial_num_heads": null,
+    "staged_id_stage": "none",
+    "steps_per_day": 288,
+    "temporal_num_heads": null,
+    "time_layout": "tod_only",
+    "tod_embedding_dim": 0,
+    "tsf_io_gate": false,
+    "tsf_io_gate_hidden_dim": 32,
+    "tsf_io_gate_init": "zero_last_sigmoid_half",
+    "tsf_mode": "shared",
+    "use_adaptive_embedding": false,
+    "use_class_time_embedding": true,
+    "use_dow": false,
+    "use_edge_type_bias": false,
+    "use_gated_attention": false,
+    "use_inflow_statistics_embedding": false,
+    "use_node_embedding": true,
+    "use_qk_norm": true,
+    "use_rope": true,
+    "use_tod": false,
+    "value_embedding_dim": 32,
+    "value_embedding_mode": "state_aux_gate",
+    "window_position_dim": 8,
+    "window_position_init_seed": 43
+  },
+  "model_name": "MSTT",
+  "model_seed": 42,
+  "monitor_enabled": true,
+  "monitor_legacy_level": null,
+  "monitor_level": 4,
+  "monitor_mechanism_epochs": [
+    1,
+    5,
+    20,
+    50,
+    100
+  ],
+  "monitor_module_interval": 5,
+  "monitor_probe_size": 4,
+  "monitor_schema_version": 2,
+  "monitor_source": "monitor_enabled",
+  "monitor_update_sample_interval": 25,
+  "n_his": 12,
+  "node_embedding_dim": 16,
+  "node_mapping": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data/node_mapping.csv",
+  "norm_eps": 1e-06,
+  "normalization": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data/state_normalization.json",
+  "normalization_sha256": "b3a4369ef6266c6e9a6e34d5f4d7af3df6d16d1a9c842755db073e8c565a6358",
+  "num_heads": 4,
+  "num_layers": 1,
+  "num_nodes": 1406,
+  "num_workers": 0,
+  "observation_keys": [
+    "p5_p15"
+  ],
+  "output_channels": 4,
+  "output_root": "xuancheng26/training_results_3s/MSTT/v0.2_concat_A2A_projected",
+  "output_steps": 1,
+  "penetration": "p5_p15",
+  "physical_definition_version": "independent_fcd_v1",
+  "pretrain_id_axis": "none",
+  "projection_consistency_weight": 0.0,
+  "projection_mlp_hidden_dim": 32,
+  "projection_raw_loss_weight": 0.5,
+  "projection_supervision": "all",
+  "r_nodes": "xuancheng26/training_data_3s/graph/r_nodes.csv",
+  "reconstructor_run_id": "",
+  "reference_config_path": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "road_class_count": 4,
+  "road_class_definition": "",
+  "road_class_expert_ffn": false,
+  "road_class_expert_head": false,
+  "road_class_expert_value": false,
+  "road_class_path": "",
+  "road_class_routing_enabled": false,
+  "road_class_sha256": "",
+  "rope_base": 10000.0,
+  "run_id": "20261218T120105_1bc5a477_d80",
+  "sampling_root": "xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds",
+  "save_test_predictions": true,
+  "save_validation_predictions": false,
+  "schedule_sha256": "e070a263b11cf6ea10763f748977d687be6a18bbc5923a28e417370676c1f628",
+  "seed": 42,
+  "selection_metric": "mean_validation_mae",
+  "smoke": false,
+  "spatial": {
+    "branch_count": 1,
+    "checkpoint": true,
+    "chunk_size": 64,
+    "edge_type_bias": "not_applicable",
+    "graph_mask": false,
+    "keys_per_query": 1406,
+    "spatial_direction": "not_applicable",
+    "type": "global"
+  },
+  "spatial_attention": "global",
+  "spatial_checkpoint": true,
+  "spatial_chunk_size": 64,
+  "spatial_direction": "bidirectional",
+  "spatial_num_heads": null,
+  "split_manifest": "/mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_data_3s/datasets/variable_30min_p5_p15/sampling_seeds/seed_42/flow/window_data/split_manifest.json",
+  "staged_id_stage": "none",
+  "staged_parent_checkpoint": "",
+  "staged_parent_run_dir": "",
+  "staged_parent_run_id": "",
+  "staged_parent_sha256": "",
+  "steps_per_day": 288,
+  "target_mode": "last-observed-step",
+  "target_type": "all",
+  "task": "AllSpC2All",
+  "temporal_num_heads": null,
+  "time_layout": "tod_only",
+  "tod_embedding_dim": 0,
+  "train_sampling_seed": 42,
+  "tsf_io_gate": false,
+  "tsf_io_gate_hidden_dim": 32,
+  "tsf_io_gate_init": "zero_last_sigmoid_half",
+  "tsf_mode": "shared",
+  "use_adaptive_embedding": false,
+  "use_class_time_embedding": true,
+  "use_dow": false,
+  "use_edge_type_bias": false,
+  "use_gated_attention": false,
+  "use_inflow_statistics_embedding": false,
+  "use_node_embedding": true,
+  "use_qk_norm": true,
+  "use_rope": true,
+  "use_tod": false,
+  "value_embedding_dim": 32,
+  "value_embedding_mode": "state_aux_gate",
+  "weight_decay": 0.0001,
+  "window_position_dim": 8,
+  "window_position_init_seed": 43,
+  "window_storage": "mapped"
+}
