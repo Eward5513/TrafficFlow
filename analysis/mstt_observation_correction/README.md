@@ -24,8 +24,15 @@ export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NU
 B=timee_obs_correction_gpu4_v1
 OPS="$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_observation_correction/$B"
 OBS=(python -B -u -m MSTT.run_observation_correction)
+# 仅在获得执行授权后使用。首次预检创建清单，已有清单时加 --resume。
 "${OBS[@]}" --stage preflight
-nohup setsid "${OBS[@]}" --resume --stage all </dev/null >>"$OPS/controller.log" 2>&1 &
+# 保持前台会话连接。另开终端检查状态。
+"${OBS[@]}" --resume --stage all >>"$OPS/controller.log" 2>&1
+```
+
+查看状态与停止派发时，在另一终端设置相同环境和变量。按需选择命令。
+
+```bash
 "${OBS[@]}" --stage status
 tail -n 30 "$OPS/controller.log"
 tail -n 12 "$OPS"/attempts/*/*/*/worker.log
@@ -37,7 +44,8 @@ if test -f "$OPS/STOP"; then mv "$OPS/STOP" "$OPS/STOP.$(date +%s)"; fi
 
 按需单独运行下列阶段。train 包含发布和 CPU2 核验。finish 只接受已训练到终点的 run。
 停止标志只阻止新派发。异常时检查 status.json、attempts 内的 failure.json 与 worker.log，
-同一 run 从 committed last 恢复。控制器按 20 秒间隔检查设备，重 I/O 发布串行执行。
+同一 run 从 committed last 恢复。如果首轮中断，已有监控记录但没有 last，
+完成检查会阻断自动续训，保留现场。控制器按 20 秒间隔检查设备，重 I/O 发布串行执行。
 
 ```bash
 "${OBS[@]}" --resume --stage train
@@ -46,3 +54,17 @@ if test -f "$OPS/STOP"; then mv "$OPS/STOP" "$OPS/STOP.$(date +%s)"; fi
 "${OBS[@]}" --resume --stage audit
 "${OBS[@]}" --resume --stage report
 ```
+
+## 审计表与明细
+
+每频的 `data.json` 记录窗口、真值与边界检查，`weights.json` 记录选轮与模型身份。
+`isolation.json` 使用验证日 slot 11、84、117、171、212、287，归一化输出绝对容差 1e-6、
+相对容差 1e-5。`replay.json` 按批次记录与归档的差异。分位数为 50%、95%、99%。
+固定增益以训练采样 42 的 FP64 充分统计量拟合，伪逆相对阈值为 1e-10。
+
+每日每采样 NPZ 的前两维依次为 slot 11–287 和 batch.json 中的字符串 edge_id 顺序。
+A/B/C/E 为投影后物理流入，e 为标准化流入新息，r 为物理流入真值减 A。
+k 是流入对应的六个标准化增益。delta_raw 与 delta_final 分别为投影前后四状态物理变化。
+paired 表用左减右，负数表示左侧更好。groups 表的 gain 为 A MAE 减 C MAE，net 为该档改善总量。
+流量档从 0 开始，依次为 0、1、2、3–4、5–9、10–19、≥20。observed_truth 按
+2 × 观测非零指示量加真值非零指示量编码。WAPE 为百分数。
