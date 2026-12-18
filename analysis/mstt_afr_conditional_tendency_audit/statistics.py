@@ -55,7 +55,7 @@ def auc(y, p):
     wins = int(y.sum())
     pairs = wins*(len(y)-wins)
     if not len(y):
-        return None, 0, 0, None
+        return None, 0, 0, None, 0
     order = np.argsort(p, kind="stable")
     score = p[order]
     starts = np.flatnonzero(np.r_[True, score[1:] != score[:-1]])
@@ -64,7 +64,25 @@ def auc(y, p):
     tied = (count[count > 1].sum())/len(y)
     value = pos @ (starts+(count+1)*.5)-wins*(wins+1)/2
     require(0 <= value <= pairs and count.sum() == len(y) and pos.sum() == wins, "rank counts")
-    return ratio(value, pairs), value, pairs, tied
+    return ratio(value, pairs), value, pairs, tied, int(pos @ (count-pos))
+
+
+def rank_counts(y, pred, groups=None):
+    if groups is None:
+        return auc(y, pred)[:4]
+    total = pairs = tied = count = 0
+    for group in np.unique(groups):
+        use = groups == group
+        _, wins, n, repeat, _ = auc(y[use], pred[use])
+        size = int(use.sum())
+        positive = int(y[use].sum())
+        require(n == positive*(size-positive), "within-fold pair denominator")
+        total += wins
+        pairs += n
+        tied += repeat*size
+        count += size
+    require(count == len(y), "fold rank coverage")
+    return ratio(total, pairs), total, pairs, ratio(tied, count)
 
 
 def losses(z, prob):
@@ -72,12 +90,12 @@ def losses(z, prob):
     return np.square(prob-z), -np.where(z, np.log(q), np.log1p(-q))
 
 
-def basic(y, pred, hard):
+def basic(y, pred, hard, groups=None):
     n = len(y)
     cm = np.bincount(y.astype(np.int8)*2+hard, minlength=4)
     a, b, c, d = cm
     require(cm.sum() == n, "confusion")
-    rank, concordance, pairs, tied = auc(y, pred)
+    rank, concordance, pairs, tied = rank_counts(y, pred, groups)
     bs, ll = losses(y, pred)
     vals = (1, 10, 25, 50, 75, 90, 99)
     q = np.percentile(pred, vals) if n else [None]*7
@@ -85,10 +103,10 @@ def basic(y, pred, hard):
                 sd=pred.std() if n else None, minimum=pred.min() if n else None, maximum=pred.max() if n else None,
                 **dict(zip([f"p{i:02}" for i in vals], q)), tied=tied, below=ratio((pred < .5).sum(), n),
                 equal=ratio((pred == .5).sum(), n), above=ratio((pred > .5).sum(), n),
-                choice=ratio(b+d, n), accuracy=ratio(a+d, n), ba=(a/(a+b)+d/(c+d))/2 if pairs else None,
+                choice=ratio(b+d, n), accuracy=ratio(a+d, n), ba=(a/(a+b)+d/(c+d))/2 if (a+b) and (c+d) else None,
                 auc=rank, concordance=concordance, pairs=pairs,
                 bs_sum=bs.sum(), ll_sum=ll.sum(), bs=ratio(bs.sum(), n), ll=ratio(ll.sum(), n),
-                reason="" if pairs else ("single_class" if n else "empty"))
+                reason="" if pairs else ("no_within_fold_pairs" if n and groups is not None else "single_class" if n else "empty"))
 
 
 def sampling(emit, meta, rows, fields):

@@ -4,7 +4,7 @@ import numpy as np
 from analysis.mstt_auto_functional_routing.oracle_learnability.expert_function.panel import ratio
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import N, require
 from .conditional import fields, index, load, lookup, raw
-from .design import DIRECTIONS, LAYERS, WIDTHS
+from .design import EPS, DIRECTIONS, LAYERS, WIDTHS
 
 
 def cells(p, data, fit, root, emit):
@@ -50,7 +50,7 @@ def cells(p, data, fit, root, emit):
                 w = n[match]
                 mapping = pos[match]
                 value = ratio(wins[match].sum(), total)
-                emit("conditional_replication", layer=name, direction=side, kind=kind, group=number,
+                emit("conditional_replication", comparison="relative_to_train_parent", layer=name, direction=side, kind=kind, group=number,
                      cells=selected.sum(), cell_share=selected.mean(), train_support=support[selected].sum(),
                      train_share=support[selected].sum()/support.sum(), rows=current["rows"][match].sum(),
                      n=total, wins=wins[match].sum(), rate=value,
@@ -84,19 +84,23 @@ def cells(p, data, fit, root, emit):
                     q = prob[order[np.searchsorted(acc, acc[-1]*np.array([.1, .5, .9]))]]
                     emit("cell_quantiles", layer=name, direction=side, weighting=mode,
                          q10=q[0], q50=q[1], q90=q[2], cells=good.sum())
-            emit("deviation_spread", layer=name, direction=side, groups=len(rates), cuts=cuts.tolist(),
+            emit("deviation_spread", comparison="relative_to_train_parent", layer=name, direction=side, groups=len(rates), cuts=cuts.tolist(),
                  spread=rates[-1]-rates[0] if len(rates) > 1 and None not in (rates[0], rates[-1]) else None)
         np.savez_compressed(dest/(name+".npz"), **current)
 
 
-def across(root, nodes, emit):
+def across(roots, nodes, emit, tick):
+    dest = emit.root/"within_parent"
+    dest.mkdir()
     for name in LAYERS:
-        sides = {s: load(root/s/"condition_cells", name) for s in ("train", "validation", "test")}
+        tick("cross "+name)
+        sides = {s: load(roots[s]/"condition_cells", name) for s in ("train", "validation", "test")}
         train = sides["train"]
         if name == "RTO":
             matched(sides, nodes, emit)
         if name == "G":
             continue
+        within_parent(name, sides, dest, emit)
         for direction in DIRECTIONS:
             values = []
             for split in ("validation", "test"):
@@ -111,10 +115,91 @@ def across(root, nodes, emit):
             if len(w):
                 dx, dy = x-np.average(x, weights=w), y-np.average(y, weights=w)
                 corr = ratio(w @ (dx*dy), np.sqrt((w @ (dx*dx))*(w @ (dy*dy))))
-            emit("cross_split", layer=name, direction=direction, cells=len(w), total=len(weights),
+            emit("cross_split", comparison="relative_to_train_parent", layer=name, direction=direction, cells=len(w), total=len(weights),
                  support=w.sum(), coverage=ratio(w.sum(), weights.sum()),
-                 agreement=ratio(w @ (np.sign(x) == np.sign(y)), w.sum()), correlation=corr,
+                 legacy_equal_sign=ratio(w @ (np.sign(x) == np.sign(y)), w.sum()), correlation=corr,
+                 **directions(x, y, w),
                  reason="" if corr is not None else "no variation or support")
+
+
+def directions(x, y, w):
+    zx, zy = abs(x) <= EPS, abs(y) <= EPS
+    good = ~(zx | zy)
+    out = {}
+    for label, mask in (("both_zero", zx & zy), ("validation_zero", zx & ~zy),
+                        ("test_zero", zy & ~zx), ("oriented", good),
+                        ("hits", good & (np.sign(x) == np.sign(y)))):
+        out[label] = mask.sum()
+        out[label+"_weight"] = w[mask].sum()
+    require(out["both_zero"]+out["validation_zero"]+out["test_zero"]+out["oriented"] == len(x),
+            "direction support")
+    return dict(out, agreement=ratio(out["hits_weight"], out["oriented_weight"]),
+                agreement_reason="" if good.any() else "no_direction")
+
+
+def within_parent(name, sides, dest, emit):
+    train = sides["train"]
+    parent, *extra = LAYERS[name]
+    radix = int(np.prod([WIDTHS[k] for k in extra]))
+    key = train["key"]
+    parent_key = key//radix
+    eligible = (train["effective"] >= 20) & (train["valid_days"] >= 2)
+    ok = eligible.copy()
+    matched_ids = {}
+    excluded = dict(low_train=(train["effective"] < 20).sum(),
+                    few_days=((train["effective"] >= 20) & (train["valid_days"] < 2)).sum())
+    for split in ("validation", "test"):
+        cells_side = sides[split]
+        idx, seen = lookup(cells_side, key)
+        valid = seen & (cells_side["strict"][idx] > 0)
+        excluded["missing_"+split] = (ok & ~valid).sum()
+        ok &= valid
+        matched_ids[split] = idx
+    sizes = np.bincount(parent_key[ok], minlength=int(parent_key.max())+1)
+    keep = ok & (sizes[parent_key] >= 2)
+    excluded["singleton_child"] = (ok & ~keep).sum()
+    require(sum(excluded.values())+keep.sum() == len(key), "common support partition")
+    parents, group = np.unique(parent_key[keep], return_inverse=True)
+    group = group.ravel()
+    w = train["effective"][keep]
+    totals = np.bincount(group, w)
+    detail = dict(key=key[keep], parent=parent_key[keep], weight=w)
+    summary = dict(layer=name, parent=parent, total=len(key), eligible=eligible.sum(), common=ok.sum(),
+                   cells=len(w), parents=len(parents), support=w.sum(), **excluded,
+                   coverage=ratio(w.sum(), train["effective"].sum()))
+    for split, idx in matched_ids.items():
+        data = sides[split]
+        for field in ("strict", "physical_strict", "rows", "valid_days"):
+            values = data[field][idx[keep]]
+            detail[split+"_"+field] = values
+            summary[split+"_"+field+"_cell_sum"] = values.sum()
+        summary[split+"_coverage"] = ratio(detail[split+"_strict"].sum(), data["strict"].sum())
+        summary[split+"_outside_train"] = len(data["key"])-lookup(train, data["key"])[1].sum()
+    for side in DIRECTIONS:
+        deltas = []
+        for split, idx in matched_ids.items():
+            prefix = side+"_"+split+"_"
+            rate = sides[split][side+"_rate"][idx[keep]]
+            mean = (np.bincount(group, w*rate)/totals)[group]
+            delta = rate-mean
+            error = np.bincount(group, w*delta)
+            require(np.isfinite(delta).all() and np.all(abs(error) <= EPS*totals), "parent centering")
+            detail.update({prefix+"rate": rate, prefix+"mean": mean, prefix+"delta": delta})
+            deltas.append(delta)
+        x, y = deltas
+        corr = None
+        reason = "no_common_parent"
+        if len(w):
+            dx, dy = x-np.average(x, weights=w), y-np.average(y, weights=w)
+            sx, sy = w @ (dx*dx), w @ (dy*dy)
+            if min(sx, sy) <= EPS**2*w.sum():
+                reason = "zero_variance"
+            else:
+                corr = (w @ (dx*dy))/np.sqrt(sx*sy)
+                reason = ""
+        emit("cross_split", comparison="within_parent", **summary, direction=side,
+             **directions(x, y, w), correlation=corr, reason=reason)
+    np.savez_compressed(dest/(name+".npz"), **detail)
 
 
 def matched(sides, nodes, emit):
@@ -145,16 +230,37 @@ def matched(sides, nodes, emit):
                                          cells_side[side+"_negative"][j])/cells_side["rows"][j], np.nan))):
                     values[f"{split}_{label}_{field}"] = data[:, i]
             values[split+"_difference"] = diff
+            for field in ("D", "gap"):
+                values[split+"_"+field+"_difference"] = (values[split+"_high_"+field]-
+                                                          values[split+"_low_"+field])
+        common = np.isfinite(values["validation_difference"]) & np.isfinite(values["test_difference"])
+        train_direction = abs(expected) > EPS
+        for split in sides:
+            diff = values[split+"_difference"]
             supported = np.isfinite(diff)
-            covered = supported & (expected != 0)
-            for mode, w in (("equal", np.ones(len(diff))), ("min_train", weight)):
-                signed = diff[covered]*np.sign(expected[covered])
-                total = w[covered].sum()
-                emit("matched_summary", direction=side, side=split, weighting=mode, eligible=len(base),
-                     possible=len(ok), paired=supported.sum(), no_direction=(expected == 0).sum(),
-                     uncovered=1-ratio(w[supported].sum(), w.sum()) if len(w) else None,
-                     denominator=total, agreement=ratio(w[covered] @ (signed > 0), total),
-                     signed=ratio(w[covered] @ signed, total))
+            for scope, mask in (("side", supported), ("common", common)):
+                if split == "train" and scope == "common":
+                    continue
+                covered = mask & train_direction
+                zero = covered & (abs(diff) <= EPS)
+                for mode, w in (("equal", np.ones(len(diff))), ("min_train", weight)):
+                    signed = diff[covered]*np.sign(expected[covered])
+                    total = w[covered].sum()
+                    emit("matched_summary", direction=side, side=split, scope=scope, weighting=mode,
+                         eligible=len(base), possible=len(ok), paired=mask.sum(), missing=(~mask).sum(),
+                         no_direction=(~train_direction).sum(), paired_no_direction=(mask & ~train_direction).sum(),
+                         new_zero=zero.sum(), new_zero_weight=w[zero].sum(), directional=covered.sum(),
+                         coverage=ratio(w[mask].sum(), w.sum()), total_weight=w.sum(),
+                         uncovered=ratio(w[~mask].sum(), w.sum()), paired_weight=w[mask].sum(),
+                         denominator=total, agreement=ratio(w[covered] @ (signed > EPS), total),
+                         signed=ratio(w[covered] @ signed, total),
+                         reason="" if total else "no_direction" if mask.any() else "missing_bins" if len(base)
+                         else "no_train_contrast")
+        if not len(base):
+            import csv
+            with (emit.root/"matched_road_hour_contrasts.csv").open("w", encoding="utf-8", newline="") as f:
+                csv.writer(f).writerow(["key", "split", "direction", "road_id", "hour", "rest",
+                                        "low", "high", "train_min", "expected", *values])
         for i in np.argsort(-weight, kind="stable"):
             emit("matched_road_hour_contrasts", direction=side, road_id=nodes[base[i]//48],
                  hour=base[i]//2 % 24, rest=base[i] % 2, low=low[i], high=high[i],

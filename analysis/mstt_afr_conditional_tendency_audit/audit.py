@@ -6,8 +6,8 @@ import numpy as np
 from analysis.mstt_auto_functional_routing.oracle_learnability.frozen.store import SIDES
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import (
     SIZE, digest, read, require, sha, table, write)
-from . import conditional as cond, decisions, probes, replication, scores, source, targets
-from .design import DIRECTIONS, FEATURES, LAYERS, MAIN, PLAN, folds
+from . import conditional as cond, decisions, probes, quality, replication, scores, source, support, targets
+from .design import ALIGN, DIRECTIONS, FEATURES, LAYERS, MAIN, PLAN, folds
 
 
 def lock(key, prepared, dest, tick):
@@ -82,6 +82,15 @@ class Evaluation:
             names = p.dates.tolist() if p.split == "validation" else ["refit"]
         else:
             names = ["train"]
+        require(fit == "train" or (fit == "lodo" and p.split in SIDES[1:]), "fit split")
+        require(self.spec["folds"] == folds(p.source), "manifest drift")
+        self.fold_ids = [b["date"] if len(names) > 1 else names[0] for b in p.blocks]
+        self.unseen_type = []
+        for b, fold in zip(p.blocks, self.fold_ids, strict=True):
+            manifest = self.spec["folds"][fold]
+            require((p.split == "train" and b["date"] in manifest["fit"]) or
+                    (b["date"] in manifest["score"] and b["date"] not in manifest["fit"]), "fit dates")
+            self.unseen_type.append(b["daytype"] not in self.spec["parameters"][fold]["daytypes"])
         self.fit = fit
         self.parts = []
         for name in names:
@@ -99,13 +108,30 @@ class Evaluation:
                 self.emit("fold_support", fold=name, fit=fit, n=len(idx),
                           unseen_rest=(~np.isin(data["rest"], f["daytypes"])).sum())
             self.parts.append((name, idx, data, f))
-        require(np.all(np.bincount(np.concatenate([part[1] for part in self.parts])) == 1), "fold support")
+        require(np.all(np.bincount(np.concatenate([part[1] for part in self.parts]), minlength=p.n) == 1),
+                "fold support")
+        if len(names) > 1:
+            require(all(len(idx) == p.draws*SIZE and (p.day[idx//SIZE] == i).all()
+                        for i, (_, idx, _, _) in enumerate(self.parts)), "held day must include all seeds")
+
+    def provenance(self, raw=False):
+        names = [part[0] for part in self.parts]
+        restricted = len(names) > 1
+        require(restricted == (self.fit == "lodo" and self.p.split == "validation"), "fold provenance")
+        return dict(score_source="historical_frozen" if raw else
+                    ("validation_lodo" if restricted else "validation_refit" if names == ["refit"] else "train_fit"),
+                    comparison_scope="within_holdout" if restricted else
+                    ("in_sample" if self.p.split == "train" else "frozen"),
+                    fold_keys="historical" if raw else "|".join(names),
+                    variance_scope="includes_between_folds" if restricted else "single_model",
+                    historical_validation_selection=True)
 
     def bins(self, token):
         return [(name, idx, f["bins"][token]) for name, idx, _, f in self.parts]
 
     def lookup(self, name, side, option=0, score=None):
         prediction, diff = np.empty(self.p.n), np.empty(self.p.n)
+        statuses = {k: np.empty(self.p.n, np.int8) for k in ("p", "d")}
         for fold, idx, data, f in self.parts:
             if score is not None:
                 token = name.rsplit(".", 1)[0]
@@ -113,21 +139,38 @@ class Evaluation:
             q, d, flags = cond.predict(self.locked/fold, name, data, side, option, score is not None)
             prediction[idx], diff[idx] = q, d
             for kind, values in flags.items():
-                unseen, low, used = np.bincount(values, minlength=3)
+                statuses[kind][idx] = values
+                unseen, thin, used, short, both = np.bincount(values, minlength=5)
+                low = thin+short+both
                 require(unseen+low+used == len(idx), "fallback")
                 self.emit("fallback", fit=self.fit, fold=fold, method=name, direction=side,
-                          option=option, kind=kind, n=len(idx), unseen=unseen, low=low,
+                          option=option, kind=kind, low_support=thin+both, few_days=short+both, both=both,
+                          n=len(idx), unseen=unseen, low=low,
                           used=used, fallback=(unseen+low)/len(idx), usage=used/len(idx))
+        parent = name.rsplit(".", 1)[1] if score is not None else (LAYERS[name][0] if name != "G" else None)
+        method = parent+"."+name.split(".", 1)[1].rsplit(".", 1)[0] if score is not None else name
+        for kind, pred in zip(("p", "d"), (prediction, diff), strict=True):
+            used = statuses[kind] == 2
+            inherited = self.origins[parent, kind] if parent else -1
+            origin = np.where(used, -1, inherited).astype(np.int8)
+            if score is None and name in self.parents:
+                self.origins[name, kind] = np.where(used, list(LAYERS).index(name), origin).astype(np.int8)
+                self.priors[name, kind] = pred
+            if score is not None or name in ("RTO", "RPTO", "RTO_ORDER", "FULL"):
+                for ref in ([parent, "RTO_ORDER"] if name == "FULL" else [parent]):
+                    meta = dict(method=method, direction=side, fit=self.fit, **self.provenance())
+                    support.activation(self.p, self.emit, meta, kind, parent, ref, statuses[kind], origin,
+                                       self.fold_ids, self.unseen_type, pred, self.priors[ref, kind])
         return prediction, diff
 
     def run(self, name, side, q, d, bins, refs, main=False, hard=None, raw=False):
         p = self.p
         self.tick(" ".join((p.split, self.fit, side, name)))
-        meta = label(name, self.fit, side)
+        meta = dict(label(name, self.fit, side), **self.provenance(raw))
         if q is not None:
             action = targets.route(q, side, p.order, self.fixed, .5) if hard is None else hard
             positive = action if side == "id" else (action == (p.order > 0))
-            align = {"RTO": "RT", "RPTO": "RPT", "PRE": "CLOCK", "POST": "PRE"}.get(name)
+            align = ALIGN.get(name)
             if raw:
                 align = "RT"
             scores.probability(p, self.emit, self.emit.root, meta, q, positive, bins, refs,
@@ -140,6 +183,8 @@ class Evaluation:
 
     def layers(self, side, option=0):
         params = self.parts[0][3]
+        self.parents = {v[0] for v in LAYERS.values() if v} | {"RT_ORDER"}
+        self.priors, self.origins = {}, {}
         saved = {}
         for name in params["layers"]:
             q, d = self.lookup(name, side, option)
@@ -192,7 +237,8 @@ class Evaluation:
                 for target, y, good in (("production", p.x["production"], np.ones(p.n, bool)),
                                          ("task_strict", p.x["exact"], task != 0)):
                     scores.probability(p, self.emit, self.emit.root,
-                        label("raw."+method, "train", target), score, hard, self.bins(token), {},
+                        dict(label("raw."+method, "train", target), **self.provenance(True)),
+                        score, hard, self.bins(token), {},
                         label=(y.astype(bool), good, task))
 
     def calibrated(self, side, saved):
@@ -207,6 +253,8 @@ class Evaluation:
             for _, idx, _, param in self.parts:
                 groups = cond.score_bin(param, token, score[idx])
                 q[idx] = np.asarray(param["calibration"][token]["values"])[groups]
+            scores.calibration_gain(p, self.emit, dict(label("cal."+method, self.fit, side),
+                                    **self.provenance()), score, q, refs["RT"])
             self.run("cal."+method, side, q, None, self.bins("cal."+token), refs, True)
             for parent in refs:
                 stem = token+"."+parent
@@ -231,25 +279,35 @@ class Evaluation:
                 del saved
 
 
-def score(key, prepared, locked, dest, tick):
+def score(key, split, prepared, locked, dest, tick):
     spec = read(locked/"selection.json")
-    checks = {}
+    p = targets.attach(source.panel(key, split, prepared, tick))
+    require(spec["key"] == key and spec["source"] == digest(p.source)
+            and spec["folds"] == folds(p.source), "score identity")
+    emit = Output(key, split, dest)
+    source.replay(p, emit)
+    targets.geometry(p, emit, dest, spec["parameters"]["train"]["cuts"])
+    engine = Evaluation(p, spec, locked, emit, tick)
+    replication.cells(p, engine.current, locked/"train", dest, emit)
+    engine.evaluate()
+    quality.score(p, emit.rows)
+    methods = [r["method"][4:] for r in emit.rows["probability_metrics"]
+               if r["method"].startswith("raw.") and r["direction"] == "id"]
+    require(p.n == (25 if split == "test" else 20)*SIZE and
+            sorted(methods) == sorted(PLAN["scores"][key]), "coverage")
+    write(dest/"checks.json", dict(key=key, split=split, rows=p.n, blocks=len(p.blocks),
+          dates=p.dates.tolist(), methods=methods, geometry=p.qc, tables=emit.save(),
+          source=spec["source"], parameters=digest(spec)))
+
+
+def cross(key, deps, dest, tick):
+    spec = read(deps["lock"]/"selection.json")
+    doc = read(deps["prepare"]/"source.json")
     for split in SIDES:
-        root = dest/split
-        root.mkdir()
-        p = targets.attach(source.panel(key, split, prepared, tick))
-        emit = Output(key, split, root)
-        source.replay(p, emit)
-        targets.geometry(p, emit, root, spec["parameters"]["train"]["cuts"])
-        engine = Evaluation(p, spec, locked, emit, tick)
-        replication.cells(p, engine.current, locked/"train", root, emit)
-        engine.evaluate()
-        require(p.n == (25 if split == "test" else 20)*SIZE and
-                sum(r["method"].startswith("raw.") and r["direction"] == "id"
-                    for r in emit.rows["probability_metrics"]) == len(p.scores), "coverage")
-        checks[split] = dict(rows=p.n, blocks=len(p.blocks), dates=p.dates.tolist(), methods=list(p.scores),
-                             geometry=p.qc, tables=emit.save())
-        del engine, emit, p
+        check = read(deps[split]/"checks.json")
+        require(check["key"] == key and check["split"] == split and check["parameters"] == digest(spec)
+                and check["source"] == digest(doc) == spec["source"], "cross identity")
     emit = Output(key, "cross", dest)
-    replication.across(dest, read(prepared/"source.json")["nodes"], emit)
-    write(dest/"checks.json", dict(sides=checks, cross=emit.save(), problems=spec["probes"]["problems"]))
+    replication.across({s: deps[s] for s in SIDES}, doc["nodes"], emit, tick)
+    quality.cross(emit.rows)
+    write(dest/"checks.json", dict(key=key, cross=emit.save(), problems=spec["probes"]["problems"]))

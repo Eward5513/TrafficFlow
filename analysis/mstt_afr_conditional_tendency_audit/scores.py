@@ -85,11 +85,18 @@ def probability(p, emit, root, meta, prob, hard, bins, refs, primary=False, alig
     if primary and p.split != "train":
         within(p, emit, meta, prob, y, valid, root)
         if align in refs:
-            controls(p, emit, meta, prob, refs[align])
+            controls(p, emit, meta, prob, refs[align], align)
+    holdout = meta["comparison_scope"] == "within_holdout"
+    day = np.repeat(p.day, SIZE) if holdout else None
+
+    def metrics(idx, mask):
+        groups = day[idx][mask] if holdout else None
+        return basic(y[idx][mask], prob[idx][mask], hard[idx][mask], groups)
+
     rows = []
     for scope, idx in scopes(p):
         mask = valid[idx]
-        stats = basic(y[idx][mask], prob[idx][mask], hard[idx][mask])
+        stats = metrics(idx, mask)
         phys = p.physical[idx][mask]
         stats.update(physical=int(np.count_nonzero(np.bincount(phys))) if scope["scope"] in
                      ("pooled", "date") else len(phys), rows=len(mask), **scope)
@@ -99,11 +106,15 @@ def probability(p, emit, root, meta, prob, hard, bins, refs, primary=False, alig
         else:
             emit("metrics_by_date_seed", **meta, **stats)
     require(sum(r["n"] for r in rows if r["scope"] == "daily") == valid.sum(), "strict totals")
+    if holdout:
+        for field in ("concordance", "pairs"):
+            require(sum(r[field] for r in rows if r["scope"] == "date") == rows[-1][field],
+                    "pooled ranks must sum held-day statistics")
     sampling(emit, meta, rows, ["bs", "ll", "ba", "auc", "accuracy", "choice", "rate"])
     if primary and label is None:
         for scope, idx in scopes(p, short=True):
             mask = p.non_near[idx]
-            stats = basic(y[idx][mask], prob[idx][mask], hard[idx][mask])
+            stats = metrics(idx, mask)
             emit("non_near", **meta, **scope, **stats)
     current = losses(y, prob)
     counts = valid.reshape(-1, SIZE).sum(1)
@@ -130,3 +141,25 @@ def probability(p, emit, root, meta, prob, hard, bins, refs, primary=False, alig
             effects(emit, meta, metric, name, p.dates, daily)
             if primary and label is None:
                 sensitive(p, emit, meta, delta, metric, name, value, valid)
+
+
+def calibration_gain(p, emit, meta, raw, calibrated, reference):
+    y = p.D[meta["direction"]] > 0
+    counts = p.strict.reshape(-1, SIZE).sum(1)
+    arrays = [losses(y, q) for q in (raw, calibrated, reference)]
+    for i, metric in enumerate(("BS", "LL")):
+        sums = [(values[i]*p.strict).reshape(-1, SIZE).sum(1) for values in arrays]
+        daily = []
+        for (scope, date, _), blocks in p.scopes():
+            if scope not in ("pooled", "date"):
+                continue
+            n = counts[blocks].sum()
+            a, b, rt = (v[blocks].sum() for v in sums)
+            require(np.isclose(a-b, (rt-b)-(rt-a), rtol=1e-10, atol=1e-8), "calibration identity")
+            emit("calibration_gain", **meta, scope=scope, date=date, metric=metric, n=n,
+                 raw_sum=a, calibrated_sum=b, rt_sum=rt, numerator=a-b, delta=ratio(a-b, n),
+                 raw_vs_rt=ratio(rt-a, n), cal_vs_rt=ratio(rt-b, n), raw_numerator=rt-a,
+                 cal_numerator=rt-b, reason="" if n else "no_strict")
+            if date:
+                daily.append(dict(n=n, sum=a-b))
+        effects(emit, meta, metric, "raw."+meta["method"][4:], p.dates, daily)

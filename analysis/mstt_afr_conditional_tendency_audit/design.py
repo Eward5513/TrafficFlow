@@ -3,7 +3,7 @@ from pathlib import Path
 
 from data_root import code_root
 from analysis.mstt_auto_functional_routing.oracle_learnability.expert_function import design as old
-from analysis.mstt_auto_functional_routing.oracle_learnability.frozen.store import KEYS
+from analysis.mstt_auto_functional_routing.oracle_learnability.frozen.store import KEYS, SIDES
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import (
     NAME, SEEDS, digest, read, require, sha)
 from analysis.mstt_auto_functional_routing.oracle_learnability.temporal.design import methods
@@ -12,7 +12,30 @@ HERE = Path(__file__).resolve().parent
 BATCH = "timee_afr_conditional_tendency_cpu2"
 ANCHOR = "be4bd3331d1eef934acdbeab49515cd4529e7a94"
 STACK = "bbe31f7750e1498fa79d55a9b532d0e3"
-STAGES = ("prepare", "lock", "score")
+STAGES = ("prepare", "lock", "score", "cross")
+EPS = 1e-12
+
+
+def tasks(stage):
+    if stage == "score":
+        order = ("test", "validation", "train")
+        return [(key, order[(i+j) % 3]) for j in range(3) for i, key in enumerate(KEYS)]
+    return [(key, "") for key in KEYS]
+
+
+def task_id(stage, key, split=""):
+    return "/".join(filter(None, (stage, key, split)))
+
+
+def dependencies(stage, key):
+    result = {s: task_id(s, key) for s in STAGES[:min(2, STAGES.index(stage))]}
+    if stage == "cross":
+        result.update({s: task_id("score", key, s) for s in SIDES})
+    return result
+
+
+EXPECTED = {task_id(s, k, t) for s in STAGES for k, t in tasks(s)}
+
 DIRECTIONS = ("hi", "id")
 CLOCK = ("road_p", "road_D", "tod", "hour", "sin_tod", "cos_tod", "rest", "morning", "evening")
 PRE = (*CLOCK, *old.OBS)
@@ -36,9 +59,14 @@ LAYERS = dict(G=(), R=("G", "road"), T=("G", "hour", "rest"), RH=("R", "hour"),
               FULL=("M", "width"), RT_ORDER=("RT", "order"))
 FOLD_LAYERS = "G R RH RT RTO RP RPT RPTO ORDER CAND RTO_ORDER RT_ORDER".split()
 MAIN = "G R RT RTO RPT RPTO ORDER CAND RTO_ORDER FULL CLOCK PRE POST".split()
-ALIGN = ("RTO", "RPTO", "PRE", "POST")
+ALIGN = dict(RTO="RT", RPTO="RPT", CLOCK="RT", PRE="CLOCK", POST="PRE")
 OPTIONS = ((20, 50), (50, 200))
-PLAN = dict(protocol="afr_conditional_tendency_v1", batch=BATCH, branch=old.BRANCH,
+PLAN = dict(protocol="afr_conditional_tendency_v2", tasks=sorted(EXPECTED), zero_tolerance=EPS,
+            rank="validation LODO within held date only, sum concordance and pairs",
+            controls="destination vote, daytype mean rotations then target-weighted",
+            replication="train support >=20, >=2 days, common children centered separately",
+            activation="strict BS/LL, full vote/cost MAE, direct and named ancestors",
+            calibration="paired raw-cal and same fold RT", batch=BATCH, branch=old.BRANCH,
             v5=[old.BASE, old.SOURCE, old.GEN], stage2=[ANCHOR, STACK],
             scores={k: [*methods(k), "router"] for k in KEYS}, directions=DIRECTIONS,
             model_seed=42, schedule_seed=42, train_seed=42, evaluation_seeds=SEEDS,
@@ -49,7 +77,7 @@ PLAN = dict(protocol="afr_conditional_tendency_v1", batch=BATCH, branch=old.BRAN
             probe_losses=["log_loss", "squared_error"], road_encoding="omit training date, shrink 50 to root",
             legacy="raw p1, hard argmax, strict task, production and strict inflow",
             case="highest paired train support", score_example="T-MAE", main_action="PRE id cost",
-            action_review="both splits positive PRE and hour, positive omit min vs both, top share < .5",
+            action_review="both splits positive PRE and hour plus date checks, positive omit min vs both, top share < .5",
             scores_control=["G", "R", "RT", "RT_ORDER (hi)"], masks=["strict", "non_near"],
             sign="D=loss0-loss1 or low-high, positive selects 1 or high",
             ties="direct losses, strict excludes exact, vote/cost ties and equal candidates HL to fixed",

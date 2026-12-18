@@ -152,8 +152,11 @@ def predict(folder, name, data, side, o=0, score=False):
     values = []
     for kind, count, days in (("p", "effective", "valid_days"), ("d", "support", "days")):
         v = cells[side+kind+str(o)][j]
-        eligible = (cells[count][j] >= minimum) & (cells[days][j] >= 2)
-        flags[kind] = np.where(~seen, 0, np.where(eligible | (parent is None), 2, 1)).astype(np.int8)
+        low = cells[count][j] < minimum
+        short = cells[days][j] < 2
+        # Mutually exclusive: unseen, support only, used, days only, both.
+        status = np.where(low, np.where(short, 4, 1), np.where(short, 3, 2))
+        flags[kind] = np.where(~seen, 0, 2 if parent is None else status).astype(np.int8)
         values.append(v)
     if not seen.all():
         require(parent is not None, "missing root")

@@ -91,6 +91,10 @@ def panel(key, side, root, tick):
             [tag(b) for b in p.blocks] == [tag(b) for b in doc["layout"] if b["split"] == side], key)
     require(np.isfinite(p.x["obs"]).all() and all(np.isfinite(v).all() and
             v.min() >= 0 and v.max() <= 1 for v in p.scores.values()), "observations or scores")
+    seeds = [42] if side == "train" else list(SEEDS)
+    require([(b["seed"], b["date"], b["daytype"]) for b in p.blocks] ==
+            [(seed, date, doc["daytypes"][date]) for seed in seeds for date in p.dates.tolist()]
+            and len(p.dates) == {"train": 20, "validation": 4, "test": 5}[side], "date/seed cube")
     if side == "validation":
         a, b = p.x["final"][:, :, 0].astype(float).T
         grid = [np.abs((1-w)*a+w*b-p.x["y"][:, 0]).sum() for w in GRID]

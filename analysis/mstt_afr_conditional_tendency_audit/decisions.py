@@ -50,9 +50,12 @@ def decision(p, emit, meta, choice, base, gap_bins, main=False, estimate=None):
         err = estimate-p.D[direction]
         for label, idx in scopes(p):
             z = p.D[direction][idx]
-            correct = (estimate[idx] > 0) == (z > 0)
+            correct = choice[idx] == c.winner[idx]
+            hits = (correct & (z != 0)).sum()
             emit("regression", **meta, **label, rows=len(z), strict=(z != 0).sum(),
-                 correct=(correct & (z != 0)).sum(), mae=abs(err[idx]).mean(),
+                 correct=hits, accuracy=ratio(hits, (z != 0).sum()),
+                 estimate_zero=(estimate[idx] == 0).sum(),
+                 strict_estimate_zero=((estimate[idx] == 0) & (z != 0)).sum(), mae=abs(err[idx]).mean(),
                  mse=np.square(err[idx]).mean(), mean=estimate[idx].mean())
     for baseline, default in base.items():
         reference = c.select(default)
