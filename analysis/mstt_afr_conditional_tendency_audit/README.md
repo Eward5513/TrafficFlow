@@ -118,6 +118,7 @@ git status --short --branch
 
 ## 从证据复核报告
 
+- HGB 参数 NPZ 中，`columns` 按原始输入顺序记录特征名，`transformed_columns` 按拟合后预处理器的输出顺序记录特征名。解读树节点的 `feature_idx` 时用后者。导出时核对每组输入输出列数相等，且所有输入列恰好出现一次。
 - REPORT.md 的八对象表由 summary.csv 生成。QC.json、BLOCKERS.md、source_manifest.json、resources.csv、replay_qc.csv 保留来源、阶段、采样与资源证据。图源在 figures/，figures.json 绑定图表摘要。T-MAE 为事前统一展示例，其余方法同等交付。
 - legacy_summary.csv 按 58 组×两侧×两方向列对照。raw、calibrated 各对同拟合来源的 RT，score_R、score_RT、score_order 是加分数箱对相应父表的 ΔBS。keep_rate 和 fixed_gain 按原编号硬选择计算，cal_vote 和 bin_cost 是相对 fixed 的校准投票与分数箱 D 收益。summary 的 static_fraction 是 R 相对 G 的 ΔBS 除以 RTO 相对 G 的正 ΔBS，不截断。non_near.csv 保留去近似平局的主方法概率指标，sensitivity 的 current、reference 为同一子集上的损失。
 - geometry.csv 按 group 列出误差和、偏差、区间、胜率、r 与 gap 分位。detail/对象/侧/order_*.npz 用节点、小时或时段的自然索引，严格翻转的分母 comparable 只含同日同采样相邻且两端非零的对，按后一时隙归组。
