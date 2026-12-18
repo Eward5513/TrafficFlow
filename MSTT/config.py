@@ -211,6 +211,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "staged_id_stage": "none",
     "fixed_zero_tail_dim": 0,
     "functional_routing": "none",
+    "observation_mode": "none",
     "time_layout": "tod_dow",
     "tsf_mode": "shared",
 }
@@ -823,6 +824,17 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_road_tod(config)
     _validate_zero_tail(config)
     _validate_time_layout(config)
+    mode = config.get("observation_mode", "none")
+    if mode != "none":
+        required = dict(time_layout="tod_jointhour", value_embedding_mode="state_aux_gate",
+                        conservation_mode="projected", joint_obs_lower_bound=False,
+                        use_inflow_statistics_embedding=False, tsf_io_gate=False,
+                        functional_routing="none", projection_supervision="all",
+                        projection_mlp_hidden_dim=32, input_normalization_mode="zscore",
+                        projection_raw_loss_weight=0.5, projection_consistency_weight=0.0)
+        if mode not in ("prior", "current", "innovation") or any(
+                config.get(k) != v for k, v in required.items()):
+            raise ValueError("invalid observation protocol")
     if config.get("functional_routing", "none") != "none":
         from MSTT.functional_routing import validate_protocol
 

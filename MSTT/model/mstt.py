@@ -95,6 +95,7 @@ class MSTTConfig:
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
     functional_routing: str = "none"
+    observation_mode: str = "none"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -120,6 +121,8 @@ class MSTT(nn.Module):
     ) -> None:
         super().__init__()
         self.config = config
+        if type(self) is MSTT and config.observation_mode in ("current", "innovation"):
+            raise ValueError("use TaskRun.build_model for this observation model")
         if config.conservation_mode not in ("none", "soft", "projected"):
             raise ValueError(f"unknown conservation_mode {config.conservation_mode!r}")
         if config.conservation_mode != "none" and (
@@ -217,6 +220,8 @@ class MSTT(nn.Module):
             else None
         )
         self.inflow_statistics = self._build_inflow_statistics(config, inflow_statistics)
+        if config.observation_mode in ("prior", "innovation"):
+            self.embedding.register_buffer("mask_last_value", torch.zeros(1, 1, 1, 32))
         self.projection = None
         if config.conservation_mode == "projected":
             if target_mean is None or target_std is None:
@@ -358,6 +363,12 @@ class MSTT(nn.Module):
             raise RuntimeError(
                 "MSTT.forward_with_aux requires batch['x_raw'][:, -1, :, :4] when joint_obs_lower_bound is enabled"
             )
+        if self.config.observation_mode in ("prior", "innovation"):
+            prior = self.projection(hidden, raw)
+            prior["hidden"] = hidden[:, -1]
+            if self.config.observation_mode == "innovation":
+                return self.correct(prior, x[:, -1])
+            return prior
         return self.projection(hidden, raw, observed_raw=observed_raw)
 
     def parallel_branch_forward(

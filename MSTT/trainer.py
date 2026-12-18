@@ -706,7 +706,13 @@ class TaskRun:
                 "daily_normalized": self.inflow_statistics["daily_normalized"],
                 "hourly_normalized": self.inflow_statistics["hourly_normalized"],
             }
-        return MSTT(
+        from MSTT.model.observation import Current, Innovation
+
+        mode = self.model_config.observation_mode
+        if mode == "current":
+            return Current(self.model_config, self.mean_y, self.std_y).to(self.device)
+        factory = Innovation if mode == "innovation" else MSTT
+        return factory(
             self.model_config,
             self.graph,
             target_mean=self.mean_y,
@@ -943,7 +949,7 @@ def commit_epoch_checkpoints(
     if loss_payload is not None:
         staged.append((run_dir / PENDING_LOSS_FILE, loss_payload))
     from MSTT import afr_runtime
-    save = afr_runtime.checkpoint if afr_runtime.direct() else save_checkpoint
+    save = afr_runtime.checkpoint if afr_runtime.direct() or os.getenv("MSTT_OBS_SCRATCH") else save_checkpoint
     for path, body in staged:
         save(path, body)
     if payload.get("task") == "AFRStack2I" and "stack_training" in payload:
@@ -1197,7 +1203,18 @@ def train_step(
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
-    grad_scaler.scale(loss).backward()
+    backward = loss
+    if run.config.get("observation_mode") == "innovation":
+        obs = (outputs["expected"] - batch["x"][:, -1:]).square().mean()
+        backward = loss + obs
+        if not torch.isfinite(backward):
+            raise ReimplementationError("non-finite observation loss")
+        parts.update(objective_loss=loss, obs_z_mse=obs, backward_loss=backward)
+    grad_scaler.scale(backward).backward()
+    if run.config.get("observation_mode") == "innovation":
+        for name in ("expected", "gain"):
+            parts[name + "_grad_l2"] = torch.linalg.vector_norm(torch.stack(
+                [p.grad.detach().norm() for p in getattr(model, name).parameters()]))
     if routing:
         routing.before(model)
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
@@ -1844,7 +1861,8 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
-        release_resume_files(planned_dir)
+        if not config.get("observation_mode"):
+            release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
     clock = ExperimentClock()
@@ -1877,6 +1895,9 @@ def train_task(
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
+    if cfg.get("observation_mode") == "innovation" and resume_path is None:
+        from MSTT.observation_prior import initialize
+        initialize(run, model)
     if staged_active(model):
         from MSTT import staged_identity
 
@@ -1988,6 +2009,11 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
+        if cfg.get("observation_mode") and (
+                payload["config"]["run_id"] != cfg["run_id"]
+                or payload["config"].get("prior_binding") != cfg.get("prior_binding")
+                or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
+            raise ReimplementationError("invalid observation training resume")
         model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
@@ -2240,6 +2266,9 @@ def train_task(
                 for seed, metrics in stack_validation.items():
                     for field in ("rmse", "wape", "sample_count"):
                         row[f"validation_seed_{seed}_{field}"] = metrics[field]
+            if cfg.get("observation_mode") == "innovation":
+                from MSTT.observation_prior import verify
+                row["prior_state_sha256"] = verify(model, cfg["prior_binding"])
             history.append(row)
             epochs_this_process += 1
             if monitor.active():
@@ -2353,7 +2382,7 @@ def train_task(
         inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
         run.capture_sha = inflow_sha
         run.inflow_capture_sha = inflow_sha
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
         if inflow_applicable:
             _check_reloaded_metric(
@@ -2377,7 +2406,7 @@ def train_task(
         else:
             run.capture_role = "by_loss"
             run.capture_sha = _file_sha256(run_dir / BEST_BY_LOSS_FILE)
-            model.load_state_dict(loss_ckpt["model_state_dict"])
+            model.load_state_dict(loss_ckpt["model_state_dict"], strict=True)
             loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
             _check_reloaded_metric(
                 "objective_loss", float(loss_val_metrics["objective_loss"]),
@@ -2396,7 +2425,7 @@ def train_task(
             output_dir=loss_dir, seed_archives=not same_epoch,
         )
         # Root predictions and the monitor stay on the inflow checkpoint.
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         if staged_active(model):
             staged_identity.verify_final(run, model, run_dir)
         if joint_active(model):
@@ -2509,7 +2538,8 @@ def train_task(
         metadata["status"] = "completed"
         atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
-        release_resume_files(run_dir)
+        if not cfg.get("observation_mode"):
+            release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:
             if afr_runtime.direct():
@@ -2535,7 +2565,7 @@ def train_task(
         monitor.close()
         logger.close()
     summary = summary_from_disk(run_dir)
-    if not afr_runtime.direct():
+    if not afr_runtime.direct() and not cfg.get("observation_mode"):
         merge_summary(output_root, [summary])
     print(
         f"[MSTT] done {run.task.name} {run.rate} best_epoch={best_epoch} "

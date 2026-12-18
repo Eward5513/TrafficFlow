@@ -132,7 +132,7 @@ def _git_revision() -> str:
 def _append_jsonl(path: Path, record: Mapping[str, Any]) -> None:
     line = json.dumps(_py(record), ensure_ascii=False, sort_keys=True) + "\n"
     from MSTT import afr_runtime
-    stack_root = os.getenv("MSTT_STACK_MONITOR_ROOT")
+    stack_root = os.getenv("MSTT_STACK_MONITOR_ROOT") or os.getenv("MSTT_OBS_SCRATCH")
     if afr_runtime.direct() or (stack_root and path.is_relative_to(stack_root)):
         afr_runtime.append(path, line)
         return
@@ -456,6 +456,8 @@ def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tens
 
 
 def _logical_module(name: str) -> str:
+    if name.startswith(("local.", "expected.", "gain.")):
+        return name.removesuffix(".weight").removesuffix(".bias")
     prefixes = (
         "router", "blocks.0.ffn.shared", "head.linears.0", "head.linears.1",
         "embedding.value_experts.experts.0",
@@ -1761,6 +1763,7 @@ class RunMonitor:
                     "note": "separate branch output projections, not one shared backbone",
                 }
                 if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel"
+                else self.model.gradient_parameter if hasattr(self.model, "gradient_parameter")
                 else "blocks.0.ffn.shared.w_out.weight" if hasattr(self.model.blocks[0].ffn, "shared")
                 else "blocks.0.ffn.w_out.weight"
             ),
@@ -2375,6 +2378,13 @@ class RunMonitor:
         from MSTT.trainer import _day_type
 
         day_type = _day_type(self.model, moved)
+        if self.run.config.get("observation_mode") == "current":
+            self._accept_hooks = True
+            try:
+                outputs = self.model.forward_with_aux(moved["x"])
+            finally:
+                self._accept_hooks = False
+            return self._current_probe(probe, moved, outputs, return_arrays)
         self._accept_hooks = True
         try:
             embedded = self.model._embed_shared(moved["x"], tod, dow, day_type=day_type)
@@ -2404,6 +2414,10 @@ class RunMonitor:
                 outputs = {"raw_pred": raw, "final_pred": raw}
                 if self.model.projection is not None:
                     outputs = self.model.projection(hidden, raw, observed_raw=moved.get("x_raw"))
+                    if self.run.config.get("observation_mode") == "innovation":
+                        outputs["hidden"] = hidden[:, -1]
+                        outputs = self.model.correct(outputs, moved["x"][:, -1])
+                        raw = outputs["raw_pred"]
         finally:
             self._accept_hooks = False
         detail = {
@@ -2449,7 +2463,7 @@ class RunMonitor:
             gate_mean = None
             gate_abs_deviation = None
             gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6:
+            if gate is not None and int(moved["x"].shape[-1]) >= 6 and self.run.config.get("observation_mode") not in ("prior", "innovation"):
                 gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
                 gate_mean = gate_values.mean(axis=-1)
                 gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
@@ -2477,6 +2491,21 @@ class RunMonitor:
                     for index, name in enumerate(self.run.task.input_channels)
                 ],
             }
+        return detail
+
+    def _current_probe(self, probe, moved, outputs, return_arrays):
+        detail = {k: probe[k] for k in ("probe_id", "split", "sampling_seed", "date", "sample_index", "target_slot")}
+        for name in ("temporal", "spatial", "embedding_parts", "gate", "ffn_capacity"):
+            detail[name] = dict(applicable=False, reason="pointwise MLP")
+        detail["projection"] = self._projection_report(moved, outputs)
+        detail["output"] = _tensor_summary(outputs["final_pred"])
+        if return_arrays:
+            final = self.run.criterion.denormalize(outputs["final_pred"])
+            raw = self.run.criterion.denormalize(outputs["raw_pred"])
+            x = moved["x_raw"][0, -1]
+            detail["_arrays"] = dict(pred=final[0].cpu().numpy(), true=moved["y_raw"][:, -1].cpu().numpy(),
+                                     correction=(final - raw)[0].cpu().numpy(), count=x[:, 5].cpu().numpy(),
+                                     speed=x[:, 4].cpu().numpy(), gate_mean=None, gate_abs_deviation=None)
         return detail
 
     def _ensure_switch_context(self) -> None:
@@ -2621,6 +2650,8 @@ class RunMonitor:
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is None or batch["x"].shape[-1] < 6:
             return {"applicable": False, "reason": "no auxiliary gate"}
+        if self.run.config.get("observation_mode") in ("prior", "innovation"):
+            return {"applicable": False, "reason": "last value masked"}
         aux = batch["x"][..., 4:6]
         values = gate(aux)
         last = values[:, -1]
@@ -2726,7 +2757,10 @@ class RunMonitor:
             }
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
-            logits = gate.compute_logits(batch["x"][..., 4:6])
+            x = batch["x"]
+            if self.run.config.get("observation_mode") in ("prior", "innovation"):
+                x = x[:, :-1]
+            logits = gate.compute_logits(x[..., 4:6])
             gate_sigmoid = torch.sigmoid(logits)
             derivative = gate_sigmoid * (1.0 - gate_sigmoid)
             report["gate_sigmoid_derivative_mean"] = float(derivative.mean())
@@ -2953,7 +2987,9 @@ class RunMonitor:
                 "output_channels": list(channels),
             }
         params = dict(self.model.named_parameters())
-        if "blocks.0.ffn.shared.w_out.weight" in params:
+        if hasattr(self.model, "gradient_parameter"):
+            names = [self.model.gradient_parameter]
+        elif "blocks.0.ffn.shared.w_out.weight" in params:
             names = ["blocks.0.ffn.shared.w_out.weight"]
         elif "blocks.0.ffn.w_out.weight" in params:
             names = ["blocks.0.ffn.w_out.weight"]
