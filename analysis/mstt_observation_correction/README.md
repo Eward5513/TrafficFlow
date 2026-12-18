@@ -62,6 +62,23 @@ if test -f "$OPS/STOP"; then mv "$OPS/STOP" "$OPS/STOP.$(date +%s)"; fi
 相对容差 1e-5。`replay.json` 按批次记录与归档的差异。分位数为 50%、95%、99%。
 固定增益以训练采样 42 的 FP64 充分统计量拟合，伪逆相对阈值为 1e-10。
 
+### A 的历史响应
+
+各频 `history_response.json` 保留验证集 4 日 × 5 采样的同日面板。每个面板按上述六槽顺序，
+用批维 roll(1) 选择供体。`slots` 和 `sample_index` 是原评分键，`donor_slots` 仅标记供体。
+前三项分别同步置换 x 与 x_raw 前 11 步四状态、速度与计数、全部六通道，固定时间和末步。
+time_only 仅置换窗口起止槽，核对 TOD 与 JointHour，星期和日型保持不变。
+`changed_by_window` 给出各字段逐窗改变元素数，`valid` 依据模型输入 x 或起始槽实际变化判定。
+无变化的窗口不计入响应和误差，整面板无变化记为 no_intervention。
+
+`history_summary.json` 按日期、采样及全频面板汇总，每频每项总计 168,720 个道路窗口。
+`effective` 计有效道路窗口，每个有效时窗保留全网。`hidden`、`raw_pred`、`final_pred`
+按所有元素统计绝对变化，后两者使用目标 z 坐标。`raw_inflow` 和 `final_inflow` 为物理流入变化。
+`n` 是对应标量数，分位数对合并的标量直接计算。物理流入 MAE 在相同接收窗口上累计绝对误差，
+`final_mae.delta_mae` 为干预后减原始值，正数表示变差。仅 history_all 对应原 A.history，
+有效面板的 hidden 最大绝对变化须大于 1e-6，否则标记 failed 并列入阻断项。
+诊断只用于验证子面板，不参与选轮。单独置换可能破坏物理关联，四项差值不可相加或视为独立因果贡献。
+
 每日每采样 NPZ 的前两维依次为 slot 11–287 和 batch.json 中的字符串 edge_id 顺序。
 A/B/C/E 为投影后物理流入，e 为标准化流入新息，r 为物理流入真值减 A。
 k 是流入对应的六个标准化增益。delta_raw 与 delta_final 分别为投影前后四状态物理变化。
