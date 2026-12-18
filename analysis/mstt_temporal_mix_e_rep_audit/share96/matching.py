@@ -104,11 +104,18 @@ def review_rows(f, evidence, tables):
             rec = read(folder/"done.json")["result"]
             for scheme, group in read(folder/"review.json").items():
                 for cohort, edges in dict(full=group["actual"], **group["cohorts"]).items():
-                    tables["direction_cohorts"].append(dict(frequency=f, comparison=arm, scheme=scheme,
-                        loss=loss, cohort=cohort, population=rec["population"], retained=rec["retained"],
-                        changed=len(group["changed"]), roads=len(group["roads"]),
-                        unsupported_roads=len(group["unsupported"]),
-                        changed_without_support=len(group["changed_without_support"]), **edges))
+                    base = dict(frequency=f, comparison=arm, scheme=scheme, loss=loss, cohort=cohort,
+                                population=rec["population"], retained=rec["retained"],
+                                changed=len(group["changed"]), roads=len(group["roads"]),
+                                unsupported_roads=len(group["unsupported"]),
+                                changed_without_support=len(group["changed_without_support"]))
+                    fields = dict(edges)
+                    if cohort == "full":
+                        check(fields.pop("roads", None) == base["roads"] == 984,
+                              (f, arm, scheme, loss, "full road count"))
+                    check(base.keys().isdisjoint(fields),
+                          (f, arm, scheme, loss, cohort, "duplicate direction columns"))
+                    tables["direction_cohorts"].append({**base, **fields})
 
 
 def evaluate_matches(f, evidence, bindings, errors, roads, tables):
