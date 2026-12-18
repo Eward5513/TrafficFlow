@@ -1,0 +1,458 @@
+{
+  "protocol": "afr_conditional_tendency_v2",
+  "tasks": [
+    "cross/C_1h",
+    "cross/C_2h",
+    "cross/C_30min",
+    "cross/C_day",
+    "cross/E_1h",
+    "cross/E_2h",
+    "cross/E_30min",
+    "cross/E_day",
+    "lock/C_1h",
+    "lock/C_2h",
+    "lock/C_30min",
+    "lock/C_day",
+    "lock/E_1h",
+    "lock/E_2h",
+    "lock/E_30min",
+    "lock/E_day",
+    "prepare/C_1h",
+    "prepare/C_2h",
+    "prepare/C_30min",
+    "prepare/C_day",
+    "prepare/E_1h",
+    "prepare/E_2h",
+    "prepare/E_30min",
+    "prepare/E_day",
+    "score/C_1h/test",
+    "score/C_1h/train",
+    "score/C_1h/validation",
+    "score/C_2h/test",
+    "score/C_2h/train",
+    "score/C_2h/validation",
+    "score/C_30min/test",
+    "score/C_30min/train",
+    "score/C_30min/validation",
+    "score/C_day/test",
+    "score/C_day/train",
+    "score/C_day/validation",
+    "score/E_1h/test",
+    "score/E_1h/train",
+    "score/E_1h/validation",
+    "score/E_2h/test",
+    "score/E_2h/train",
+    "score/E_2h/validation",
+    "score/E_30min/test",
+    "score/E_30min/train",
+    "score/E_30min/validation",
+    "score/E_day/test",
+    "score/E_day/train",
+    "score/E_day/validation"
+  ],
+  "zero_tolerance": 1e-12,
+  "rank": "validation LODO within held date only, sum concordance and pairs",
+  "controls": "destination vote, daytype mean rotations then target-weighted",
+  "replication": "train support >=20, >=2 days, common children centered separately",
+  "activation": "strict BS/LL, full vote/cost MAE, direct and named ancestors",
+  "calibration": "paired raw-cal and same fold RT",
+  "batch": "timee_afr_conditional_tendency_cpu2",
+  "branch": "exp/mstt-functional-routing",
+  "v5": [
+    "4eabd95b5ad916b678e283bb86032b726e1ddc64",
+    "timee_afr_v5_temporal_flatten_two_stage_gpu4",
+    "c38abd46e6174bf9a72980c051350e3d"
+  ],
+  "stage2": [
+    "be4bd3331d1eef934acdbeab49515cd4529e7a94",
+    "bbe31f7750e1498fa79d55a9b532d0e3"
+  ],
+  "scores": {
+    "C_30min": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "T-CE",
+      "router"
+    ],
+    "C_1h": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ],
+    "C_2h": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ],
+    "C_day": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "T-CE",
+      "router"
+    ],
+    "E_30min": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ],
+    "E_1h": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ],
+    "E_2h": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ],
+    "E_day": [
+      "M16",
+      "M64",
+      "F16",
+      "F64",
+      "F64-MAE",
+      "T-MAE",
+      "router"
+    ]
+  },
+  "directions": [
+    "hi",
+    "id"
+  ],
+  "model_seed": 42,
+  "schedule_seed": 42,
+  "train_seed": 42,
+  "evaluation_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "train_sample_per_day": 25000,
+  "support_shrink": [
+    [
+      20,
+      50
+    ],
+    [
+      50,
+      200
+    ]
+  ],
+  "min_days": 2,
+  "widths": {
+    "road": 1406,
+    "hour": 24,
+    "rest": 2,
+    "period": 4,
+    "observed": 3,
+    "order": 3,
+    "valid_fraction": 5,
+    "flow_trend": 5,
+    "count": 5,
+    "speed": 6,
+    "flow_sd": 5,
+    "mid": 5,
+    "width": 5,
+    "score": 10
+  },
+  "tree": {
+    "max_iter": 40,
+    "learning_rate": 0.1,
+    "max_leaf_nodes": 15,
+    "max_depth": 4,
+    "min_samples_leaf": 500,
+    "l2_regularization": 1.0,
+    "max_bins": 128,
+    "random_state": 42,
+    "early_stopping": false
+  },
+  "categorical": [
+    "rest",
+    "morning",
+    "evening",
+    "available"
+  ],
+  "features": {
+    "CLOCK": [
+      "road_p",
+      "road_D",
+      "tod",
+      "hour",
+      "sin_tod",
+      "cos_tod",
+      "rest",
+      "morning",
+      "evening"
+    ],
+    "PRE": [
+      "road_p",
+      "road_D",
+      "tod",
+      "hour",
+      "sin_tod",
+      "cos_tod",
+      "rest",
+      "morning",
+      "evening",
+      "inflow",
+      "outflow",
+      "accumulation_start",
+      "accumulation_end",
+      "speed",
+      "count",
+      "available",
+      "valid_fraction",
+      "inflow_zero_fraction",
+      "count_sum",
+      "count_mean",
+      "count_sd",
+      "count_change",
+      "flow_change",
+      "flow_trend",
+      "flow_sd",
+      "net_flow"
+    ],
+    "POST": [
+      "road_p",
+      "road_D",
+      "tod",
+      "hour",
+      "sin_tod",
+      "cos_tod",
+      "rest",
+      "morning",
+      "evening",
+      "inflow",
+      "outflow",
+      "accumulation_start",
+      "accumulation_end",
+      "speed",
+      "count",
+      "available",
+      "valid_fraction",
+      "inflow_zero_fraction",
+      "count_sum",
+      "count_mean",
+      "count_sd",
+      "count_change",
+      "flow_change",
+      "flow_trend",
+      "flow_sd",
+      "net_flow",
+      "a",
+      "b",
+      "order",
+      "mid",
+      "width"
+    ]
+  },
+  "layers": {
+    "G": [],
+    "R": [
+      "G",
+      "road"
+    ],
+    "T": [
+      "G",
+      "hour",
+      "rest"
+    ],
+    "RH": [
+      "R",
+      "hour"
+    ],
+    "RT": [
+      "RH",
+      "rest"
+    ],
+    "RO": [
+      "R",
+      "observed"
+    ],
+    "RTO": [
+      "RT",
+      "observed"
+    ],
+    "RP": [
+      "R",
+      "period"
+    ],
+    "RPT": [
+      "RP",
+      "rest"
+    ],
+    "RPTO": [
+      "RPT",
+      "observed"
+    ],
+    "valid": [
+      "RPT",
+      "valid_fraction"
+    ],
+    "trend": [
+      "RPT",
+      "flow_trend"
+    ],
+    "count": [
+      "RPT",
+      "count"
+    ],
+    "speed": [
+      "RPT",
+      "speed"
+    ],
+    "volatility": [
+      "RPT",
+      "flow_sd"
+    ],
+    "ORDER": [
+      "G",
+      "order"
+    ],
+    "CAND": [
+      "ORDER",
+      "mid",
+      "width"
+    ],
+    "RTO_ORDER": [
+      "RTO",
+      "order"
+    ],
+    "W": [
+      "RTO_ORDER",
+      "width"
+    ],
+    "M": [
+      "RTO_ORDER",
+      "mid"
+    ],
+    "FULL": [
+      "M",
+      "width"
+    ],
+    "RT_ORDER": [
+      "RT",
+      "order"
+    ]
+  },
+  "main": [
+    "G",
+    "R",
+    "RT",
+    "RTO",
+    "RPT",
+    "RPTO",
+    "ORDER",
+    "CAND",
+    "RTO_ORDER",
+    "FULL",
+    "CLOCK",
+    "PRE",
+    "POST"
+  ],
+  "lodo": [
+    "G",
+    "R",
+    "RH",
+    "RT",
+    "RTO",
+    "RP",
+    "RPT",
+    "RPTO",
+    "ORDER",
+    "CAND",
+    "RTO_ORDER",
+    "RT_ORDER"
+  ],
+  "alignment": {
+    "RTO": "RT",
+    "RPTO": "RPT",
+    "CLOCK": "RT",
+    "PRE": "CLOCK",
+    "POST": "PRE"
+  },
+  "bins": [
+    "valid_fraction",
+    "flow_trend",
+    "count",
+    "speed",
+    "flow_sd",
+    "mid",
+    "width"
+  ],
+  "pava": "physical + 1 Jeffreys per occupied bin",
+  "adjust": "preserve sigmoid probability, nextafter(.5,1) only for positive margin rounded to .5",
+  "probe_losses": [
+    "log_loss",
+    "squared_error"
+  ],
+  "road_encoding": "omit training date, shrink 50 to root",
+  "legacy": "raw p1, hard argmax, strict task, production and strict inflow",
+  "case": "highest paired train support",
+  "score_example": "T-MAE",
+  "main_action": "PRE id cost",
+  "action_review": "both splits positive PRE and hour plus date checks, positive omit min vs both, top share < .5",
+  "scores_control": [
+    "G",
+    "R",
+    "RT",
+    "RT_ORDER (hi)"
+  ],
+  "masks": [
+    "strict",
+    "non_near"
+  ],
+  "sign": "D=loss0-loss1 or low-high, positive selects 1 or high",
+  "ties": "direct losses, strict excludes exact, vote/cost ties and equal candidates HL to fixed",
+  "missing": "missing speed separate, finite values, unseen or thin -> parent",
+  "comparisons": "G/R/RT and parent, FULL vs RTO_ORDER, PRE vs CLOCK, POST vs PRE",
+  "defaults": [
+    "fixed",
+    "ROAD-COST"
+  ],
+  "bootstrap": "all synchronized date draws, .025/.975",
+  "folds": "train to all, validation leave-day-out and validation to test",
+  "selection": "none",
+  "thresholds": [
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7
+  ],
+  "gap": [
+    0.75,
+    0.9,
+    0.99
+  ]
+}
