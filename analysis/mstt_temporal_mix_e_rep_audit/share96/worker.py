@@ -11,7 +11,7 @@ from MSTT.run_time_decomposition import start_ticks
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, write
 from . import Study, control
 from .parts import seal, verify
-from .runtime import MountWait, checked, identity, persist, runtime
+from .runtime import checked, failure_kind, identity, persist, runtime
 
 
 def execute(study, spec, out):
@@ -28,14 +28,17 @@ def execute(study, spec, out):
         if stage in ("directions", "graph"):
             return getattr(gradients, stage)(study, *args, out)
         return getattr(gradients, stage)(study, arm, *args, out)
-    if stage in ("cost", "review", "response", "offline", "joint"):
+    if stage in ("cost", "review", "replacement", "response", "offline", "joint", "offline_graph"):
         from . import cost
-        if stage == "review":
-            return cost.review(study, arm, out)
-        return getattr(cost, stage)(study, out)
-    if stage == "static":
-        from .geometry import static
-        return static(study, arm, *args, out)
+        if stage in ("review", "replacement"):
+            return getattr(cost, stage)(study, arm, *args, out)
+        return getattr(cost, stage)(study, *args, out)
+    if stage in ("static", "residual"):
+        from . import geometry
+        return getattr(geometry, stage)(study, arm, *args, out)
+    if stage == "match":
+        from .matching import lock_matches
+        return lock_matches(study, out)
     from . import scoring
     return getattr(scoring, stage)(study, arm, *args, out)
 
@@ -105,10 +108,10 @@ def main(token):
         persist(path/"exit.json", dict(token=token, status="ok", checksum=done["checksum"]))
     except BaseException as exc:
         traceback.print_exc()
-        transient = isinstance(exc, MountWait) or (isinstance(exc, OSError) and exc.errno in (5, 107, 110, 116))
-        status = "mount" if transient else "failed" if isinstance(exc, (ValueError, KeyError, TypeError,
-                    FileNotFoundError, AssertionError, FloatingPointError)) else "retry"
-        persist(path/"exit.json", dict(token=token, status=status, reason=repr(exc), time=time.time()))
+        kind = failure_kind(exc)
+        status = {"permanent": "failed", "transient": "retry", "mount": "mount"}[kind]
+        persist(path/"exit.json", dict(token=token, status=status, failure_kind=kind,
+                error_type=type(exc).__name__, recoverable=kind != "permanent", reason=repr(exc), time=time.time()))
         return 1
     return 0
 

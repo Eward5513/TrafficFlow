@@ -1,5 +1,4 @@
 """Usage gradients, signed graph, and independent output-road VJPs on replayed AdamW steps."""
-from collections import defaultdict
 import csv
 import gzip
 from itertools import groupby
@@ -11,14 +10,13 @@ from MSTT.model.representation import effective
 from MSTT.rep_evidence import ROOT
 from MSTT.run_contract import _torch_load
 from MSTT.utils.losses import conservation_objective
-from analysis.mstt_temporal_mix_e_stage2_audit.common import MAIN, check, digest, read, sha, write
+from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, sha, write
 from analysis.mstt_temporal_mix_e_stage2_audit.replay import batch, output
-from . import SPEC, SNAPS
+from . import LOSSES, SPEC, SNAPS
 from .grouping import M, K, permute
 from .parts import block
 
 EPS = SPEC["zero_norm"]
-LOSSES = ("objective", "inflow")
 
 
 def errors(run, values, moved):
@@ -75,12 +73,20 @@ def usage(model, moved, loss, z, table, theta, context):
     return g.detach().cpu().numpy().astype(float), keys.tolist(), qc, grads
 
 
-def directions(study, side, epoch, out):
+def graph_inputs(study, side):
+    check(side in ("A", "B", "B_union"), side)
+    members = np.asarray(study.mapping("C1")) >= M
+    if side == "B_union":
+        check(np.array_equal(members, np.asarray(study.mapping("C2")) >= M), "C2 membership")
+        members |= np.asarray(study.mapping("C3")) >= M
+    return study.training()["A" if side == "A" else "B"], np.flatnonzero(members)
+
+
+def directions(study, side, name, epoch, out):
     """Three common points. Store vectors temporarily, never window-by-pair arrays."""
     run, model, _, _ = study.restore("C1", snapshot=epoch)
-    nodes = np.flatnonzero(np.array(study.mapping("C1")) >= M)
-    probe = study.training()[side]
-    check(probe, side)
+    probe, nodes = graph_inputs(study, side)
+    check(probe and name in LOSSES, side)
     data = study.data()
     original = model.adaptive.slot_ids.clone()
     results = []
@@ -89,25 +95,24 @@ def directions(study, side, epoch, out):
             model.adaptive.slot_ids[nodes] = M+ref
             for date, records in groupby(probe, key=lambda r: r["date"]):
                 def one(dest):
-                    vectors = defaultdict(list)
+                    vectors = []
                     qc = []
                     for r in records:
                         moved = batch(run, data, [r["sample_index"]])
                         _, losses, z, table, theta = forward(run, model, moved)
-                        for name in LOSSES:
-                            g, _, closure, _grads = usage(model, moved, losses[name][0], z, table, theta,
-                                                          (date, r["sample_index"], ref, name))
-                            vectors[name].append(g[:, nodes].transpose(1, 0, 2).reshape(len(nodes), -1))
-                            qc.append(dict(window=r, loss=name, **closure))
+                        g, _, closure, _grads = usage(model, moved, losses[name][0], z, table, theta,
+                                                      (date, r["sample_index"], ref, name))
+                        vectors.append(g[:, nodes].transpose(1, 0, 2).reshape(len(nodes), -1))
+                        qc.append(dict(window=r, loss=name, **closure))
                         del losses, z, table, theta, _grads
-                    np.savez(dest/"vectors.npz", **{k: np.array(v, dtype=np.float32) for k, v in vectors.items()})
+                    np.savez(dest/"vectors.npz", nodes=nodes, vectors=np.array(vectors, dtype=np.float32))
                     return qc
-                results.extend(block(study, out/f"{ref}-{date}", [side, epoch, ref, date], one))
+                results.extend(block(study, out/f"{ref}-{date}", [side, name, epoch, ref, date, digest(nodes)], one))
     finally:
         model.adaptive.slot_ids.copy_(original)
-    check(len(results) == K*len(probe)*len(LOSSES), "direction coverage")
+    check(len(results) == K*len(probe), "direction coverage")
     write(out/"closure.json", results)
-    return dict(side=side, epoch=epoch, probe=digest(probe), rows=len(results))
+    return dict(side=side, loss=name, epoch=epoch, nodes=digest(nodes), probe=digest(probe), rows=len(results))
 
 
 def normalized(x):
@@ -120,71 +125,71 @@ def ratio(a, n):
     return np.divide(a, n, out=np.zeros_like(a, dtype=float), where=n > 0)
 
 
-def graph(study, side, out):
-    probe = study.training()[side]
-    nodes = np.flatnonzero(np.array(study.mapping("C1")) >= M)
+def graph(study, side, name, out):
+    probe, nodes = graph_inputs(study, side)
+    check(name in LOSSES, name)
     shape = (len(nodes), len(nodes))
     dates = sorted({r["date"] for r in probe})
     needed = SPEC["min_support"]
-    qc = {}
-    for name in LOSSES:
-        # Collapse windows first, then days, epochs and references, ignoring unsupported cells at each level.
-        sums, squares, negatives, global_sum = [np.zeros(shape) for _ in range(4)]
-        count, references = [np.zeros(shape, dtype=np.int32) for _ in range(2)]
-        period_sums = np.zeros((4, *shape))
-        period_counts = np.zeros((4, *shape), dtype=np.int32)
-        day_bits = np.zeros(shape, np.uint64)
-        epoch_bits = np.zeros(shape, np.uint8)
-        check(len(dates) <= 64 and len(SNAPS) <= 8, "support bitset capacity")
-        for ref in range(K):
-            by_epoch, num_epochs = np.zeros(shape), np.zeros(shape)
-            for e, epoch in enumerate(SNAPS):
-                by_day, num_days = np.zeros(shape), np.zeros(shape)
-                for d, date in enumerate(dates):
-                    path = study.part("C1", "directions", side, epoch)/f"{ref}-{date}"
-                    windows = [r for r in probe if r["date"] == date]
-                    with np.load(path/"vectors.npz") as file:
-                        unit, norms = normalized(file[name].astype(float))
-                    check(unit.shape == (len(windows), len(nodes), 384), "gradient graph shape")
-                    day, hits = np.zeros(shape), np.zeros(shape)
-                    for u, n, row in zip(unit, norms, windows):
-                        valid = n > EPS
-                        period = row["period"]
-                        for start in range(0, len(u), SPEC["edge_block"]):
-                            sl = slice(start, start+SPEC["edge_block"])
-                            ok = valid[sl, None] & valid[None, :]
-                            cosine = np.clip(u[sl] @ u.T, -1., 1.)
-                            cosine[~ok] = 0
-                            day[sl] += cosine
-                            hits[sl] += ok
-                            count[sl] += ok
-                            sums[sl] += cosine
-                            squares[sl] += cosine**2
-                            negatives[sl] += cosine < 0
-                            period_sums[period, sl] += cosine
-                            period_counts[period, sl] += ok
-                    by_day += ratio(day, hits)
-                    num_days += hits > 0
-                    day_bits[hits > 0] |= np.uint64(1 << d)
-                by_epoch += ratio(by_day, num_days)
-                num_epochs += num_days > 0
-                epoch_bits[num_days > 0] |= np.uint8(1 << e)
-            global_sum += ratio(by_epoch, num_epochs)
-            references += num_epochs > 0
-        days = np.unpackbits(day_bits.view("uint8").reshape(*shape, 8), axis=-1).sum(-1)
-        epochs = np.unpackbits(epoch_bits[..., None], axis=-1).sum(-1)
-        mask = (days >= needed) & (epochs >= needed) & (references >= needed)
-        np.fill_diagonal(mask, False)
-        w = np.where(mask, ratio(global_sum, references), 0)
-        w = (w+w.T)/2
-        p = ratio(period_sums, period_counts)
-        flip = (p.min(0) < 0) & (p.max(0) > 0)
-        qc[name] = dict(edges=int(mask.sum()//2), reversed=int((flip & mask).sum()//2))
-        check(mask.any(), f"{side}/{name} has no supported edges")
-        np.savez_compressed(out/f"{name}.npz", nodes=nodes, weight=w, mask=mask, days=days, epochs=epochs,
-                            refs=references, count=count, sums=sums, negative_rate=ratio(negatives, count),
-                            std=np.sqrt(np.maximum(0, ratio(squares, count)-ratio(sums, count)**2)),
-                            period_mean=p, period_count=period_counts, reversal=flip & mask)
+    # Collapse windows first, then days, epochs and references, ignoring unsupported cells at each level.
+    sums, squares, negatives, global_sum = [np.zeros(shape) for _ in range(4)]
+    count, references = [np.zeros(shape, dtype=np.int32) for _ in range(2)]
+    period_sums = np.zeros((4, *shape))
+    period_counts = np.zeros((4, *shape), dtype=np.int32)
+    day_bits = np.zeros(shape, np.uint64)
+    epoch_bits = np.zeros(shape, np.uint8)
+    check(len(dates) <= 64 and len(SNAPS) <= 8, "support bitset capacity")
+    for ref in range(K):
+        by_epoch, num_epochs = np.zeros(shape), np.zeros(shape)
+        for e, epoch in enumerate(SNAPS):
+            by_day, num_days = np.zeros(shape), np.zeros(shape)
+            for d, date in enumerate(dates):
+                path = study.part("C1", "directions", side, name, epoch)/f"{ref}-{date}"
+                windows = [r for r in probe if r["date"] == date]
+                with np.load(path/"vectors.npz") as file:
+                    check(np.array_equal(nodes, file["nodes"]), "different reference members")
+                    unit, norms = normalized(file["vectors"].astype(float))
+                check(unit.shape == (len(windows), len(nodes), 384), "gradient graph shape")
+                day, hits = np.zeros(shape), np.zeros(shape)
+                for u, n, row in zip(unit, norms, windows):
+                    valid = n > EPS
+                    period = row["period"]
+                    for start in range(0, len(u), SPEC["edge_block"]):
+                        sl = slice(start, start+SPEC["edge_block"])
+                        ok = valid[sl, None] & valid[None, :]
+                        cosine = np.clip(u[sl] @ u.T, -1., 1.)
+                        cosine[~ok] = 0
+                        day[sl] += cosine
+                        hits[sl] += ok
+                        count[sl] += ok
+                        sums[sl] += cosine
+                        squares[sl] += cosine**2
+                        negatives[sl] += cosine < 0
+                        period_sums[period, sl] += cosine
+                        period_counts[period, sl] += ok
+                by_day += ratio(day, hits)
+                num_days += hits > 0
+                day_bits[hits > 0] |= np.uint64(1 << d)
+            by_epoch += ratio(by_day, num_days)
+            num_epochs += num_days > 0
+            epoch_bits[num_days > 0] |= np.uint8(1 << e)
+        global_sum += ratio(by_epoch, num_epochs)
+        references += num_epochs > 0
+    days = np.unpackbits(day_bits.view("uint8").reshape(*shape, 8), axis=-1).sum(-1)
+    epochs = np.unpackbits(epoch_bits[..., None], axis=-1).sum(-1)
+    mask = (days >= needed) & (epochs >= needed) & (references >= needed)
+    np.fill_diagonal(mask, False)
+    w = np.where(mask, ratio(global_sum, references), 0)
+    w = (w+w.T)/2
+    p = ratio(period_sums, period_counts)
+    flip = (p.min(0) < 0) & (p.max(0) > 0)
+    qc = dict(side=side, loss=name, nodes=digest(nodes), probe=digest(probe),
+              edges=int(mask.sum()//2), reversed=int((flip & mask).sum()//2))
+    check(mask.any(), f"{side}/{name} has no supported edges")
+    np.savez_compressed(out/f"{name}.npz", nodes=nodes, weight=w, mask=mask, days=days, epochs=epochs,
+                        refs=references, count=count, sums=sums, negative_rate=ratio(negatives, count),
+                        std=np.sqrt(np.maximum(0, ratio(squares, count)-ratio(sums, count)**2)),
+                        period_mean=p, period_count=period_counts, reversal=flip & mask)
     return qc
 
 
@@ -227,7 +232,7 @@ def describe(g, labels, flow, mask, tag, writer):
     control = labels.copy()
     control[active] = randomized
     for p, key in enumerate(np.unique(labels[active])):
-        for scheme, assignment in (("actual", labels), ("matched", control)):
+        for scheme, assignment in (("actual", labels), ("regroup_fixed_gradients", control)):
             ids = np.flatnonzero(assignment == key)
             stats, detail = pair_stats(g[ids])
             if scheme == "actual":
@@ -241,14 +246,14 @@ def describe(g, labels, flow, mask, tag, writer):
     return result
 
 
-def gradient(study, arm, epoch, out):
+def gradient(study, arm, epoch, side, out):
     run, model, tables, _ = study.restore(arm, snapshot=epoch)
     data, training = study.data(), study.training()
     flow = np.array(training["mean"])
     labels = classes(model)
     st = model.class_time is not None
     closures = []
-    for date, samples in groupby(training["A"]+training["B"], key=lambda r: r["date"]):
+    for date, samples in groupby(training[side], key=lambda r: r["date"]):
         def day(folder):
             records, full = [], []
             with gzip.open(folder/"groups.csv.gz", "wt", newline="") as stream:
@@ -282,9 +287,12 @@ def gradient(study, arm, epoch, out):
                                 fields=["norm", "cos_other", "share"])
             return records
         closures += block(study, out/date, [arm, epoch, date], day)
-    check(closures and len(closures) == 2*len(training["A"]+training["B"]), "missing diagnostics")
+    check(closures and len(closures) == len(LOSSES)*len(training[side]), "missing diagnostics")
     write(out/"closure.json", closures)
-    return dict(uses=len(closures), unhit_units="unqueried table entries", layout="window/loss/entry, road, statistic")
+    return dict(uses=len(closures), side=side, epoch=epoch, dates=sorted({r["date"] for r in training[side]}),
+                probe=training["hashes"][side], unhit_units="unqueried table entries",
+                layout="window/loss/entry, road, statistic")
+
 
 def select_roads(g, labels, flow):
     """Average cos-to-rest only at jointly hit entries."""
@@ -368,7 +376,9 @@ def update(study, arm, epoch, out):
                     for row in rows:
                         if row["group"] == k:
                             diff = changed[row["loss"]][1] - baselines[row["loss"]]
-                            row.update(road_delta=float(diff[row["road"]]), group_delta=float(diff[labels == k].mean()),
+                            row.update(road_delta=float(diff[row["road"]]),
+                                       road_delta_over_nodes=float(diff[row["road"]])/len(labels),
+                                       group_delta=float(diff[labels == k].mean()),
                                        network_delta=float(diff.mean()), harmed=bool(diff[row["road"]] > 0))
                 finally:
                     section(theta, k).copy_(original)
@@ -376,4 +386,5 @@ def update(study, arm, epoch, out):
                         samples=saved["samples"].numpy())
     write(out/"effects.json", rows)
     return dict(details=details, step_sha=sha(step), clip=saved["clip"], norm=saved["norm"],
-                space="raw single group, centered ST propagates across groups")
+                space="raw single group, centered ST propagates across groups",
+                reduction="road_delta is per road. road_delta_over_nodes and vjp_dot_delta use the network denominator 1406")

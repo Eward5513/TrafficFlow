@@ -2,6 +2,7 @@
 from dataclasses import replace
 import hashlib
 import os
+import time
 
 import numpy as np
 import torch
@@ -79,6 +80,8 @@ class Evidence:
         self.before_init = torch.get_rng_state()
         self.seen = []
         self.rep = run.config["representation"]
+        self.joint = self.rep["layout"] == "position_node_hour"
+        self.sampled = []
 
     @torch.no_grad()
     def initialize(self, model):
@@ -137,6 +140,9 @@ class Evidence:
                   last_sha=sha(self.run.run_dir / "last_checkpoint.pt"), restored=["rng", "model", "adamw", "scheduler"]))
 
     def start(self, batch, epoch, index):
+        if self.joint:
+            self.started = time.perf_counter()
+            self.previous_peak = torch.cuda.max_memory_allocated(self.run.device)
         n = epoch+1
         if n not in [1, *SNAPS]:
             return
@@ -177,8 +183,21 @@ class Evidence:
         self.step = save(self.root / f"step_{self.pending['epoch']}.pt", self.pending)
         self.pending = None
 
+    def observed_step(self, index, samples, before_update):
+        # Preserve the trainer's process-wide allocator counters and avoid an extra device sync.
+        device = self.run.device
+        elapsed = time.perf_counter()-self.started
+        self.sampled.append(dict(step=index, samples=samples, host_seconds=elapsed,
+            windows_per_second=samples/elapsed if elapsed > 0 else None,
+            allocated_before_step=before_update, allocated_after_step=torch.cuda.memory_allocated(device),
+            process_peak_before=self.previous_peak, process_peak_after=torch.cuda.max_memory_allocated(device),
+            process_reserved_peak=torch.cuda.max_memory_reserved(device)))
+
     def end(self, epoch, samples):
         n = epoch+1
+        if self.joint:
+            write(self.root/f"observed_{n}.json", dict(epoch=n, identity=self.identity, steps=self.sampled))
+            self.sampled.clear()
         if n not in [1, *SNAPS]:
             return
         data = self.run.datasets["train"]

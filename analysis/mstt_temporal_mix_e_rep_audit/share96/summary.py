@@ -14,6 +14,7 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import (
 )
 from analysis.mstt_temporal_mix_e_stage2_audit.metrics import METRICS, metrics, numbers
 from . import ARMS, BATCH, C, FREQ, ROLES, SHARED, SNAPS, SPEC
+from .matching import evaluate_matches, migration, review_rows, road_records, synthesis
 
 D = "stage2_96"
 COMPARE = {"C0": ["e"], "C1": ["C0", "e"], "C2": ["C1", "C0", "e"], "C3": ["C2", "e"],
@@ -30,47 +31,31 @@ def field(roads, name, values):
         row[name] = None if isinstance(value, (float, np.floating)) and not np.isfinite(value) else value
 
 
-def migration(x, y):
-    # Align group names by maximum overlap. Re-numbering canonical slots alone is not a migration.
-    from itertools import permutations
-    shared = (x >= 422) & (y >= 422)
-    variants = [np.array(labels)[y[shared]-422] for labels in permutations(range(422, 425))]
-    aligned = y.copy()
-    aligned[shared] = max(variants, key=lambda v: (v == x[shared]).sum())
-    return np.select([(x < 422) & (y >= 422), (x >= 422) & (y < 422), shared & (x != aligned)],
-                     ["lost", "gained", "moved"], default="kept")
-
-
 def conflicts(f, arm, evidence, roads, tables):
     # Each vector is already reduced within a window and a common lookup entry.
     totals = defaultdict(lambda: np.zeros((4, 1406)))
     grouping, damage = defaultdict(list), defaultdict(list)
+    epochs = defaultdict(set)
     for n in ([MAIN] if arm == D else SNAPS):
-        folder = evidence.get(f"{f}/{arm}/gradient/{n}")
-        if folder:
-            for p in sorted(folder.glob("*/roads.npz")):
-                day = p.parent.name
-                with np.load(p) as file:
-                    values = file["records"]
-                pos = 0
-                for r in read(p.parent/"done.json")["result"]:
-                    count = len(r["entries"])
-                    selected = values[pos:pos+count]
-                    pos += count
-                    if arm in C:
-                        selected = values[pos:pos+1]
-                        pos += 1
+        for side in ("A", "B"):
+            folder = evidence.get(f"{f}/{arm}/gradient/{n}/{side}")
+            days = read(folder/"done.json")["result"]["dates"] if folder else []
+            tables["gradient_support"].append(dict(frequency=f, arm=arm, epoch=n, side=side,
+                                                    available=bool(folder), dates=days))
+            for day in days:
+                path = folder/day
+                for r, selected in road_records(path, concatenated=arm in C):
                     cos = selected[:, :, 1]
                     totals[r["loss"], day] += np.stack(((cos < 0).sum(0), np.isfinite(cos).sum(0),
                                                         np.nansum(cos, 0), selected[:, :, 0].sum(0)))
-                check(pos == len(values), p)
-                with gzip.open(p.with_name("groups.csv.gz"), "rt") as stream:
+                with gzip.open(path/"groups.csv.gz", "rt") as stream:
                     for row in csv.DictReader(stream):
                         if row["count_zero"] != "all" or not row["pairs"] or not int(row["pairs"]):
                             continue
                         if (arm in C and row["entry"] != "all384") or row["entry"].startswith("r"):
                             continue
                         key = row["loss"], row["class"], row["reference"], day
+                        epochs[key[:3]].add(n)
                         grouping[key].append([float(row[k]) for k in
                             ("pairs", "negative", "negative_dot", "median", "p10", "cancellation", "movable")])
         path = evidence.get(f"{f}/{arm}/update/{n}")
@@ -80,7 +65,8 @@ def conflicts(f, arm, evidence, roads, tables):
     for (loss, group, selection), records in damage.items():
         tables["real_updates"].append(dict(frequency=f, arm=arm, loss=loss, group=group, selection=selection,
                count=len(records), **{k: np.mean([r[k] for r in records]) for k in
-                 ("harmed", "predicted_harm", "road_delta", "group_delta", "network_delta", "vjp_dot_delta")}))
+                 ("harmed", "predicted_harm", "road_delta", "road_delta_over_nodes", "group_delta",
+                  "network_delta", "vjp_dot_delta")}))
     grouped = defaultdict(list)
     for (loss, group, ref, day), v in grouping.items():
         a = np.asarray(v)
@@ -89,6 +75,7 @@ def conflicts(f, arm, evidence, roads, tables):
     for (loss, group, ref), v in grouped.items():
         a = np.asarray(v)
         tables["class_conflicts"].append(dict(frequency=f, arm=arm, loss=loss, group=group, reference=ref,
+             epochs=sorted(epochs[loss, group, ref]),
              dates=len(a), pairs=a[:, 0].sum(), dates_majority_negative=float((a[:, 1] > .5).mean()),
              **dict(zip(("negative", "negative_dot", "mean_window_median", "mean_window_p10",
                         "cancellation", "movable"), a[:, 1:].mean(0)))))
@@ -127,6 +114,11 @@ def static(f, evidence, tables, clusters):
             rec = read(folder/"done.json")["result"]
             tables["models"].append(dict(frequency=f, arm=arm, **rec["counts"], seconds=rec["epoch_seconds"],
                                          throughput=rec["windows_per_second"], source=rec["source"]))
+            if role == MAIN and arm == "A56":
+                for n in range(1, 101):
+                    sample = read(folder/f"observed_{n}.json")
+                    check(sample["epoch"] == n, "A56 sample epoch")
+                    tables["A56_observed"].extend(dict(frequency=f, epoch=n, **step) for step in sample["steps"])
             if role == MAIN and arm in C:
                 hashes = read(folder/"identity.json")["initial_hashes"]
                 check(not initial or initial == hashes, "unpaired fresh C initial parameters")
@@ -147,7 +139,13 @@ def static(f, evidence, tables, clusters):
                                              similarity=cka(left["adaptive"], adapted.reshape(1406, -1))))
             if role == MAIN and arm in ("A48", "A56"):
                 labels = read(folder/"clusters.json")
-                clusters[arm, f] = dict(zip(labels["ids"], labels["labels"]))
+                key = "A56_hour_mean" if arm == "A56" else arm
+                clusters[key, f] = dict(zip(labels["ids"], labels["labels"]))
+    residual = evidence.get(f+"/A56/residual")
+    if residual:
+        labels = read(residual/"clusters.json")
+        if labels["labels"] is not None:
+            clusters["A56_hour_residual", f] = dict(zip(labels["ids"], labels["labels"]))
 
 
 def compare(f, role, split, current, parent, errors, scores, bins, labels, conflicts_by_arm, tables):
@@ -183,7 +181,8 @@ def compare(f, role, split, current, parent, errors, scores, bins, labels, confl
                     controls.remove(j)
                     tables["matched"].append(dict(**key, high=i, low=j, high_conflict=conflict[i],
                        low_conflict=conflict[j], flow_gap=abs(labels["flow"][i]-labels["flow"][j]),
-                       high_change=change[i], low_change=change[j], moved=axes["migration"][i]))
+                       high_change=change[i], low_change=change[j], moved=axes["migration"][i],
+                       low_migration=axes["migration"][j], scope="descriptive_available_A_B"))
     for axis, groups in axes.items():
         for group in np.unique(groups):
             mask = groups == group
@@ -227,6 +226,7 @@ def summarize(out, studies, evidence, bindings):
                 for row in read(part)["result"]:
                     roads[row["road"]]["E_full_"+str(row["k"])] = row["d"]
         static(f, evidence, tables, clusters)
+        review_rows(f, evidence, tables)
         conflict = {arm: conflicts(f, arm, evidence, roads, tables) for arm in SHARED}
         for split in SPLITS:
             identity = None
@@ -258,12 +258,14 @@ def summarize(out, studies, evidence, bindings):
                                 scores[arm] = dict(mae=values[0, 0], absolute_bias=sense[0],
                                                    pair_mae=sense[2], variance=sense[3])
                     tables["scores"].append(dict(frequency=f, arm=arm, role=role, split=split, **scores[arm]))
+                if role == MAIN and split == "validation":
+                    evaluate_matches(f, evidence, bindings, errors, roads, tables)
                 for arm, controls in COMPARE.items():
                     for parent in controls:
                         if arm in scores and parent in scores:
                             compare(f, role, split, arm, parent, errors, scores, bins, labels, conflict, tables)
         csv_table(out/f"tables/roads/{f}.csv", roads)
-    for arm in ("C1", "A48", "A56"):
+    for arm in ("C1", "A48", "A56_hour_mean", "A56_hour_residual"):
         for a, b in combinations(FREQ, 2):
             if (arm, a) in clusters and (arm, b) in clusters:
                 x, y = clusters[arm, a], clusters[arm, b]
@@ -292,7 +294,8 @@ def summarize(out, studies, evidence, bindings):
         csv_table(out/f"tables/{name}.csv", records)
     return dict(paired=paired, scores=tables["scores"], four=tables["scores_four"],
                 differences=tables["comparisons_four"], conflicts=tables["class_conflicts"],
-                stability=tables["stability"], models=tables["models"])
+                stability=tables["stability"], models=tables["models"], migration=tables["migration_support"],
+                association=synthesis(tables["migration_support"]))
 
 
 def markdown(coverage, summary, sources, aliases):
@@ -319,7 +322,26 @@ def markdown(coverage, summary, sources, aliases):
         lines.append(f"|{r['arm']}|{r['baseline']}|{r['split']}|{r['role']}|{r['mae']:.6f}|"
                      f"{r['maximum']:.6f}|{r['absolute_bias']:.6f}|{r['pair_mae']:.6f}|{g}|"
                      f"{r.get('engineering_review', 'NA')}|")
-    lines.extend(["", "## 来源和数据边界", "",
+    lines.extend(["", "## C1 到 C2 的换组关联", "",
+        "只用 C1 训练 A 的主目标负余弦比例锁定分层。表内三项差值均以正值为改善。"
+        "B 为同一 C1 模型和共同模板的边统计，验证收益为主角色投影后流入 MAE 的 C1 减 C2。"
+        "相对收益为配对内高冲突减低冲突。每频至少两对，五次采样共享一份模型权重。", "",
+        "|频率|迁移|对数|未配对|平均均流差|B 支持对数|全组 B 负率下降|验证收益|相对收益|证据充足|",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"])
+    for row in summary["migration"]:
+        cells = [row[k] for k in ("frequency", "migration", "matched", "unmatched", "flow_gap", "B_supported",
+                                   "B_negative_rate_drop", "validation_gain", "relative_gain", "sufficient")]
+        lines.append("|"+"|".join("NA" if v is None else f"{v:.6g}" if isinstance(v, float) else str(v)
+                                  for v in cells)+"|")
+    for kind, rec in summary["association"].items():
+        lines.extend(["", f"{kind} 的有效频率为 {len(rec['supported'])}/4，联合方向为 {rec['conclusion']}。"
+                      f"相对收益为正的频率数 {rec.get('positive', 'NA')}，最差频率 {rec.get('worst', 'NA')}，"
+                      f"最小相对收益 {rec.get('minimum_gain', 'NA')}。"])
+    lines.extend(["", "只有实际换组的四频联合方向均为 consistent 才支持梯度作为分组依据。"
+        "这项关联仍受全网联合重训影响。留组道路单列为对照。"
+        "tables/direction_cohorts.csv 中 C3 按两份完整共享名单在并集上比较，保留者之间的边只核对一致性。"
+        "无支持的进出边不能用于判断换名额有效。E 联合换表与重训误差独立列证。",
+        "", "## 来源和数据边界", "",
         "模板提名仅使用训练 seed42 的 A 日期。B 只复核已锁定选择，训练本身见过两部分。"
         "历史 E 使用验证选优权重时，分组特征间接依赖历史验证。正式比较始终按角色配对。", ""])
     for key, job in sources.items():
@@ -329,13 +351,18 @@ def markdown(coverage, summary, sources, aliases):
         lines.append(f"- {key} 复用同频 {row['owner']} 的 {row['run_id']}，结构及规范槽映射相同。")
     lines.extend(["", "## 复核路径", "",
         "tables/roads 逐路列出原标签、名额、迁移、代价、冲突与误差。tables/contributions.csv 为分层贡献，"
-        "tables/matched.csv 为均流匹配对照。tables/class_conflicts.csv 先在同次查表内比较方向，"
+        "tables/matched.csv 仅描述可用 A、B 的总体匹配。预先锁定的配对见 migration_pairs.csv 和 migration_support.csv。"
+        "gradient_support.csv 列出实际可用轮次与日期。class_conflicts.csv 在重训模型同次查表内比较方向，"
         "按有效对加权到日期再按日期平均。C 使用 384 维，ST 使用同 q。单例与无支持分母记 NA。"
-        "逐路日期重复率为有支持日期中平均 cos_other 为负的比例。",
+        "逐路日期重复率为有支持日期中平均 cos_other 为负的比例。regroup_fixed_gradients 仅将固定梯度重分组，"
+        "跨模板方向优先看共同参照图。",
         "", "tables/real_updates.csv 记录真实 AdamW 步的损害比例。只替换原表对应组，"
+        "road_delta 为单路变化，road_delta_over_nodes 与一阶项 vjp_dot_delta 都使用 1406 路分母。"
         "ST 双中心化可影响其他类。旧 D96 没有真实更新记录。冲突变化与精度变化分开评价。",
         "", "tables/details 按频率、来源、阶段组织。训练 probe、逐窗口和逐路矩、支持度、"
-        "回放与干预回执在各自分片。分解按均匀网格，命中加权统计另列。"
+        "回放与干预回执在各自分片。interventions.json 逐条件列出可用及缺失种子，五份共 128 窗齐全才汇总。"
+        "分解按均匀网格，命中加权统计另列。缺少移除实验时不能用能量大小判断预测依赖。"
+        "A56 的小时均值和四频共同有支持格的去均值残差分别计算跨频 ARI。"
         "五次采样的总体方差与平均预测偏差平方相加复核 MSE。"
         "缺失或失败见 jobs.json、acceptance.json 与 failed 目录，完成分片可复用。"
         "按 delivery.json 列出的顺序拼接大文件并核对每片及整体字节数和 SHA-256。",

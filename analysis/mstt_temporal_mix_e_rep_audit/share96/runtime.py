@@ -1,13 +1,15 @@
 """Storage and machine checks. Scheduler coordination stays local even during a server outage."""
 from collections import defaultdict
+import errno
 import os
 from pathlib import Path
 import socket
 import subprocess
 import tempfile
 
-from data_root import code_root, data_root, output_root, tmp_root, runtime_roots
+from data_root import PathLayoutError, code_root, data_root, output_root, tmp_root, runtime_roots
 from task_runtime import gpu_lock_dir, tasks_root
+from reimplementation.common.errors import ReimplementationError
 from MSTT.run_temporal_mix_e_stage2 import GIB
 from analysis.mstt_temporal_mix_e_stage2_audit.run import code_identity
 from analysis.mstt_temporal_mix_e_stage2_audit.common import DATA, check, digest, read, sha
@@ -18,6 +20,30 @@ from . import OLD, SPEC, BATCH, control
 
 class MountWait(RuntimeError):
     pass
+
+
+def mount_error(exc):
+    if isinstance(exc, (MountWait, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(exc, subprocess.CalledProcessError):
+        return bool(exc.cmd and exc.cmd[0] == "findmnt")
+    return isinstance(exc, OSError) and exc.errno in {
+        errno.EIO, errno.ESTALE, errno.ENOTCONN, errno.ETIMEDOUT, errno.EHOSTDOWN,
+        errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENETUNREACH, errno.ECONNRESET,
+    }
+
+
+def failure_kind(exc):
+    # Publication can wrap a filesystem error in a path-contract exception.
+    if isinstance(exc, PathLayoutError) and isinstance(exc.__cause__, OSError):
+        return failure_kind(exc.__cause__)
+    if mount_error(exc):
+        return "mount"
+    if isinstance(exc, (ValueError, LookupError, TypeError, FileNotFoundError, AssertionError,
+                        ArithmeticError, ImportError, AttributeError, SystemExit, ReimplementationError,
+                        PathLayoutError)):
+        return "permanent"
+    return "transient"
 
 
 def roots():
@@ -39,8 +65,13 @@ def roots():
             raise MountWait(f"cannot verify CPU2 mount {p}") from exc
         if fs not in ("nfs", "nfs4"):
             raise MountWait(f"CPU2 NFS unavailable {p} ({fs})")
-    archive = mount(cpu2, canonical=True, writable=True)
-    bulk_mount = mount(scratch, writable=True)
+    try:
+        archive = mount(cpu2, canonical=True, writable=True)
+        bulk_mount = mount(scratch, writable=True)
+    except FileNotFoundError as exc:
+        if exc.filename == "findmnt":
+            raise
+        raise MountWait("CPU2 disappeared while verifying the mount") from exc
     check(archive["source"] == bulk_mount["source"], "bulk NFS export differs from CPU2")
     if gpu4:
         os.environ["TRAFFICFLOW_DATA_ROOT"] = str(cpu2)

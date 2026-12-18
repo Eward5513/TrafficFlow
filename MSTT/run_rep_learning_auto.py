@@ -14,13 +14,13 @@ import uuid
 from data_root import code_root, tmp_root
 from MSTT.run_temporal_mix_e_stage2 import lock
 from analysis.mstt_temporal_mix_e_rep_audit.share96 import (
-    BATCH, REPORT, ROLES, control, check, read, sha, write,
+    BATCH, REPORT, ROLES, control, check, digest, matrix, read, sha, write,
 )
 from analysis.mstt_temporal_mix_e_rep_audit.share96.scheduler import (
     Scheduler, INTERVAL, initial, initialize,
 )
 from analysis.mstt_temporal_mix_e_rep_audit.share96.runtime import (
-    MountWait, checked, persist, identity, runtime,
+    checked, persist, identity, mount_error, runtime,
 )
 
 
@@ -63,12 +63,13 @@ def assemble():
     return result
 
 
-def controller(token, fd, requested):
+def controller(token, fd, requested, resume):
     ops = control()
     check(os.path.samestat(os.stat(ops/"queue.lock"), os.fstat(fd)), "lost queue lock")
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     threading.Thread(target=pulse, daemon=True).start()
     queue = None
+    recovered = False
     reporting = False
     meta = {}
     try:
@@ -78,10 +79,25 @@ def controller(token, fd, requested):
         record("registered", **meta)
         persist(ops/"starts"/token, dict(status="started", pid=os.getpid(), batch=BATCH,
                 control=str(ops), log=str(ops/"controller.log"), **meta))
+        if (ops/"state.json").exists():
+            # Local lease recovery, including STOP, is possible before NFS is back.
+            queue = Scheduler(checked(ops/"settings.json"), tasks, requested, resume=resume)
         while True:
             try:
-                if queue is None:
-                    queue = Scheduler(initialize(reg), tasks, requested)
+                if (ops/"STOP").exists():
+                    if queue is None:
+                        record("stopped", exit_code=2, **meta)
+                        return 2
+                    return queue.run()
+                if not recovered:
+                    if queue is not None:
+                        queue.reap()
+                    settings = initialize(reg)
+                    if queue is None:
+                        queue = Scheduler(settings, tasks, requested, resume=resume)
+                    check(settings == queue.settings, "registration changed during recovery")
+                    queue.recover()
+                    recovered = True
                 if not reporting:
                     result = queue.run()
                     if result is not None:
@@ -90,12 +106,19 @@ def controller(token, fd, requested):
                 result = assemble()
                 queue.status(result["phase"], exit_code=result["exit_code"], delivery=result)
                 return result["exit_code"]
-            except (MountWait, subprocess.TimeoutExpired) as exc:
-                if (ops/"STOP").exists() and not (ops/"state.json").exists():
-                    record("stopped", exit_code=2, **meta)
-                    return 2
-                record("waiting_for_mount", reason=str(exc), next_poll=time.time()+INTERVAL, **meta)
-                time.sleep(INTERVAL)
+            except Exception as exc:
+                if not mount_error(exc):
+                    raise
+                if queue is None:
+                    record("waiting_for_mount", reason=str(exc), next_poll=time.time()+INTERVAL, **meta)
+                else:
+                    queue.reap()
+                    queue.paused = str(exc)
+                    queue.status("waiting_for_mount", str(exc))
+                for _ in range(INTERVAL):
+                    if (ops/"STOP").exists():
+                        break
+                    time.sleep(1)
     except BaseException as exc:
         traceback.print_exc()
         phase, code = ("report_input_failure", 5) if reporting else ("blocked", 4)
@@ -110,11 +133,23 @@ def controller(token, fd, requested):
 def start(handle, args):
     ops = control()
     if (ops/"accepted.json").exists():
-        result = checked(ops/"accepted.json")
-        if result["phase"] == "complete":
-            check(sha(REPORT/"delivery.json") == result["delivery_sha256"], "accepted delivery changed")
-            emit(result)
-            return 0
+        from analysis.mstt_temporal_mix_e_rep_audit.share96.verify_delivery import verify_delivery
+        try:
+            result = checked(ops/"accepted.json")
+            if result["phase"] == "complete":
+                check(sha(REPORT/"delivery.json") == result["delivery_sha256"], "accepted delivery changed")
+                verify_delivery(REPORT)
+                coverage = read(REPORT/"coverage.json")
+                manifest = read(REPORT/"manifest.json")
+                check(coverage["complete"] and manifest["coverage"] == digest(coverage) and
+                      manifest["settings"]["matrix"] == digest(matrix()) and manifest["state"] == result["state"],
+                      "accepted coverage, matrix or state differs")
+                emit(result)
+                return 0
+        except Exception as exc:
+            record("report_input_failure", reason=repr(exc), exit_code=5)
+            emit(status())
+            return 5
     if args.command == "resume":
         check((ops/"registration.json").exists(), "no previous batch")
     token = uuid.uuid4().hex
@@ -123,6 +158,8 @@ def start(handle, args):
         flag.rename(ops/("stopped-"+token))
     argv = [sys.executable, "-B", "-u", "-m", "MSTT.run_rep_learning_auto",
             "_controller", token, str(handle.fileno())]
+    if args.command == "resume":
+        argv.append("--resume")
     if args.gpus is not None:
         argv.append("--gpus="+args.gpus)
     with (ops/"controller.log").open("a") as log:
@@ -147,12 +184,11 @@ def stop():
             with lock(ops/"queue.lock"):
                 if not flag.exists():
                     raise ValueError("stop superseded by another launch")
-                # A crashed controller may have left an inherited job lease in a worker.
+                # Reconcile process groups locally, leaving remote receipts for the next recovery.
                 if (ops/"state.json").exists():
-                    for j in checked(ops/"state.json")["jobs"].values():
-                        if j["status"] == "running":
-                            with lock(Path(j["attempt"]["job_lock"])):
-                                pass
+                    if any(j["status"] == "running" for j in checked(ops/"state.json")["jobs"].values()):
+                        queue = Scheduler(checked(ops/"settings.json"), checked(ops/"matrix.json"), None)
+                        queue.run()
                 if status()["phase"] not in ("complete", "partial", "blocked", "stopped"):
                     record("stopped", exit_code=2)
                 emit(status())
@@ -170,6 +206,7 @@ def main():
         if name.startswith("_"):
             p.add_argument("token")
             p.add_argument("fd", type=int)
+            p.add_argument("--resume", action="store_true")
     for name in ("status", "stop", "resume", "report"):
         commands.add_parser(name)
     parser.set_defaults(gpus=None)
@@ -196,7 +233,7 @@ def main():
         return 0
     ops.mkdir(parents=True, exist_ok=True)
     if args.command == "_controller":
-        return controller(args.token, args.fd, args.gpus)
+        return controller(args.token, args.fd, args.gpus, args.resume)
     if args.command == "stop":
         return stop()
     try:
