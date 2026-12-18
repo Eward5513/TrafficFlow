@@ -266,7 +266,7 @@ def stage(study, archive_root):
     return jobs, sources, packages, old
 
 
-def freeze(study, args, jobs, sources, packages, old, identity, resources):
+def freeze(study, args, jobs, sources, packages, old, identity, resources, *, previous=None):
     for job in jobs:
         item = sources[job["key"]]
         item.update(run_id=job["run_id"], training_status=job["status"], reason=job.get("reason"))
@@ -278,6 +278,8 @@ def freeze(study, args, jobs, sources, packages, old, identity, resources):
             item["last_assessment"] = verdict
         try:
             check(job["status"] == "completed", item["reason"])
+            if getattr(study, "d80", False):
+                check(item.get("inventory_sha256"), "missing verified CPU2 archive receipt")
             path = canonical_parent(output_root(), job) / job["run_id"]
             require(str(path), job["official_run"], job["key"])
             queue.require_run(job, path)
@@ -287,6 +289,14 @@ def freeze(study, args, jobs, sources, packages, old, identity, resources):
             item.update(entry, relative=str(path.relative_to(output_root())), bound=True)
         except Exception as exc:
             item.update(reason=str(exc))
+    # A failed recheck of a previously bound source must not become a new partial pairing.
+    for key, prior in (previous or {}).items():
+        if prior["bound"]:
+            current = sources[key]
+            context = f"{key} run_id={prior['run_id']} {prior['relative']}"
+            check(current["bound"], f"{context}: {current.get('reason')}")
+            for field in ("run_id", "relative", "config_sha256", "inventory_sha256"):
+                require(current.get(field), prior[field], f"{context} {field}")
     plan = dict(args=vars(args), identity=identity, resources=resources, datasets=DATASETS, sources=sources,
                 packages=packages, protocol=PROTOCOL, errors=read(study.control / "transfer_manifest.json")["errors"],
                 prior_transfer_sha256=old["transfer_sha256"],

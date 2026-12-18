@@ -9,6 +9,7 @@ from analysis.mstt_temporal_mix_e_stage2_w112_audit import PRIOR, Study as WideS
 
 BATCH = "gpu4-rep-w112-frozen96-v1"
 D80_BATCH = "gpu4-rep-d80-st16-nojh-v1"
+INPUT_FAILURE = 5
 
 
 class Study(WideStudy):

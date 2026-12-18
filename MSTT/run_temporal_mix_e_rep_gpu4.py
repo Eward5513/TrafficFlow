@@ -12,7 +12,7 @@ from MSTT import run_temporal_mix_e_stage2 as queue
 from MSTT.run_temporal_mix_e_stage2_w112 import status, update
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, sha, write
 from analysis.mstt_temporal_mix_e_stage2_audit.run import code_identity, threads
-from analysis.mstt_temporal_mix_e_rep_audit import BATCH, D80_BATCH, Study
+from analysis.mstt_temporal_mix_e_rep_audit import BATCH, D80_BATCH, INPUT_FAILURE, Study
 from analysis.mstt_temporal_mix_e_rep_audit.resources import paths, plan, authorized
 
 MODULE = "MSTT.run_temporal_mix_e_rep_gpu4"
@@ -75,11 +75,22 @@ def execute(study, command, controller, mounts, locks):
         args = saved["args"]
         check(current == saved["identity"] and digest([args, current]) == saved["sha256"],
               "code, paths, runtime or immutable settings changed")
-    if report_only:
+    previous = {}
+    if report_only or (study.d80 and command.command == "resume" and study.plan.exists()):
         study.load()
         check(study.config["identity"] == current and study.config["args"] == args, "changed study plan")
+        previous = study.sources
+    if report_only:
         check(sha(study.control/"transfer_manifest.json") == study.config["transfer_sha256"], "changed inventory")
     else:
+        if previous:
+            from analysis.mstt_temporal_mix_e_rep_audit.report_inputs import frozen_inventory
+            for key, entry in previous.items():
+                if entry["bound"]:
+                    try:
+                        frozen_inventory(study, key, entry)
+                    except Exception as exc:
+                        raise ValueError(f"{key} run_id={entry['run_id']} {entry['relative']}: {exc}") from exc
         if command.command == "resume":
             study.stop.unlink(missing_ok=True)
         update(study, "preflight")
@@ -100,7 +111,8 @@ def execute(study, command, controller, mounts, locks):
         for job in jobs:
             item = sources[job["key"]]
             item["inventory_sha256"] = job.get("inventory_sha256")
-        freeze(study, argparse.Namespace(**args), jobs, sources, packages, old, current, resources)
+        freeze(study, argparse.Namespace(**args), jobs, sources, packages, old, current, resources,
+               previous=previous)
     pipeline(study, controller, update, report_only)
     if study.stop.exists() and not report_only:
         return 2
@@ -108,8 +120,15 @@ def execute(study, command, controller, mounts, locks):
     env = dict(os.environ, **threads(resources["stages"]["report"][1]), CUDA_VISIBLE_DEVICES="")
     code = subprocess.call([sys.executable, "-m", AUDIT+".report", study.name], env=env, cwd=code_root(),
                            pass_fds=(controller.fileno(),))
-    summary = read(study.report/"coverage.json") if code in (0, 3, 4) else {}
-    terminal = {0: "complete", 3: "partial", 4: "blocked"}.get(code, "failed")
+    delivered = {0: "complete", 3: "partial", 4: "blocked"}
+    if code not in delivered:
+        reason = f"report process exited with code {code}"
+        if study.d80 and code == INPUT_FAILURE:
+            reason = read(study.control/"report_failure.json")["reason"]
+        update(study, "failed", exit_code=code, reason=reason)
+        return code
+    summary = read(study.report/"coverage.json")
+    terminal = delivered[code]
     update(study, terminal, exit_code=code, completion=summary.get("completion"))
     return code
 

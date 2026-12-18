@@ -1295,7 +1295,16 @@ def train_step(
 
 def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: str) -> None:
     """Physical card, table geometry, and proof the time rows moved on step 0."""
+    from MSTT.time_tables import time_width
+
     tables = model.embedding.time_tables
+    summary = model.embedding_summary()
+    end = summary["base_output_dim"]
+    width = time_width(model.config.time_layout)
+    start = end - width
+    widths = summary["widths"]
+    if not (0 <= start < end and width == widths["time"] and start == widths["value"] + widths["node"]):
+        raise ReimplementationError(f"invalid replacement time slice [{start}, {end}) for {widths}")
     init_path = run_dir / "time_tables_init.npz"
     init = np.load(init_path) if init_path.is_file() else None
     rows = {}
@@ -1308,7 +1317,6 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
             "requires_grad": bool(parameter.requires_grad),
             "max_abs_update": moved,
         }
-    summary = model.embedding_summary()
     visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
     uuid = ""
     try:
@@ -1346,7 +1354,7 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
         "time_layout": str(run.config.get("time_layout") or ""),
         "tables": rows,
         "concat_widths": summary.get("concat_widths"),
-        "time_slice": [summary["base_output_dim"] - 16, summary["base_output_dim"]],
+        "time_slice": [start, end],
         "slot_index_max": 287,
         "day_type_index_max": 1,
         "data_file_sha256": data_sha,
@@ -2018,7 +2026,7 @@ def train_task(
                 loss_batches += 1
                 if epoch == start_epoch and loss_batches == 1:
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
-                    if tables is not None:
+                    if tables is not None and epoch == 0:
                         _write_time_first_step(run, model, run_dir, data_sha)
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples

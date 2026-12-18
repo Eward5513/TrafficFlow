@@ -138,33 +138,43 @@ def baseline(audit, key, run, model, datasets, size, probes, out, *, split="vali
     return np.stack([captured[int(r["sampling_seed"]), int(r["sample_index"])] for r in probes], 1)
 
 
-def forward_probes(run, model, datasets, size, probes):
+def forward_probes(run, model, datasets, size, probes, *, sample_ids=None):
     outputs = []
     for seed, data in datasets.items():
-        ids = [int(r["sample_index"]) for r in probes if int(r["sampling_seed"]) == seed]
+        ids = (sample_ids[seed] if sample_ids is not None else
+               [int(r["sample_index"]) for r in probes if int(r["sampling_seed"]) == seed])
         for i in range(0, len(ids), size):
             outputs.append(predict(run, model, data, ids[i:i+size]))
     return np.concatenate(outputs, axis=1)
 
 
-def summarize(pred, truth, probes, labels):
+def probe_groups(probes, labels):
+    """Index rows in manifest order. A class selects roads within every window."""
     dates = sorted({r["date"] for r in probes})
     groups = {"all": ["all"], "date": dates, "period": PERIODS}
     if labels is not None:
         groups["class"] = range(int(labels.max())+1)
+    positions = defaultdict(list)
+    for i, row in enumerate(probes):
+        seed = int(row["sampling_seed"])
+        positions[seed, "all", "all"].append(i)
+        for field in ("date", "period"):
+            positions[seed, field, row[field]].append(i)
+    return groups, positions
+
+
+def summarize(pred, truth, probes, labels, *, indexed=None):
+    groups, positions = indexed if indexed is not None else probe_groups(probes, labels)
     for variant, value in zip(("final", "raw"), pred):
         m = moments(value, truth)
         for field, names in groups.items():
             by_seed = []
             for seed in SEEDS:
-                ids = [i for i, r in enumerate(probes) if int(r["sampling_seed"]) == seed]
-                if field == "all":
-                    group = [m[ids].sum((0, 1))]
-                elif field == "class":
-                    chunk = m[ids]
+                if field == "class":
+                    chunk = m[positions[seed, "all", "all"]]
                     group = [chunk[:, labels == c].sum((0, 1)) for c in names]
                 else:
-                    group = [m[[i for i in ids if probes[i][field] == name]].sum((0, 1)) for name in names]
+                    group = [m[positions[seed, field, name]].sum((0, 1)) for name in names]
                 by_seed.append(group)
             yield (variant, field), names, np.array(by_seed)
 
