@@ -1,0 +1,25 @@
+{
+  "batch": "mstt-rep-share96-v1",
+  "reference": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "version": 1,
+  "arms": {
+    "C0": "slots", "C1": "slots", "C2": "slots", "C3": "slots",
+    "A48": "absorb_node", "A56": "position_node_hour",
+    "ST": "interaction", "Full": "center_all"
+  },
+  "sources": {
+    "30min": ["20261208T170949_d053eed0_e", "20261212T092210_083e0eb4", "20261211T225222_42a57aa9", "30min/raw/k_5"],
+    "1h": ["20261208T170949_cb11c8bc_e", "20261212T092211_0a38136a", "20261211T225222_4e6e2c79", "1h/raw/k_4"],
+    "2h": ["20261208T170949_925ad5a3_e", "20261212T092212_f8052d00", "20261211T232456_9bf33036", "2h/row_l2/k_4"],
+    "day": ["20261208T170949_c53c3cc0_e", "20261212T092212_88c14baa", "20261211T232456_aeea23ba", "day/row_l2/k_4"]
+  },
+  "snapshots": [10, 30, 60, 90, 100],
+  "first_batch": 0, "independent": 422, "capacity": 328, "templates": 3,
+  "starts": 20, "seed": 42, "iterations": 100, "period_edges": [0, 6, 10, 16, 24],
+  "min_support": 2, "zero_norm": 1e-12, "grad_atol": 1e-6, "grad_rtol": 0.0001,
+  "gain": 1e-10, "swap_limit": 10000, "verify_every": 20,
+  "shortlist": 32, "controls": 2, "prefix": [0, 1, 2, 4, 8, 16, 32, 64],
+  "block": 16, "edge_block": 128, "probe_batch": 8, "condition_block": 4,
+  "poll_seconds": 15, "retry_seconds": [60, 180], "gpu_mib": 18000, "joint_gpu_mib": 23000,
+  "cpu_workers": 6, "reserve_gib": 16, "gap_min": 1e-8, "review_mean": 0.01, "review_max": 0.02
+}

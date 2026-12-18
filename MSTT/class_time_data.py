@@ -142,7 +142,15 @@ def reference_values():
     return reference
 
 
-def expected_values(frequency, preprocess, k, width=96, *, parent=None):
+def expected_values(frequency, preprocess, k, width=96, *, parent=None, representation=None):
+    if representation is not None:
+        from MSTT.rep_config import experiment, profile
+        arm = representation["arm"]
+        require(arm in ("ST", "Full"), True, "centered ST layout")
+        require((width, parent, preprocess, k), (96, None, *W112[frequency][:2]), "fixed centered layout")
+        require(representation, profile(frequency, arm), "representation binding")
+        return dict(expected_values(frequency, preprocess, k), representation=representation,
+                    experiment_id=experiment(arm), save_validation_predictions=True)
     if width in (80, 112) or parent is not None:
         require((preprocess, k), W112[frequency][:2], "fixed Stage 2 classification")
     if parent is not None:
@@ -180,7 +188,8 @@ def is_binding_field(key):
 
 def config_identity(config):
     expected = expected_values(config["class_time_frequency"], config["class_time_preprocess"],
-                               config["class_time_class_count"], config["d_model"], parent=config.get("class_time_parent"))
+                               config["class_time_class_count"], config["d_model"], parent=config.get("class_time_parent"),
+                               representation=config.get("representation"))
     # Binding fields are populated from the immutable data package.
     keys = {key for key in expected if not is_binding_field(key)}
     return canonical_sha({
@@ -195,7 +204,8 @@ def validate_binding_config(config, *, portable=False):
     frequency, preprocess, k = (config[key] for key in (
         "class_time_frequency", "class_time_preprocess", "class_time_class_count"))
     key = candidate_key(frequency, preprocess, k)
-    expected = expected_values(frequency, preprocess, k, config["d_model"], parent=config.get("class_time_parent"))
+    expected = expected_values(frequency, preprocess, k, config["d_model"], parent=config.get("class_time_parent"),
+                               representation=config.get("representation"))
     for field, value in expected.items():
         if is_binding_field(field):
             continue

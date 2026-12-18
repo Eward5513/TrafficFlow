@@ -277,7 +277,8 @@ def prepare(audit, freq, out):
                                                            "permutations.json")})
     details.update(reused)
     if dual:
-        check(details.get("prior_probes"), details.get("pairing_error"))
+        if not getattr(audit, "share96", False):
+            check(details.get("prior_probes"), details.get("pairing_error"))
         pool = index
         selections = [("test_windows", QUOTAS)]
         if not getattr(audit, "d80", False):

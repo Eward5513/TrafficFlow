@@ -232,6 +232,8 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             correction_count += int(correction.numel())
         samples += int(final.shape[0])
         if capture_path is not None:
+            if config.get("representation"):
+                captured.setdefault("eval_batch", []).append(np.full(int(final.shape[0]), len(captured["pred_raw"])))
             captured["pred_raw"].append(physical.detach().float().cpu().numpy())
             captured["y_raw"].append(target.detach().float().cpu().numpy())
             captured["y_pred_normalized"].append(final.detach().float().cpu().numpy())
