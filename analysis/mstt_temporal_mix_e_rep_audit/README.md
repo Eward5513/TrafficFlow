@@ -23,6 +23,10 @@ NID [1406,16]、TOD [288,8] 与 Value 组成 base56，先做 base dropout，再�
 NID、TOD、PE 各有 22496、2304、96 个参数。K4 / K5 的 ST 为 3072 / 3840，总量预期
 130008 / 130776，全部可训练。CPU 预检、训练证据和严格恢复核对实物。
 
+`time_first_step.json` 的 `time_slice` 是 base 末端独立时间表的左闭右开通道范围，排除 ST 和 PE。
+D80 为 [48,56)，全可训练及冻结 D96、E 和 Adaptive0 为 [48,64)，D112 为 [64,80)。
+仅在 epoch 0 首批优化后写入，后续轮恢复时保留原件，缺失也不补写。
+
 任务 AllSpC2All，independent_fcd_v1，12→1 末片重建。单层 TSF，4×20，时间 RoPE、全局空间注意力、
 QK-Norm、RMSNorm、残差、SwiGLU 176、展平头、守恒 hidden 32、projected all、raw 0.5、consistency 0。
 100 轮，batch 16/32，AdamW 0.001、衰减 0.0001，warmup 5 后 cosine、物理 MAE、clip 5、
@@ -84,6 +88,24 @@ table_geometry 保留未中心化口径。ST 事后分解检查重构、边际�
 rank 16/12/8/4。推理宽度不变。无独立 JH、诊断梯度或历史 GPU 重跑。
 不能用能量份额、CKA 或秩直接推断功能贡献。本批同时去除 JH8、降低 ST24→16、主干 96→80，
 结论仅限整体结构。
+
+`gpu_intervention_summary.csv` 和 `gpu_intervention_groups.csv` 的 `probe_windows` 按
+`(sampling_seed, sample_index)` 计窗口。每个 seed 的日期、时段两套分组分别加总到 all，
+每个非空道路类覆盖该 seed 的全部窗口。无支持时窗口数为 0，误差为 NA。
+逐 seed 与 pooled 的 `count` 按单个状态核对窗口数乘道路数，类别取实际类大小，其余取 1406。
+pooled、mean、std 的窗口数均表示该组跨 seed 合计覆盖，all 为 128。mean 和 std 仍按种子等权、
+样本标准差和原缺失规则计算，`seeds_supported` 保留。覆盖不一致时分片失败。
+`uniform_vector_energy` 按整张参数表的向量等权计算，分组行重复该值。
+
+`evaluation_seconds` 包含数据加载、五种子评价和预测采集。历史 D96 缺少同口径计时，
+不能据此比较纯模型推理加速比。
+
+all、resume 和独立 report 汇总前均按已绑定来源复核。D80 校验 CPU2 归档状态与回执文件 SHA-256，
+再用回执的 `files_sha256`。历史 D96、E 和 Adaptive0 对解析后的路径到 SHA 映射计算 `digest`。
+按清单将报告所需文件复制到 CPU2 本轮暂存目录，核验副本后再读取和交付。历史可选文件以原清单为准。
+未绑定来源保留 partial/blocked。已绑定来源身份变化、文件缺失、摘要不符或未登记的交付文件会阻止替换旧报告。
+汇总输入核验失败时返回 5，原因见 `control/report_failure.json` 和本轮暂存记录，控制器不读取旧 coverage。
+resume 也会在恢复前检查原清单，并在保存配对前拒绝已绑定来源丢失或变更。
 
 交付在 `report/gpu4-rep-d80-st16-nojh-v1/`。核对 REPORT.md、coverage.json、QC.json、
 manifest.json、sources.json、tables/index.json 与 delivery.json。沿用下文 90,000,000 字节分片和重组校验。

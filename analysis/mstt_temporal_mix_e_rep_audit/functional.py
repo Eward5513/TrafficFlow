@@ -4,7 +4,7 @@ import time
 import numpy as np
 import torch
 
-from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import array_sha256
+from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import N_NODES, array_sha256
 from analysis.mstt_temporal_mix_e_stage2_audit.common import (
     CONDITIONS, MAIN, LOSS, PROTOCOL, QUOTAS, SEEDS, SPLITS, WEIGHTS, check, csv_table, digest, read, rows, sha, write,
 )
@@ -12,7 +12,7 @@ from analysis.mstt_temporal_mix_e_stage2_audit.metrics import output_rows
 from analysis.mstt_temporal_mix_e_stage2_audit.model import restore
 from analysis.mstt_temporal_mix_e_stage2_audit.prepare import open_data
 from analysis.mstt_temporal_mix_e_stage2_audit.replay import (
-    baseline, forward_probes, gradients, predict, replacements, summarize, swapped,
+    baseline, forward_probes, gradients, predict, probe_groups, replacements, summarize, swapped,
 )
 from analysis.mstt_temporal_mix_e_stage2_audit.worker import inventory
 
@@ -79,16 +79,61 @@ def replacement(name, original, maps, parts):
     return replacements(name, original, maps, parts)
 
 
+def probe_support(indexed, labels, context):
+    groups, positions = indexed
+    check(labels is not None and labels.shape == (N_NODES,), f"{context} seed=pooled class road labels")
+    sizes = np.bincount(labels)
+    support = {}
+    for field, names in groups.items():
+        for name in names:
+            roads = int(sizes[name]) if field == "class" else N_NODES
+            total = 0
+            for seed in SEEDS:
+                if field == "class":
+                    windows = len(positions[seed, "all", "all"]) if roads else 0
+                else:
+                    windows = len(positions[seed, field, name])
+                support[str(seed), field, name] = windows, roads
+                total += windows
+            for stat in ("pooled", "mean", "std"):
+                support[stat, field, name] = total, roads
+
+    quotas = {str(seed): n for seed, n in zip(SEEDS, QUOTAS, strict=True)}
+    quotas["pooled"] = 128
+    for seed, quota in quotas.items():
+        total = support[seed, "all", "all"][0]
+        check(total == quota, f"{context} seed={seed} all windows={total} expected={quota}")
+        for field in ("date", "period"):
+            count = sum(support[seed, field, name][0] for name in groups[field])
+            check(count == total, f"{context} seed={seed} {field} windows={count} expected={total}")
+        for name in groups["class"]:
+            count, roads = support[seed, "class", name]
+            check(not roads or count == total, f"{context} seed={seed} class={name} windows={count} expected={total}")
+    return support
+
+
 def diagnose(study, key, role, split, dest, progress):
     job = study.sources[key]
     freq = job["frequency"]
     prep = study.prep(freq)
     prefix = "" if split == "validation" else "test_"
     probes = list(rows(prep/(prefix+"windows.csv")))
+    context = f"{key} role={role} split={split}"
     grad = [] if study.d80 else list(rows(prep/(prefix+"gradient_windows.csv")))
+    sample_ids = {seed: [] for seed in SEEDS}
+    previous = None
+    for row in probes:
+        seed, index = int(row["sampling_seed"]), int(row["sample_index"])
+        check(seed in sample_ids, f"{context} seed={seed} all unexpected sampling seed")
+        if study.d80:
+            check(previous is None or previous < (seed, index), f"{context} seed={seed} all probe order {index}")
+            previous = seed, index
+        sample_ids[seed].append(index)
     for seed, count in zip(SEEDS, QUOTAS):
-        full, sub = [{r["sample_index"] for r in data if int(r["sampling_seed"]) == seed} for data in (probes, grad)]
-        check(len(full) == count and len(sub) == (0 if study.d80 else 4) and sub <= full, "probe membership")
+        full = set(sample_ids[seed])
+        sub = {int(r["sample_index"]) for r in grad if int(r["sampling_seed"]) == seed}
+        check(len(full) == count and len(sub) == (0 if study.d80 else 4) and sub <= full,
+              f"{context} seed={seed} all probe membership")
     maps = read(prep/"permutations.json")
     for item in maps.values():
         check(digest(item["index"]) == item["sha256"], "permutation")
@@ -105,6 +150,10 @@ def diagnose(study, key, role, split, dest, progress):
         leaf = study.sources[freq+"/stage2_96"]["package_key"]
         if read(prep/"data.json")["packages"][leaf]["status"] == "verified_input":
             labels = np.load(study.packages/leaf/"road_class_ids.npy")
+    indexed = probe_groups(probes, labels)
+    _, positions = indexed
+    if study.d80:
+        support = probe_support(indexed, labels, context)
     datasets = {s: open_data(study, freq, split, s) for s in SEEDS}
     original = {k: p.detach().clone() for k, p in tables.items()}
 
@@ -130,25 +179,33 @@ def diagnose(study, key, role, split, dest, progress):
                                  replacement=float(value.square().sum(-1).mean()),
                                  removed=float((value-original[k]).square().sum(-1).mean()))
         with swapped(tables, original, changes):
-            pred = initial if not changes else forward_probes(run, model, datasets, 1, probes)
+            pred = initial if not changes else forward_probes(run, model, datasets, 1, probes, sample_ids=sample_ids)
         check(weights() == before, f"parameter hash after {name}")
         first = len(results)
-        for (variant, field), names, sums in summarize(pred, truth, probes, labels):
+        for (variant, field), names, sums in summarize(pred, truth, probes, labels, indexed=indexed):
             if not changes:
                 reference[variant, field] = sums
             for row in output_rows(sums, names, {"baseline": reference[variant, field]}):
                 row.update(condition=name, variant=variant, grouping=field, replacement_l2=distances,
                            permutation_seed=int(name.split("_")[-1]) if name.startswith("permute_") else None)
                 if study.d80:
-                    row.update(uniform_vector_energy=energy, probe_windows=len(probes))
+                    seed, group = row["sampling_seed"], row["group"]
+                    windows, roads = support[seed, field, group]
+                    if "count" in row:
+                        check(row["count"] == windows * roads,
+                              f"{context} seed={seed} {field}={group} {name} {variant} {row['state']} "
+                              f"count={row['count']} expected={windows * roads}")
+                    row.update(uniform_vector_energy=energy, probe_windows=windows)
                 (results if field == "all" else groups).append(row)
         for variant, delta in zip(("final", "raw"), pred-initial):
             for seed in SEEDS:
-                mask = [i for i, r in enumerate(probes) if int(r["sampling_seed"]) == seed]
+                mask = positions[seed, "all", "all"]
                 shifts = np.abs(delta[mask]).mean((0, 1), dtype=float)
                 for row, shift in zip([r for r in results[first:] if r["variant"] == variant and
                                        r["sampling_seed"] == str(seed)], shifts, strict=True):
-                    row.update(output_mae_shift=float(shift), probe_windows=len(mask))
+                    row["output_mae_shift"] = float(shift)
+                    if not study.d80:
+                        row["probe_windows"] = len(mask)
     csv_table(dest/"gpu_intervention_summary.csv", results)
     csv_table(dest/"gpu_intervention_groups.csv", groups)
     restored = predict(run, model, datasets[42], [int(probes[0]["sample_index"])])

@@ -14,7 +14,7 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import (
 from analysis.mstt_temporal_mix_e_stage2_audit.metrics import METRICS, output_rows, aggregate, numbers
 from analysis.mstt_temporal_mix_e_stage2_audit.report import collect_shards, group_tables
 from analysis.mstt_temporal_mix_e_stage2_w112_audit.compare import compare
-from . import BATCH, Study
+from . import BATCH, INPUT_FAILURE, Study
 from .delivery import deliver
 from .functional import conditions
 from .summary import describe
@@ -70,7 +70,8 @@ def variants(study, key, role, split, base, refs, out, tables):
 def audit_coverage(study, done, out, tables):
     ops = study.control
     jobs = read(ops/"state.json")["jobs"]
-    archive = read(ops/"archive.json") if (ops/"archive.json").exists() else {}
+    proofs = out if study.d80 else ops
+    archive = read(proofs/"archive.json") if (proofs/"archive.json").exists() else {}
     coverage = dict(batch=study.name, archive=archive, classification={}, jobs={}, failures=[], checks=[])
     checks = coverage["checks"]
 
@@ -112,7 +113,7 @@ def audit_coverage(study, done, out, tables):
         if study.d80:
             add(key, "evaluation", entry["bound"], entry.get("reason"))
         add(key, "publication", entry["bound"] and job["status"] == "completed", entry.get("reason"))
-        receipt = ops/"receipts"/(key+".json")
+        receipt = proofs/"receipts"/(key+".json")
         rec = archive.get(key, {})
         ok = (rec.get("status") == "archived_on_cpu2" and rec.get("run_id") == job["run_id"]
               and receipt.exists() and sha(receipt) == rec["receipt_sha256"] == entry.get("inventory_sha256"))
@@ -145,26 +146,21 @@ def audit_coverage(study, done, out, tables):
                         shutil.copyfile(failed, dest)
         static, pred, gpu = (info[s] for s in ("static", "prediction", "gpu"))
         if job["bound"]:
-            path = study.run(key)
-            configs[key] = read(path/"resolved_config.json")
             detail = out/"tables/details"/key
-            detail.mkdir(parents=True, exist_ok=True)
-            for name in ("resolved_config.json", "training_history.json", "run_metadata.json",
-                         "checkpoint_comparison.json", "class_time_errors.json", "time_tables_init.npz"):
-                if (path/name).is_file():
-                    shutil.copyfile(path/name, detail/name)
-            if study.d80:
-                for folder in ("", "by_loss"):
-                    for split in SPLITS:
-                        source = path/folder/f"{split}_sampling_metrics.json"
-                        (detail/folder).mkdir(exist_ok=True)
-                        shutil.copyfile(source, detail/folder/source.name)
-            if job["package_key"]:
-                for file in (path/"monitoring/class_time").glob("*"):
-                    if file.suffix in (".npz", ".json"):
-                        (detail/"class_time").mkdir(exist_ok=True)
-                        shutil.copyfile(file, detail/"class_time"/file.name)
-            meta = read(path/"run_metadata.json")
+            if not study.d80:
+                path = study.run(key)
+                detail.mkdir(parents=True, exist_ok=True)
+                for name in ("resolved_config.json", "training_history.json", "run_metadata.json",
+                             "checkpoint_comparison.json", "class_time_errors.json", "time_tables_init.npz"):
+                    if (path/name).is_file():
+                        shutil.copyfile(path/name, detail/name)
+                if job["package_key"]:
+                    for file in (path/"monitoring/class_time").glob("*"):
+                        if file.suffix in (".npz", ".json"):
+                            (detail/"class_time").mkdir(exist_ok=True)
+                            shutil.copyfile(file, detail/"class_time"/file.name)
+            configs[key] = read(detail/"resolved_config.json")
+            meta = read(detail/"run_metadata.json")
             tables["cost"].append(dict(key=key, seconds=meta.get("total_experiment_wall_time_sec"),
                 peak_mb=meta.get("peak_gpu_memory_allocated_mb"), gpu=meta.get("gpu_name"),
                 train_threads=meta.get("operator_threads"), evaluation_seconds=meta.get("evaluation_seconds"),
@@ -298,8 +294,20 @@ def main():
     out.mkdir(parents=True)
     write(out/"manifest.json", dict(study.config, verified=done))
     write(out/"sources.json", study.sources)
+    if study.d80:
+        from .report_inputs import stage_report_inputs
+        try:
+            stage_report_inputs(study, out)
+        except Exception as exc:
+            failure = dict(batch=study.name, staging=str(out), overall_complete=False, reason=str(exc))
+            write(out/"report_failure.json", failure)
+            write(study.control/"report_failure.json", failure)
+            print(f"D80 report input verification failed: {exc}", file=sys.stderr)
+            return INPUT_FAILURE
     for name in ("matrix.json", "settings.json", "transfer_manifest.json", "capacity.json", "resource_plan.json",
                  "status.json", "resources.jsonl", "archive.json", "receipts", "history", "bindings"):
+        if study.d80 and name in ("transfer_manifest.json", "archive.json", "receipts", "history"):
+            continue
         source = study.control / name
         if source.is_dir():
             shutil.copytree(source, out/name)
