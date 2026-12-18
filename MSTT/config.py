@@ -360,7 +360,7 @@ def load_config(path: Path | None) -> dict[str, Any]:
     if path is not None:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         reject_retired_config(payload)
-        unknown = sorted(set(payload) - set(config))
+        unknown = sorted(set(payload) - set(config) - {"representation"})
         if unknown:
             raise ValueError(f"unknown config keys in {path}: {unknown}")
         _reject_monitor_conflict(payload, f"config file {path}")
@@ -389,7 +389,8 @@ _CHOICES = {
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
-    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod"),
+    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod",
+                                      "slots", "absorb_node", "position_node_hour"),
     "time_layout": ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour", "tod_only"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
@@ -795,6 +796,12 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
     adaptive parameter is allocated and no zero tail is concatenated. The other four
     layouts stay on Adaptive32. The global default is unchanged.
     """
+    from MSTT.model.representation import validate
+    validate(config)
+    if config.get("representation"):
+        from MSTT.rep_config import check_profile
+        check_profile(config)
+        return
     layout = str(config.get("time_layout") or "tod_dow")
     if layout == "tod_dow":
         return
@@ -1160,6 +1167,8 @@ def model_config_from_saved(saved: Mapping[str, Any]) -> dict[str, Any]:
     reject_retired_config(saved)
     names = set(MSTTConfig.__dataclass_fields__)
     raw_model = saved.get("model_config")
+    if "representation" not in saved and not (isinstance(raw_model, Mapping) and "representation" in raw_model):
+        names.discard("representation")
     if isinstance(raw_model, Mapping):
         conflicts = []
         for key in sorted(names):

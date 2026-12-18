@@ -85,7 +85,7 @@ def archive(audit, key, role, split, seed, data, save_validation):
         # RAM, close the ZIP before yielding, and never unlink a mapped view on NFS.
         arrays = {}
         fields = ["pred_raw", "y_raw"]
-        if (save_validation or getattr(audit, "d80", False)) and (
+        if (save_validation or getattr(audit, "d80", False) or getattr(audit, "share96", False)) and (
                 "raw_pred_physical" in src.files or job.get("gpu_audit") or not getattr(audit, "dual", False)):
             fields.append("raw_pred_physical")
         for field in fields:

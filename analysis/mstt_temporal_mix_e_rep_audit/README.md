@@ -1,5 +1,11 @@
 # GPU4 Temporal Mix E 表征学习
 
+## Share96 道路压缩和表征约束
+
+批次 `mstt-rep-share96-v1` 使用独立的单实例控制器、缓存和交付目录。
+[环境、一次启动、完整依赖图、阈值及证据查询](share96/README.md)。
+本批只读下方 D80 交付中的历史来源和分类快照。
+
 ## Stage 2 D80
 
 独立批次 `gpu4-rep-d80-st16-nojh-v1`，分支 `exp/mstt-rep_learning`。仅在单独授权后运行。

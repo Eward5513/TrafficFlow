@@ -160,6 +160,9 @@ def _write_adaptive_initial_spectrum(model: MSTT, path: Path) -> None:
             "parameter_count": 0,
             "shape": None,
         }
+    elif model.config.representation:
+        from MSTT.rep_evidence import spectrum
+        payload = spectrum(model.adaptive)
     elif model.adaptive.index_mode in ("road_dow_tod", "road_tod"):
         payload = {
             "status": "not_applicable",
@@ -530,7 +533,7 @@ class TaskRun:
         from data_root import SAMPLING_SEEDS
 
         official_output = dict(config).get("official_output_root")
-        if config.get("use_class_time_embedding"):
+        if config.get("use_class_time_embedding") or config.get("representation"):
             from data_root import bind_runtime_config
 
             config = bind_runtime_config(dict(config))
@@ -699,6 +702,8 @@ class TaskRun:
         return model
 
     def assert_class_time_checkpoint(self, payload, *, role=None):
+        if self.config.get("representation"):
+            assert_model_checkpoint_matches(payload, self.model_config.to_dict())
         if self.class_time_ids is not None:
             from MSTT.class_time_runtime import assert_checkpoint
 
@@ -1135,6 +1140,9 @@ def train_step(
     class_time_evidence = getattr(run, "class_time_evidence", None)
     if class_time_evidence is not None:
         class_time_evidence.record_batch(batch, epoch=epoch, step_index=step_index)
+    evidence = getattr(run, "rep_evidence", None)
+    if evidence:
+        evidence.start(batch, epoch, step_index)
     batch = move_batch(batch, run.device)
     if int(epoch) == 0 and int(step_index) == 0 and hasattr(model, "_nzt"):
         model._nzt["armed"] = True
@@ -1183,6 +1191,8 @@ def train_step(
     if need_norm or capture or observe:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
+        if evidence and evidence.pending:
+            evidence.backward(outputs, loss)
         if class_time_evidence is not None:
             if epoch == 0 and step_index == 0:
                 class_time_evidence.check_first_gradients()
@@ -1245,6 +1255,8 @@ def train_step(
                 )
     try:
         grad_scaler.step(optimizer)
+        if evidence and evidence.pending:
+            evidence.updated(norm, scale, skipped)
         if sample_tables:
             class_time_evidence.after_step(norm, scale, skipped)
         if joint_tracking:
@@ -1303,7 +1315,11 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
     width = time_width(model.config.time_layout)
     start = end - width
     widths = summary["widths"]
-    if not (0 <= start < end and width == widths["time"] and start == widths["value"] + widths["node"]):
+    absorbed = getattr(model.embedding, "defer_dropout", False)
+    if absorbed:
+        start, end = 48, 48 + width
+    if not (0 <= start < end and width == widths["time"]
+            and start == widths["value"] + (16 if absorbed else widths["node"])):
         raise ReimplementationError(f"invalid replacement time slice [{start}, {end}) for {widths}")
     init_path = run_dir / "time_tables_init.npz"
     init = np.load(init_path) if init_path.is_file() else None
@@ -1570,7 +1586,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
         cfg.setdefault("window_storage", "mapped")
         cfg["device"] = device_name
         base = Path(str(cfg["output_root"]))
-        if cfg.get("use_class_time_embedding"):
+        if cfg.get("use_class_time_embedding") or cfg.get("representation"):
             from data_root import parse_canonical_run
 
             base = Path(parse_canonical_run(run_dir)["results_root"]) / "MSTT"
@@ -1717,8 +1733,8 @@ def train_task(
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
             raise ReimplementationError("cannot overwrite a different conservation mode; use an independent output root")
-    if config.get("use_class_time_embedding") and overwrite:
-        raise ValueError("ST24 runs are immutable; --overwrite is unavailable")
+    if (config.get("use_class_time_embedding") or config.get("representation")) and overwrite:
+        raise ValueError("bound runs are immutable; --overwrite is unavailable")
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
@@ -1751,7 +1767,12 @@ def train_task(
     smoke = is_smoke(cfg)
     data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
     run.data_file_sha256 = data_sha
+    if cfg.get("representation"):
+        from MSTT.rep_evidence import Evidence
+        run.rep_evidence = Evidence(run)
     model = run.build_model()
+    if cfg.get("representation"):
+        run.rep_evidence.initialize(model)
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
     resume_path = resume
@@ -1901,6 +1922,8 @@ def train_task(
     from data_root import relativize_config_paths
 
     saved_config = relativize_config_paths(saved_config)
+    if cfg.get("representation"):
+        run.rep_evidence.resume(start_epoch)
     run.class_time_evidence = None
     class_time_metadata = {}
     if run.class_time_ids is not None:
@@ -2026,7 +2049,9 @@ def train_task(
                 loss_batches += 1
                 if epoch == start_epoch and loss_batches == 1:
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
-                    if tables is not None and epoch == 0:
+                    if tables is not None and epoch == 0 and not (
+                        cfg.get("representation") and (run_dir / "time_first_step.json").exists()
+                    ):
                         _write_time_first_step(run, model, run_dir, data_sha)
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples
@@ -2037,6 +2062,8 @@ def train_task(
                     online_inflow_count += int(run.last_online_inflow_count)
             if run.class_time_evidence is not None:
                 run.class_time_evidence.end_epoch(epoch, train_samples)
+            if cfg.get("representation"):
+                run.rep_evidence.end(epoch, train_samples)
             if identity_active(model):
                 from MSTT.identity_runtime import flush_identity_epoch
 
@@ -2212,6 +2239,10 @@ def train_task(
         limit = cfg.get("max_eval_batches")
         run.capture_predictions = bool(cfg.get("chunked_eval"))
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
+        if same_epoch and cfg.get("representation"):
+            left, right = (p["model_state_dict"] for p in (inflow_ckpt, loss_ckpt))
+            if set(left) != set(right) or any(not torch.equal(left[k], right[k]) for k in left):
+                raise ReimplementationError("cannot reuse same-epoch captures with different weights")
         run.capture_role = "inflow"
         inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
         run.capture_sha = inflow_sha

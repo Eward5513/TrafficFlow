@@ -368,7 +368,10 @@ class InputEmbedding(nn.Module):
         if self.node_embedding is not None:
             if nodes != self.num_nodes:
                 raise ValueError(f"node axis {nodes} != embedding table {self.num_nodes}")
-            node = self.node_embedding.weight[None, None, :, :]
+            weight = self.node_embedding.weight
+            if getattr(self, "center_nodes", False):
+                weight = weight - weight.mean(0, keepdim=True)
+            node = weight[None, None, :, :]
         if self.tod_embedding is not None:
             tod = self.tod_embedding(_check_index(time_of_day, "time_of_day", batch, steps, self.steps_per_day))[:, :, None, :]
         if self.dow_embedding is not None:
@@ -399,7 +402,7 @@ class InputEmbedding(nn.Module):
             else:
                 parts.append(part.expand(*shape, self.widths[name]))
         hidden = torch.cat(parts, dim=-1)
-        if dropped_value or self.dropout_scope == "full":
+        if dropped_value or self.dropout_scope == "full" or getattr(self, "defer_dropout", False):
             return hidden
         return self.dropout(hidden)
 

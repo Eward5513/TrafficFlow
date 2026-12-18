@@ -211,6 +211,9 @@ def _npy_header(npz_path: Path, key: str) -> tuple[tuple[int, ...], str]:
 
 def _build(ready, root, rate, split, input_type, target_type, days, fingerprint, n_his, num_nodes, output_steps, expected_count):
     partial = ready.with_name(ready.name + f".partial-{os.getpid()}")
+    if os.environ.get("MSTT_REP_SHARE96"):
+        import uuid
+        partial = ready.with_name(ready.name + ".partial-" + uuid.uuid4().hex)
     if partial.exists():
         shutil.rmtree(partial)
     partial.mkdir(parents=True)
@@ -220,14 +223,22 @@ def _build(ready, root, rate, split, input_type, target_type, days, fingerprint,
             n_his, num_nodes, output_steps, expected_count,
         )
     except Exception:
-        shutil.rmtree(partial, ignore_errors=True)
+        if not os.environ.get("MSTT_REP_SHARE96"):
+            shutil.rmtree(partial, ignore_errors=True)
         raise
     dataset.manifest["directory"] = ready.as_posix()
     if os.environ.get("MSTT_REP_CACHE"):
         stats = {name: (partial / f"{name}.npy").stat() for name in FIELDS}
         dataset.manifest["inventory"] = {name: [s.st_size, s.st_mtime_ns] for name, s in stats.items()}
+        if os.environ.get("MSTT_REP_SHARE96"):
+            dataset.manifest["content_sha256"] = {}
+            for name in FIELDS:
+                with (partial / f"{name}.npy").open("rb") as stream:
+                    dataset.manifest["content_sha256"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
     (partial / "manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
     if ready.exists():
+        if os.environ.get("MSTT_REP_SHARE96"):
+            raise ValueError(f"immutable mapping failed verification: {ready}")
         shutil.rmtree(ready)
     os.replace(partial, ready)
     return MappedStateWindows(ready, json.loads((ready / "manifest.json").read_text(encoding="utf-8")))

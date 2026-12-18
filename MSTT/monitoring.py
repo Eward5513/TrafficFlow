@@ -520,8 +520,13 @@ def _parameter_plan(model: nn.Module, road_index: list[int]) -> list[dict[str, A
             spec["row_axis"] = 0
         elif name.endswith("adaptive_embedding") and param.ndim == 3:
             spec["index_kind"] = "rows"
+            if hasattr(model.adaptive, "slot_ids"):
+                spec["road_index"] = rows
+                rows = model.adaptive.slot_ids.detach().cpu()[rows].tolist()
             spec["rows"] = rows
             spec["row_axis"] = 1
+        elif name.endswith("adaptive_embedding") and param.ndim == 4:
+            spec.update(index_kind="rows", row_axis=1, rows=rows, axes=["r", "road", "q", "feature"])
         elif int(param.numel()) > 65536:
             count = min(4096, int(param.numel()))
             chosen = np.sort(generator.choice(int(param.numel()), size=count, replace=False))
@@ -1621,7 +1626,7 @@ class RunMonitor:
             "head": any(name.startswith("head") for name in present),
             "projection": any(name.startswith("projection") for name in present),
         }
-        if config.get("use_class_time_embedding"):
+        if config.get("use_class_time_embedding") or config.get("representation"):
             params = dict(self.model.named_parameters())
             for name in ("embedding.time_tables.tod", "embedding.time_tables.jointhour",
                          "class_time.st_table", "class_time.pe_table"):

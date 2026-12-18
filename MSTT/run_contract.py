@@ -28,7 +28,7 @@ METRIC_FILES = (
     "validation_metrics.json", "test_metrics.json",
     "validation_sampling_metrics.json", "test_sampling_metrics.json",
 )
-UNRECOVERABLE = {"inflow_checkpoint", "loss_checkpoint", "winner_epochs", "history"}
+UNRECOVERABLE = {"inflow_checkpoint", "loss_checkpoint", "winner_epochs", "history", "representation"}
 
 
 def read_object(path: Path) -> dict:
@@ -211,6 +211,7 @@ def installable_captures(
 ) -> tuple[dict[tuple[str, int], Path], str]:
     """Same-weight captures that can be installed without a model. Empty when any seed is unusable."""
     base = Path(directory) / "_capture" / role / checkpoint_sha
+    representation = bool(read_object(Path(directory) / "resolved_config.json").get("representation"))
     found: dict[tuple[str, int], Path] = {}
     for split in SPLITS:
         for seed in seeds:
@@ -230,7 +231,7 @@ def installable_captures(
                 count = int(identity["sample_count"])
                 if counts is not None and int(counts[split]) != count:
                     return {}, f"{split} seed {seed} capture has {count} rows, expected {counts[split]}"
-                verify_npz(path, seed=int(seed), count=count)
+                verify_npz(path, seed=int(seed), count=count, representation=representation)
             except (ArchiveError, KeyError, TypeError, ValueError, OSError) as exc:
                 return {}, f"{split} seed {seed} capture is invalid: {exc}"
             found[(split, int(seed))] = path
@@ -290,6 +291,19 @@ def final_status(
     sha = sha256_file(best)
     loss_sha = sha256_file(loss)
     result.update(checkpoint_sha=sha, loss_sha=loss_sha, same_epoch=same_epoch, inflow_epoch=inflow_epoch, loss_epoch=loss_epoch)
+    if config.get("representation"):
+        from MSTT.rep_evidence import verify
+        try:
+            verify(directory, config, epochs)
+            if same_epoch:
+                import torch
+                a, b = (_torch_load(p)["model_state_dict"] for p in (best, loss))
+                if set(a) != set(b) or any(not torch.equal(a[k], b[k]) for k in a):
+                    raise ValueError("same-epoch weights differ")
+            stages["representation"] = "ok"
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError) as exc:
+            missing["representation"] = str(exc)
+            stages["representation"] = "missing"
     ok, detail = _metrics_ok(directory, seeds)
     stages["root_metrics"] = "ok" if ok else "missing"
     if not ok:
@@ -302,12 +316,14 @@ def final_status(
     stages["comparison"] = "ok" if ok else "missing"
     if not ok:
         missing["comparison"] = detail
-    ok, detail = monitor_archives_ok(directory, seeds=seeds, checkpoint_sha=sha, counts=counts, allow_legacy=not chunked)
+    ok, detail = monitor_archives_ok(directory, seeds=seeds, checkpoint_sha=sha, counts=counts,
+                                     allow_legacy=not chunked, representation=bool(config.get("representation")))
     stages["archives_root"] = "ok" if ok else "missing"
     if not ok:
         missing["archives_root"] = detail
     if chunked and not same_epoch:
-        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, checkpoint_sha=loss_sha, counts=counts)
+        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, checkpoint_sha=loss_sha, counts=counts,
+                                         representation=bool(config.get("representation")))
         stages["archives_loss"] = "ok" if ok else "missing"
         if not ok:
             missing["archives_loss"] = detail

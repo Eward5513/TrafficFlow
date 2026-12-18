@@ -1,5 +1,10 @@
 # MSTT
 
+For the four-frequency C0–C3, A48, A56, ST and Full study, see the
+[Share96 controller, environment and evidence protocol](../analysis/mstt_temporal_mix_e_rep_audit/share96/README.md).
+From the configured repository root, `bash MSTT/run_rep_learning_auto.sh all`
+registers one detached batch. Check it with `bash MSTT/run_rep_learning_auto.sh status`.
+
 MSTT is the project backbone: one temporal attention, one spatial attention,
 and one SwiGLU. Finished experiments that are no longer trained from this
 tree are recorded in [TRAINING_RESULTS.md](TRAINING_RESULTS.md).

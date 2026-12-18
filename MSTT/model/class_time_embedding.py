@@ -7,6 +7,7 @@ from torch import nn
 
 from MSTT.model.adaptive_embedding import relative_xavier_bound
 from MSTT.model.embedding import replacement_time_indices
+from MSTT.model.representation import effective, observe
 from MSTT.time_tables import joint_hour_index
 
 
@@ -15,6 +16,7 @@ class ClassTimeEmbedding(nn.Module):
         super().__init__()
         k = config.class_time_class_count
         self.base_dim = config.base_embedding_dim
+        self.mode = (getattr(config, "representation", None) or {}).get("layout")
         if (
             not isinstance(class_ids, torch.Tensor) or class_ids.dtype != torch.int64
             or class_ids.shape != (config.num_nodes,)
@@ -44,8 +46,10 @@ class ClassTimeEmbedding(nn.Module):
             raise ValueError(f"ST + PE8 expected base [B,12,1406,{self.base_dim}], got {tuple(base.shape)}")
         slot, kind = replacement_time_indices(time_of_day, day_type, batch, steps, 288)
         rows = joint_hour_index(slot, kind)
-        st = self.st_table[self.class_ids[None, None, :], rows[:, :, None]]
-        pe = self.pe_table[None, :, None, :].expand(batch, steps, roads, -1)
+        table = effective("st", self.st_table, self.mode)
+        st = table[self.class_ids[None, None, :], rows[:, :, None]]
+        observe(self, st, table)
+        pe = effective("pe", self.pe_table, self.mode)[None, :, None, :].expand(batch, steps, roads, -1)
         return torch.cat((base, st, pe), dim=-1)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):

@@ -76,6 +76,13 @@ def restore(audit, key, role, device):
     model.eval()
     params = dict(model.named_parameters())
     shapes = dict(nid=(1406, 32 if raw["d_model"] == 112 else 16), tod=(288, 8), jointhour=(48, 8))
+    if job.get("share96") and not stage:
+        rep = raw["representation"]
+        require(rep, job["representation"], "restored layout")
+        if not raw["use_node_embedding"]:
+            del shapes["nid"]
+        if raw["time_layout"] == "tod_only":
+            del shapes["jointhour"]
     if stage:
         if raw["time_layout"] == "tod_only":
             from MSTT.class_time_runtime import d80_parameters
@@ -87,7 +94,9 @@ def restore(audit, key, role, device):
     for name, table in tables.items():
         require(tuple(table.shape), shapes[name], name)
         check(bool(torch.isfinite(table).all()), name)
-    if not stage and role == MAIN:
+    if job.get("share96"):
+        require(raw["representation"], job["representation"], "versioned identity")
+    elif not stage and role == MAIN:
         require(array_sha256(tables["nid"].detach().cpu().numpy()), job["anchor"]["nid_sha256"], "NID")
         require(epoch, job["anchor"]["epoch"], "historical epoch")
     elif not stage:
@@ -103,6 +112,10 @@ def restore(audit, key, role, device):
         counts["trainable"] = sum(p.numel() for p in params.values() if p.requires_grad)
         counts["frozen"] = counts["total"] - counts["trainable"]
         require(counts["frozen"], 25184 if job.get("policy") else 0, "restored frozen count")
-    require(counts["adaptive"], 539904 if job["kind"] == "e" else 0, "Adaptive parameters")
+    expected = 539904 if job["kind"] == "e" else 0
+    if job.get("share96") and not stage:
+        expected = {"slots": 163200, "absorb_node": 809856, "position_node_hour": 45351936}[rep["layout"]]
+        tables["adaptive"] = model.adaptive.adaptive_embedding
+    require(counts["adaptive"], expected, "Adaptive parameters")
     return run, model, tables, dict(role=role, epoch=epoch, selection_field=field,
                                     validation_value=history[epoch][field], **counts)

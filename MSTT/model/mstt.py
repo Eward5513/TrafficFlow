@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 from MSTT.model.adaptive_embedding import AdaptiveEmbedding
+from MSTT.model.representation import PositionTable, validate as validate_representation
 from MSTT.class_time_config import channels, validate_layout
 from MSTT.model.class_time_embedding import ClassTimeEmbedding
 from MSTT.model.embedding import InputEmbedding, resolve_embedding_dims
@@ -112,6 +113,7 @@ class MSTTConfig:
     class_time_config_sha256: str = ""
     class_time_init_seed: int = 42
     window_position_init_seed: int = 43
+    representation: dict | None = None
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -121,7 +123,10 @@ class MSTTConfig:
         return cls(**values)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        values = asdict(self)
+        if self.representation is None:
+            del values["representation"]
+        return values
 
 
 class MSTT(nn.Module):
@@ -159,6 +164,9 @@ class MSTT(nn.Module):
         if config.use_inflow_statistics_embedding:
             statistics_dim = int(config.daily_statistics_embedding_dim) + int(config.hourly_statistics_embedding_dim)
         independent_dim = validate_layout(config.to_dict())
+        validate_representation(config.to_dict())
+        rep = (config.representation or {}).get("layout")
+        absorb = rep in ("absorb_node", "position_node_hour")
         if independent_dim and (config.in_channels, config.out_channels) != (6, 4):
             raise ValueError("ST24 + PE8 requires six inputs and four outputs")
         base_dim, adaptive_dim = resolve_embedding_dims(
@@ -185,17 +193,17 @@ class MSTT(nn.Module):
         self._reject_unsupported_parallel(config)
         self.embedding = InputEmbedding(
             in_channels=config.in_channels,
-            d_model=base_dim,
+            d_model=64 if absorb else base_dim,
             num_nodes=config.num_nodes,
             steps_per_day=config.steps_per_day,
-            use_node_embedding=config.use_node_embedding,
+            use_node_embedding=absorb or config.use_node_embedding,
             use_tod=config.use_tod,
             use_dow=config.use_dow,
             dropout=config.embedding_dropout,
             fusion=config.embedding_fusion,
             value_embedding_mode=config.value_embedding_mode,
             value_dim=config.value_embedding_dim,
-            node_dim=config.node_embedding_dim,
+            node_dim=16 if absorb else config.node_embedding_dim,
             tod_dim=config.tod_embedding_dim,
             dow_dim=config.dow_embedding_dim,
             dropout_scope=config.embedding_dropout_scope,
@@ -203,8 +211,11 @@ class MSTT(nn.Module):
             identity_dim=config.node_embedding_dim,
             identity_init_seed=config.identity_init_seed,
             staged_stage=config.staged_id_stage,
-            time_layout=config.time_layout,
+            time_layout="tod_jointhour" if absorb else config.time_layout,
         )
+        if rep == "center_all":
+            self.embedding.center_nodes = True
+            self.embedding.time_tables.center = True
         if self.parallel_tsf:
             # Flow block first, then stock, so blocks.0 stays the traffic-flow path.
             self.blocks = nn.ModuleList([
@@ -231,6 +242,7 @@ class MSTT(nn.Module):
             self.stock_head = None
         # After the head so a run keeps embedding → block → head → adaptive.
         self.adaptive = (
+            PositionTable(config, self.embedding) if rep and config.use_adaptive_embedding else
             AdaptiveEmbedding(input_window=config.input_window, num_nodes=config.num_nodes,
                               d_model=adaptive_dim, fusion=config.adaptive_embedding_fusion,
                               index_mode=config.adaptive_embedding_index_mode,
@@ -409,7 +421,9 @@ class MSTT(nn.Module):
         concatenation, on the tensor that enters temporal attention.
         """
         hidden = self.embedding(values, time_of_day, day_of_week, day_type=day_type)
-        if self.adaptive is not None:
+        if isinstance(self.adaptive, PositionTable):
+            hidden = self.adaptive(hidden, time_of_day, day_type, self.embedding.dropout)
+        elif self.adaptive is not None:
             hidden = self.adaptive(hidden, time_of_day, day_of_week)
         if self.class_time is not None:
             hidden = self.class_time(hidden, time_of_day, day_type)
@@ -694,6 +708,13 @@ class MSTT(nn.Module):
         if adaptive_on:
             order.append("adaptive")
             widths["adaptive"] = int(self.adaptive.d_model)
+        if self.config.representation:
+            layout = self.config.representation["layout"]
+            class_time_report.update(layout=layout, dropout_slice=[0, 64])
+            if layout in ("absorb_node", "position_node_hour"):
+                hour = "adaptive_hour" if layout == "position_node_hour" else "jointhour"
+                widths = dict(value=32, adaptive_node=16, tod=8, **{hour: 8}, adaptive_position=32)
+                order = list(widths)
         if int(self.config.fixed_zero_tail_dim):
             order.append("zero_tail")
             widths["zero_tail"] = int(self.config.fixed_zero_tail_dim)
@@ -723,7 +744,8 @@ class MSTT(nn.Module):
                 "enabled": adaptive_on,
                 "status": "enabled" if adaptive_on else "disabled",
                 "fusion": (
-                    None if not adaptive_on else (
+                    None if not adaptive_on else "first_64_after_absorption" if getattr(
+                        embedding, "defer_dropout", False) else (
                         f"{self.config.adaptive_embedding_fusion}_before_embedding_dropout"
                         if embedding.dropout_scope == "full"
                         else f"{self.config.adaptive_embedding_fusion}_after_embedding_dropout"
@@ -731,10 +753,14 @@ class MSTT(nn.Module):
                 ),
                 "index_mode": None if not adaptive_on else str(self.adaptive.index_mode),
                 "logical_axes": None if not adaptive_on else {
+                    "slots": ["relative_history_position", "slot", "width"],
+                    "position_node_hour": ["relative_history_position", "road", "joint_hour", "width"],
                     "road_dow_tod": ["week_slot(day_of_week*steps_per_day+time_of_day)", "road", "width"],
                     "road_tod": ["time_of_day_slot(0..287)", "road", "width"],
                 }.get(self.adaptive.index_mode, ["relative_history_position", "road", "width"]),
                 "physical_layout": None if not adaptive_on else {
+                    "slots": "[relative_position, slot, width]",
+                    "position_node_hour": "[relative_position, road, q, width]",
                     "road_dow_tod": (
                         "[week_slot, road, width] contiguous, week slots stored consecutively (Monday 00:00 first); "
                         "forward gathers rows with index_select over dim 0"

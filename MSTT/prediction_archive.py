@@ -90,7 +90,8 @@ def _row_count(array) -> int:
     return int(values.shape[0])
 
 
-def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | None = None) -> None:
+def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | None = None,
+               representation: bool = False) -> None:
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
         raise ArchiveError(f"seed {seed} archive is missing or empty: {path}")
@@ -102,6 +103,19 @@ def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | Non
         if int(pred.shape[0]) != int(count):
             raise ArchiveError(f"seed {seed} archive has {pred.shape[0]} rows, expected {count}")
         sample_index = np.asarray(payload["sample_index"]).reshape(-1)
+        if representation:
+            for key in ("eval_batch", "raw_pred_physical"):
+                if key not in payload.files:
+                    raise ArchiveError(f"missing Share96 {key} in {path}")
+            batches = payload["eval_batch"]
+            if (not count or batches.shape != (count,) or batches[0] != 0 or
+                    not np.isin(np.diff(batches), [0, 1]).all() or
+                    not np.array_equal(sample_index, np.arange(count))):
+                raise ArchiveError(f"invalid archived evaluation order in {path}")
+            for key in ("pred_raw", "raw_pred_physical", "y_raw"):
+                values = pred if key == "pred_raw" else payload[key]
+                if values.shape != (count, 1, 1406, 4) or not np.isfinite(values).all():
+                    raise ArchiveError(f"invalid Share96 {key} in {path}")
         if int(sample_index.shape[0]) != int(count) or len(set(sample_index.tolist())) != int(count):
             raise ArchiveError(f"seed {seed} sample_index values are not unique")
         for key in ("day_index", "window_start_slot", "target_slot"):
@@ -147,6 +161,7 @@ def monitor_archives_ok(
     checkpoint_sha: str,
     counts: Mapping[str, int] | None = None,
     allow_legacy: bool = False,
+    representation: bool = False,
 ) -> tuple[bool, str]:
     """True only when validation and test each have every seed, with fields, counts, and this checkpoint.
 
@@ -179,7 +194,7 @@ def monitor_archives_ok(
                 if int(identity.get("seed")) != int(seed) or str(identity.get("split")) != str(split):
                     return False, f"{split} seed {seed} identity is {identity.get('split')} seed {identity.get('seed')}"
                 count = int(identity["sample_count"])
-                verify_npz(path, seed=int(seed), count=count)
+                verify_npz(path, seed=int(seed), count=count, representation=representation)
                 found.append(count)
             if len(set(found)) != 1:
                 return False, f"{split} sample counts differ across seeds"
