@@ -44,6 +44,26 @@ def matrix(visible, names, stats, idx):
     return x
 
 
+def transformed_columns(model, columns):
+    """Map tree feature indices to the original names after HGB preprocessing."""
+    pre = getattr(model, "_preprocessor", None)
+    if pre is None:
+        return columns
+    # HGB's ordinal encoder and numeric validator each preserve column count.
+    # The numeric FunctionTransformer need not implement get_feature_names_out.
+    indices = np.arange(len(columns))
+    order = np.full_like(indices, -1)
+    for name, _, selector in pre.transformers_:
+        selected = indices[selector]
+        if not selected.size:
+            continue
+        out = pre.output_indices_[name]
+        require(order[out].shape == selected.shape, f"HGB output width: {name}")
+        order[out] = selected
+    require(np.array_equal(np.sort(order), indices), "HGB feature permutation")
+    return columns[order]
+
+
 def fit(p, folder, tick):
     idx = sample(p)
     require(p.split == "train" and len(idx) == 500000 and np.all(np.diff(idx) > 0), "training sample")
@@ -85,8 +105,7 @@ def fit(p, folder, tick):
                 # Trusted worker cache only. Archive numeric tree data separately.
                 joblib.dump(model, folder/(path+".joblib"), compress=3)
                 arrays = dict(baseline=model._baseline_prediction, columns=np.asarray(names))
-                if hasattr(model, "_preprocessor") and model._preprocessor is not None:
-                    arrays["transformed_columns"] = model._preprocessor.get_feature_names_out().astype(str)
+                arrays["transformed_columns"] = transformed_columns(model, arrays["columns"])
                 for j, (tree,) in enumerate(model._predictors):
                     arrays[f"tree{j}"] = tree.nodes
                     arrays[f"categories{j}"] = (tree.raw_left_cat_bitsets if tree.raw_left_cat_bitsets is not None
