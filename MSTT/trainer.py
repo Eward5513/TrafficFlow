@@ -1253,6 +1253,9 @@ def train_step(
                     batch_size=int(batch["y_raw"].shape[0]), clip_scale=scale,
                     preclip_norm=norm, skipped=skipped,
                 )
+    track_joint = observe and evidence is not None and evidence.joint
+    if track_joint:
+        before_update = torch.cuda.memory_allocated(run.device)
     try:
         grad_scaler.step(optimizer)
         if evidence and evidence.pending:
@@ -1274,6 +1277,8 @@ def train_step(
             monitor.finish_capture(model, skipped=skipped)
         if observe:
             monitor.observe_updates_after_step(model, skipped=skipped)
+            if track_joint:
+                evidence.observed_step(step_index, int(batch["y_raw"].shape[0]), before_update)
             if hasattr(monitor, "observe_road_expert_updates"):
                 monitor.observe_road_expert_updates(model, optimizer, skipped=skipped)
             if identity_snap is not None:

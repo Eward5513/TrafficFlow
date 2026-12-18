@@ -165,7 +165,7 @@ def decide(study, arm, out):
         mapping = slots(shared, balanced(x, out/"starts.json"))
     elif arm == "C2":
         old = np.array(study.mapping("C1"))
-        graph = study.part("C1", "graph", "A")/"objective.npz"
+        graph = study.part("C1", "graph", "A", "objective")/"objective.npz"
         with np.load(graph) as src:
             check(np.array_equal(shared, src["nodes"]) and src["mask"].any(), "C2 graph")
             label = improve(src["weight"], src["mask"], old[shared]-M, shared, out)

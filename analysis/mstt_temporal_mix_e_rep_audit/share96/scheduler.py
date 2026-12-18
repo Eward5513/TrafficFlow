@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import ExitStack
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,13 +14,13 @@ from data_root import code_root, new_run_id
 from task_runtime import gpu_lock_dir, tasks_root
 from MSTT.queue_logic import tightest_remaining
 from MSTT.run_temporal_mix_e_adaptive0 import query_gpus
-from MSTT.run_temporal_mix_e_stage2 import GIB, THREAD_VARIABLES, lock, selectors
+from MSTT.run_temporal_mix_e_stage2 import GIB, THREAD_VARIABLES, lock
 from MSTT.run_time_decomposition import cgroup_ancestors, mem_available, start_ticks
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, sha, write
 from ..resources import cpu_budget
 from . import ARMS, BATCH, C, FREQ, REPORT, REUSABLE, SPEC, control, matrix
 from .parts import verify
-from .runtime import MountWait, checked, identity, persist, plan, roots, runtime
+from .runtime import checked, identity, persist, plan, roots, runtime
 
 MAX_PHYSICAL_GPUS = 6
 INTERVAL = SPEC["poll_seconds"]
@@ -36,15 +37,22 @@ def constraints(requested):
         masks.pop("NVIDIA_VISIBLE_DEVICES")
     if requested is not None:
         masks["--gpus"] = requested
+    for name, mask in masks.items():
+        check(all(re.fullmatch(r"[0-9]+|GPU-[a-fA-F0-9][a-fA-F0-9-]*", token.strip())
+                  for token in mask.split(",")), f"empty or invalid GPU mask {name}")
     return masks
 
 
 def pool(cards, filters):
     indices = set(cards)
-    for mask in filters.values():
-        if not mask.strip() or mask in ("none", "void", "-1"):
-            return []
-        indices &= set(selectors(cards, mask))
+    for name, mask in filters.items():
+        selected = set()
+        for token in map(str.strip, mask.split(",")):
+            matches = {i for i, card in cards.items() if token == str(i)
+                       or (token.startswith("GPU-") and card["uuid"].startswith(token))}
+            check(len(matches) == 1, f"{name} selector {token!r} invalid for a verified full inventory")
+            selected.update(matches)
+        indices &= selected
     return sorted(cards[i]["uuid"] for i in indices)
 
 
@@ -59,8 +67,20 @@ def free(card, needed):
 def probe_cards():
     try:
         cards = query_gpus(timeout=INTERVAL)
-        if len({c["uuid"] for c in cards.values()}) != len(cards):
-            raise RuntimeError("ambiguous physical UUID list")
+        # An authorization ceiling must never be derived from a truncated query.
+        listing = subprocess.check_output(["nvidia-smi", "--query-gpu=count,index,uuid",
+                                           "--format=csv,noheader,nounits"], text=True, timeout=INTERVAL)
+        rows = [line.split(",") for line in listing.splitlines() if line.strip()]
+        devices = {int(i): uid.strip() for count, i, uid in rows}
+        if (not rows or any(int(count) != len(rows) for count, _, _ in rows) or
+                len(rows) != len(devices) or len(set(devices.values())) != len(rows)
+                or set(devices) != set(range(len(rows)))
+                or any(not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", uid) for uid in devices.values())
+                or devices != {i: c["uuid"] for i, c in cards.items()}):
+            raise RuntimeError("incomplete or inconsistent physical device inventory")
+        proc = Path("/proc/driver/nvidia/gpus")
+        if proc.is_dir() and len(list(proc.iterdir())) != len(rows):
+            raise RuntimeError("GPU query differs from driver inventory")
         return cards
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"incomplete GPU query: {exc}") from exc
@@ -134,14 +154,16 @@ def check_intervals(events, *, final):
 
 def initial(requested):
     ops = control()
+    filters = constraints(requested)
     now = time.time()
     tasks = matrix()
     old = ops/"registration.json"
     if old.exists():
         reg = checked(old)
-        check(reg["matrix"] == digest(tasks), "evidence matrix changed")
+        check(reg["matrix"] == digest(tasks), "different frozen evidence matrix, preserve the registration, "
+              "run IDs and receipts for a verified version migration")
     else:
-        reg = dict(batch=BATCH, created=now, matrix=digest(tasks), filters=constraints(requested),
+        reg = dict(batch=BATCH, created=now, matrix=digest(tasks), filters=filters,
                    runs={f+"/"+a: new_run_id("MSTT", f"variable_{f}_p5_p15")+"_"+a.lower() for f in FREQ for a in ARMS})
         check(len(set(reg["runs"].values())) == 32, "duplicate registration")
         persist(ops/"matrix.json", tasks)
@@ -167,11 +189,13 @@ def initialize(reg):
 
 
 class Scheduler:
-    def __init__(self, settings, tasks, requested):
+    def __init__(self, settings, tasks, requested, *, resume=False):
         self.ops = control()
         self.settings, self.tasks, self.requested = settings, tasks, requested
         self.path = self.ops/"state.json"
         self.children = {}
+        self.resume = resume
+        self.owners = {}
         self.last_probe = self.last_cpu = 0
         self.stop = self.ops/"STOP"
         if self.path.exists():
@@ -226,6 +250,8 @@ class Scheduler:
                     entry["epochs"] = len(read(p))
             workers[key] = entry
         failures = {k: dict(reason=j.get("reason"), log=j.get("last", {}).get("log"),
+                            failure_kind=j.get("failure_kind"), recoverable=j.get("recoverable", False),
+                            window_failures=j.get("window_failures", 0), attempts=len(j.get("attempts", ())),
                             failures=j["failures"], retry_at=j.get("ready_at") if j["status"] == "pending" else None)
                     for k, j in self.jobs.items() if j["status"] == "failed" or
                     (j["status"] == "pending" and j.get("reason"))}
@@ -234,12 +260,17 @@ class Scheduler:
               pid=os.getpid(), branch=self.settings["identity"]["branch"], commit=self.settings["identity"]["commit"],
               log=str(self.ops/"controller.log"), report=str(REPORT), active=workers, peak=self.state["peak"],
               jobs=Counter(j["status"] for j in self.jobs.values()), failures=failures, pending=pending,
-              next_poll=max(self.last_probe+INTERVAL, time.time()) if phase.startswith("waiting") else None, **extra))
+              awaiting_receipt=[k for k, job in self.jobs.items() if job["status"] == "awaiting_receipt"],
+              next_poll=(time.time()+INTERVAL if phase == "waiting_for_mount" else
+                         max(self.last_probe+INTERVAL, time.time()) if phase.startswith("waiting") else None), **extra))
 
     def recover(self):
         # Verify the DAG against the previous receipts. Never rebind an accepted result from today's files.
         self.reap()
+        self.reconcile()
         for key, job in self.jobs.items():
+            if self.stop.exists():
+                return
             if job["status"] == "ok":
                 spec = self.tasks[key]
                 deps = {k: self.jobs[k]["checksum"] for k in spec["needs"]}
@@ -249,6 +280,49 @@ class Scheduler:
                 check(done["checksum"] == job["checksum"], key)
             elif job["status"] == "reused":
                 check(self.jobs[job["alias"]]["checksum"] == job["checksum"], key)
+        if self.resume:
+            self.reopen()
+            self.resume = False
+
+    def reopen(self):
+        """Only an explicit resume grants a new bounded window, after identity and storage checks."""
+        roots()
+        changes = {}
+        for key, job in self.jobs.items():
+            if (job["status"] != "failed" or job.get("failure_kind") != "transient"
+                    or not job.get("recoverable")):
+                continue
+            spec = self.tasks[key]
+            check(all(self.jobs[k]["status"] in DONE for k in spec["needs"]), key)
+            deps = {k: self.jobs[k]["checksum"] for k in spec["needs"]}
+            check(job["signature"] == signature(self.settings, spec, deps), key)
+            folder = target(self.settings, spec)
+            if (folder/"request.json").exists():
+                check(read(folder/"request.json")["signature"] == job["signature"], key)
+            if (folder/"done.json").exists():
+                # A completed result discovered after an I/O outage must not be rerun.
+                done = verify(folder, job["signature"])
+                changes[key] = dict(status="ok", checksum=done["checksum"], reason="verified after recovery",
+                                    failure_kind=None, recoverable=False)
+            else:
+                changes[key] = dict(status="pending", ready_at=0, window_failures=0, reason="explicit resume",
+                                    waiting_since=time.time(), failure_kind=None, recoverable=False)
+        # No mutation until every candidate's original inputs and partial request have been checked.
+        reopened = set(changes)
+        for key, update in changes.items():
+            self.jobs[key].update(update)
+        # Re-evaluate only dependents of reopened nodes, including physical owners of aliases.
+        while True:
+            children = {k for k, j in self.jobs.items() if j["status"] == "blocked"
+                        and reopened.intersection(j["reason"])}
+            if not children:
+                break
+            for key in children:
+                self.jobs[key].update(status="pending", reason=None)
+            reopened.update(children)
+        if reopened:
+            self.state.setdefault("resumes", []).append(dict(time=time.time(), jobs=sorted(reopened)))
+            self.save()
 
     def reap(self):
         self.paused = None
@@ -290,34 +364,54 @@ class Scheduler:
                     self.paused = f"process exit unconfirmed {key}"
                     continue
                 self.children.pop(token, None)
-                spec = self.tasks[key]
-                folder = target(self.settings, spec)
-                receipt = checked(path/"exit.json") if (path/"exit.json").exists() else {}
-                check(receipt.get("token", token) == token, "wrong exit token")
-                # Keep the in-memory lease intact until the network receipt can be read.
-                update = dict(status="pending")
-                if (folder/"done.json").exists():
-                    try:
-                        done = verify(folder, job["signature"], full=receipt.get("status") != "ok")
-                        check(receipt.get("status", "ok") == "ok" and
-                              receipt.get("checksum", done["checksum"]) == done["checksum"], key)
-                        update.update(status="ok", checksum=done["checksum"], reason="verified")
-                    except (ValueError, KeyError) as exc:
-                        update.update(status="failed", reason=f"invalid final receipt {exc}")
-                elif receipt.get("status") == "mount":
-                    update.update(reason=receipt["reason"], ready_at=time.time()+INTERVAL)
+                # Process exit and the release event are local facts. No CPU2 access is needed to stop.
+                job["last"] = job.pop("attempt")
+                job["last"].update(end=time.time(), exit_code=exit_code)
+                job["status"] = "awaiting_receipt"
+                self.event(key, a, "release")
+
+    def reconcile(self):
+        """Check remote results only after the CPU2 mount is known to be valid."""
+        for key, job in self.jobs.items():
+            if job["status"] != "awaiting_receipt":
+                continue
+            attempt = job["last"]
+            token = attempt["token"]
+            path = self.ops/"attempts"/token/"exit.json"
+            receipt = checked(path) if path.exists() else {}
+            check(receipt.get("token", token) == token, "wrong exit token")
+            folder = target(self.settings, self.tasks[key])
+            outcome = receipt.get("status")
+            kind = receipt.get("failure_kind", "transient")
+            reason = receipt.get("reason", f"interrupted attempt, exit={attempt['exit_code']}")
+            update = {}
+            if (folder/"done.json").exists():
+                try:
+                    done = verify(folder, job["signature"], full=outcome != "ok")
+                    check(outcome in (None, "ok", "mount", "retry") and
+                          receipt.get("checksum", done["checksum"]) == done["checksum"], key)
+                    update = dict(status="ok", checksum=done["checksum"], reason="verified",
+                                  failure_kind=None, recoverable=False)
+                except (ValueError, LookupError, TypeError, FileNotFoundError) as exc:
+                    kind, reason = "permanent", f"invalid final receipt {exc}"
+            elif outcome == "ok":
+                kind, reason = "permanent", "worker succeeded but final receipt is missing"
+            if not update:
+                update = dict(status="pending", reason=reason, failure_kind=kind, recoverable=kind != "permanent")
+                if kind == "mount":
+                    update["ready_at"] = time.time()+INTERVAL
                 else:
                     job["failures"] += 1
+                    job["window_failures"] = n = job.get("window_failures", 0)+1
                     delays = SPEC["retry_seconds"]
-                    job["reason"] = receipt.get("reason", f"interrupted attempt, exit={exit_code}")
-                    if receipt.get("status") == "failed" or job["failures"] > len(delays):
+                    if kind == "permanent" or n > len(delays):
                         update["status"] = "failed"
                     else:
-                        job["ready_at"] = time.time()+delays[job["failures"]-1]
-                job["last"] = job.pop("attempt")
-                job["last"]["end"] = time.time()
-                job.update(update)
-                self.event(key, a, "release")
+                        update["ready_at"] = time.time()+delays[n-1]
+            job.update(update)
+            job.setdefault("attempts", []).append(dict(token=token, started=attempt["started"], end=attempt["end"],
+                    uuid=attempt["uuid"], log=attempt["log"], error_type=receipt.get("error_type"), **update))
+            self.save()
 
     def ready(self):
         now = time.time()
@@ -330,7 +424,10 @@ class Scheduler:
             arm, f = spec["arm"], spec["freq"]
             alias = None
             if arm in C and spec["stage"] in REUSABLE and self.jobs[f+"/"+arm+"/bind"]["status"] == "ok":
-                owner = read(Path(self.settings["root"])/"evidence"/f/arm/"bind/binding.json")["owner"]
+                if (f, arm) not in self.owners:
+                    binding = Path(self.settings["root"])/"evidence"/f/arm/"bind/binding.json"
+                    self.owners[f, arm] = read(binding)["owner"]
+                owner = self.owners[f, arm]
                 if owner != arm:
                     check(owner in C[:C.index(arm)], "invalid alias chain")
                     alias = key.replace(f+"/"+arm+"/", f+"/"+owner+"/", 1)
@@ -383,15 +480,22 @@ class Scheduler:
 
     def scan(self):
         cards = probe_cards()
+        inventory = {str(i): c["uuid"] for i, c in cards.items()}
         initial_filters = self.settings["filters"]
         authorized = self.ops/"allowed.json"
         if not authorized.exists():
             check(not self.state["leases"] and not self.state.get("allowed_sha"), "missing frozen authorization")
+            confirmation = probe_cards()
+            if inventory != {str(i): c["uuid"] for i, c in confirmation.items()}:
+                raise RuntimeError("physical inventory changed during first authorization")
+            cards = confirmation
             permitted = pool(cards, initial_filters)
             check(permitted, "empty registered GPU authorization")
-            persist(authorized, dict(upper=permitted, filters=initial_filters))
+            persist(authorized, dict(upper=permitted, filters=initial_filters, inventory=inventory))
         allowed = checked(authorized)
         check(allowed["filters"] == initial_filters, "GPU authorization changed")
+        if not set(allowed["inventory"].values()).issubset(inventory.values()):
+            raise RuntimeError("temporarily missing GPUs from the registered physical inventory")
         check(self.state.setdefault("allowed_sha", digest(allowed)) == digest(allowed), "UUID ceiling changed")
         self.save()
         usable = set(allowed["upper"]) & set(pool(cards, constraints(self.requested)))
@@ -462,33 +566,26 @@ class Scheduler:
         return reason
 
     def run(self):
-        self.recover()
         while True:
-            try:
-                if self.stop.exists() and not self.active():
+            self.reap()
+            if self.stop.exists():
+                if not self.active():
                     self.status("stopped", exit_code=2)
                     return 2
+                self.paused = self.paused or "waiting for in-flight jobs"
+                self.status("draining", self.paused)
+            elif self.paused:
+                self.status("waiting_for_ownership", self.paused)
+            else:
                 roots()
-                self.reap()
-                if self.stop.exists():
-                    if not self.active():
-                        self.status("stopped", exit_code=2)
-                        return 2
-                    self.status("draining", self.paused or "waiting for in-flight jobs")
-                elif self.paused:
-                    self.status("waiting_for_ownership", self.paused)
-                else:
-                    ready = self.ready()
-                    if not self.active() and all(j["status"] in TERMINAL for j in self.jobs.values()):
-                        check(check_intervals(self.state["leases"], final=True) == self.state["peak"], "peak mismatch")
-                        self.status("reporting")
-                        return None
-                    why = self.dispatch(ready)
-                    waiting = any(self.tasks[k]["gpu"] and self.jobs[k]["status"] == "pending" for k in ready)
-                    self.status("waiting_for_gpu" if waiting else "running", why or (
-                        "busy, insufficient free memory, shared locks or six active slots" if waiting else ""))
-                time.sleep(2)
-            except (MountWait, subprocess.TimeoutExpired) as exc:
-                self.paused = str(exc)
-                self.status("waiting_for_mount", str(exc))
-                time.sleep(INTERVAL)
+                self.reconcile()
+                ready = self.ready()
+                if not self.active() and all(j["status"] in TERMINAL for j in self.jobs.values()):
+                    check(check_intervals(self.state["leases"], final=True) == self.state["peak"], "peak mismatch")
+                    self.status("reporting")
+                    return None
+                why = self.dispatch(ready)
+                waiting = any(self.tasks[k]["gpu"] and self.jobs[k]["status"] == "pending" for k in ready)
+                self.status("waiting_for_gpu" if waiting else "running", why or (
+                    "busy, insufficient free memory, shared locks or six active slots" if waiting else ""))
+            time.sleep(2)

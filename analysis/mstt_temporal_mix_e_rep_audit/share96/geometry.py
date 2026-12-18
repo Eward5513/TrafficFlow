@@ -1,5 +1,4 @@
 """Balanced-grid functional ANOVA. The three-way remainder is materialized one position at a time."""
-from itertools import combinations
 import shutil
 
 import numpy as np
@@ -9,31 +8,34 @@ from MSTT.model.representation import effective
 from MSTT.rep_evidence import ROOT
 from MSTT.run_contract import _torch_load
 from analysis.mstt_temporal_mix_e_stage2_audit.common import MAIN, TABLES, check, read, write
-from . import C, REFS, SPEC
+from . import C, FREQ, REFS, SPEC
+from .components import ADAPTIVE_AXES, HOUR_AXES, ST_AXES, TEMPLATE, components, removal, segment
 
 
 def terms(x, axes, weights=None):
     # Return all lower moments. Retain singleton dimensions for correct orthogonal broadcasting.
-    components = {}
+    names = components(axes)
+    lower = {}
     dims = range(len(axes))
-    for degree in range(len(axes)):
-        for keep in combinations(dims, degree):
-            value = x
-            for axis in dims:
-                if axis not in keep:
-                    if weights is not None:
-                        w = weights[axis]
-                        shape = [1]*x.ndim
-                        shape[axis] = len(w)
-                        value = (value*(w/w.sum()).reshape(shape)).sum(axis, keepdim=True)
-                    else:
-                        value = value.mean(axis, keepdim=True, dtype=torch.float64)
-            value = value.double()
-            for previous, part in components.items():
-                if set(previous).issubset(keep):
-                    value = value-part
-            components[keep] = value
-    return {"_".join(axes[i] for i in group) or "constant": v for group, v in components.items()}
+    for keep, name in names.items():
+        if len(keep) == len(axes):
+            continue
+        value = x
+        for axis in dims:
+            if axis not in keep:
+                if weights is not None:
+                    w = weights[axis]
+                    shape = [1]*x.ndim
+                    shape[axis] = len(w)
+                    value = (value*(w/w.sum()).reshape(shape)).sum(axis, keepdim=True)
+                else:
+                    value = value.mean(axis, keepdim=True, dtype=torch.float64)
+        value = value.double()
+        for previous, part in lower.items():
+            if set(previous).issubset(keep):
+                value = value-part
+        lower[keep] = value
+    return {names[key]: v for key, v in lower.items()}
 
 
 def slices(x, axes, weights=None):
@@ -41,7 +43,7 @@ def slices(x, axes, weights=None):
     for i in range(x.shape[0]):
         slab = x[i].double()
         parts = {name: part[i if part.size(0) > 1 else 0].expand_as(slab) for name, part in lower.items()}
-        parts["_".join(axes)] = slab-sum(parts.values())
+        parts[components(axes)[tuple(range(len(axes)))]] = slab-sum(parts.values())
         yield i, slab, parts
 
 
@@ -98,7 +100,7 @@ def geometry(x, name, weights=None):
             u = slab.flatten(0, -2).double()
             gram += u.T @ u
         return dict(shape=list(x.shape), spectrum=torch.linalg.eigvalsh(gram).clamp_min(0).sqrt().tolist(),
-                    decomposition=decompose(x, ("position", "road", "hour")))
+                    decomposition=decompose(x, HOUR_AXES))
     x = x.double()
     flat = x.reshape(-1, x.size(-1))
     singular = torch.linalg.svdvals(flat-flat.mean(0))
@@ -109,7 +111,7 @@ def geometry(x, name, weights=None):
     if name == "jointhour":
         result["within_hour_max"] = float(x.reshape(2, 24, 8).mean(0).abs().max())
     if x.ndim == 3:
-        axes = ("space", "time") if name == "st" else ("position", "road")
+        axes = ST_AXES if name == "st" else ADAPTIVE_AXES
         result["uniform"] = decompose(x, axes)
         if weights is not None:
             result["train_product"] = decompose(x, axes, weights)
@@ -180,7 +182,7 @@ def static(study, arm, role, out):
         mean = np.asarray(study.training()["mean"])
         ids = np.sort(np.argsort(-mean, kind="stable")[422:])
         # Fixed last snapshot only for exploratory clustering.
-        last = _torch_load(path/ROOT/"weights_100.pt")["adaptive.adaptive_embedding"]
+        last = study.snapshot_weights(arm, 100)["adaptive.adaptive_embedding"]
         if last.ndim == 4:
             last = last.mean(2)
         labels = balanced(last[:, ids].transpose(0, 1).flatten(1).numpy(), out/"exploratory.json")
@@ -189,6 +191,37 @@ def static(study, arm, role, out):
     seconds = sum(row.get("epoch_total_seconds", 0) for row in history)
     return dict(counts=counts, source=job["run_id"], epoch_seconds=seconds,
                 windows_per_second=100*len(study.data())/seconds if seconds else None)
+
+
+@torch.no_grad()
+def residual(study, arm, out):
+    """Compare deviations over identical, observed position/hour cells in every frequency."""
+    from .grouping import balanced
+    check(arm == "A56", arm)
+    dates = np.stack([read(study.root/"evidence"/f/"data/prepare/training.json")["distinct_dates"]
+                      for f in FREQ])
+    check(dates.shape == (len(FREQ), 12, 48), "A56 training supports")
+    keep = dates.min(0) >= SPEC["min_support"]
+    keep[keep.sum(1) < 2] = False
+    np.savez_compressed(out/"support.npz", frequencies=FREQ, distinct_dates=dates, keep=keep)
+    ids = np.sort(np.argsort(-np.asarray(study.training()["mean"]), kind="stable")[422:])
+    labels = None
+    if keep.any():
+        table = study.snapshot_weights(arm, 100)["adaptive.adaptive_embedding"]
+        check(table.shape == (12, 1406, 48, 56), "A56 axes")
+        features = np.empty((len(ids), int(keep.sum()), 56))
+        offset = 0
+        for r in np.flatnonzero(keep.any(1)):
+            slab = table[r, ids][:, keep[r]].double()
+            width = slab.shape[1]
+            features[:, offset:offset+width] = (slab-slab.mean(1, keepdim=True)).numpy()
+            offset += width
+        check(offset == keep.sum(), "residual coverage")
+        labels = balanced(features.reshape(len(ids), -1), out/"starts.json")
+    result = dict(source="epoch100", cells=int(keep.sum()), minimum_dates=SPEC["min_support"],
+                  available=labels is not None)
+    write(out/"clusters.json", dict(result, ids=ids, labels=labels))
+    return result
 
 
 def intervention(key, op, x):
@@ -203,18 +236,18 @@ def intervention(key, op, x):
         if key == "jointhour":
             order = np.r_[order, order+24]
         return x.index_select(axis, torch.as_tensor(order, device=x.device))
-    if op in ("independent_mean", "shared_mean", "rotate_templates"):
+    if op in TEMPLATE:
         change = x.clone()
         sl = slice(0, 422) if op == "independent_mean" else slice(422, None)
         change[:, sl] = x[:, sl].roll(1, 1) if op == "rotate_templates" else x[:, sl].mean(1, True)
         return change
-    if op.startswith(("drop_node16_", "drop_tail32_")):
-        _, segment, term = op.split("_", 2)
-        sl = slice(None, 16) if segment == "node16" else slice(16, None)
+    sl, sub_op = segment(op)
+    if sl is not None:
+        check(key == "adaptive" and x.shape[-1] == 48, op)
         change = x.clone()
-        change[..., sl] = intervention(key, "drop_"+term, x[..., sl])
+        change[..., sl] = intervention(key, sub_op, x[..., sl])
         return change
-    axes = ("space", "time") if key == "st" else ("position", "road") + (("hour",) if x.ndim == 4 else ())
+    axes = ST_AXES if key == "st" else HOUR_AXES if x.ndim == 4 else ADAPTIVE_AXES
     changed = torch.empty_like(x)
     for i, slab, parts in slices(x, axes):
         if op == "mean_interaction":
@@ -222,6 +255,5 @@ def intervention(key, op, x):
         elif op == "interaction_only":
             changed[i] = parts["space_time"]
         else:
-            term = op.removeprefix("drop_")
-            changed[i] = slab-parts["space_time" if term == "interaction" else term]
+            changed[i] = slab-parts[removal(axes, op)]
     return changed

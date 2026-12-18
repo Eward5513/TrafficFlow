@@ -14,7 +14,7 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import (
 )
 from analysis.mstt_temporal_mix_e_stage2_single_frequency.archive import inventory
 from ..delivery import deliver
-from . import BATCH, C, FREQ, OLD, REPORT, REUSABLE, SPEC, Study, control, matrix
+from . import BATCH, C, FREQ, OLD, REPORT, REUSABLE, SNAPS, SPEC, Study, control, matrix
 from .parts import verify
 from .runtime import checked, identity
 from .scheduler import DONE, TERMINAL, check_intervals, signature, target
@@ -108,12 +108,39 @@ def verify_job(study, spec, folder, result):
         for s in SEEDS:
             check(read(folder/str(s)/"done.json")["result"]["windows"] == result["windows"], s)
     elif stage == "replay":
-        for s in SEEDS:
-            rec = read(folder/str(s)/"done.json")["result"]
-            check(rec["passed"] and [rec["role"], rec["split"], rec["seed"]] == spec["args"]+[s], folder)
+        rec = read(folder/"verification/done.json")["result"]
+        check(rec["passed"] and [rec["role"], rec["split"], rec["seed"]] == spec["args"] and
+              all(result[k] == v for k, v in rec.items()), folder)
     elif stage == "intervene":
-        check(result["windows"] == 128 and result["quotas"] == list(QUOTAS) and
+        seed = spec["args"][-1]
+        check(result["windows"] == QUOTAS[SEEDS.index(seed)] and result["seed"] == seed and
               result["conditions"] == ["baseline", *spec["conditions"]], folder)
+    elif stage in ("directions", "graph"):
+        check([result["side"], result["loss"]] == spec["args"][:2], folder)
+        side = "A" if result["side"] == "A" else "B"
+        check(result["probe"] == study.training()["hashes"][side], folder)
+        if stage == "graph":
+            check(result["edges"] > 0 and (folder/(result["loss"]+".npz")).is_file(), folder)
+        else:
+            check(result["epoch"] == spec["args"][2], folder)
+    elif stage == "review":
+        check(result["B"] == study.training()["hashes"]["B"] and result["loss"] == spec["args"][0] and
+              set(result["groups"]) == {arm, C[C.index(arm)-1]} and
+              all(v["roads"] == 984 for v in result["groups"].values()), folder)
+    elif stage == "replacement":
+        scores = read(folder/"replacement.json")
+        check(result["B"] == study.training()["hashes"]["B"] and set(scores) == {arm, C[C.index(arm)-1]}
+              and len({r["probe_batch"] for r in scores.values()}) == 1
+              and all(r["count"] == len(study.training()["B"])*1406 and r["mapping"] == digest(study.mapping(k))
+                      for k, r in scores.items()), folder)
+    elif stage == "match":
+        check(result["A"] == study.training()["hashes"]["A"] and result["epochs"] == SNAPS
+              and all(result[a] == digest(study.mapping(a)) for a in ("C1", "C2")), folder)
+    elif stage == "residual":
+        check(result["available"] == (result["cells"] > 0) and result["source"] == "epoch100", folder)
+    elif stage == "gradient":
+        check([result["epoch"], result["side"]] == spec["args"] and
+              result["probe"] == study.training()["hashes"][result["side"]], folder)
     elif stage == "cost":
         check(result["conditions"] == 4218, folder)
 
@@ -196,6 +223,8 @@ def build(settings, tasks, state):
     check(out.resolve() == out, out)
     out.mkdir(parents=True)
     evidence, bindings, sources, studies = collect(settings, tasks, state, out)
+    from .effects import export
+    interventions = export(out, settings, tasks, jobs, evidence)
     aliases = {k: v for k, v in bindings.items() if k.split("/")[1] != v["owner"]}
     def counts(stages):
         return Counter(jobs[k]["status"] for k, spec in tasks.items() if spec["stage"] in stages)
@@ -220,6 +249,7 @@ def build(settings, tasks, state):
     errors = {k: v for k, v in jobs.items() if v["status"] not in DONE}
     complete = not errors
     if complete:
+        check(interventions["families"] == interventions["complete"] == 160, "incomplete intervention draws")
         check(len(evidence) == len(tasks) and len(bindings) == 32 and
               training["ok"] == archives["ok"] == publication["ok"] == 32-len(aliases), "incomplete training")
     phase = "complete" if complete else "partial" if evidence else "blocked"
@@ -228,7 +258,7 @@ def build(settings, tasks, state):
     coverage = dict(batch=BATCH, phase=phase, exit_code=code, complete=complete, logical_slots=32,
                     actual_started=attempted, actual_completed=training["ok"], equivalent=len(aliases),
                     accepted_reuse=archives["reused"], training=training, evaluation=evaluation,
-                    publication=publication, archive=archives, audit=audit, errors=errors,
+                    publication=publication, archive=archives, audit=audit, interventions=interventions, errors=errors,
                     jobs=Counter(j["status"] for j in jobs.values()), peak_gpu=peak)
     summary = summarize(out, studies, evidence, bindings)
     manifest = dict(settings=settings, protocol=PROTOCOL, spec=SPEC, state=digest(state),
@@ -237,8 +267,9 @@ def build(settings, tasks, state):
     for name, doc in dict(manifest=manifest, coverage=coverage, summary=summary, sources=sources, aliases=aliases,
             mappings=bindings, plan=tasks, resource_plan=plan, leases=state["leases"], jobs=jobs,
             acceptance={k: j for k, j in jobs.items() if tasks[k]["stage"] in
-                        ("static", "prediction", "intervene", "replay", "gradient", "update")},
-            QC=dict(complete=complete, peak_gpu=peak, verified_intervals=True, failures=errors,
+                        ("static", "prediction", "intervene", "replay", "gradient", "update", "directions",
+                         "graph", "replacement", "review", "match", "residual", "joint", "offline_graph")},
+            QC=dict(complete=complete, peak_gpu=peak, verified_intervals=True, failures=errors, interventions=interventions,
                     signatures=len(evidence), inventory_checked=list(sources), paired=summary["paired"])).items():
         write(out/(name+".json"), doc)
     for name in ("resources.jsonl", "leases.jsonl", "allowed.json"):

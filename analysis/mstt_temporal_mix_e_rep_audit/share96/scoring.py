@@ -13,7 +13,7 @@ import torch
 from MSTT.data.road_flow_classes import flow_deciles
 from MSTT.rep_evidence import fingerprint
 from analysis.mstt_temporal_mix_e_stage2_audit.common import (
-    MAIN, LOSS, PROTOCOL, QUOTAS, SEEDS, STATES, check, csv_table, digest, read, rows, sha, write,
+    MAIN, PROTOCOL, QUOTAS, SEEDS, STATES, check, csv_table, digest, read, rows, sha, write,
 )
 from analysis.mstt_temporal_mix_e_stage2_audit.metrics import (
     aggregate, archive, metrics, moments, numbers, output_rows, physical_diagnostics,
@@ -204,68 +204,63 @@ def formal(run, model, data, split, seed, job, role, bounds):
 
 
 @torch.no_grad()
-def replay(study, arm, role, split, out):
+def replay(study, arm, role, split, seed, out):
     key, job = study.source_job(arm)
     run, model, _, counts = study.restore(arm, role)
     check(not model.training and run.config["amp"] == "none" and not torch.backends.cuda.matmul.allow_tf32,
           "replay math mode")
-    reports, failed = [], {}
-    for seed in SEEDS:
-        def one(folder):
-            records = index(study, split, seed)
-            with paired(study, key, role, split, seed) as (expected, data, bounds, official, _):
-                for attempt in range(2):
-                    repeated = formal(run, model, data, split, seed, job, role, bounds) if attempt else None
-                    maxima = np.zeros((2, 4))
-                    scores = np.zeros((2, 4))
-                    failure = 0
-                    for start, end in zip(bounds, bounds[1:]):
-                        # Use precisely the DataLoader boundaries and the same trainer.predict_with_aux path.
-                        values = (repeated[:, start:end] if attempt else
-                                  predict(run, model, data, list(range(start, end))))
-                        check(np.isfinite(values).all(), "nonfinite replay")
-                        ref = expected[:, start:end]
-                        delta = abs(values-ref)
-                        limit = PROTOCOL["atol"]+PROTOCOL["rtol"]*abs(ref)
-                        scores += abs(values.astype(float)-data.y_raw[start:end, 0]).sum((1, 2))
-                        maxima = np.maximum(maxima, delta.max((1, 2)))
-                        if (delta > limit).any():
-                            with gzip.open(folder/f"anomalies_{attempt}_{start}.csv.gz", "wt", newline="") as stream:
-                                writer = csv.writer(stream)
-                                writer.writerow(["key", "role", "split", "seed", "output", "state", "sample",
-                                    "date", "slot", "road_id", "node_index", "official", "replay",
-                                    "delta", "threshold", "start", "end"])
-                                for output, offset, i, state in np.argwhere(delta > limit):
-                                    ix = output, offset, i, state
-                                    row = records[start+offset]
-                                    writer.writerow([key, role, split, seed, OUTPUTS[output], STATES[state],
-                                        start+offset, row["date"], row["target_slot"], run.graph_info["node_ids"][i],
-                                        i, ref[ix], values[ix], delta[ix], limit[ix], start, end])
-                        failure += int((delta > limit).sum())
-                    actual = scores/(len(data)*1406)
-                    target = abs(expected.astype(float)-data.y_raw[:, 0]).mean((1, 2))
-                    printed = [official["per_seed"][str(seed)][state+"_mae"] for state in STATES]
-                    ok = failure == 0 and np.max(abs(actual-target)) <= PROTOCOL["mae_atol"] and np.max(
-                        abs(actual[0]-printed)) <= PROTOCOL["mae_atol"]
-                    rec = dict(source=key, role=role, split=split, seed=seed, checkpoint=job["checkpoints"][role],
-                               attempt=attempt, boundaries=bounds, raw_final_order=OUTPUTS, passed=bool(ok),
-                               max_abs=maxima, mae=actual, archive_mae=target, reported=printed, failures=failure)
-                    write(folder/f"pass_{attempt}.json", rec)
-                    if ok:
-                        return rec
-                    if attempt == 0:
-                        # Rebuild a clean model and the formal evaluation loader including its true tail.
-                        _, fresh, _, _ = study.restore(arm, role)
-                        model.load_state_dict(fresh.state_dict(), strict=True)
-                        del fresh
-                raise ValueError(f"{key}/{role}/{split}/{seed} replay mismatch after two passes")
-        try:
-            reports.append(block(study, out/str(seed), [role, split, seed, job["checkpoints"][role]], one))
-        except ValueError as exc:
-            failed[str(seed)] = str(exc)
-            write(out/"failed_seeds.json", failed)
-    check(not failed, failed)
-    return dict(role=role, split=split, seeds=len(reports), epoch=counts["epoch"])
+
+    def one(folder):
+        records = index(study, split, seed)
+        with paired(study, key, role, split, seed) as (expected, data, bounds, official, _):
+            for attempt in range(2):
+                repeated = formal(run, model, data, split, seed, job, role, bounds) if attempt else None
+                maxima = np.zeros((2, 4))
+                scores = np.zeros((2, 4))
+                failure = 0
+                for start, end in zip(bounds, bounds[1:]):
+                    # Use precisely the DataLoader boundaries and the same trainer.predict_with_aux path.
+                    values = (repeated[:, start:end] if attempt else
+                              predict(run, model, data, list(range(start, end))))
+                    check(np.isfinite(values).all(), "nonfinite replay")
+                    ref = expected[:, start:end]
+                    delta = abs(values-ref)
+                    limit = PROTOCOL["atol"]+PROTOCOL["rtol"]*abs(ref)
+                    scores += abs(values.astype(float)-data.y_raw[start:end, 0]).sum((1, 2))
+                    maxima = np.maximum(maxima, delta.max((1, 2)))
+                    if (delta > limit).any():
+                        with gzip.open(folder/f"anomalies_{attempt}_{start}.csv.gz", "wt", newline="") as stream:
+                            writer = csv.writer(stream)
+                            writer.writerow(["key", "role", "split", "seed", "output", "state", "sample",
+                                "date", "slot", "road_id", "node_index", "official", "replay",
+                                "delta", "threshold", "start", "end"])
+                            for output, offset, i, state in np.argwhere(delta > limit):
+                                ix = output, offset, i, state
+                                row = records[start+offset]
+                                writer.writerow([key, role, split, seed, OUTPUTS[output], STATES[state],
+                                    start+offset, row["date"], row["target_slot"], run.graph_info["node_ids"][i],
+                                    i, ref[ix], values[ix], delta[ix], limit[ix], start, end])
+                    failure += int((delta > limit).sum())
+                actual = scores/(len(data)*1406)
+                target = abs(expected.astype(float)-data.y_raw[:, 0]).mean((1, 2))
+                printed = [official["per_seed"][str(seed)][state+"_mae"] for state in STATES]
+                ok = failure == 0 and np.max(abs(actual-target)) <= PROTOCOL["mae_atol"] and np.max(
+                    abs(actual[0]-printed)) <= PROTOCOL["mae_atol"]
+                rec = dict(source=key, role=role, split=split, seed=seed, checkpoint=job["checkpoints"][role],
+                           attempt=attempt, boundaries=bounds, raw_final_order=OUTPUTS, passed=bool(ok),
+                           max_abs=maxima, mae=actual, archive_mae=target, reported=printed, failures=failure)
+                write(folder/f"pass_{attempt}.json", rec)
+                if ok:
+                    return rec
+                if attempt == 0:
+                    # Rebuild a clean model and the formal evaluation loader including its true tail.
+                    _, fresh, _, _ = study.restore(arm, role)
+                    model.load_state_dict(fresh.state_dict(), strict=True)
+                    del fresh
+            raise ValueError(f"{key}/{role}/{split}/{seed} replay mismatch after two passes")
+
+    rec = block(study, out/"verification", [role, split, seed, job["checkpoints"][role]], one)
+    return dict(rec, epoch=counts["epoch"])
 
 
 def labels_for(study, arm, run):
@@ -277,7 +272,8 @@ def labels_for(study, arm, run):
 
 
 @torch.no_grad()
-def intervene(study, arm, role, split, out):
+def intervene(study, arm, role, split, seed, out):
+    from .runtime import failure_kind, persist
     run, model, tables, counts = study.restore(arm, role)
     manifest = study.prep(study.freq)/("windows.csv" if split == "validation" else "test_windows.csv")
     probes = list(rows(manifest))
@@ -286,24 +282,33 @@ def intervene(study, arm, role, split, out):
     labels = labels_for(study, arm, run)
     indexed = probe_groups(probes, labels)
     support = probe_support(indexed, labels, [arm, role, split])
-    datasets = {s: study.data(split, s) for s in SEEDS}
-    truth = np.stack([datasets[s].y_raw[i, 0] for s, i in ids])
-    size = SPEC["probe_batch"]
+    # Reindex only this draw, retaining the common date and class vocabulary for pooling.
+    selected = [r for r in probes if int(r["sampling_seed"]) == seed]
+    local = indexed[0], probe_groups(selected, labels)[1]
+    groups = {key: list(names) for key, names in indexed[0].items()}
+    sizes = {k: [support[str(seed), k, label] for label in names] for k, names in groups.items()}
+    quota = QUOTAS[SEEDS.index(seed)]
+    check(len(selected) == quota, seed)
+    data = study.data(split, seed)
+    truth = np.stack([data.y_raw[int(r["sample_index"]), 0] for r in selected])
 
     def infer():
-        return forward_probes(run, model, datasets, size, probes)
+        return forward_probes(run, model, {seed: data}, SPEC["probe_batch"], selected)
 
     original = {k: v.detach().clone() for k, v in tables.items()}
     hashes = {k: fingerprint(v) for k, v in original.items()}
     base = infer()
-    training = study.training()
-    train_ids = [r["sample_index"] for r in training["screen"]]
-    train = study.data()
-    train_pred = predict(run, model, train, train_ids)
-    train_error = abs(train_pred-train.y_raw[train_ids, 0])
-    np.savez_compressed(out/"train_eval.npz", samples=train_ids, absolute=train_error)
-    baseline = {tag: values for tag, _, values in summarize(base, truth, probes, labels, indexed=indexed)}
-    conditions_done = []
+    check(np.isfinite(base).all(), "nonfinite intervention baseline")
+    identity = dict(manifest=sha(manifest), seed=seed, tables=hashes, baseline=fingerprint(torch.from_numpy(base)))
+    train_eval = None
+    if seed == SEEDS[0]:
+        train_ids = [r["sample_index"] for r in study.training()["screen"]]
+        train = study.data()
+        train_pred = predict(run, model, train, train_ids)
+        train_error = abs(train_pred-train.y_raw[train_ids, 0])
+        np.savez_compressed(out/"train_eval.npz", samples=train_ids, absolute=train_error)
+        train_eval = train_error.mean((1, 2))
+    passed, failures = [], {}
     for name in ["baseline", *conditions(arm)]:
         def evaluate(folder):
             changes = {}
@@ -316,21 +321,32 @@ def intervene(study, arm, role, split, out):
             with swapped(tables, original, changes):
                 pred = infer() if changes else base
             check(all(fingerprint(tables[k]) == hashes[k] for k in changes), f"restore failed {name}")
-            result = []
-            for (variant, field), names, sums in summarize(pred, truth, probes, labels, indexed=indexed):
-                for row in output_rows(sums, names, {"base": baseline[variant, field]}):
-                    windows, roads = support[row["sampling_seed"], field, row["group"]]
-                    if "count" in row:
-                        check(row["count"] == windows*roads, (name, field, row))
-                    result.append(dict(row, output=variant, field=field, windows=windows, roads=roads))
-            shift = abs(pred-base)
-            per_seed = [shift[:, [s == seed for s, _ in ids]].mean((1, 2), dtype=float) for seed in SEEDS]
-            csv_table(folder/"effects.csv", result)
-            return dict(name=name, parameter_space="raw before any centering", noop=bool(np.array_equal(base, pred)),
-                        pooled_shift=shift.mean((1, 2), dtype=float), seed_shifts=per_seed,
-                        mean_shift=np.mean(per_seed, 0), std_shift=np.std(per_seed, 0, ddof=1))
-        conditions_done.append(block(study, out/name.replace("/", "-"), [name, sha(manifest), hashes], evaluate))
+            records = {}
+            for (variant, field), names, sums in summarize(pred, truth, selected, labels, indexed=local):
+                stats = sums[SEEDS.index(seed)]
+                for row, (windows, roads) in zip(stats, sizes[field], strict=True):
+                    check(np.all(row[:, 4] == windows*roads), (name, field, seed))
+                records[variant+"_"+field] = stats
+            np.savez_compressed(folder/"sums.npz", **records)
+            return dict(name=name, seed=seed, windows=quota, parameter_space="raw before any centering",
+                        noop=bool(np.array_equal(base, pred)), shift=abs(pred-base).mean((1, 2), dtype=float))
+
+        try:
+            block(study, out/name.replace("/", "-"), [identity, name], evaluate)
+            passed.append(name)
+        except Exception as exc:
+            kind = failure_kind(exc)
+            if kind == "mount" or name == "baseline":
+                raise
+            # A failed operation may continue only with fully restored input tables.
+            check(all(fingerprint(tables[k]) == hashes[k] for k in tables), f"corrupt tables after {name}")
+            failures[name] = dict(kind=kind, error=repr(exc))
     check(np.allclose(infer(), base, rtol=PROTOCOL["rtol"], atol=PROTOCOL["atol"]), "restored replay")
-    write(out/"conditions.json", conditions_done)
-    return dict(windows=len(ids), quotas=QUOTAS, sha=sha(manifest), epoch=counts["epoch"],
-                conditions=[item["name"] for item in conditions_done], eval_train_mae=train_error.mean((1, 2)))
+    persist(out/"conditions.json", dict(signature=study.signature, identity=identity, groups=groups, sizes=sizes,
+                                       passed=passed, failures=failures, restored=True))
+    if failures:
+        if any(f["kind"] == "permanent" for f in failures.values()):
+            raise ValueError(f"failed intervention conditions {failures}")
+        raise RuntimeError(f"retry intervention conditions {failures}")
+    return dict(seed=seed, windows=quota, sha=identity["manifest"], epoch=counts["epoch"],
+                conditions=passed, eval_train_mae=train_eval)
