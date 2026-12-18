@@ -1,4 +1,5 @@
 """Balanced-grid functional ANOVA. The three-way remainder is materialized one position at a time."""
+import math
 import shutil
 
 import numpy as np
@@ -7,7 +8,7 @@ import torch
 from MSTT.model.representation import effective
 from MSTT.rep_evidence import ROOT
 from MSTT.run_contract import _torch_load
-from analysis.mstt_temporal_mix_e_stage2_audit.common import MAIN, TABLES, check, read, write
+from analysis.mstt_temporal_mix_e_stage2_audit.common import MAIN, TABLES, check, digest, read, write
 from . import C, FREQ, REFS, SPEC
 from .components import ADAPTIVE_AXES, HOUR_AXES, ST_AXES, TEMPLATE, components, removal, segment
 
@@ -122,6 +123,54 @@ def geometry(x, name, weights=None):
     return result
 
 
+def check_observed_steps(steps):
+    # Evidence.observed_step records the first batch and then selected batches in training order.
+    memory = ("allocated_before_step", "allocated_after_step", "process_peak_before",
+              "process_peak_after", "process_reserved_peak")
+    fields = {"step", "samples", "host_seconds", "windows_per_second", *memory}
+    check(isinstance(steps, list) and steps, "expected a nonempty steps list")
+    previous = -1
+    for i, row in enumerate(steps):
+        check(isinstance(row, dict), f"steps[{i}] must be an object")
+        difference = fields.symmetric_difference(row)
+        check(not difference, f"steps[{i}] unexpected or missing fields {sorted(difference)}")
+        step = row["step"]
+        check(type(step) is int and step > previous and (i > 0 or step == 0), f"steps[{i}] invalid step order")
+        previous = step
+        check(type(row["samples"]) is int and row["samples"] > 0, f"steps[{i}] invalid samples")
+        for key in memory:
+            check(type(row[key]) is int and row[key] >= 0, f"steps[{i}] invalid {key}")
+        seconds, rate = row["host_seconds"], row["windows_per_second"]
+        check(type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0,
+              f"steps[{i}] invalid host_seconds")
+        valid_rate = rate is None if seconds == 0 else type(rate) in (int, float) and math.isfinite(rate) and rate > 0
+        check(valid_rate, f"steps[{i}] invalid windows_per_second")
+
+
+def copy_a56_monitoring(source, out, frequency, run_id):
+    # Copy required files explicitly so a stale destination cannot hide a missing input on retry.
+    names = ["identity.json", *(f"observed_{n}.json" for n in range(1, 101))]
+    for n, name in enumerate(names):
+        context = f"{frequency}/A56 epoch {n or '1-100'} file {name}"
+        try:
+            shutil.copyfile(source/name, out/name)
+            record = read(out/name)
+            check(isinstance(record, dict), "expected a JSON object")
+            if name == "identity.json":
+                check(record.get("run_id") == run_id, "run_id mismatch")
+                identity = digest(record)
+                continue
+            check(type(record.get("epoch")) is int and record["epoch"] == n, "epoch mismatch")
+            check(record.get("identity") == identity, "identity.json digest mismatch")
+            check_observed_steps(record.get("steps"))
+        except OSError as exc:
+            # Keep the errno for the worker's mount and retry classification.
+            raise OSError(exc.errno, f"{context} - {exc}") from exc
+        except (ValueError, OverflowError, RecursionError) as exc:
+            raise ValueError(f"{context} - {exc}") from exc
+    return set(names)
+
+
 @torch.no_grad()
 def static(study, arm, role, out):
     key, job = study.source_job(arm)
@@ -175,8 +224,12 @@ def static(study, arm, role, out):
         if (path/name).exists():
             shutil.copyfile(path/name, out/name)
     if arm not in REFS:
+        copied = set()
+        if arm == "A56" and role == MAIN:
+            copied = copy_a56_monitoring(path/ROOT, out, study.freq, job["run_id"])
         for file in (path/ROOT).glob("*.json"):
-            shutil.copyfile(file, out/file.name)
+            if file.name not in copied:
+                shutil.copyfile(file, out/file.name)
     if arm in ("A48", "A56") and role == MAIN:
         from .grouping import balanced
         mean = np.asarray(study.training()["mean"])
