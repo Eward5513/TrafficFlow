@@ -80,6 +80,48 @@ def weighted_groups(rows):
     return summary
 
 
+def history_section(folder):
+    lines = ["## A 组验证子面板的历史响应", "",
+             "前三项固定时间标识和全网末步，只换前 11 步。时段对照固定全部动态量，只换同日时段。"
+             "流入变化为投影后预测绝对变化的均值，ΔMAE 为干预后减原始值，正数表示误差增大。"
+             "两者单位均为辆/5 分钟。", "",
+             "|频率|置换项|有效道路窗口|无效面板|hidden 最大变化|流入变化|ΔMAE|历史正对照|",
+             "|---|---|---:|---:|---:|---:|---:|---|"]
+    labels = {"history_states": "四状态", "history_aux": "速度与计数",
+              "history_all": "历史六通道", "time_only": "日内时段"}
+    changed, unchanged, missing = [], [], []
+
+    def number(x):
+        return "NA" if x is None else f"{x:.6g}"
+
+    for f in FREQ:
+        summary = read(folder/f/"history_summary.json")
+        for key, label in labels.items():
+            row = summary[key]["overall"]
+            status = "—"
+            if key == "history_all":
+                valid = row["panels"] - row["invalid_panels"]
+                status = f'{valid-row["failed_panels"]}/{valid} 通过' if valid else "无有效干预"
+                if not valid:
+                    missing.append(f)
+                elif row["final_pred"]["maximum"] > 0:
+                    changed.append(f)
+                else:
+                    unchanged.append(f)
+            lines.append(f'|{f}|{label}|{row["effective"]}/{row["total"]}|{row["invalid_panels"]}|'
+                         f'{number(row["hidden"]["maximum"])}|{number(row["final_inflow"]["mean"])}|'
+                         f'{number(row["final_mae"]["delta_mae"])}|{status}|')
+    lines.append("")
+    for freqs, text in ((changed, "固定时段后，置换全部历史动态量仍改变了最终预测。"),
+                        (unchanged, "固定时段后，未观察到最终预测变化。"), (missing, "缺少有效的全历史置换。")):
+        if freqs:
+            lines.append("、".join(freqs) + " 在本面板上" + text)
+    lines.extend(["历史正对照按有效面板分别检查历史六通道置换的 hidden 最大绝对变化是否超过 1e-6。"
+                  "隐藏层变化本身不能证明预测改善。部分通道置换可能破坏物理关联，四项差值不可相加，也不能解释为独立因果贡献。"
+                  "该诊断不参与训练、选轮或正式测试评分。", ""])
+    return lines
+
+
 def report(batch, folder):
     generation = folder.name
     base = PACKAGE / "report/gpu4" / BATCH
@@ -168,6 +210,7 @@ def report(batch, folder):
                       f"道路净改善最低为 {road.freq} 的 {road.edge_id}（{road.net:.1f}）。"
                       f"日均 C−A 最大为 {day.freq} 的 {day.date}（{day.difference:+.5f}）。"
                       f"反向修正累计损害 {dr.loc['opposite','damage']:.1f}，同向过冲损害 {dr.loc['overshot','damage']:.1f}。", ""])
+    lines.extend(history_section(tmp))
     lines.extend(["![四频比较](mae.png)", "![观测分档](benefit.png)", "![新息曲线](innovation.png)",
                   "## 解释范围", "",
                   "A 仅移除当前片显式输入。前片末存量与当前初存量的相等比例见各频 data.json。"

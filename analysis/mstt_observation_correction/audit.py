@@ -20,6 +20,11 @@ N = 1406
 T = 277
 KEYS = ("day_index", "target_slot", "window_start_slot")
 FIELDS = ("hidden", "raw_pred", "final_pred", "correction_weights")
+PANEL_SLOTS = (11, 84, 117, 171, 212, 287)
+INTERVENTIONS = {"history_states": slice(0, 4), "history_aux": slice(4, 6),
+                 "history_all": slice(0, 6), "time_only": None}
+RESPONSE_UNITS = {"hidden": "activation", "raw_pred": "target z", "final_pred": "target z",
+                  "raw_inflow": "vehicles/5min", "final_inflow": "vehicles/5min"}
 
 
 def array(x):
@@ -38,7 +43,118 @@ def compare(actual, expected, label, changed=None):
                 mean=float(diff.mean()), quantiles=np.quantile(diff, [.5, .95, .99]).tolist())
 
 
-def isolation(models, batch):
+def time_indices(model, batch):
+    from MSTT.trainer import _day_type, time_features
+
+    tod, _ = time_features(batch, 12)
+    kind = _day_type(model, batch)
+    joint = kind * 24 + tod // 12
+    tables = model.embedding.time_tables
+    require(tables.layout == "tod_jointhour" and
+            torch.equal(tables(tod, kind), torch.cat((tables.tod[tod], tables.jointhour[joint]), -1)),
+            "unexpected time lookup")
+    return {"tod": tod, "joint_hour": joint}
+
+
+def history_probe(model, original, baseline, name, part, indices):
+    """Keep receiver labels and road order. Only the six-window batch axis supplies donors."""
+    alt = {k: v.clone() for k, v in original.items()}
+    fields = ("window_start_slot", "target_slot") if part is None else ("x", "x_raw")
+    changed = {}
+    for k in fields:
+        source = original[k] if part is None else original[k][:, :-1, :, part]
+        selected = alt[k] if part is None else alt[k][:, :-1, :, part]
+        selected.copy_(source.roll(1, dims=0))
+        changed[k] = (selected != source).reshape(len(PANEL_SLOTS), -1).sum(1)
+    after = time_indices(model, alt)
+    for k, before in indices.items():
+        expected = before.roll(1, dims=0) if part is None else before
+        require(torch.equal(after[k], expected), (name, k))
+        changed[k] = (before != after[k]).sum(1)
+    valid = changed[fields[0]] > 0
+    if part is None:
+        require(torch.equal(alt["target_slot"], alt["window_start_slot"] + 11), "time window")
+        for k in indices:
+            require(torch.equal(changed[k] > 0, valid), (name, k, "time index change"))
+    output = infer(model, alt)
+    for k, source in original.items():
+        if k not in fields:
+            require(torch.equal(source, alt[k]), (name, k, "fixed field"))
+        elif part is None:
+            require(torch.equal(alt[k], source.roll(1, dims=0)), (name, k, "time donor"))
+        else:
+            require(torch.equal(alt[k][:, -1], source[:, -1]) and
+                    torch.equal(alt[k][:, :-1, :, :part.start], source[:, :-1, :, :part.start]) and
+                    torch.equal(alt[k][:, :-1, :, part.stop:], source[:, :-1, :, part.stop:]) and
+                    torch.equal(alt[k][:, :-1, :, part], source[:, :-1, :, part].roll(1, dims=0)),
+                    (name, k, "history donor or fixed region"))
+
+    diffs = {k: array((output[k][valid] - baseline[k][valid]).abs()).ravel()
+             for k in ("hidden", "raw_pred", "final_pred")}
+    truth = original["y_raw"][valid, 0, :, 0].double()
+    std, mean = model.projection.target_std[0], model.projection.target_mean[0]
+    errors = {}
+    for k in ("raw", "final"):
+        before, after = [o[k+"_pred"][valid, :, 0] * std + mean for o in (baseline, output)]
+        diffs[k+"_inflow"] = array((after-before).abs()).ravel()
+        errors[k] = [float((v-truth).abs().sum()) for v in (before, after)]
+    n = int(valid.sum())
+    status = "valid" if n else "no_intervention"
+    if name == "history_all" and n:
+        status = "passed" if float(diffs["hidden"].max()) > 1e-6 else "failed"
+    return dict(name=name, valid=valid.tolist(), changed={k: v.tolist() for k, v in changed.items()},
+                status=status, errors=errors, diffs=diffs)
+
+
+def response_stats(rows):
+    """Pool scalar changes for exact quantiles, and pair both errors on the same road windows."""
+    windows = sum(sum(r["valid"]) for r in rows)
+    n = windows * N
+    result = dict(panels=len(rows), invalid_panels=sum(not any(r["valid"]) for r in rows),
+                  failed_panels=sum(r["status"] == "failed" for r in rows),
+                  total=len(rows)*len(PANEL_SLOTS)*N, effective_windows=windows, effective=n,
+                  changed={k: sum(sum(r["changed"][k]) for r in rows) for k in rows[0]["changed"]})
+    for field, unit in RESPONSE_UNITS.items():
+        values = np.concatenate([r["diffs"][field] for r in rows])
+        width = 96 if field == "hidden" else 4 if field.endswith("_pred") else 1
+        require(values.size == n*width and np.isfinite(values).all(), field)
+        result[field] = dict(unit=unit, n=values.size, mean=float(values.mean(dtype=float)) if n else None,
+                             maximum=float(values.max()) if n else None,
+                             quantiles=np.quantile(values, [.5, .95, .99]).tolist() if n else None)
+    for k in ("raw", "final"):
+        base, alt = np.sum([r["errors"][k] for r in rows], axis=0).tolist()
+        result[k+"_mae"] = dict(unit="vehicles/5min", n=n, original_sum=base, perturbed_sum=alt,
+                                original=base/n if n else None, perturbed=alt/n if n else None,
+                                delta_mae=(alt-base)/n if n else None)
+    return result
+
+
+def save_history(target, freq, dates, history, blockers):
+    expected = {(d, s) for d in dates for s in SEEDS}
+    require(len(expected) == 20 and set(history) == expected, "history panel coverage")
+    summaries = {}
+    for name in INTERVENTIONS:
+        rows = [panel[name] for panel in history.values()]
+        total = response_stats(rows)
+        require(total["total"] == 168720, (freq, name, total["total"]))
+        summaries[name] = dict(overall=total,
+                               by_date={d: response_stats([history[d, s][name] for s in SEEDS]) for d in dates},
+                               by_seed={s: response_stats([history[d, s][name] for d in dates]) for s in SEEDS})
+    panels = []
+    for (date, seed), panel in history.items():
+        for name, row in panel.items():
+            if row["status"] == "failed":
+                blockers.append(f"A.history {date} seed {seed} 未通过，纯历史 hidden 最大变化未超过 1e-6")
+            panels.append(dict(date=date, seed=seed, name=name, status=row["status"], valid=row["valid"],
+                               sample_index=row["sample_index"], changed_by_window=row["changed"],
+                               **response_stats([row])))
+    write(target/"history_response.json", dict(freq=freq, split="validation", slots=PANEL_SLOTS,
+                                               donor_slots=np.roll(PANEL_SLOTS, 1).tolist(), panels=panels))
+    write(target/"history_summary.json", summaries)
+
+
+def isolation(models, batch, *, history=None):
+    original = {k: v.clone() for k, v in batch.items()}
     records = []
     baseline = {a: infer(models[a], batch) for a in "ABC"}
 
@@ -68,16 +184,26 @@ def isolation(models, batch):
     check("B", "context", infer(models["B"], changed), FIELDS[1:], int((other != x).sum()), 0)
     perm = infer(models["B"], dict(batch, x=x.flip(2)))
     check("B", "permutation", {k: v.flip(1) for k, v in perm.items()}, FIELDS[1:], int((x != x.flip(2)).sum()))
-    alt = infer(models["A"], changed)
-    response = float((alt["hidden"] - baseline["A"]["hidden"]).abs().max())
-    require(response > 1e-6, "no history response")
     from MSTT.trainer import _day_type, time_features
     m = models["A"]
+    require(not m.training and original["x"].shape == (6, 12, N, 6), "A validation panel")
+    require(original["target_slot"].tolist() == list(PANEL_SLOTS) and
+            all(original[k].unique().numel() == 1 for k in ("day_index", "day_type")), "same-day slots")
+    indices = time_indices(m, original)
+    if history is None:
+        history = {}
+    for name, part in INTERVENTIONS.items():
+        row = history_probe(m, original, baseline["A"], name, part, indices)
+        row["sample_index"] = original["sample_index"].tolist()
+        history[name] = row
+    full = history["history_all"]
+    response = float(full["diffs"]["hidden"].max()) if any(full["valid"]) else None
     tod, dow = time_features(batch, 12)
     h = m._embed_shared(x, tod, dow, day_type=_day_type(m, batch))[:, -1]
     require(not h[..., :32].any() and all(h[..., i:j].abs().sum() > 0 for i, j in
                                          [(32, 48), (48, 56), (56, 64), (64, 96)]), "last identity")
-    records.append(dict(field="A.history", maximum=response, identity_width=64))
+    records.append(dict(field="A.history", maximum=response, identity_width=64,
+                        intervention="history_all", status=full["status"]))
     c = baseline["C"]
     for field in ("gain", "innovation"):
         zero = torch.zeros_like(c[field])
@@ -86,6 +212,8 @@ def isolation(models, batch):
         post = models["C"].projection.project_aligned(c["hidden"], c["prior_raw"] + (k*e.unsqueeze(-2)).sum(-1))
         for name in FIELDS[1:]:
             records.append(compare(post[name], baseline["A"][name], field+"_zero."+name, int((zero != c[field]).sum())))
+    for k, source in original.items():
+        require(torch.equal(batch[k], source), ("original panel changed", k))
     return records
 
 
@@ -206,7 +334,7 @@ def archive(path, info, split, seed, d):
         return {k: z[k][:, 0] for k in ("pred_raw", "raw_pred_physical", "correction_weights", "y_pred_normalized")}
 
 
-def replay(models, loader, refs, info, fitted, split, seed, data):
+def replay(models, loader, refs, info, fitted, split, seed, data, *, history=None):
     d = loader.dataset
     captured, checks, probes = defaultdict(list), [], []
     cursor = 0
@@ -243,9 +371,14 @@ def replay(models, loader, refs, info, fitted, split, seed, data):
     if split == "validation":
         from torch.utils.data import default_collate
         for j, date in enumerate(data["days"][split]):
-            batch = default_collate([d[j*T+s-11] for s in (11, 84, 117, 171, 212, 287)])
-            probes.append(dict(date=date, slots=[11, 84, 117, 171, 212, 287], seed=seed,
-                               checks=isolation(models, move_batch(batch, torch.device("cuda:0")))))
+            keys = [j*T+s-11 for s in PANEL_SLOTS]
+            batch = default_collate([d[i] for i in keys])
+            require(batch["sample_index"].tolist() == keys, (date, seed, "receiver keys"))
+            panel = {}
+            probes.append(dict(date=date, slots=list(PANEL_SLOTS), seed=seed,
+                               checks=isolation(models, move_batch(batch, torch.device("cuda:0")), history=panel)))
+            if history is not None:
+                history[date, seed] = panel
     values = {k: np.concatenate(v) for k, v in captured.items()}
     if "E" in models and "E" not in refs:
         refs["E"] = values
@@ -277,7 +410,7 @@ def audit(batch, f, folder):
     require(not any(isinstance(m, torch.nn.Embedding) for m in models["B"].modules()), "B identity")
     evidence = {"train": validate_dataset(run.datasets["train"], data, "train")}
     fitted = fit(models["C"], run.datasets["train"], target)
-    qc, probes = {}, []
+    qc, probes, history = {}, [], {}
     weight = None
     for split in ("validation", "test"):
         panel = {}
@@ -295,11 +428,14 @@ def audit(batch, f, folder):
                     if a != "E":
                         raise
                     info[a].setdefault("replayed_missing", []).append(key)
-            values, qc[key], records = replay(models, loader, refs, info, fitted, split, seed, data)
+            values, qc[key], records = replay(models, loader, refs, info, fitted, split, seed, data, history=history)
             probes.extend(records)
             values.update(x=d.x_raw[:, -1], prev=d.x_raw[:, -2], y=d.y_raw[:, 0], daytype=d.day_type)
             panel[seed] = values
         require(list(panel) == SEEDS, list(panel))
+        if split == "validation":
+            save_history(target, f, data["days"][split], history, blockers)
+            history.clear()
         weight = summarize(target, f, split, panel, fitted, data, items["A"]["config"], weight)
         del panel
     write(target/"replay.json", qc)
