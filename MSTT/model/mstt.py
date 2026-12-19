@@ -351,6 +351,7 @@ class MSTT(nn.Module):
         observed_raw: torch.Tensor | None = None,
         day_type: torch.Tensor | None = None,
         fixed_route_ids: torch.Tensor | None = None,
+        weight_sink=None,
     ) -> dict[str, torch.Tensor]:
         """Last-step head, then the conservation projection when it is enabled.
 
@@ -361,7 +362,7 @@ class MSTT(nn.Module):
             from .road_softmix import softmix_forward
 
             embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
-            return softmix_forward(self, embedded, observed_raw)
+            return softmix_forward(self, embedded, observed_raw, weight_sink=weight_sink)
         if self.routed:
             return self.candidates(x, time_of_day, day_of_week, day_type=day_type,
                                    fixed_route_ids=fixed_route_ids).selected()

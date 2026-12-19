@@ -167,10 +167,31 @@ def _softmix_monitoring(base: Path, config: Mapping, run_id: str | None) -> tupl
     required = {(epoch, c, e) for epoch in epochs for c in range(4) for e in range(4)}
     phases = {("init", None), ("best", None)} | {("epoch", epoch) for epoch in epochs}
     try:
+        v2 = config.get("softmix_record_version") == 2
+        if v2:
+            from MSTT.softmix_evidence import verify
+            verify(base / "softmix_v2", config, config["epochs"])
+            probe = read_object(base / "manifest.json")["probes"]["train"][0]
+            if probe["sampling_seed"] != 42 or (run_id and config["run_id"] != run_id):
+                return False, "incorrect softmix v2 identity"
         with (base / "cross_class_expert_gradient_matrix.csv").open(encoding="utf-8", newline="") as handle:
             for row in csv.DictReader(handle):
                 epoch, c, e = (int(row[key]) for key in ("epoch_index", "loss_class", "excluded_class"))
                 required.remove((epoch, c, e))
+                if v2:
+                    total, missing = int(row["parameters"]), int(row["missing"])
+                    if (row["expert"] != f"expert:ffn.{e}" or row["allowed"] != str(c != e)
+                            or row["nonfinite"] != "False" or total != 3 or not 0 <= missing <= total
+                            or (c != e and missing) or any(row[k] != str(probe[k]) for k in
+                                ("probe_id", "date", "target_slot", "sampling_seed", "sample_index"))):
+                        return False, f"invalid v2 gradient metadata {epoch,c,e}"
+                    for key in ("grad_l2", "grad_rms"):
+                        if missing == total and not row[key]:
+                            continue
+                        value = float(row[key])
+                        if not math.isfinite(value) or value < 0 or (c == e and value):
+                            return False, f"invalid v2 {key} {epoch,c,e}"
+                    continue
                 norm = float(row["grad_l2"] or 0)
                 if not math.isfinite(norm) or (c == e and norm != 0):
                     return False, "invalid road FFN gradient matrix"
@@ -182,7 +203,7 @@ def _softmix_monitoring(base: Path, config: Mapping, run_id: str | None) -> tupl
                         or {p["split"] for p in row["probes"]} != {"train", "validation"}
                         or any(len(p["road_softmix"]["classes"]) != 4 for p in row["probes"])):
                     return False, "incomplete road FFN probe"
-    except (KeyError, OSError, TypeError, ValueError, csv.Error) as exc:
+    except (KeyError, IndexError, OSError, TypeError, ValueError, csv.Error) as exc:
         return False, f"invalid road FFN monitoring record: {exc}"
     if phases or required:
         return False, "missing road FFN mechanism epochs or gradient matrix entries"

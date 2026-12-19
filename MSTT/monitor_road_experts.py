@@ -532,6 +532,10 @@ class RoadExpertMonitor:
         name_index = {name: index for index, name in enumerate(names)}
         for group in group_names:
             members = [name for name, _parameter, item_group in groups if item_group == group]
+            detailed = self.softmix and self.run.config.get("softmix_record_version") == 2
+            if detailed and group.startswith("expert:ffn."):
+                self._matrix(epoch_index, group, [name_index[n] for n in members], per_class_grads)
+                continue
             vectors = []
             for class_id in range(NUM_CLASSES):
                 pieces = []
@@ -571,6 +575,33 @@ class RoadExpertMonitor:
                             "grad_rms": None if vector is None or vector.numel() == 0 else float(vector.square().mean().sqrt()),
                         }
                     )
+
+    def _matrix(self, epoch, group, indices, gradients):
+        expert = int(group.split(".")[-1])
+        probe = {k: self.matrix_probe[k] for k in ("probe_id", "date", "target_slot", "sampling_seed", "sample_index")}
+        vectors = []
+        for c, grads in enumerate(gradients):
+            present = [grads[i] for i in indices if grads[i] is not None]
+            missing = len(indices) - len(present)
+            if c == expert and any(g.count_nonzero() for g in present):
+                raise RoadClassRoutingError(f"{group} forbidden gradient in {probe}")
+            vector = torch.cat(present) if present else None
+            vectors.append(None if missing else vector)
+            norm = float(vector.double().norm()) if present else None
+            self.cross_rows.append(dict(**probe, epoch_index=epoch, expert=group, excluded_class=expert,
+                                        loss_class=c, allowed=c != expert, parameters=len(indices),
+                                        missing=missing, nonfinite=False, grad_l2=norm,
+                                        grad_rms=norm / vector.numel()**.5 if present else None,
+                                        numeric_zero=bool(present and norm == 0)))
+        for a, b in PAIRS:
+            allowed = expert not in (a, b)
+            reason = "masked" if not allowed else "missing" if vectors[a] is None or vectors[b] is None else ""
+            cosine = None if reason else _cosine(vectors[a], vectors[b])
+            self.conflict_rows.append(dict(**probe, epoch_index=epoch, group=group, target_expert=expert,
+                                           left_class=a, right_class=b, both_allowed=allowed,
+                                           cosine=cosine, reason=reason or ("zero" if cosine is None else ""),
+                                           negative_cosine=None if cosine is None else int(cosine < 0),
+                                           interpretation="same FFN parameters, fixed training window"))
 
     def _state_conflicts(self, epoch_index, error, raw_error, class_ids, coefficient, final, raw, truth) -> None:
         # Compare states on the concatenated parameters of the eligible experts.

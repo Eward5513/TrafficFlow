@@ -218,6 +218,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
+    "softmix_record_version": 1,
     "conservation_lambda": 0.1,
     "projection_raw_loss_weight": 0.5,
     "projection_consistency_weight": 0.0,

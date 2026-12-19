@@ -264,6 +264,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
 
         config = dict(config)
         resolve_softmix_classes(config)
+        if stored.get("softmix_record_version", 1) != config.get("softmix_record_version", 1):
+            raise ReimplementationError(f"{run_dir} has different softmix recording version")
         for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
                     "physical_definition_version", "normalization_sha256", "epochs", "lr_scheduler",
                     "learning_rate", "weight_decay", "lr_warmup_epochs", "amp", "chunked_eval", "window_storage"):
@@ -392,13 +394,14 @@ def predict(model: MSTT, batch: Mapping[str, torch.Tensor], *, amp: str, device:
     return output.float().unsqueeze(1)
 
 
-def predict_with_aux(model, batch, *, amp, device):
+def predict_with_aux(model, batch, *, amp, device, weight_sink=None):
     """Projected and raw predictions with a step axis, matching ``batch['y']``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
         outputs = model.forward_with_aux(
             batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch),
             fixed_route_ids=batch.get("fixed_route_ids"),
+            **({"weight_sink": weight_sink} if weight_sink is not None else {}),
         )
     return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
@@ -490,6 +493,8 @@ def _check_class_state(payload, config, ids):
     if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
         assert_model_checkpoint_matches(payload, model_config(config, task_spec("AllSpC2All")).to_dict())
         assert_conservation_checkpoint(payload, config, normalization_sha256=config["normalization_sha256"])
+        if saved_config.get("softmix_record_version", 1) != config.get("softmix_record_version", 1):
+            raise ReimplementationError("softmix checkpoint recording version mismatch")
         for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
                     "calendar_sha256", "train_sampling_seed", "model_seed", "evaluation_sampling_seeds"):
             if saved_config.get(key) != config.get(key):
@@ -1249,6 +1254,7 @@ def train_step(
         model._nzt["armed"] = True
     mode = run.config.get("conservation_mode", "none")
     routing = getattr(run, "routing_monitor", None)
+    evidence = getattr(run, "softmix_evidence", None)
     if getattr(model, "routed", False):
         from MSTT.functional_routing import train_candidates
         loss, parts, outputs = train_candidates(run, model, batch, epoch)
@@ -1258,7 +1264,8 @@ def train_step(
         supervised_name = "supervised_mae" if run.criterion.describe() == "mae_raw" else "supervised_loss"
         parts = {supervised_name: loss, "total_loss": loss}
     else:
-        outputs = predict_with_aux(model, batch, amp=amp, device=run.device)
+        outputs = predict_with_aux(model, batch, amp=amp, device=run.device,
+                                   weight_sink=evidence.weights if evidence else None)
         loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
@@ -1292,9 +1299,11 @@ def train_step(
     rdt_on = slot_monitor is not None
     rdt_snap = None
     nzt_on = nid_zero_tail.active(model)
-    if need_norm or capture or observe:
+    if need_norm or capture or observe or evidence:
         if grad_scaler.is_enabled():
             grad_scaler.unscale_(optimizer)
+        if evidence:
+            evidence.before(model, observe)
         if capture and monitor is not None:
             monitor.begin_capture(model)
         raw_grads = monitor.hold_preclip_grads(model) if observe else None
@@ -1383,6 +1392,8 @@ def train_step(
         if observe:
             monitor.release_update_scratch()
     grad_scaler.update()
+    if evidence:
+        evidence.after(model, batch, epoch, step_index, skipped, norm, scale, optimizer.param_groups[0]["lr"])
     if monitor is not None and monitor.active():
         sample_count = int(batch["y_raw"].shape[0])
         learning_rate = float(optimizer.param_groups[0]["lr"])
@@ -2214,6 +2225,9 @@ def train_task(
                 joint_identity.on_resume(run, model, start_epoch)
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
+        if getattr(model, "softmix", False) and cfg.get("softmix_record_version") == 2:
+            from MSTT.softmix_evidence import Evidence
+            run.softmix_evidence = Evidence(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
             if afr_runtime.direct():
                 afr_runtime.check_mount(run_dir)
@@ -2378,6 +2392,8 @@ def train_task(
                 inflow_body = stamp_checkpoint(current_payload, "best_by_inflow", inflow_value)
             elif not inflow_applicable and loss_improved:
                 inflow_body = stamp_checkpoint(current_payload, "best_by_loss", objective_value)
+            if getattr(run, "softmix_evidence", None):
+                run.softmix_evidence.end(model, epoch)
             commit_epoch_checkpoints(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )

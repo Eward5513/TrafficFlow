@@ -1320,6 +1320,7 @@ class RunMonitor:
             probe = None
             if self._mechanism_epoch(epoch_index) and self.probes.get("train"):
                 probe = self._probe_batch(self.probes["train"][0])
+                self.road_experts.matrix_probe = self.probes["train"][0]
             self.road_experts.on_epoch(
                 epoch_index,
                 mechanism=self.level >= 3 and self._mechanism_epoch(epoch_index),
