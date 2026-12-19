@@ -71,6 +71,12 @@ FP32 softmax 前将同号项置为负无穷，初始有效权重各 1/3，四状
 用固定训练探针的融合目标、全网分母和 `autograd.grad` 统计各类对各 FFN 的
 直接梯度 L2，行是损失类别，列是排除类别。共享 head/value 无单专家专属表。
 
+本配置默认启用记录版本 2。原监控继续保留，原矩阵只检查首个训练窗口的结构。
+在 `monitoring/softmix_v2/` 下，`online/` 记录真实训练批次的路由充分统计、
+裁剪前梯度和采样步参数变化，`snapshots/` 保存初始、首轮九个有效更新和
+每轮末的完整模型。清单按 last 提交边界核对。诊断快照不参与恢复、选模或优化。
+详见[审计流程和字段说明](../analysis/mstt_timee_loo_ffn_softmix/README.md)。
+
 ### 后续获准执行时的命令
 
 在 GPU1 的本工作树仓库根目录、已激活的 `trafficflow` 环境中操作。
@@ -78,10 +84,11 @@ FP32 softmax 前将同号项置为负无穷，初始有效权重各 1/3，四状
 `TRAFFICFLOW_DATA_ROOT`、`TRAFFICFLOW_TMP_ROOT`、`TRAFFICFLOW_OUTPUT_ROOT`。
 先核实实际挂载、读写权限、Linux cgroup、CUDA 驱动、`nvidia-smi`、`taskset`
 和用户允许的 `CUDA_VISIBLE_DEVICES` 范围。不要设置 `MSTT_AFR_DIRECT=1`。
-首次启动前台控制器用
+一次启动前台控制器，等待训练、发布、离线审计、CPU2 归档核对和审计产物本地提交全部结束。
 
 ```bash
 export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+unset MSTT_AFR_DIRECT
 python MSTT/run_timee_loo_ffn_softmix.py start
 ```
 
@@ -92,7 +99,7 @@ export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
 python MSTT/run_timee_loo_ffn_softmix.py status
 ```
 
-原控制器停止后，在同一环境核实日志与原进程，再恢复原队列用
+仅训练阶段中断时，在同一环境核实日志与原进程，再恢复原队列用
 
 ```bash
 export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
@@ -115,7 +122,7 @@ python MSTT/run_timee_loo_ffn_softmix.py resume
 
 每卡一项，按可见 UUID 申请仓库共享锁后复查空闲状态。训练子进程用逻辑
 `cuda:0`。无合适资源时约每 15 秒轮询。初始显存预算 14 GiB 加 2 GiB 余量，
-每进程主存预算 16 GiB，结果预算 10 GiB，另估 mapped 窗口和磁盘余量。
+每进程主存预算 16 GiB，结果预算 11 GiB（含新增证据），另估 mapped 窗口和磁盘余量。
 这些是准入估计，须结合实际峰值、吞吐、剩余空间与失败日志核实。
 根据 affinity、CPU 空闲量、cgroup 和并发分配线程，单进程至多 15。
 不自动缩小 batch 或调整实验参数。
@@ -128,16 +135,12 @@ python MSTT/run_timee_loo_ffn_softmix.py resume
 
 ### 发布后的 CPU2 留存
 
-每个 run 分别记录发布与备份。队列的 `published` 只表示正式结果完成，
-`cpu2_backup` 初始为 `pending_verification`。按根规范查 CPU2 实际输出根，
-用 `findmnt -T "$TRAFFICFLOW_OUTPUT_ROOT"` 等核实挂载源和相对目录。
-若 GPU1 的正式目录已是 CPU2 规范位置，核实完整性后免复制。否则保留 GPU1 原件，
-用可续传方式把整个原始发布目录和配套元数据复制至 CPU2，保持相对于各自输出根的
-`xuancheng26/training_results_3s/datasets/...` 路径。不得覆盖冲突目录。
-核对完成标记、检查点、预测、监控、清单及全目录文件和字节，按 run ID 在控制目录
-单独记录备份路径、时间、核对结果或失败原因。失败只补备份。以后另行授权的审计
-产物放在执行机工作树对应的 `analysis/` 路径，单文件达到 100 MB 前无损分片，
-每片小于 100 MB，附还原清单并单独提交。
+控制器在占卡前核对仓库已有 CPU2 NFS 源、设备号和权限。四项 published 后自动
+按队列确切身份审计。先完成训练和验证分析、冻结建议，再执行预设测试比较。
+按每个 run 的原相对路径自动核对 CPU2 完整目录、文件集合、字节及 SHA-256。
+同一规范目录原位核验，异地用 rsync 保留原件，冲突即停。日志另存 operations。
+控制目录的 receipts/ 与 state.json 记录核验、报告路径和结果提交 SHA。
+仅提交本次 report 批次，不 push。后处理失败保留阶段及路径，不自动重训。
 
 ## Layout
 

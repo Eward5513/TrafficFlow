@@ -58,12 +58,14 @@ class SoftmixFFN(nn.Module):
             raise RoadClassRoutingError("checkpoint would change the road classes")
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
-    def forward(self, z, spatial, dropout, head, *, probe=None):
+    def forward(self, z, spatial, dropout, head, *, probe=None, weight_sink=None):
         batch, steps, nodes, width = z.shape
         if nodes != self.class_ids.numel() or steps * width != self.router.in_features:
             raise RoadClassRoutingError("road FFN fusion needs one complete ordered history per road")
         logits = self.router(z.permute(0, 2, 1, 3).reshape(batch, nodes, steps * width))
         weights = logits.float().masked_fill(~self.allowed[None], -torch.inf).softmax(-1)
+        if weight_sink is not None:
+            weight_sink(weights.detach())
         noise = dropout(torch.ones_like(spatial))
         raw = weights.new_zeros(batch, nodes, 4)
         features = weights.new_zeros(batch, nodes, width)
@@ -108,9 +110,10 @@ def install_softmix(model, class_ids):
     )
 
 
-def softmix_forward(model, embedded, observed_raw=None, *, probe=None):
+def softmix_forward(model, embedded, observed_raw=None, *, probe=None, weight_sink=None):
     """Optional probe storage belongs to one caller and never lives on the model."""
     block = model.blocks[0]
     spatial = block.spatial_residual(embedded, probe=probe)
-    features, raw = block.ffn(block.ffn_norm(spatial), spatial, block.dropout, model.head, probe=probe)
+    features, raw = block.ffn(block.ffn_norm(spatial), spatial, block.dropout, model.head,
+                              probe=probe, weight_sink=weight_sink)
     return model.projection.project_aligned(features, raw, observed_raw=observed_raw)

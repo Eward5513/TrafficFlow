@@ -39,7 +39,7 @@ GIB = 1024 ** 3
 # Admission estimates, not measurements. Budget for three retained FFN/head paths.
 GPU_MIB = 14 * 1024
 HOST_BYTES = 16 * GIB
-RESULT_BYTES = 10 * GIB
+RESULT_BYTES = 11 * GIB  # includes v2 snapshots, batch reductions and manifest
 
 
 def require(condition, message):
@@ -67,6 +67,8 @@ def preflight(dataset, run_id):
             and config["physical_definition_version"] == PHYSICAL_DEFINITION_VERSION
             and RATE in config["observation_keys"] and config.get("schedule_sha256")
             and config["epochs"] == 100 and config["train_sampling_seed"] == config["model_seed"] == 42
+            and config["softmix_record_version"] == 2 and config["batch_size"] == 16
+            and config["eval_batch_size"] == 32 and tuple(config["evaluation_sampling_seeds"]) == SAMPLING_SEEDS
             and config["monitor_enabled"] and config["chunked_eval"] and config["window_storage"] == "mapped",
             f"wrong training protocol or missing schedule for {dataset}")
     try:
@@ -407,6 +409,7 @@ def main():
             state = dict(signature=signature, jobs=[])
         else:
             state = read(path)
+            require(state.get("stage", "training") == "training", "resume applies only to the original training queue")
             require(state["signature"] == signature and [j["frequency"] for j in state["jobs"]] == list(FREQUENCIES),
                     "state/config, roots, interpreter or task matrix changed")
             for job in state["jobs"]:
@@ -434,8 +437,20 @@ def main():
         require(len({j["spec"]["run_id"] for j in state["jobs"]}) == 4, "duplicate run ID")
         require(len({c["road_class_sha256"] for c in configs.values()}) == 1, "road table changed during preflight")
         state.update(controller=dict(pid=os.getpid(), ticks=start_ticks(os.getpid()), started=now()))
+        from analysis.mstt_timee_loo_ffn_softmix.pipeline import prepare, postprocess
+
+        net = prepare(state, configs)
         write_json(path, state)
-        return supervise(path, state, configs)
+        try:
+            if supervise(path, state, configs):
+                raise RuntimeError(f"training blocked, inspect {path}")
+            postprocess(state, path, net)
+        except BaseException as exc:
+            state.update(error=repr(exc), updated=now())
+            write_json(path, state)
+            print(f"{state['stage']} failed, inspect {path} and {state['audit']}", file=sys.stderr)
+            raise
+        return 0
 
 
 if __name__ == "__main__":
