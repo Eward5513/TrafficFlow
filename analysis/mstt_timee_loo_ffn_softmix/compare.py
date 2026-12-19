@@ -4,32 +4,7 @@ from collections import defaultdict
 import numpy as np
 
 from .common import PROTOCOL, SEEDS, arrays, read, require, rows, table, write
-
-
-def weighted(records, key):
-    valid = [r for r in records if r.get(key) not in ("", None)]
-    if valid:
-        return sum(float(r[key])*int(r["n"]) for r in valid)/sum(int(r["n"]) for r in valid)
-
-
-def paired(records, key):
-    seeds, dates = defaultdict(list), defaultdict(list)
-    for r in records:
-        seeds[r["seed"]].append(r)
-        dates[r["date"]].append(r)
-    means = [weighted(v, key) for v in seeds.values()]
-    result = dict(mean=np.mean(means), sd=np.std(means, ddof=1) if len(means)>1 else None,
-                  seeds=len(means), improved_seeds=sum(x > 0 for x in means),
-                  dates=len(dates), improved_days=sum(weighted(v, key) > 0 for v in dates.values()))
-    if len(dates) > 1:
-        loo = []
-        for day in dates:
-            remaining = [weighted([r for r in v if r["date"] != day], key) for v in seeds.values()]
-            if all(x is not None for x in remaining):
-                loo.append(np.mean(remaining))
-        if loo:
-            result.update(drop_min=min(loo), drop_max=max(loo), reversal=any(x*result["mean"] < 0 for x in loo))
-    return result
+from .estimands import bias_table, intervention_tables, paired, support, weighted
 
 
 def verify_seeds(directory, out, role, split):
@@ -66,21 +41,11 @@ def verify_seeds(directory, out, role, split):
     return seeds, qc[0]["dates"], all(q["E"] for q in qc)
 
 
-def support(records):
-    roads, windows = 0, defaultdict(int)
-    for r in records:
-        roads |= int(r["road_bits"], 16)
-        windows[r["date"]] |= int(r["window_bits"], 16)
-    return dict(roads=roads.bit_count(), windows=sum(v.bit_count() for v in windows.values()),
-                missing=sum(int(r["missing"]) for r in records),
-                abs_sum=sum(float(r["abs_sum"]) for r in records),
-                signed_sum=sum(float(r["signed_sum"]) for r in records))
-
-
 def compare(directory, out, role, split):
     base = out / role / split
     seeds, days, has_e = verify_seeds(directory, out, role, split)
-    metrics, experts, common = defaultdict(list), defaultdict(list), defaultdict(list)
+    metrics, experts = defaultdict(list), defaultdict(list)
+    common = defaultdict(lambda: defaultdict(list))
     for seed in seeds:
         for day in days:
             folder = base / str(seed) / day
@@ -97,13 +62,20 @@ def compare(directory, out, role, split):
                     metrics[r["group"]+"_rest", int(r["level"])*10+rest, r["scheme"]].append(r)
             for r in records("experts"):
                 experts[r["group"], int(r["level"]), int(r["expert"])].append(r)
+                if r["group"] == "weight":
+                    cls, index = divmod(int(r["level"]), 100)
+                    if index < 3:
+                        experts["low", cls, int(r["expert"])].append(r)
                 if r["group"] == "cls":
                     experts["all", 0, int(r["expert"])].append(r)
                     experts["cls_rest", int(r["level"])*10+rest, int(r["expert"])].append(r)
             if role == "main":
                 for r in records("common"):
                     if r["group"] == "cls":
-                        common[r["level"], r["stage"], r["kind"]].append(r)
+                        common["cls", int(r["level"]), r["stage"]][r["kind"]].append(r)
+                        common["all", 0, r["stage"]][r["kind"]].append(r)
+                    elif r["group"] == "cls_zero_bin":
+                        common["zero_bin", int(r["level"])%100, r["stage"]][r["kind"]].append(r)
     totals, individual, daily = [], [], []
     for (group, level, scheme), data in metrics.items():
         key = dict(group=group, level=level, scheme=scheme)
@@ -114,7 +86,9 @@ def compare(directory, out, role, split):
                 individual.append(dict(**key, seed=seed, n=sum(int(r["n"]) for r in subset), **support(subset),
                                        dates=len({r["date"] for r in subset}),
                                        **{k: weighted(subset, k) for k in fields}))
-        summary = dict(**key, n=sum(int(r["n"]) for r in data), **support(data), **paired(data, "learned_I_gain"))
+        estimate, _, daily_gain, _ = paired(data, ("learned_I_gain",), seeds, days)
+        summary = dict(**key, **support(data), **{k.removeprefix("learned_I_gain_"):v for k,v in estimate.items()})
+        summary["mean"] = estimate["learned_I_gain"]
         for name in ("learned_I_gain", "learned_J_gain"):
             for suffix in ("_benefit", "_harm", "_net"):
                 field = name+suffix
@@ -122,38 +96,20 @@ def compare(directory, out, role, split):
                     summary[field] = sum(float(r[field]) for r in data)
         for field in fields:
             values = [weighted([r for r in data if r["seed"] == s], field) for s in seeds]
-            if all(v is not None for v in values):
-                summary[field] = np.mean(values)
+            valid = [v for v in values if v is not None]
+            if valid and field != "learned_I_gain":
+                summary[field] = np.mean(valid)
         totals.append(summary)
         if group == "all":
             for day in days:
                 subset = [r for r in data if r["date"] == day]
-                daily.append(dict(date=day, scheme=scheme, n=sum(int(r["n"]) for r in subset),
-                                  **{k: weighted(subset, k) for k in fields}))
+                values = {k: weighted(subset, k) for k in fields}
+                values["learned_I_gain"] = daily_gain[day]["learned_I_gain"]
+                daily.append(dict(date=day, scheme=scheme, n=sum(int(r["n"]) for r in subset), **values))
     table(base / "paired.csv", totals)
     table(base / "seeds.csv", individual)
     table(base / "daily.csv", daily)
-    summary = []
-    for (group, level, e), data in experts.items():
-        n = sum(int(r["n"]) for r in data)
-        mass = sum(float(r["M"]) for r in data)
-        square = sum(float(r["sum2"]) for r in data)
-        row = dict(group=group, level=level, expert=e, n=n, M=mass, R=3*mass/n, **support(data),
-                   dates=len({r["date"] for r in data}), I=weighted(data,"I"), J=weighted(data,"J"),
-                   ESS=mass**2/square if square else None, ESS_fraction=mass**2/(n*square) if square else None)
-        for key in ("single_mae", "single_bias", "single_I", "single_J", "remove_I", "remove_J",
-                    "boost10_I", "boost10_J", "boost25_I", "boost25_J", "lt05", "top1", "DI", "DJ", "SI", "SJ",
-                    "DI_negative", "DJ_negative", "SI_abs", "SJ_abs"):
-            row[key] = weighted(data, key)
-            if key.startswith(("boost", "remove")) and key.endswith(("_I", "_J")):
-                row.update({key+"_"+k: v for k, v in paired(data, key).items()})
-        if "sign_n" in data[0]:
-            count = sum(int(r["sign_n"]) for r in data)
-            row["sign_n"] = count
-            row["conflict"] = (sum(float(r["conflict"] or 0)*int(r["sign_n"]) for r in data)/count
-                               if count else None)
-        summary.append(row)
-    table(base / "intervention.csv", summary)
+    summary = intervention_tables(base, experts, seeds, days)
     if split == "train":
         fixed = {}
         for c in range(4):
@@ -161,9 +117,7 @@ def compare(directory, out, role, split):
             fixed[str(c)] = int(np.argmin([r["single_mae"] for r in options]))
         write(out / "fixed.json", fixed)
     if common:
-        table(base / "bias.csv", (dict(cls=c, stage=h, kind=k, n=sum(int(r["n"]) for r in v),
-              total=sum(int(r["total"]) for r in v), fraction=sum(int(r["n"]) for r in v)/sum(int(r["total"]) for r in v),
-              abs_sum=sum(float(r["abs_sum"]) for r in v)) for (c,h,k), v in common.items()))
+        bias_table(base, common)
     if role == "main" and split != "train":
         stability(base, days)
     return dict(seeds=seeds, days=days, E=has_e, points=sum(r["n"] for r in totals

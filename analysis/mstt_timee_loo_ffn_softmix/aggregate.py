@@ -111,7 +111,24 @@ def candidate_metrics(d, mask, key, expert, slot, i, j, y):
         for k in ("gJ", "gI", "DJ", "DI", "SJ", "SI"):
             distribution(row, k, d[k][..., slot][mask])
         a, b = (d[k][..., slot][mask] for k in ("DJ", "DI"))
-        defined = np.minimum(abs(a), abs(b)) > PROTOCOL["derivative_zero"]
+        eps = PROTOCOL["derivative_zero"]
+        both = np.ones(len(w), dtype=bool)
+        for target in ("I", "J"):
+            direction, signal = (d[k+target][..., slot][mask] for k in ("D", "S"))
+            favorable = direction < -eps
+            weak = abs(signal) <= eps
+            both &= favorable & weak
+            row[target+"_favorable_n"] = favorable.sum()
+            row[target+"_weak_favorable_n"] = (favorable & weak).sum()
+            row[target+"_S_abs_favorable_sum"] = abs(signal[favorable]).sum(dtype="d")
+            for name, x in (("D", direction), ("S", signal)):
+                row[name+target+"_defined"] = (abs(x) > eps).sum()
+        row["both_weak_favorable_n"] = both.sum()
+        for action_name in ("boost10", "boost25"):
+            alt_i, alt_j = errors(d[action(action_name, slot)][mask], y)
+            row[action_name+"_weak_joint_n"] = (both & (alt_i < i) & (alt_j < j)).sum()
+        defined = np.minimum(abs(a), abs(b)) > eps
+        row["conflict_n"] = ((a[defined]*b[defined]) < 0).sum()
         row.update(sign_n=defined.sum(), conflict=mean((a[defined]*b[defined]) < 0) if defined.any() else None,
                    undecidable=mean(~defined))
     return row

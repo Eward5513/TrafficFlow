@@ -3,7 +3,6 @@ from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
@@ -16,6 +15,7 @@ from MSTT.run_time_decomposition import now, write_json
 from MSTT.run_timee_loo_ffn_softmix import (FREQUENCIES, GIB, HOST_BYTES, MAX_THREADS, THREAD_ENV_KEYS,
                                             lease_card, resources, visible_uuids)
 from .aggregate import day_worker
+from .capacity import capacity
 from .common import PROTOCOL, SEEDS, baseline, locate, network, read, require, write
 from .compare import compare
 from .delivery import archive, commit, destination, git, index_artifacts, published
@@ -38,6 +38,7 @@ def prepare(state, configs):
         require(destination(Path(mount["root"]) / job["spec"]["result_rel"]) == mount, job["spec"])
     state.update(revision=revision, mount=mount, audit=str(root), scratch=str(scratch), report=str(root/"REPORT.md"),
                  stage="training", error=None)
+    state["capacity_start"] = capacity(state, configs)
     return network(configs[FREQUENCIES[0]])
 
 
@@ -138,23 +139,17 @@ def postprocess(state, path, net):
     phase(state, path, "published")
     for job in state["jobs"]:
         require(job["status"] == "published", job["spec"])
-        directory, _, _ = published(job)
-    # Reserve scratch for one split and space for both worktree and Git objects.
-    samples = read(directory / "run_metadata.json")["sample_counts"]
-    max_points = 4*1406*max(samples["train"], 10*samples["validation"], 10*samples["test"])
-    git_bytes = 4*1406*5*(samples["validation"]+samples["test"])*480 + 6*GIB
-    require(shutil.disk_usage(code_root()).free >= git_bytes, f"checkout requires {git_bytes} bytes")
-    scratch_bytes = max_points*800+4*GIB
-    if tmp_root().stat().st_dev == code_root().stat().st_dev:
-        scratch_bytes += git_bytes
-    require(shutil.disk_usage(tmp_root()).free >= scratch_bytes, f"scratch requires {scratch_bytes} bytes")
+        published(job)
+    state["capacity_audit"] = capacity(state)
+    write_json(path, state)
     root.mkdir(parents=True)
     Path(state["scratch"]).mkdir(parents=True)
     for freq in FREQUENCIES:
         directory, out, _ = locate(state, freq)
         out.mkdir()
         np.savez_compressed(out/"network.npz", **net)
-        write(out / "baseline.json", baseline(directory))
+        require(destination() == state["mount"], "CPU2 changed before E lookup")
+        write(out / "baseline.json", baseline(directory, Path(state["mount"]["root"])))
     for split in ("train", "validation", "test"):
         phase(state, path, split+"_replay")
         jobs = [(freq, split, seed) for seed in ([42] if split == "train" else SEEDS) for freq in FREQUENCIES]

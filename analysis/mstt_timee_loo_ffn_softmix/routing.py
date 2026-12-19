@@ -3,7 +3,7 @@ import torch
 
 from MSTT.model.road_softmix import softmix_forward
 from MSTT.trainer import time_features, _day_type
-from .common import require
+from .common import PROTOCOL, require
 
 
 def embed(model, batch):
@@ -20,8 +20,42 @@ def reference_weights(model, batch, order):
         2, order.expand(len(z), -1, -1))
 
 
+class Reassembly:
+    """Audit the reordered path before using a batch for attribution."""
+    def __init__(self, name):
+        self.name = name
+        self.points = 0
+        self.maxima = {}
+        self.location = {}
+        self.sums = {"I": 0., "J": 0.}
+
+    @torch.no_grad()
+    def observe(self, c, samples):
+        rebuilt = c.mix(c.w)
+        for stage, x, y in zip(("final", "raw"), rebuilt, c.original):
+            errors = (x-y).abs().flatten(0, 1)
+            worst, positions = errors.max(0)
+            for channel, (value, pos) in enumerate(zip(worst.tolist(), positions.tolist())):
+                field = f"{stage}_{channel}"
+                sample, node = divmod(pos, 1406)
+                where = dict(sample_index=int(samples[sample]), road_index=node)
+                require(value <= PROTOCOL["prediction_atol"], (self.name, field, where, value))
+                if value > self.maxima.get(field, -1):
+                    self.maxima[field], self.location[field] = value, where
+        self.points += len(samples)*1406
+        for key, loss in (("I", lambda p: (p[0]-c.truth).abs()[..., 0]), ("J", c.objective)):
+            self.sums[key] += float((loss(rebuilt)-loss(c.original)).double().sum())
+
+    def result(self, windows):
+        require(self.points == windows*1406 and windows > 0, (self.name, self.points))
+        delta = {k: abs(v/self.points) for k,v in self.sums.items()}
+        require(max(delta.values()) <= PROTOCOL["metric_atol"], (self.name, delta, self.location))
+        return dict(source=self.name, windows=windows, points=self.points, unique_slots=3*self.points,
+                    max_abs=self.maxima, location=self.location, metric_abs=delta)
+
+
 class Candidates:
-    def __init__(self, run, model, batch, order, extrapolate=False):
+    def __init__(self, run, model, batch, order, extrapolate=False, *, context=None):
         self.model = model
         self.truth = batch["y_raw"][:, -1].float()
         self.observed = batch["x_raw"]
@@ -31,6 +65,10 @@ class Candidates:
         self.original = self.decode(out)
         ffn = model.blocks[0].ffn
         n = len(self.truth)
+        expected = torch.where(ffn.class_ids[:, None] != torch.arange(4, device=order.device))[1]
+        require(not model.training and torch.equal(order, expected.view(1406, 3)),
+                (context, "wrong eligible order"))
+        writes = []
         index = order.expand(n, -1, -1)
         self.w = trace["weights"].gather(-1, index)
         self.logits = trace["logits"].gather(-1, index)
@@ -44,6 +82,9 @@ class Candidates:
             outside_p, outside_h = torch.empty_like(self.truth), self.h.new_empty((n, 1406, 96))
         for e, (roads, _, hidden, pred) in enumerate(trace["branches"]):
             slot = e - (ffn.class_ids[roads] < e).long()
+            require(torch.equal(roads, torch.where(ffn.class_ids != e)[0])
+                    and bool((order[roads, slot] == e).all()), (context, "branch mapping", e))
+            writes.append(3*roads+slot)
             self.p[:, roads, slot] = pred
             self.h[:, roads, slot] = hidden[:, -1]
             if extrapolate:
@@ -51,6 +92,8 @@ class Candidates:
                 other = trace["spatial"][:, :, mask] + ffn.experts[e](trace["z"][:, :, mask])
                 outside_p[:, mask] = model.head(other)
                 outside_h[:, mask] = other[:, -1]
+        require(torch.equal(torch.cat(writes).sort().values, torch.arange(order.numel(), device=order.device)),
+                (context, "each road/slot must be written once"))
         if extrapolate:
             self.outside = self.project(outside_h, outside_p)
 

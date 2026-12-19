@@ -53,7 +53,7 @@ def online(directory, out):
             for i in d["step_index"]:
                 common = {k: d[k][i] for k in ("step_index", "global_step", "batch_size", "lr", "skipped", "sampled")}
                 common.update(epoch=epoch, group=name)
-                steps.append(dict(**common, status=meta["status"][flags[i]], missing=d["missing"][i],
+                steps.append(dict(**common, status=meta["status"][flags[i]], missing=int(d["missing"][i, j]),
                                   gradient=grad[i] if np.isfinite(grad[i]) else None,
                                   global_norm=d["global_norm"][i], clip=d["clip_scale"][i]))
                 if sampled[i]:

@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import sys
 import time
+from zipfile import BadZipFile
 
 from MSTT.utils.threads import apply_thread_cap
 apply_thread_cap()
@@ -15,7 +16,7 @@ from MSTT import run_contract
 from MSTT.time_calendar import _day_index
 from MSTT.trainer import TaskRun, assert_road_class_checkpoint, assert_run_dir_matches
 from .common import PROTOCOL, SEEDS, arrays, locate, read, require, table, write
-from .routing import Candidates, reference_weights
+from .routing import Candidates, Reassembly, reference_weights
 
 
 def batch(ds, idx, device):
@@ -74,17 +75,23 @@ def evaluate(run, model, order, root, out, scratch, role, split, seed, train_wei
     days = dates(run, split, ds)
     truth = ds.y_raw[:, 0]
     saved = archive(root, split, seed, ds) if split != "train" else {}
-    e_path = read(out / "baseline.json")["path"]
-    other, e_issue = None, None
+    baseline = read(out / "baseline.json")
+    e_path = baseline["path"]
+    other, e_issue = None, baseline["reason"] if saved and role == "main" else None
     if saved and role == "main" and e_path:
         try:
+            for name in (f"{split}_sampling_metrics.json", f"predictions/seed_{seed}/{split}.npz"):
+                require(run_contract.sha256_file(Path(e_path)/name) == baseline["sha256"][e_path][name], name)
             candidate = archive(Path(e_path), split, seed, ds)["pred_raw"]
             metrics = read(Path(e_path) / f"{split}_sampling_metrics.json")
-            require(metrics["sampling_seeds"] == SEEDS and
+            require(candidate.shape == truth.shape and np.isfinite(candidate).all()
+                    and metrics["sampling_seeds"] == SEEDS and
+                    abs(np.mean([metrics["per_seed"][str(s)]["inflow_mae"] for s in SEEDS])
+                        - metrics["mean"]["inflow_mae"]) <= PROTOCOL["metric_atol"] and
                     abs(np.abs(candidate[..., 0]-truth[..., 0]).mean(dtype=np.float64)
                         - metrics["per_seed"][str(seed)]["inflow_mae"]) < PROTOCOL["metric_atol"], "E metric")
             other = candidate[..., 0]
-        except (OSError, ValueError, KeyError, IndexError) as exc:
+        except (OSError, ValueError, KeyError, IndexError, TypeError, EOFError, BadZipFile) as exc:
             e_issue = str(exc)
     refs = arrays(out / f"{role}_reference.npz")
     codes = ds.day_type*24 + ds.target_slot//12
@@ -92,10 +99,12 @@ def evaluate(run, model, order, root, out, scratch, role, split, seed, train_wei
              (("road", refs["road"]), ("class", refs["classes"][run.road_class_ids]),
               ("schedule", refs["schedule"]))}
     diffs = {k: 0. for k in saved}
+    identity = Reassembly(f"{out.name}/{key}")
     sums, parts, max_error, residual = np.zeros(4), [], 0., 0.
     for idx in chunks(ds):
         b = batch(ds, idx, run.device)
-        c = Candidates(run, model, b, order, role == "main")
+        c = Candidates(run, model, b, order, role == "main", context=(identity.name, idx.tolist()))
+        identity.observe(c, idx)
         max_error = max(max_error, float(c.error))
         for k, tensor in zip(("pred_raw", "raw_pred_physical"), c.original):
             if k in saved:
@@ -137,6 +146,7 @@ def evaluate(run, model, order, root, out, scratch, role, split, seed, train_wei
         require(max(errors.values()) <= PROTOCOL["metric_atol"], (key, errors))
     write(out / key / "replay.json", dict(windows=len(ds), points=len(ds)*1406, dates=list(dict.fromkeys(days)),
           prediction_max=diffs, truth_exact=bool(saved), forbidden_max=0, normalization_max=max_error,
+          reassembly=identity.result(len(ds)),
           conservation_max=residual, metrics=metrics, difference=errors, E_issue=e_issue, E=other is not None,
           fallback_windows=int((refs["counts"][codes] == 0).sum())))
     if seed == 42 and role == "main":

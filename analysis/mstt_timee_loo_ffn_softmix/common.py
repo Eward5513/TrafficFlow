@@ -2,6 +2,7 @@
 import csv
 import json
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -88,35 +89,69 @@ def network(config):
                 zero_ratio=ratio, zero_bin=np.searchsorted([.9, .99, 1], ratio, side="right"))
 
 
-def baseline(directory):
-    """Require one comparable completed inflow winner. Never break ties by mtime."""
+def baseline(directory, archive_root):
+    """Match the exact canonical E identity across verified roots, with no mtime tie break."""
+    from data_root import output_root
+
     config = read(directory / "resolved_config.json")
     meta = read(directory / "run_metadata.json")
-    base = directory.parents[2] / E_NAME / "seed_42"
-    matches, excluded = [], {}
-    for item in sorted(base.iterdir()) if base.is_dir() else []:
-        if not item.is_dir():
-            continue
+    relative = directory.parents[2].relative_to(output_root()) / E_NAME / "seed_42"
+    bases = list(dict.fromkeys(root/relative for root in (output_root(), archive_root)))
+    excluded, candidates, conflicts = {}, {}, []
+    fingerprints = {}
+    files = ["resolved_config.json", "run_metadata.json", "best_checkpoint.pt", "training_history.json"]
+    for split in ("validation", "test"):
+        files.append(f"{split}_sampling_metrics.json")
+        files.extend(f"predictions/seed_{s}/{split}.npz" for s in SEEDS)
+    for base in bases:
         try:
-            other = read(item / "resolved_config.json")
-            info = read(item / "run_metadata.json")
-            require(other["experiment_id"] == E_NAME and item.name == other["run_id"], "identity")
-            for key in ("dataset_id", "physical_definition_version", "train_sampling_seed", "model_seed",
-                        "evaluation_sampling_seeds", "task", "penetration", "time_layout", "calendar_sha256",
-                        "day_type_sha256", "normalization_sha256", "input_normalization_mode",
-                        "input_normalization_sha256", "schedule_sha256", "loss", "projection_raw_loss_weight",
-                        "target_mode", "conservation_mode", "projection_supervision"):
-                require(other[key] == config[key], key)
-            for key in ("data_file_sha256", "state_normalization_sha256", "split_manifest_sha256",
-                        "sample_counts", "effective_selection_metric", "selection_prediction"):
-                require(meta[key] == info[key], key)
-            require(info["graph"]["graph_sha256"] == meta["graph"]["graph_sha256"], "graph")
-            require(assess_run(item, run_id=item.name, epochs=100)["phase"] == "complete", "completion")
-            matches.append(str(item))
-        except (KeyError, OSError, ValueError, TypeError, RuntimeError) as exc:
-            excluded[str(item)] = str(exc)
-    return dict(path=matches[0] if len(matches) == 1 else None, candidates=matches, excluded=excluded,
-                searched=str(base))
+            require(base.resolve() == base, "aliased baseline directory")
+            if base == archive_root/relative:
+                require(base.stat().st_dev == archive_root.stat().st_dev, "unexpected CPU2 E filesystem")
+            entries = sorted(base.iterdir())
+        except (OSError, ValueError) as exc:
+            excluded[str(base)] = str(exc)
+            continue
+        for item in entries:
+            if not item.is_dir():
+                continue
+            try:
+                require(not item.is_symlink() and item.stat().st_dev == base.stat().st_dev, "unexpected E path")
+                for name in files:
+                    path = item/name
+                    require(path.resolve() == path and path.stat().st_dev == base.stat().st_dev, path)
+                other = read(item / "resolved_config.json")
+                info = read(item / "run_metadata.json")
+                require(other["experiment_id"] == info["experiment_id"] == E_NAME
+                        and item.name == other["run_id"] == info["run_id"], "identity")
+                for key in ("dataset_id", "physical_definition_version", "train_sampling_seed", "model_seed",
+                            "evaluation_sampling_seeds", "task", "penetration", "time_layout", "calendar_sha256",
+                            "day_type_sha256", "normalization_sha256", "input_normalization_mode",
+                            "input_normalization_sha256", "schedule_sha256", "loss", "projection_raw_loss_weight",
+                            "target_mode", "conservation_mode", "projection_supervision", "input_window", "num_nodes"):
+                    require(other[key] == config[key], key)
+                for key in ("dataset_id", "task", "train_sampling_seed", "model_seed", "evaluation_sampling_seeds",
+                            "data_file_sha256", "state_normalization_sha256", "split_manifest_sha256",
+                            "sample_counts", "effective_selection_metric", "selection_prediction"):
+                    require(meta[key] == info[key], key)
+                require(info["graph"]["graph_sha256"] == meta["graph"]["graph_sha256"], "graph")
+                require(assess_run(item, run_id=item.name, epochs=100)["phase"] == "complete", "completion")
+                # Only compare bytes here. Metric interpretation stays inside the split barrier.
+                digest = {name:sha256_file(item/name) for name in files}
+                fingerprints[str(item)] = digest
+                candidates.setdefault(item.name, []).append(str(item))
+            except (KeyError, OSError, ValueError, TypeError, RuntimeError, IndexError, AttributeError,
+                    EOFError, BadZipFile) as exc:
+                excluded[str(item)] = str(exc)
+    for run_id, paths in candidates.items():
+        copies = [str(base/run_id) for base in bases if (base/run_id).exists()]
+        if any(fingerprints.get(p) != fingerprints[paths[0]] for p in copies):
+            conflicts.append(run_id)
+    reason = ("conflicting mirrors" if conflicts else "multiple eligible runs" if len(candidates)>1
+              else "no eligible run" if not candidates else None)
+    return dict(path=None if reason else next(iter(candidates.values()))[0], reason=reason,
+                candidates=candidates, excluded=excluded, conflicts=conflicts, sha256=fingerprints,
+                searched=list(map(str, bases)))
 
 
 def locate(state, freq):

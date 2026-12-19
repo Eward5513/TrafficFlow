@@ -7,8 +7,8 @@ import torch
 
 from MSTT.monitor_road_experts import _tracked_groups
 from MSTT.softmix_evidence import groups, flatten, GROUPS
-from .common import TARGETS, periods, read, require, table
-from .routing import Candidates
+from .common import TARGETS, periods, read, require, table, write
+from .routing import Candidates, Reassembly
 
 
 def gradient_panel(c, net, meta, matrix, conflicts):
@@ -63,8 +63,11 @@ def gradient_panel(c, net, meta, matrix, conflicts):
             denom = sum(float(v.norm()) for v in valid)
             retained = float(torch.stack(valid).sum(0).norm())/denom if denom and len(valid) == len(keys) else None
             pairs = list(combinations(keys, 2))
-            if scheme == "learned" and expert not in (0, 3):
-                pairs.extend([("high_I", "0"), ("high_I", "near_zero_J")])
+            if scheme == "learned" and expert != 3:
+                if expert != 0:
+                    pairs.append(("high_I", "0"))
+                if expert is None or (masks["near_zero_J"] & (net["cls"] != expert)).any():
+                    pairs.append(("high_I", "near_zero_J"))
             for a, b in pairs:
                 dot = cos = None
                 reason = "missing"
@@ -78,6 +81,48 @@ def gradient_panel(c, net, meta, matrix, conflicts):
                                       dot=dot, reason=reason, retained_classes=retained))
 
 
+def paired_gradients(out, matrix, windows, epochs):
+    """Match the two J contributions on the entire expected train panel, including zero norms."""
+    train = [(r["date"], r["seed"], r["sample_index"]) for r in windows if r["split"] == "train"]
+    require(len(train) == len(set(train)) and all(s == 42 for _, s, _ in train), "duplicate training probes")
+    index = {}
+    for r in matrix:
+        if not r["group"].startswith("expert:ffn.") or r["loss_class"] not in ("0", "1", "2", "3"):
+            continue
+        key = tuple(r[k] for k in ("frequency", "epoch", "date", "seed", "sample_index", "loss_class", "group"))
+        require(r["split"] == "train" and (key, r["scheme"]) not in index, ("duplicate gradient", key))
+        require(r["allowed"] == (r["loss_class"] != r["group"][-1]), ("mask", key))
+        index[key, r["scheme"]] = r
+    result = []
+    for epoch in epochs:
+        for cls in range(4):
+            for expert in range(4):
+                pairs = []
+                for date, seed, sample in train:
+                    key = (out.name, epoch, date, seed, sample, str(cls), f"expert:ffn.{expert}")
+                    a, b = [index.pop((key, scheme), None) for scheme in ("learned", "equal")]
+                    require(a is not None and b is not None, ("incomplete panel key", key))
+                    if not a["allowed"]:
+                        continue
+                    if any(r["missing"] or r["l2"] is None or not np.isfinite(r["l2"]) for r in (a, b)):
+                        continue
+                    a["equal_l2"] = b["l2"]
+                    a["learned_over_equal"] = a["l2"]/b["l2"] if b["l2"] else None
+                    pairs.append((a["l2"], b["l2"]))
+                if cls == expert:
+                    continue
+                x, y = np.asarray(pairs, dtype=float).reshape(-1, 2).T
+                result.append(dict(frequency=out.name, epoch=epoch, cls=cls, expert=expert,
+                                   expected=len(train), paired=len(x), missing=len(train)-len(x),
+                                   learned=x.mean() if len(x) else None, equal=y.mean() if len(y) else None,
+                                   equal_minus_learned=(y-x).mean() if len(x) else None,
+                                   equal_stronger=(y>x).mean() if len(x) else None,
+                                   learned_zero=(x == 0).sum(), equal_zero=(y == 0).sum(),
+                                   ratio_n=(y != 0).sum()))
+    require(not index, "unexpected panel keys")
+    table(out/"gradient_pairs.csv", result)
+
+
 def summaries(rows, keys, fields):
     buckets = defaultdict(list)
     for row in rows:
@@ -88,6 +133,8 @@ def summaries(rows, keys, fields):
             values = [r[field] for r in batch if r[field] is not None]
             summary[field] = np.mean(values) if values else None
             summary[field+"_n"] = len(values)
+            if field in ("zero", "missing"):
+                summary[field+"_count"] = sum(values)
         yield summary
 
 
@@ -136,6 +183,7 @@ def panel(run, model, order, directory, out, net, best, batch, dates):
     snapshots = sorted((k for k in files if k.endswith(".pt")),
                        key=lambda k: (files[k]["global_step"], files[k]["kind"] == "epoch"))
     matrix, conflicts, movement = [], [], []
+    qc = []
     previous = None
     for name in snapshots:
         info = files[name]
@@ -155,31 +203,29 @@ def panel(run, model, order, directory, out, net, best, batch, dates):
         rows = []
         for split, ds in run.datasets.items():
             subset = [w for w in windows if w["split"] == split]
+            identity = Reassembly(f"{out.name}/{label}/{split}/42")
             for i in range(0, len(subset), 16):
                 group = subset[i:i+16]
                 b = batch(ds, [w["sample_index"] for w in group], run.device)
                 with torch.no_grad():
-                    rows.extend(dynamics(Candidates(run, model, b, order), net, group, label))
+                    c = Candidates(run, model, b, order, context=(identity.name, group))
+                    identity.observe(c, [w["sample_index"] for w in group])
+                    rows.extend(dynamics(c, net, group, label))
+            qc.append(identity.result(len(subset)))
         table(out / f"panel/{label}.csv", rows)
         if info["kind"] == "epoch" and info["epoch_no"] in {1, 5, 20, 50, 100, best}:
             for window in windows:
                 if window["split"] == "train":
                     b = batch(run.datasets["train"], [window["sample_index"]], run.device)
                     gradient_panel(Candidates(run, model, b, order), net,
-                                   dict(window, epoch=info["epoch_no"]), matrix, conflicts)
-    expected = len({1, 5, 20, 50, 100, best}) * len(run.package["days"]["train"]) * len(TARGETS) * 16
-    direct = [r for r in matrix if r["group"].startswith("expert:") and r["loss_class"].isdigit()]
-    require(len(snapshots) == 110 and len(direct) == 2*expected and all(
-        not r["missing"] for r in direct if r["allowed"]), "panel coverage or missing allowed gradient")
-    paired = {}
-    for row in direct:
-        key = (row["epoch"], row["sample_index"], row["loss_class"], row["group"])
-        if row["scheme"] == "learned":
-            paired[key] = row
-        elif row["allowed"]:
-            learned = paired[key]
-            learned["equal_l2"] = row["l2"]
-            learned["learned_over_equal"] = learned["l2"]/row["l2"] if row["l2"] else None
+                                   dict(window, frequency=out.name, epoch=info["epoch_no"]), matrix, conflicts)
+    require(len(snapshots) == 110, "panel snapshot coverage")
+    write(out/"panel_qc.json", qc)
+    paired_gradients(out, matrix, windows, sorted({1, 5, 20, 50, 100, best}))
+    special = [dict(r, zero=int(r["reason"] == "zero"), missing=int(r["reason"] == "missing"))
+               for r in conflicts if r["scheme"] == "learned" and r["left"] == "high_I"]
+    table(out / "target_conflicts.csv", summaries(special, ["epoch", "group", "right"],
+                                                  ["cosine", "negative", "zero", "missing"]))
     table(out / "movement.csv", movement)
     table(out / "gradient.csv", matrix)
     table(out / "conflict.csv", conflicts)
