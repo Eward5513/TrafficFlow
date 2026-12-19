@@ -63,6 +63,13 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     temp_tasks = _temp_tasks()
     in_temp = temp_tasks.exists() and temp_tasks.resolve() in run_dir.resolve().parents
     if phase == "complete":
+        from MSTT.run_contract import BEST, LOSS, read_object
+
+        config = read_object(run_dir / "resolved_config.json")
+        if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+            from MSTT.trainer import check_softmix_files
+
+            check_softmix_files(run_dir, config, (BEST, LOSS))
         if not in_temp:
             return {"run_dir": run_dir.as_posix(), "status": "already_complete", "stages": verdict["stages"]}
         task_id = validate_task_id(run_dir.resolve().relative_to(temp_tasks.resolve()).parts[0])
@@ -76,8 +83,15 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     from MSTT.trainer import finalize_run
 
     finished = finalize_run(run_dir, device=device)
+    from MSTT.run_contract import read_object
+
+    if read_object(run_dir / "resolved_config.json").get("road_class_ffn_fusion") == "loo_softmax_v1":
+        from MSTT.trainer import release_resume_files
+
+        if assess_run(run_dir)["phase"] != "complete":
+            raise RuntimeError("road FFN final acceptance missing")
+        release_resume_files(run_dir)
     if not in_temp:
-        from MSTT.run_contract import read_object
         if read_object(run_dir / "resolved_config.json").get("result_write_mode") == "direct_final":
             from MSTT.trainer import release_resume_files
             if assess_run(run_dir)["phase"] != "complete":
@@ -95,6 +109,9 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from MSTT.utils.threads import apply_thread_cap
+
+    apply_thread_cap()
     parser = argparse.ArgumentParser(description="Complete the missing final artifacts of a stopped MSTT run.")
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--device", default=None, help="device for any missing evaluation or replay")

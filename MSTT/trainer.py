@@ -259,6 +259,16 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         return
     raw = json.loads(path.read_text(encoding="utf-8"))
     stored = with_legacy_defaults(raw)
+    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        from MSTT.data.road_flow_classes import resolve_softmix_classes
+
+        config = dict(config)
+        resolve_softmix_classes(config)
+        for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
+                    "physical_definition_version", "normalization_sha256", "epochs", "lr_scheduler",
+                    "learning_rate", "weight_decay", "lr_warmup_epochs", "amp", "chunked_eval", "window_storage"):
+            if stored.get(key) != config.get(key):
+                raise ReimplementationError(f"{run_dir} has different {key}")
     try:
         stored_identity = model_config_from_saved(raw)
     except ValueError as exc:
@@ -462,10 +472,30 @@ def assert_statistics_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> No
 
 def assert_road_class_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> None:
     """Refuse a resume whose class file or stored class ids changed."""
-    requested = str(run.config.get("road_class_sha256") or "")
+    _check_class_state(payload, run.config, run.road_class_ids)
+    if run.config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        if payload.get("graph_sha256") != run.graph_info["graph_sha256"] or payload.get("penetration_rate") != run.rate:
+            raise ReimplementationError("softmix graph or observation key mismatch")
+        for key, scaler in (("target_mean", run.mean_y), ("target_std", run.std_y)):
+            saved = payload["model_state_dict"]["projection." + key].cpu()
+            if not torch.equal(saved, torch.as_tensor(scaler, dtype=torch.float32)):
+                raise ReimplementationError(f"changed projection buffer {key}")
+
+
+def _check_class_state(payload, config, ids):
+    requested = str(config.get("road_class_sha256") or "")
     saved_config = payload.get("config") if isinstance(payload.get("config"), Mapping) else {}
     saved = str(payload.get("road_class_sha256") or saved_config.get("road_class_sha256") or "")
-    enabled = bool(run.config.get("road_class_routing_enabled", False))
+    enabled = bool(config.get("road_class_routing_enabled", False))
+    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        assert_model_checkpoint_matches(payload, model_config(config, task_spec("AllSpC2All")).to_dict())
+        assert_conservation_checkpoint(payload, config, normalization_sha256=config["normalization_sha256"])
+        for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
+                    "calendar_sha256", "train_sampling_seed", "model_seed", "evaluation_sampling_seeds"):
+            if saved_config.get(key) != config.get(key):
+                raise ReimplementationError(f"softmix checkpoint mismatch in {key}")
+        if payload.get("task") != "AllSpC2All" or not requested or not config.get("road_class_identity"):
+            raise ReimplementationError("missing softmix class identity or wrong checkpoint task")
     if not enabled and not requested and not saved:
         return
     if saved != requested:
@@ -482,11 +512,47 @@ def assert_road_class_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> No
         raise ReimplementationError("checkpoint has road-class buffers while routing is off")
     if not enabled:
         return
-    expected = torch.as_tensor(run.road_class_ids, dtype=torch.long)
+    expected = torch.as_tensor(ids, dtype=torch.long)
+    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        key = "blocks.0.ffn.class_ids"
+        if class_keys != [key] or state[key].dtype != expected.dtype or state[key].shape != expected.shape:
+            raise ReimplementationError("invalid softmix class buffer")
     for key in class_keys:
         saved_ids = state[key].detach().cpu().long().view(-1)
         if not torch.equal(saved_ids, expected):
             raise ReimplementationError(f"checkpoint {key} differs from the declared road class file")
+
+
+def check_softmix_files(directory: Path, config: Mapping[str, Any], names) -> None:
+    """Check stopped runs before resuming, installing captures, replaying or publishing."""
+    from data_root import bind_runtime_config
+    from MSTT.data.road_flow_classes import resolve_softmix_classes
+    from MSTT.time_calendar import calendar_sha256
+
+    current = bind_runtime_config(dict(config))
+    for key in ("schedule_sha256", "normalization_sha256"):
+        current.pop(key, None)
+    cfg = configure_sampling(current, model_name="MSTT")
+    validate_config(cfg)
+    table = resolve_softmix_classes(cfg)
+    cfg["calendar_sha256"] = calendar_sha256()
+    saved = _read_json_object(directory / "resolved_config.json")
+    if (saved.get("penetration") != "p5_p15" or saved.get("task") != "AllSpC2All"
+            or saved.get("calendar_sha256") != cfg["calendar_sha256"]
+            or not cfg.get("schedule_sha256") or not cfg.get("normalization_sha256")):
+        raise ReimplementationError("wrong softmix task, calendar or missing data identity")
+    assert_run_dir_matches(directory, cfg, task_spec("AllSpC2All"))
+    for name in names:
+        payload = load_checkpoint(directory / name, map_location="cpu")
+        _check_class_state(payload, cfg, table["road_class_id"])
+        if payload.get("penetration_rate") != saved["penetration"]:
+            raise ReimplementationError(f"{name} observation key mismatch")
+        if payload.get("graph_sha256") != _file_sha256(Path(cfg["graph_path"])):
+            raise ReimplementationError(f"{name} graph mismatch")
+        if name == "last_checkpoint.pt" and not all(payload.get(k) for k in (
+            "history", "rng_state", "optimizer_state_dict", "scheduler_state_dict"
+        )):
+            raise ReimplementationError("incomplete softmix resume checkpoint")
 
 
 def assert_model_checkpoint_matches(payload: Mapping[str, Any], requested_model_config: Mapping[str, Any]) -> None:
@@ -532,7 +598,10 @@ class TaskRun:
         from data_root import SAMPLING_SEEDS
 
         from MSTT.afr_runtime import direct
-        if direct() or config.get("result_write_mode") == "direct_final" or task == "AFRStack2I":
+        softmix = config.get("road_class_ffn_fusion") == "loo_softmax_v1"
+        if softmix and direct():
+            raise ReimplementationError("road FFN fusion requires ordinary staging without MSTT_AFR_DIRECT")
+        if softmix or direct() or config.get("result_write_mode") == "direct_final" or task == "AFRStack2I":
             from data_root import bind_runtime_config
             config = bind_runtime_config(dict(config))
         official_output = dict(config).get("official_output_root")
@@ -626,7 +695,14 @@ class TaskRun:
             from MSTT.data.road_flow_classes import default_class_path, load_road_classes
 
             path = Path(str(self.config.get("road_class_path") or default_class_path()))
-            loaded_classes = load_road_classes(path, expected_sha256=str(self.config.get("road_class_sha256") or ""))
+            if softmix:
+                from MSTT.data.road_flow_classes import resolve_softmix_classes
+
+                loaded_classes = resolve_softmix_classes(self.config)
+                if self.package["days"]["train"] != self.config["road_class_identity"]["train_dates"]:
+                    raise ReimplementationError("road classes and windows use different train dates")
+            else:
+                loaded_classes = load_road_classes(path, expected_sha256=str(self.config.get("road_class_sha256") or ""))
             if loaded_classes["road_ids"] != [str(item) for item in self.graph_info["node_ids"]]:
                 raise ReimplementationError("road class order differs from this run's node mapping")
             self.road_class_ids = loaded_classes["road_class_id"]
@@ -1249,6 +1325,8 @@ def train_step(
         else:
             norm = global_grad_l2(model.parameters())
             scale = 1.0
+        if getattr(model, "softmix", False) and not math.isfinite(norm):
+            raise ReimplementationError(f"nonfinite gradient norm at epoch {epoch}, step {step_index}")
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
         if joint_tracking:
@@ -1544,7 +1622,7 @@ def _install_role_captures(run_dir: Path, *, role: str, sha: str, seeds: list[in
 
 
 def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) -> dict[str, Any]:
-    """Complete missing final artifacts. Only sealed stage2 runs may still have a committed last.
+    """Complete missing final artifacts after the training contract permits repair.
 
     The order follows the formal end of ``train_task``: archives for the inflow winner, the by_loss
     evaluation, ``checkpoint_comparison.json``, monitoring, then acceptance. Only missing pieces are
@@ -1554,6 +1632,14 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        from data_root import parse_canonical_run
+
+        identity = parse_canonical_run(run_dir)
+        if any(identity[k] != config[k] for k in ("run_id", "dataset_id", "experiment_id", "physical_definition_version")):
+            raise ReimplementationError("softmix finish directory disagrees with saved identity")
+        check_softmix_files(run_dir, config, (contract.BEST, contract.LOSS))
+        config["output_root"] = identity["results_root"]
     stack = config.get("task") == "AFRStack2I"
     if stack or stack_run is not None:
         from MSTT.data.afr_stack import FINISH_FIELDS, check, check_archives, check_resume, check_winner, initialization
@@ -1652,6 +1738,8 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
             checkpoint = load_checkpoint(path, map_location=run.device)
             if stack:
                 check_winner(run, checkpoint, role, role_sha)
+            if model.softmix:
+                assert_road_class_checkpoint(checkpoint, run)
             model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
@@ -1988,6 +2076,10 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
+        if model.softmix:
+            from MSTT.monitor_road_experts import _flat_expert
+
+            run.softmix_initial = _flat_expert(model, "ffn", 0)
         model.load_state_dict(payload["model_state_dict"], strict=True)
         optimizer.load_state_dict(payload["optimizer_state_dict"])
         if scheduler is not None and payload.get("scheduler_state_dict"):
@@ -2329,6 +2421,9 @@ def train_task(
         expected_loss = earliest_minimum(history, "val_objective_loss")
         inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
         loss_ckpt = load_checkpoint(run_dir / BEST_BY_LOSS_FILE, map_location=run.device)
+        if model.softmix:
+            for winner in (inflow_ckpt, loss_ckpt):
+                assert_road_class_checkpoint(winner, run)
         if int(loss_ckpt["epoch"]) != int(expected_loss["epoch"]):
             raise ReimplementationError(
                 f"loss checkpoint epoch {loss_ckpt['epoch']} != history {expected_loss['epoch']}"
@@ -2353,7 +2448,7 @@ def train_task(
         inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
         run.capture_sha = inflow_sha
         run.inflow_capture_sha = inflow_sha
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
         if inflow_applicable:
             _check_reloaded_metric(
@@ -2377,7 +2472,7 @@ def train_task(
         else:
             run.capture_role = "by_loss"
             run.capture_sha = _file_sha256(run_dir / BEST_BY_LOSS_FILE)
-            model.load_state_dict(loss_ckpt["model_state_dict"])
+            model.load_state_dict(loss_ckpt["model_state_dict"], strict=True)
             loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
             _check_reloaded_metric(
                 "objective_loss", float(loss_val_metrics["objective_loss"]),
@@ -2396,7 +2491,7 @@ def train_task(
             output_dir=loss_dir, seed_archives=not same_epoch,
         )
         # Root predictions and the monitor stay on the inflow checkpoint.
-        model.load_state_dict(inflow_ckpt["model_state_dict"])
+        model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
         if staged_active(model):
             staged_identity.verify_final(run, model, run_dir)
         if joint_active(model):

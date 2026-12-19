@@ -9,6 +9,7 @@ monitoring. Nothing here relaxes a check to turn a missing artifact into a pass.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import math
@@ -158,6 +159,36 @@ def _counts(meta: Mapping, directory: Path) -> dict[str, int] | None:
     return found if len(found) == len(SPLITS) else None
 
 
+def _softmix_monitoring(base: Path, config: Mapping, run_id: str | None) -> tuple[bool, str]:
+    epochs = {int(n) - 1 for n in config["monitor_mechanism_epochs"] if int(n) <= int(config["epochs"])}
+    for name in ("expert_gradient_statistics.csv", "expert_routing.jsonl", "ffn_capacity.jsonl"):
+        if not (base / name).is_file() or not (base / name).stat().st_size:
+            return False, f"missing road FFN monitoring/{name}"
+    required = {(epoch, c, e) for epoch in epochs for c in range(4) for e in range(4)}
+    phases = {("init", None), ("best", None)} | {("epoch", epoch) for epoch in epochs}
+    try:
+        with (base / "cross_class_expert_gradient_matrix.csv").open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                epoch, c, e = (int(row[key]) for key in ("epoch_index", "loss_class", "excluded_class"))
+                required.remove((epoch, c, e))
+                norm = float(row["grad_l2"] or 0)
+                if not math.isfinite(norm) or (c == e and norm != 0):
+                    return False, "invalid road FFN gradient matrix"
+        with (base / "mechanisms.jsonl").open(encoding="utf-8") as handle:
+            for line in handle:
+                row = json.loads(line)
+                phases.remove((row["phase"], row["epoch_index"]))
+                if ((run_id and row["run_id"] != run_id)
+                        or {p["split"] for p in row["probes"]} != {"train", "validation"}
+                        or any(len(p["road_softmix"]["classes"]) != 4 for p in row["probes"])):
+                    return False, "incomplete road FFN probe"
+    except (KeyError, OSError, TypeError, ValueError, csv.Error) as exc:
+        return False, f"invalid road FFN monitoring record: {exc}"
+    if phases or required:
+        return False, "missing road FFN mechanism epochs or gradient matrix entries"
+    return True, "road FFN monitoring completed"
+
+
 def monitoring_ok(directory: Path, config: Mapping, run_id: str | None) -> tuple[bool, str]:
     if not monitor_enabled(config):
         return True, "monitoring disabled in the run config"
@@ -173,6 +204,8 @@ def monitoring_ok(directory: Path, config: Mapping, run_id: str | None) -> tuple
         return False, "monitoring/associations/summary.json is missing"
     if run_id and summary.get("run_id") and str(summary["run_id"]) != str(run_id):
         return False, f"monitoring belongs to run {summary['run_id']}"
+    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        return _softmix_monitoring(base, config, run_id)
     return True, "monitoring completed"
 
 
@@ -419,7 +452,7 @@ def assess_run(
 
     ``fresh``: no usable progress. ``resume``: continue the same run from its committed last
     checkpoint, ``next_epoch == epochs`` meaning zero extra epochs and only the formal final phase.
-    ``finish``: training ended but final artifacts are missing and no last checkpoint is left.
+    ``finish``: committed training ended and missing final artifacts can be repaired separately.
     ``complete``: every artifact passes. ``blocked``: progress exists that cannot be trusted.
     """
     if directory is None or not Path(directory).exists():
@@ -447,13 +480,19 @@ def assess_run(
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
-        if (config.get("result_write_mode") == "direct_final" and next_epoch == required
+        softmix = config.get("road_class_ffn_fusion") == "loo_softmax_v1"
+        if ((softmix or config.get("result_write_mode") == "direct_final") and next_epoch == required
                 and meta.get("split_manifest_sha256") and not (set(status["missing"]) & UNRECOVERABLE)
                 and not any((directory / name).exists() for name in PENDING)
                 and len(history_rows(directory)) == required and (directory / FINISHED).is_file()):
+            if softmix:
+                ok, why = training_evidence(directory, history_rows(directory), required, run_id)
+                if not ok:
+                    return {**base, "phase": "blocked", "reason": why}
             steps = plan_steps(directory, status)
             return {**base, "phase": "finish", "missing": status["missing"], "steps": steps,
-                    "needs_model": steps["needs_model"], "reason": "committed AFR training, repair final artifacts"}
+                    "needs_model": steps["needs_model"], "reason": "committed road FFN training, repair final artifacts"
+                    if softmix else "committed AFR training, repair final artifacts"}
         return {
             **base, "phase": "resume", "next_epoch": required, "missing": status["missing"],
             "reason": "last checkpoint is at the final epoch; the formal final phase must run",

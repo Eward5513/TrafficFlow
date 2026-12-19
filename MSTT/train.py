@@ -152,6 +152,26 @@ def main(argv: list[str] | None = None) -> dict:
         explicit_conservation=args.task in {"All2All", "AllSpC2All"} and getattr(args, "conservation_mode", None) is not None,
     )
     places = mstt_locations(config, args.task, rate_tag(args.penetration), official_base)
+    if config["road_class_ffn_fusion"] == "loo_softmax_v1":
+        from MSTT.data.road_flow_classes import resolve_softmix_classes
+        from MSTT.run_contract import BEST, LAST, LOSS, assess_run
+        from MSTT.trainer import check_softmix_files
+
+        resolve_softmix_classes(config)
+        if args.overwrite:
+            raise SystemExit("road FFN fusion requires an independent run ID")
+        temp = Path(places["temp_run"])
+        official = Path(places["official_run"])
+        if official.exists() and (temp.exists() or not places["official_complete"]):
+            raise SystemExit("inspect conflicting or incomplete published road FFN result")
+        if places["official_complete"] or places["temp_complete"]:
+            check_softmix_files(Path(places["visible"]), config, (BEST, LOSS))
+            _mstt_contract(Path(places["visible"]))
+        elif temp.exists() or args.resume:
+            if (not args.resume or args.resume.resolve() != (temp / LAST).resolve()
+                    or assess_run(temp, run_id=config["run_id"])["phase"] != "resume"):
+                raise SystemExit("existing road FFN run requires a valid same-run resume or finish")
+            check_softmix_files(temp, config, (LAST,))
     config["official_output_root"] = Path(places["official_base"]).resolve().relative_to(official_root().resolve()).as_posix()
     config["output_root"] = config["official_output_root"]
     if places["official_complete"] and not args.overwrite:

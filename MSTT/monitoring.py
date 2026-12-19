@@ -457,6 +457,7 @@ def _statistics_gradient_report(names: list[str], per_task: list[list[torch.Tens
 
 def _logical_module(name: str) -> str:
     prefixes = (
+        "blocks.0.ffn.router",
         "router", "blocks.0.ffn.shared", "head.linears.0", "head.linears.1",
         "embedding.value_experts.experts.0",
         "embedding.value_experts.experts.1",
@@ -1060,7 +1061,7 @@ class RunMonitor:
             from MSTT.monitor_road_experts import RoadExpertMonitor
 
             self.road_experts = RoadExpertMonitor(self.run, self.model, self.directory)
-            self.road_experts.prepare()
+            self.road_experts.prepare(snapshot_init=snapshot_init)
 
     def truncate(self, committed_epoch_index: int) -> None:
         if not self.active():
@@ -1071,7 +1072,10 @@ class RunMonitor:
             UPDATE_SAMPLES_JSONL, MOMENT_LAGS_JSONL,
         ):
             removed += _truncate_jsonl(self.directory / name, committed_epoch_index)
-        if self.run.task.name == "AFRStack2I":
+        if getattr(self.model, "softmix", False):
+            self.road_experts.truncate(committed_epoch_index)
+            removed += _truncate_jsonl(self.directory / "expert_routing.jsonl", committed_epoch_index)
+        if self.run.task.name == "AFRStack2I" or getattr(self.model, "softmix", False):
             removed += _truncate_jsonl(self.directory / "ffn_capacity.jsonl", committed_epoch_index)
         if self._tracker is not None:
             self._tracker.interrupt(committed_epoch_index)
@@ -1682,6 +1686,8 @@ class RunMonitor:
             "head": any(name.startswith("head") for name in present),
             "projection": any(name.startswith("projection") for name in present),
         }
+        if getattr(self.model, "softmix", False):
+            catalog["blocks.0.ffn.router"] = "blocks.0.ffn.router" in present
         payload = {
             "run_id": self._run_id(),
             "code_version": CODE_VERSION,
@@ -1772,6 +1778,14 @@ class RunMonitor:
             },
             "update_monitor": self._update_monitor_manifest(),
         }
+        if getattr(self.model, "softmix", False):
+            payload["task_gradient_parameter"] = [f"blocks.0.ffn.experts.{e}.w_out.weight" for e in range(4)]
+            payload["road_ffn_fusion"] = dict(
+                identity=config["road_class_identity"], mode=config["road_class_ffn_fusion"],
+                expert_index="excluded class in parameter, gradient, optimizer and spectrum tables",
+                head="shared, hooks observe each allowed branch before mixing", value="shared",
+                direct_gradients="fixed train probe, class contribution to physical fused objective, L2",
+            )
         atomic_write_json(self.directory / "manifest.json", _py(payload))
 
     def _health(self, epoch_index, row, train_seconds, val_seconds, train_samples, validation_seeds) -> None:
@@ -2120,6 +2134,8 @@ class RunMonitor:
             "embedding.value_experts",
             "projection",
         }
+        if getattr(self.model, "softmix", False):
+            tracked_roots.update(f"blocks.0.ffn.experts.{e}" for e in range(4))
         for name, module in self.model.named_modules():
             tracked = _logical_module(name)
             if tracked == name or name in tracked_roots:
@@ -2197,6 +2213,7 @@ class RunMonitor:
     ) -> None:
         row = {
             "kind": "ffn_capacity",
+            **({"road_softmix": detail["road_softmix"]} if "road_softmix" in detail else {}),
             "run_id": self._run_id(),
             "epoch_index": None if epoch_index is None else int(epoch_index),
             "epoch_no": None if epoch_index is None else int(epoch_index) + 1,
@@ -2380,14 +2397,22 @@ class RunMonitor:
             embedded = self.model._embed_shared(moved["x"], tod, dow, day_type=day_type)
             embedding_parts = _embedding_part_report(self.model, embedded)
             block = self.model.blocks[0]
-            temporal_in = block.temporal_norm(embedded)
-            temporal_out = block.temporal(temporal_in)
-            hidden = embedded + block.dropout(temporal_out)
-            spatial_in = block.spatial_norm(hidden)
-            spatial_out = block.spatial(spatial_in)
-            hidden = hidden + block.dropout(spatial_out)
-            ffn_in = block.ffn_norm(hidden)
-            ffn_before = hidden
+            trace = None
+            if getattr(self.model, "softmix", False):
+                from MSTT.model.road_softmix import softmix_forward
+
+                trace = {}
+                outputs = softmix_forward(self.model, embedded, moved.get("x_raw"), probe=trace)
+                temporal_in, spatial_in, ffn_in = trace["temporal_in"], trace["spatial_in"], trace["z"]
+            else:
+                temporal_in = block.temporal_norm(embedded)
+                temporal_out = block.temporal(temporal_in)
+                hidden = embedded + block.dropout(temporal_out)
+                spatial_in = block.spatial_norm(hidden)
+                spatial_out = block.spatial(spatial_in)
+                hidden = hidden + block.dropout(spatial_out)
+                ffn_in = block.ffn_norm(hidden)
+                ffn_before = hidden
             if self.model.routed:
                 from MSTT.model.functional_routing import branches
                 pair = branches(self.model, hidden, moved["fixed_route_ids"])
@@ -2396,7 +2421,7 @@ class RunMonitor:
                 tsf_gate = None
                 outputs = pair.selected()
                 raw = outputs["raw_pred"]
-            else:
+            elif trace is None:
                 ffn_out = block.ffn(ffn_in)
                 block_output = hidden + block.dropout(ffn_out)
                 hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
@@ -2418,10 +2443,23 @@ class RunMonitor:
         try:
             from MSTT.monitor_ffn_capacity import summarize_ffn_capacity
 
-            detail["ffn_capacity"] = summarize_ffn_capacity(
-                block.ffn, ffn_in, ffn_out, ffn_before, block_output,
-            )
+            if trace is not None:
+                from MSTT.monitor_road_experts import softmix_summary
+
+                detail["road_softmix"] = softmix_summary(block.ffn, trace, self.run.criterion, outputs)
+                detail["ffn_capacity"] = dict(applicable=True, scope="allowed roads per expert", experts=[
+                    dict(excluded_class=e, **summarize_ffn_capacity(
+                        block.ffn.experts[e], ffn_in.index_select(2, index), delta,
+                        trace["spatial"].index_select(2, index), branch,
+                    )) for e, (index, delta, branch, _) in enumerate(trace["branches"])
+                ])
+            else:
+                detail["ffn_capacity"] = summarize_ffn_capacity(
+                    block.ffn, ffn_in, ffn_out, ffn_before, block_output,
+                )
         except Exception as exc:
+            if trace is not None:
+                raise
             detail["ffn_capacity"] = {"applicable": False, "reason": repr(exc)}
             self.anomalies.append(f"ffn_capacity probe: {exc!r}")
         if mechanisms or return_arrays:
@@ -2432,16 +2470,11 @@ class RunMonitor:
                 projection=self._projection_report(moved, outputs),
                 response=self._response_report(ffn_in, moved),
             )
-            try:
-                detail["tsf_io_gate"] = self._tsf_gate_report(embedded, block_output, tsf_gate, moved, probe)
-            except Exception as exc:
-                detail["tsf_io_gate"] = {"applicable": False, "field": "tsf_io_gate", "reason": repr(exc)}
-                self.anomalies.append(f"tsf_io_gate probe: {exc!r}")
-            try:
-                detail["joint_projection"] = self._joint_projection_report(hidden, raw, moved)
-            except Exception as exc:
-                detail["joint_projection"] = {"applicable": False, "field": "joint_obs_lower_bound", "reason": repr(exc)}
-                self.anomalies.append(f"joint_projection probe: {exc!r}")
+            if trace is not None:
+                detail["tsf_io_gate"] = {"applicable": False, "reason": "disabled for road FFN fusion"}
+                detail["joint_projection"] = {"applicable": False, "reason": "equality projection only"}
+            else:
+                self._probe_switches(detail, embedded, block_output, tsf_gate, moved, probe, hidden, raw)
         if return_arrays:
             final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
             raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
@@ -2538,6 +2571,18 @@ class RunMonitor:
 
         return summarize_joint_projection(projection, hidden[:, -1], raw, batch["x_raw"], batch["y_raw"][:, -1])
 
+    def _probe_switches(self, detail, embedded, block_output, tsf_gate, moved, probe, hidden, raw):
+        try:
+            detail["tsf_io_gate"] = self._tsf_gate_report(embedded, block_output, tsf_gate, moved, probe)
+        except Exception as exc:
+            detail["tsf_io_gate"] = {"applicable": False, "field": "tsf_io_gate", "reason": repr(exc)}
+            self.anomalies.append(f"tsf_io_gate probe: {exc!r}")
+        try:
+            detail["joint_projection"] = self._joint_projection_report(hidden, raw, moved)
+        except Exception as exc:
+            detail["joint_projection"] = {"applicable": False, "field": "joint_obs_lower_bound", "reason": repr(exc)}
+            self.anomalies.append(f"joint_projection probe: {exc!r}")
+
     def _write_switch_epoch(self, epoch_index: int) -> None:
         gate_on = self.model.io_gate is not None
         joint_on = self.model.projection is not None and self.model.projection.joint_obs_lower_bound
@@ -2615,6 +2660,8 @@ class RunMonitor:
         try:
             return module_grad_norms(self.model, self._probe_batch(probe), self.run)
         except Exception as exc:
+            if getattr(self.model, "softmix", False):
+                raise
             return {"applicable": False, "reason": repr(exc)}
 
     def _gate_report(self, batch, outputs) -> dict[str, Any]:
@@ -2716,7 +2763,8 @@ class RunMonitor:
             per_expert = []
             for class_id, expert in enumerate(ffn.experts):
                 index = getattr(ffn, f"index_{class_id}")
-                per_expert.append({"class_id": class_id, **_silu(expert.w_gate(ffn_in.index_select(2, index)))})
+                key = "excluded_class" if getattr(self.model, "softmix", False) else "class_id"
+                per_expert.append({key: class_id, **_silu(expert.w_gate(ffn_in.index_select(2, index)))})
             report = {
                 "expert_count": len(per_expert),
                 "experts": per_expert,
@@ -2724,6 +2772,8 @@ class RunMonitor:
                 "fraction_silu_derivative_lt_0.01": float(np.mean([row["fraction_silu_derivative_lt_0.01"] for row in per_expert])),
                 "note": SILU_DERIVATIVE_NOTE + " Per-class roads use their own SwiGLU; the top-level numbers summarize those experts.",
             }
+            if getattr(self.model, "softmix", False):
+                report["note"] = SILU_DERIVATIVE_NOTE + " Each expert covers the complement of its excluded class."
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
             logits = gate.compute_logits(batch["x"][..., 4:6])
@@ -2760,7 +2810,13 @@ class RunMonitor:
             "task_gradient": gradient,
         }
         path = self.directory / "mechanisms.jsonl"
-        if phase == "best" and self.run.task.name == "AFRStack2I":
+        if phase == "best" and getattr(self.model, "softmix", False):
+            # Finalization can restart after writing this probe but before acceptance.
+            rows = [row for row in self._read_jsonl(path.name) if row.get("phase") != "best"]
+            rows.append(record)
+            atomic_write_text(path, "".join(json.dumps(_py(row), ensure_ascii=False, sort_keys=True) + "\n"
+                                             for row in rows))
+        elif phase == "best" and self.run.task.name == "AFRStack2I":
             # Atomically extend the sealed prefix. A retry sees either zero or one best row.
             record["checkpoint_sha256"] = self.run.config["stack_selection"]["inflow"]["sha256"]
             line = json.dumps(_py(record), ensure_ascii=False, sort_keys=True) + "\n"
@@ -3385,7 +3441,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     if not predictions or not (run_dir / "best_checkpoint.pt").is_file():
         raise FileNotFoundError(f"{run_dir} is missing best_checkpoint.pt or validation predictions")
     from MSTT.config import load_config, restore_saved_model_fields, with_legacy_defaults
-    from MSTT.trainer import TaskRun, assert_model_checkpoint_matches
+    from MSTT.trainer import TaskRun, assert_model_checkpoint_matches, assert_road_class_checkpoint
     from reimplementation.common.utils.checkpoint import load_checkpoint
     from data_root import parse_canonical_run
 
@@ -3406,7 +3462,12 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
-    model.load_state_dict(checkpoint["model_state_dict"])
+    if model.softmix:
+        from MSTT.trainer import assert_run_dir_matches
+
+        assert_run_dir_matches(run_dir, run.config, run.task)
+        assert_road_class_checkpoint(checkpoint, run)
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     monitor = RunMonitor(run, model, train_data_sha256=checkpoint.get("data_file_sha256"))
     monitor.level = max(monitor.level, 4)
     manifest_path = run_dir / "monitoring" / "manifest.json"
@@ -3427,6 +3488,8 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
         monitor.prepare(snapshot_init=False)
     if summary_path.is_file():
         monitor._preserved_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    if model.softmix and not any(row.get("phase") == "best" for row in monitor._read_jsonl("mechanisms.jsonl")):
+        monitor.on_best(model)
     monitor.on_predictions_ready(model)
     monitor.finish(replay=True)
     return json.loads((monitor.directory / "summary.json").read_text(encoding="utf-8"))
