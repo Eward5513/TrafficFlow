@@ -380,6 +380,11 @@ def assert_expert_training_ready(model: nn.Module, optimizer: torch.optim.Optimi
     if not isinstance(report, dict) or not report.get("enabled"):
         return
     _assert_independent_storage(model)
+    if getattr(model, "softmix", False):
+        optimized_ids = [id(p) for group in optimizer.param_groups for p in group["params"]]
+        expected = {id(p) for p in model.parameters()}
+        if len(optimized_ids) != len(expected) or set(optimized_ids) != expected:
+            raise RoadClassRoutingError("AdamW must include every softmix model parameter exactly once")
     optimized = {id(parameter) for group in optimizer.param_groups for parameter in group["params"]}
     missing = []
     for name, parameter in model.named_parameters():

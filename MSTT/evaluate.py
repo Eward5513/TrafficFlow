@@ -40,6 +40,7 @@ def main(argv=None) -> dict:
         TaskRun,
         assert_conservation_checkpoint,
         assert_model_checkpoint_matches,
+        assert_road_class_checkpoint,
         assert_statistics_checkpoint,
         run_directory,
     )
@@ -101,14 +102,30 @@ def main(argv=None) -> dict:
         raise SystemExit(str(exc)) from exc
     model = run.build_model()
     assert_statistics_checkpoint(checkpoint, run)
+    if model.softmix:
+        from MSTT.trainer import assert_run_dir_matches
+        from MSTT.run_contract import sha256_file
+
+        assert_run_dir_matches(run_dir, run.config, run.task)
+        assert_road_class_checkpoint(checkpoint, run)
+        if args.save_predictions and config["chunked_eval"]:
+            run.capture_predictions = True
+            run.capture_role = "by_loss" if loss_role else "inflow"
+            run.capture_sha = sha256_file(checkpoint_path)
+            run.capture_root = reeval_dir / "_capture"
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     report = {"run_dir": run_dir.as_posix(), "checkpoint_epoch": int(checkpoint["epoch"]), "splits": {}}
     for split in args.splits:
         metrics, packed = run.evaluate(model, split, config.get("max_eval_batches"))
-        save_sampling_outputs(reeval_dir, split, packed)
-        atomic_write_json(reeval_dir / f"{split}_metrics.json", metrics)
-        if args.save_predictions:
-            save_mstt_predictions(reeval_dir / f"{split}_predictions.npz", packed)
+        if model.softmix and run.capture_predictions:
+            from MSTT.trainer import _save_split
+
+            _save_split(run, split, metrics, packed, True, output_dir=reeval_dir)
+        else:
+            save_sampling_outputs(reeval_dir, split, packed)
+            atomic_write_json(reeval_dir / f"{split}_metrics.json", metrics)
+            if args.save_predictions:
+                save_mstt_predictions(reeval_dir / f"{split}_predictions.npz", packed)
         stored_path = (run_dir / "by_loss" / f"{split}_metrics.json") if loss_role else (run_dir / f"{split}_metrics.json")
         entry = {key: metrics[key] for key in ("mae", "rmse", "mape_nonzero", "wape", "sample_count")}
         entry["role"] = "best_by_loss" if loss_role else "best_by_inflow"

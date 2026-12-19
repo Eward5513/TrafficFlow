@@ -95,6 +95,7 @@ class MSTTConfig:
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
     functional_routing: str = "none"
+    road_class_ffn_fusion: str = "none"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -120,6 +121,13 @@ class MSTT(nn.Module):
     ) -> None:
         super().__init__()
         self.config = config
+        self.softmix = config.road_class_ffn_fusion != "none"
+        if self.softmix:
+            from .road_softmix import validate_layout
+
+            validate_layout(config.to_dict())
+            if (config.in_channels, config.out_channels) != (6, 4):
+                raise ValueError("road FFN fusion needs six inputs and four targets")
         if config.conservation_mode not in ("none", "soft", "projected"):
             raise ValueError(f"unknown conservation_mode {config.conservation_mode!r}")
         if config.conservation_mode != "none" and (
@@ -237,7 +245,13 @@ class MSTT(nn.Module):
                 )
             self.io_gate = TSFInputOutputGate(config.d_model, int(config.tsf_io_gate_hidden_dim))
         self.road_expert_init = {"enabled": False}
-        if config.road_class_routing_enabled or config.road_class_expert_value or config.road_class_expert_ffn or config.road_class_expert_head:
+        if self.softmix:
+            from .road_softmix import install_softmix
+
+            if road_class_ids is None:
+                raise ValueError("road FFN fusion requires aligned class ids")
+            install_softmix(self, road_class_ids)
+        elif config.road_class_routing_enabled or config.road_class_expert_value or config.road_class_expert_ffn or config.road_class_expert_head:
             if road_class_ids is None:
                 raise ValueError("road-class experts require the train-only class id vector")
             from MSTT.model.road_experts import apply_road_class_experts
@@ -343,6 +357,11 @@ class MSTT(nn.Module):
         ``final_pred`` is the tensor ``forward`` returns. ``raw_pred`` is that
         head output before projection. Both are ``[B, N, C_out]``.
         """
+        if self.softmix:
+            from .road_softmix import softmix_forward
+
+            embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
+            return softmix_forward(self, embedded, observed_raw)
         if self.routed:
             return self.candidates(x, time_of_day, day_of_week, day_type=day_type,
                                    fixed_route_ids=fixed_route_ids).selected()
@@ -427,6 +446,8 @@ class MSTT(nn.Module):
         return hidden
 
     def _encode(self, x, time_of_day=None, day_of_week=None, day_type=None) -> torch.Tensor:
+        if self.softmix:
+            raise RuntimeError("road FFN fusion has no single encoded history, use forward_with_aux")
         if self.parallel_tsf:
             raise RuntimeError(
                 "flow_stock_parallel has two TSF hiddens; use forward_with_aux or parallel_branch_forward"
@@ -508,7 +529,12 @@ class MSTT(nn.Module):
             summary["router"] = str(getattr(self, "router", None))
             summary["ffn_modules"] = [name for name, m in self.named_modules() if isinstance(m, SwiGLU)]
             ffn = getattr(ffn, "shared", ffn)
-        head_proj = self.head.linears[0] if hasattr(self.head, "linears") else self.head.proj
+        if self.config.road_class_expert_ffn:
+            ffn = ffn.experts[0]
+        if self.config.road_class_expert_head:
+            head_proj = self.head.expert_proj.experts[0]
+        else:
+            head_proj = self.head.linears[0] if hasattr(self.head, "linears") else self.head.proj
         summary.update(
             branch_count=1,
             joint_attention_count=0,
@@ -530,6 +556,10 @@ class MSTT(nn.Module):
             raw_channel_order=["inflow", "outflow", "accumulation_start", "accumulation_end"],
             trainable_parameters=self.trainable_parameter_report(),
         )
+        if self.softmix:
+            summary.update(road_class_ffn_fusion=self.config.road_class_ffn_fusion,
+                           shared_head=True, router=self.road_expert_init["router"],
+                           projection_feature_source="weighted last steps using pre-projection prediction weights")
         if self.parallel_tsf:
             stock_proj = self.stock_head.proj
             summary.update(

@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 import numpy as np
 import torch
+from torch import nn
 
 from MSTT.data.dataset import time_features
 from MSTT.model.road_experts import NUM_CLASSES, RoadClassRoutingError, iter_expert_tensors
@@ -36,7 +37,9 @@ def _json_default(value: Any) -> Any:
     raise TypeError(type(value).__name__)
 
 
-def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+def _write_csv(path: Path, rows: list[dict[str, Any]], *, append=False) -> None:
+    if append and not rows:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fields: list[str] = []
     seen = set()
@@ -45,11 +48,16 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
             if key not in seen:
                 seen.add(key)
                 fields.append(key)
-    with path.open("w", encoding="utf-8", newline="") as handle:
+    existing = append and path.is_file() and path.stat().st_size > 0
+    if existing:
+        with path.open(encoding="utf-8", newline="") as handle:
+            fields = next(csv.reader(handle))
+    with path.open("a" if existing else "w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields or ["status"])
-        writer.writeheader()
+        if not existing:
+            writer.writeheader()
         for row in rows:
-            writer.writerow({key: row.get(key, "") for key in fields})
+            writer.writerow(row)
 
 
 def _rms(values: torch.Tensor) -> float:
@@ -79,16 +87,58 @@ def _flat_expert(model: nn.Module, kind: str, class_id: int) -> torch.Tensor:
     return torch.cat(pieces)
 
 
+@torch.no_grad()
+def softmix_summary(ffn, trace, criterion, outputs):
+    """One fixed eval-mode probe. Excluded slots are null, including in top-1 shares."""
+    weights = trace["weights"]
+    if (not torch.isfinite(trace["logits"]).all() or not torch.isfinite(weights).all()
+            or any(not torch.isfinite(x).all() for x in outputs.values())
+            or weights[:, ~ffn.allowed].ne(0).any() or (weights < 0).any()
+            or (weights.sum(-1) - 1).abs().max() > 1e-6):
+        raise RoadClassRoutingError("nonfinite output, forbidden weight or invalid softmax normalization")
+    inflow = torch.zeros_like(weights)
+    for e, (index, delta, hidden, pred) in enumerate(trace["branches"]):
+        if any(not torch.isfinite(x).all() for x in (delta, hidden, pred)):
+            raise RoadClassRoutingError(f"nonfinite candidate {e}")
+        inflow[:, index, e] = criterion.denormalize(pred)[..., 0]
+    rows = []
+    for c in range(NUM_CLASSES):
+        roads = ffn.class_ids == c
+        valid = [e for e in range(NUM_CLASSES) if e != c]
+        p = weights[:, roads][:, :, valid].reshape(-1, 3)
+        values = inflow[:, roads][:, :, valid].reshape(-1, 3)
+        maximum = p.amax(-1, keepdim=True)
+        ties = (p == maximum).float()
+        count = ties.sum(-1, keepdim=True)
+        spread = (values.amax(-1) - values.amin(-1)).mean()
+        mean_weight = p.mean(0).tolist()
+        top_share = (ties / count).mean(0).tolist()
+        mean_weight.insert(c, None)
+        top_share.insert(c, None)
+        warnings = []
+        if maximum.mean() > 0.99:
+            warnings.append("mean max weight above 0.99")
+        if spread < 1e-5:
+            warnings.append("near-identical inflow candidates")
+        rows.append(dict(class_id=c, window_roads=len(p), mean_weight=mean_weight, top1_share=top_share,
+                         tied_max_fraction=float((count > 1).float().mean()), mean_max_weight=float(maximum.mean()),
+                         mean_entropy_nats=float(-torch.special.xlogy(p, p).sum(-1).mean()),
+                         mean_raw_inflow_range_vehicles=float(spread), warnings=warnings))
+    return dict(source="fixed probe, dropout off", top1="ties split equally", classes=rows,
+                router_decisions=weights.shape[0] * weights.shape[1], ffn_tokens=sum(ffn.last_token_counts))
+
+
 class RoadExpertMonitor:
     def __init__(self, run: Any, model: nn.Module, directory: Path) -> None:
         self.run = run
         self.model = model
         self.directory = Path(directory)
         init = getattr(model, "road_expert_init", {})
+        self.softmix = getattr(model, "softmix", False)
         self.enabled = bool(init.get("enabled")) and bool(run.config.get("monitor_enabled", False))
         self.initial: dict[tuple[str, int], torch.Tensor] = {}
         self.previous: dict[tuple[str, int], torch.Tensor] = {}
-        self.preclip: dict[tuple[str, int], dict[str, float]] | None = None
+        self.preclip: dict[tuple[str, int | None], dict[str, float]] | None = None
         self.pre_step: dict[tuple[str, int], torch.Tensor] | None = None
         self.pending_grad: dict[str, Any] | None = None
         self.gradient_rows: list[dict[str, Any]] = []
@@ -105,7 +155,7 @@ class RoadExpertMonitor:
         self.value_rows: list[dict[str, Any]] = []
         self.anomalies: list[str] = []
 
-    def prepare(self) -> None:
+    def prepare(self, *, snapshot_init=True) -> None:
         if not self.enabled:
             return
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -116,6 +166,11 @@ class RoadExpertMonitor:
                 vector = _flat_expert(self.model, kind, class_id)
                 self.initial[(kind, class_id)] = vector.clone()
                 self.previous[(kind, class_id)] = vector.clone()
+        if self.softmix and not snapshot_init:
+            if hasattr(self.run, "softmix_initial"):
+                for key in self.initial:
+                    self.initial[key] = self.run.softmix_initial
+            return
         _append_jsonl(self.directory / "expert_routing.jsonl", self._routing_record(phase="init", epoch_index=None))
         self._flush()
 
@@ -158,6 +213,8 @@ class RoadExpertMonitor:
         for key, row in post.items():
             kind, class_id = key
             before = pre.get(key, {})
+            if self.softmix and (before.get("nonfinite") or row["nonfinite"]):
+                raise RoadClassRoutingError(f"nonfinite gradient in {key}")
             pre_sq = float(before.get("square_sum") or 0.0)
             post_sq = float(row.get("square_sum") or 0.0)
             numel = int(row.get("numel") or 0)
@@ -231,12 +288,16 @@ class RoadExpertMonitor:
             self._routing_record(phase="epoch", epoch_index=epoch_index),
         )
         self._parameter_epoch(epoch_index)
+        if mechanism and self.softmix and probe_batch is None:
+            raise RoadClassRoutingError("missing softmix training probe")
         if mechanism and probe_batch is not None:
             try:
                 self._mechanism(epoch_index, probe_batch)
             except RoadClassRoutingError:
                 raise
             except Exception as exc:
+                if self.softmix:
+                    raise
                 self.anomalies.append(f"expert mechanism epoch {epoch_index}: {exc!r}")
                 _append_jsonl(
                     self.directory / "expert_routing.jsonl",
@@ -344,7 +405,8 @@ class RoadExpertMonitor:
             with torch.no_grad():
                 hidden = self._collect_representation(epoch_index, moved, tod, dow)
             self._class_gradients(epoch_index, moved, tod, dow)
-            self._head_and_value(epoch_index, hidden)
+            if hidden is not None:
+                self._head_and_value(epoch_index, hidden)
         finally:
             self.model.train(was_training)
         after = None if witness.grad is None else witness.grad.detach().flatten()[:8].cpu()
@@ -355,23 +417,34 @@ class RoadExpertMonitor:
         if not unchanged:
             raise RoadClassRoutingError(f"expert diagnostics wrote into {witness_name}.grad")
 
-    def _collect_representation(self, epoch_index: int, batch: Mapping[str, torch.Tensor], tod: torch.Tensor, dow: torch.Tensor) -> torch.Tensor:
+    def _collect_representation(self, epoch_index: int, batch: Mapping[str, torch.Tensor], tod: torch.Tensor, dow: torch.Tensor) -> torch.Tensor | None:
         model = self.model
-        embedded = model._embed_shared(batch["x"], tod, dow)
+        from MSTT.trainer import _day_type
+
+        embedded = model._embed_shared(batch["x"], tod, dow, day_type=_day_type(model, batch))
         block = model.blocks[0]
-        temporal = embedded + block.dropout(block.temporal(block.temporal_norm(embedded)))
-        spatial = temporal + block.dropout(block.spatial(block.spatial_norm(temporal)))
-        ffn_in = block.ffn_norm(spatial)
-        ffn_delta = block.ffn(ffn_in)
-        fused = spatial + block.dropout(ffn_delta)
-        stages = {
-            "h0": embedded,
-            "ht": temporal,
-            "hs": spatial,
-            "ffn_delta": ffn_delta,
-            "hf": fused,
-        }
-        class_ids = self._reference_ids()
+        if self.softmix:
+            from MSTT.model.road_softmix import softmix_forward
+
+            trace = {}
+            softmix_forward(model, embedded, batch.get("x_raw"), probe=trace)
+            spatial, ffn_in = trace["spatial"], trace["z"]
+            stages = {"h0": embedded, "ht": trace["temporal"], "hs": spatial}
+            for e, (index, delta, hidden, _) in enumerate(trace["branches"]):
+                for stage, values in (("ffn_delta", delta), ("hf", hidden)):
+                    self.activation_rows.append(dict(
+                        epoch_index=epoch_index, stage=stage, excluded_class=e, road_count=index.numel(),
+                        rms=_rms(values), mean=float(values.mean()), std=float(values.std(unbiased=False)),
+                    ))
+            fused = None
+        else:
+            temporal = embedded + block.dropout(block.temporal(block.temporal_norm(embedded)))
+            spatial = temporal + block.dropout(block.spatial(block.spatial_norm(temporal)))
+            ffn_in = block.ffn_norm(spatial)
+            ffn_delta = block.ffn(ffn_in)
+            fused = spatial + block.dropout(ffn_delta)
+            stages = {"h0": embedded, "ht": temporal, "hs": spatial, "ffn_delta": ffn_delta, "hf": fused}
+        class_ids = self._reference_ids().to(spatial.device)
         for stage, tensor in stages.items():
             for class_id in range(NUM_CLASSES):
                 chosen = tensor[:, :, class_ids == class_id]
@@ -414,7 +487,10 @@ class RoadExpertMonitor:
         flat_names = [name for name, _parameter, _group in groups]
         flat_params = [parameter for _name, parameter, _group in groups]
         with torch.enable_grad():
-            outputs = self.model.forward_with_aux(batch["x"], tod, dow, observed_raw=batch.get("x_raw"))
+            from MSTT.trainer import _day_type
+
+            outputs = self.model.forward_with_aux(batch["x"], tod, dow, observed_raw=batch.get("x_raw"),
+                                                  day_type=_day_type(self.model, batch))
             final = self.run.criterion.denormalize(outputs["final_pred"])
             raw = self.run.criterion.denormalize(outputs["raw_pred"])
             truth = batch["y_raw"][:, -1].float()
@@ -428,6 +504,8 @@ class RoadExpertMonitor:
                 contribution = error[:, mask].sum() / denom + coefficient * raw_error[:, mask].sum() / denom
                 grads = torch.autograd.grad(contribution, flat_params, retain_graph=True, allow_unused=True)
                 stored = [None if grad is None else grad.detach().float().reshape(-1).cpu() for grad in grads]
+                if self.softmix and any(not torch.isfinite(g).all() for g in stored if g is not None):
+                    raise RoadClassRoutingError(f"nonfinite class {class_id} probe gradient")
                 per_class_grads.append(stored)
                 self.conflict_rows.append(
                     {
@@ -480,8 +558,12 @@ class RoadExpertMonitor:
                 )
             if group.startswith("expert:"):
                 for class_id, vector in enumerate(vectors):
+                    expert_id = int(group.rsplit(".", 1)[1])
+                    if self.softmix and expert_id == class_id and vector is not None and vector.count_nonzero():
+                        raise RoadClassRoutingError("excluded class has a direct FFN gradient")
                     self.cross_rows.append(
                         {
+                            **(dict(excluded_class=expert_id, allowed=expert_id != class_id) if self.softmix else {}),
                             "epoch_index": int(epoch_index),
                             "loss_class": class_id,
                             "expert": group,
@@ -491,7 +573,7 @@ class RoadExpertMonitor:
                     )
 
     def _state_conflicts(self, epoch_index, error, raw_error, class_ids, coefficient, final, raw, truth) -> None:
-        # One extra backward per class and state, restricted to that class's own expert slots.
+        # Compare states on the concatenated parameters of the eligible experts.
         targets = [(name, parameter) for name, parameter in self.model.named_parameters() if ".experts." in name]
         if not targets:
             return
@@ -504,9 +586,11 @@ class RoadExpertMonitor:
                 differentiated = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
                 own = []
                 for (name, _parameter), grad in zip(targets, differentiated):
-                    if f".experts.{class_id}." in name and grad is not None:
+                    if (f".experts.{class_id}." in name) != self.softmix and grad is not None:
                         own.append(grad.detach().float().reshape(-1).cpu())
                 grads.append(torch.cat(own) if own else None)
+                if self.softmix and grads[-1] is not None and not torch.isfinite(grads[-1]).all():
+                    raise RoadClassRoutingError("nonfinite state gradient in eligible FFNs")
                 del loss, differentiated
             for left in range(4):
                 for right in range(left + 1, 4):
@@ -517,7 +601,7 @@ class RoadExpertMonitor:
                             "left_state": STATE_CHANNELS[left],
                             "right_state": STATE_CHANNELS[right],
                             "cosine": None if grads[left] is None or grads[right] is None else _cosine(grads[left], grads[right]),
-                            "scope": "parameters of this class's own experts",
+                            "scope": "three eligible FFNs" if self.softmix else "parameters of this class's own experts",
                         }
                     )
 
@@ -591,14 +675,19 @@ class RoadExpertMonitor:
             ids = module.class_ids.detach().cpu().long()
             if not torch.equal(ids, expected):
                 raise RoadClassRoutingError(f"{name} class buffer differs from the class file")
+            if self.softmix and not torch.equal(module.allowed.cpu(), ids[:, None] != torch.arange(NUM_CLASSES)):
+                raise RoadClassRoutingError("incorrect softmix mask")
             seen = []
             for class_id in range(NUM_CLASSES):
                 index = getattr(module, f"index_{class_id}").detach().cpu().long()
-                if index.numel() == 0 or not torch.equal(ids.index_select(0, index), torch.full_like(index, class_id)):
+                if self.softmix:
+                    if not torch.equal(index, torch.where(ids != class_id)[0]):
+                        raise RoadClassRoutingError(f"{name} index_{class_id} must exclude exactly class {class_id}")
+                elif index.numel() == 0 or not torch.equal(ids.index_select(0, index), torch.full_like(index, class_id)):
                     raise RoadClassRoutingError(f"{name} index_{class_id} is not the class-{class_id} roads")
                 seen.append(index)
             stacked = torch.cat(seen)
-            if int(torch.unique(stacked).numel()) != int(expected.numel()):
+            if not (torch.bincount(stacked, minlength=expected.numel()) == (3 if self.softmix else 1)).all():
                 raise RoadClassRoutingError(f"{name} class indices overlap or drop a road")
             batch = int(getattr(module, "last_batch_size", 0) or 0)
             counts = list(getattr(module, "last_token_counts", []))
@@ -618,7 +707,9 @@ class RoadExpertMonitor:
             rows.append(
                 {
                     "module": name,
-                    "class_counts": counts,
+                    "class_counts": torch.bincount(module.class_ids.cpu()).tolist() if self.softmix else counts,
+                    **(dict(allowed_counts=counts, router_decisions=module.last_batch_size * module.class_ids.numel(),
+                            ffn_tokens=sum(module.last_token_counts)) if self.softmix else {}),
                     "last_batch_size": int(getattr(module, "last_batch_size", 0) or 0),
                     "last_token_counts": [int(item) for item in getattr(module, "last_token_counts", [])],
                 }
@@ -631,19 +722,48 @@ class RoadExpertMonitor:
             "storage_independent": True,
         }
 
+    def _tables(self):
+        return {
+            "expert_parameter_statistics.csv": self.parameter_rows,
+            "expert_parameter_similarity.csv": self.similarity_rows,
+            "expert_parameter_spectrum.csv": self.spectrum_rows,
+            "expert_gradient_statistics.csv": self.gradient_rows,
+            "expert_gradient_clipping.csv": self.clip_rows,
+            "expert_optimizer_updates.csv": self.update_rows,
+            "road_class_gradient_conflicts.csv": self.conflict_rows,
+            "road_class_state_gradient_conflicts.csv": self.state_conflict_rows,
+            "cross_class_expert_gradient_matrix.csv": self.cross_rows,
+            "expert_activation_summary.csv": self.activation_rows,
+            "expert_head_temporal_contribution.csv": self.head_rows,
+            "expert_value_response.csv": self.value_rows,
+        }
+
+    def truncate(self, committed_epoch):
+        for name in self._tables():
+            path = self.directory / name
+            if not path.is_file():
+                continue
+            temporary = path.with_suffix(".csv.tmp")
+            with path.open(encoding="utf-8", newline="") as source, temporary.open(
+                "w", encoding="utf-8", newline=""
+            ) as dest:
+                reader = csv.DictReader(source)
+                if not reader.fieldnames or "epoch_index" not in reader.fieldnames:
+                    raise RoadClassRoutingError(f"unreadable monitor table {path}")
+                writer = csv.DictWriter(dest, fieldnames=reader.fieldnames)
+                writer.writeheader()
+                for row in reader:
+                    if int(row["epoch_index"]) <= committed_epoch:
+                        if None in row.values():
+                            raise RoadClassRoutingError(f"incomplete committed record in {path}")
+                        writer.writerow(row)
+            temporary.replace(path)
+
     def _flush(self) -> None:
-        _write_csv(self.directory / "expert_parameter_statistics.csv", self.parameter_rows)
-        _write_csv(self.directory / "expert_parameter_similarity.csv", self.similarity_rows)
-        _write_csv(self.directory / "expert_parameter_spectrum.csv", self.spectrum_rows)
-        _write_csv(self.directory / "expert_gradient_statistics.csv", self.gradient_rows)
-        _write_csv(self.directory / "expert_gradient_clipping.csv", self.clip_rows)
-        _write_csv(self.directory / "expert_optimizer_updates.csv", self.update_rows)
-        _write_csv(self.directory / "road_class_gradient_conflicts.csv", self.conflict_rows)
-        _write_csv(self.directory / "road_class_state_gradient_conflicts.csv", self.state_conflict_rows)
-        _write_csv(self.directory / "cross_class_expert_gradient_matrix.csv", self.cross_rows)
-        _write_csv(self.directory / "expert_activation_summary.csv", self.activation_rows)
-        _write_csv(self.directory / "expert_head_temporal_contribution.csv", self.head_rows)
-        _write_csv(self.directory / "expert_value_response.csv", self.value_rows)
+        for name, rows in self._tables().items():
+            _write_csv(self.directory / name, rows, append=self.softmix)
+            if self.softmix:
+                rows.clear()
 
 
 def _expert_modules(model: nn.Module) -> list[tuple[str, nn.Module]]:
@@ -660,9 +780,12 @@ def _expert_modules(model: nn.Module) -> list[tuple[str, nn.Module]]:
     return found
 
 
-def _grad_groups(model: nn.Module) -> dict[tuple[str, int], dict[str, float]]:
-    grouped: dict[tuple[str, int], dict[str, float]] = {}
-    for kind, class_id, _name, parameter in iter_expert_tensors(model):
+def _grad_groups(model: nn.Module) -> dict[tuple[str, int | None], dict[str, float]]:
+    grouped: dict[tuple[str, int | None], dict[str, float]] = {}
+    tensors = list(iter_expert_tensors(model))
+    if getattr(model, "softmix", False):
+        tensors.extend(("router", None, name, p) for name, p in model.blocks[0].ffn.router.named_parameters())
+    for kind, class_id, _name, parameter in tensors:
         bucket = grouped.setdefault(
             (kind, class_id),
             {"square_sum": 0.0, "numel": 0, "max_abs": 0.0, "nonzero": 0.0, "none": 0.0, "nonfinite": 0.0, "parameter_count": 0.0},
@@ -735,6 +858,8 @@ def _tracked_groups(model: nn.Module) -> list[tuple[str, torch.nn.Parameter, str
             group = "shared:spatial"
         elif name.startswith("blocks.0.ffn.experts."):
             group = "expert:ffn." + name.split("blocks.0.ffn.experts.", 1)[1].split(".", 1)[0]
+        elif name.startswith("blocks.0.ffn.router."):
+            group = "shared:router"
         elif name.startswith("blocks.0.ffn."):
             group = "shared:ffn"
         elif name.startswith("head.expert_proj.experts."):

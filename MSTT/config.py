@@ -171,6 +171,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "road_class_sha256": "",
     "road_class_expert_value": False,
     "road_class_expert_ffn": False,
+    "road_class_ffn_fusion": "none",
     "road_class_expert_head": False,
     "tsf_mode": "shared",
 }
@@ -205,6 +206,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "road_class_sha256": "",
     "road_class_expert_value": False,
     "road_class_expert_ffn": False,
+    "road_class_ffn_fusion": "none",
     "road_class_expert_head": False,
     "pretrain_id_axis": "none",
     "identity_init_seed": 42,
@@ -393,6 +395,7 @@ _OPTIONAL_INT_KEYS = {"ffn_hidden_dim", "max_train_batches", "max_eval_batches",
                       "base_embedding_dim", "adaptive_embedding_dim",
                       "temporal_num_heads", "spatial_num_heads", "attention_head_dim"}
 _CHOICES = {
+    "road_class_ffn_fusion": ("none", "loo_softmax_v1"),
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
@@ -817,8 +820,25 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
         raise ValueError("a replacement time layout needs concat fusion and base-scope dropout")
 
 
+def validate_ffn_fusion(config: Mapping[str, Any]) -> None:
+    if config.get("road_class_ffn_fusion", "none") == "none":
+        return
+    from MSTT.model.road_softmix import validate_layout
+
+    validate_layout(config)
+    required = dict(target_mode="last-observed-step", forecast_horizon=0, result_write_mode="staging",
+                    loss="mae_raw", projection_supervision="all", projection_raw_loss_weight=0.5,
+                    projection_consistency_weight=0.0, amp="none", input_normalization_mode="zscore",
+                    train_sampling_seed=42, model_seed=42, monitor_enabled=True, chunked_eval=True,
+                    window_storage="mapped")
+    wrong = {key: (config.get(key), value) for key, value in required.items() if config.get(key) != value}
+    if wrong:
+        raise ValueError(f"invalid Temporal Mix E road FFN fusion (actual, required): {wrong}")
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
+    validate_ffn_fusion(config)
     _validate_road_dow_tod(config)
     _validate_road_tod(config)
     _validate_zero_tail(config)
@@ -1068,6 +1088,8 @@ def validate_tsf_mode(config: Mapping[str, Any], task: TaskSpec | None = None) -
 
 
 def validate_conservation_task(config: Mapping[str, Any], task: TaskSpec) -> None:
+    if config.get("road_class_ffn_fusion", "none") != "none" and task.name != "AllSpC2All":
+        raise ValueError("road FFN fusion requires AllSpC2All")
     mode = config.get("conservation_mode", "none")
     if mode == "none":
         return

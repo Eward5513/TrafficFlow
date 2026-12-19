@@ -11,6 +11,134 @@ Other layouts and schedulers are in
 [IMPLEMENTATION_REFERENCE.md](IMPLEMENTATION_REFERENCE.md), which is not the
 research baseline.
 
+## GPU1 上的 Temporal Mix E 道路 FFN 融合实验
+
+`timee_road4_loo_ffn_softmix_v1` 使用独立配置
+[`timee_loo_ffn_softmix.json`](configs/road_class_experts/timee_loo_ffn_softmix.json)。
+母体为 `state_aux_gate_tod8_jointhour8_projected_all`。仅在下列四个数据集各训练一次
+`AllSpC2All`、`p5_p15`，各自从头初始化并分配独立 run ID。
+
+- `variable_30min_p5_p15`
+- `variable_1h_p5_p15`
+- `variable_2h_p5_p15`
+- `variable_day_p5_p15`
+
+沿用 E 的六通道输入、官方工作/休息日、TOD8 与 JointHour8、12 步末点重建、
+全局空间注意力和四状态输出。训练采样与模型种子均为 42，schedule 沿用数据集。
+100 epochs，训练/评估 batch 16/32，AdamW，学习率 0.001，权重衰减 0.0001，
+5 epoch warmup 后 cosine，裁剪 5，三种 dropout 均为 0.1，AMP 关闭。
+保留 mapped 窗口、分块评估和完整监控。验证和测试各用采样种子 42–46，
+保留逐种子预测和指标、均值与样本标准差。按验证集物理尺度 inflow MAE 五种子均值
+选择 `best_checkpoint.pt`，同次验证按原目标另选 `best_by_loss_checkpoint.pt`。
+沿用同 epoch 复用和不同 epoch 分别评估、`by_loss/` 与比较记录规则。
+测试只用于最终评价。后续仅与同频率、数据版本、划分、种子和指标均匹配的真实 E
+结果比较，缺失时标注缺失，不补跑。
+
+### 掩码和训练目标
+
+共享 `road_inflow_decile4_v1` 按训练期全量 inflow 均值稳定升序，以
+`k*N//10` 划分十分位。专家编号表示排除的类别，`allowed[n,e] = class_ids[n] != e`。
+全网 1,406 条道路都参与注意力与监督，保留原零值处理。极低档与四通道全零集合不同。
+
+| 类别 | 十分位 | 条数 | F1 | F2 | F3 | F4 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 极低 | D1–D3 | 421 | 0 | 1 | 1 | 1 |
+| 1 中低 | D4–D5 | 282 | 1 | 0 | 1 | 1 |
+| 2 中高 | D6–D7 | 281 | 1 | 1 | 0 | 1 |
+| 3 高 | D8–D10 | 422 | 1 | 1 | 1 | 0 |
+| 有效道路数 | | 4,218 | 985 | 1,124 | 1,125 | 984 |
+
+`road_class_ffn_fusion=loo_softmax_v1` 仅替换单层共享 T→S 后的 FFN。
+四份 96→176→96 SwiGLU 从母体初始化值独立复制。每窗口每路按时间拼接
+FFN 输入的 12×96 个值，经零初始化的共享线性层得到 4 个分数。
+FP32 softmax 前将同号项置为负无穷，初始有效权重各 1/3，四状态共用。
+各分支只算有效道路，共用一次残差 dropout 掩码，分别经过共享 RMSNorm 和 flatten 头。
+按原节点索引同权累加归一化预测与末步特征，最后只做一次守恒投影。
+专家权重和投影校正系数分开。原 AdamW 联合优化全部参数，只使用四状态物理尺度
+`MAE(final_pred, y) + 0.5 * MAE(raw_pred, y)`。不增加路由或专家损失。
+同号 FFN 对该类损失的直接梯度为零，共享模块仍接收全网梯度。
+克隆后候选相同时路由器梯度可以为零。
+
+`expert_initialization.json` 记录参数量、初始化摘要和掩码。
+`monitoring/expert_routing.jsonl` 区分类规模、可见规模、`B*N` 次路由和
+`3*B*T*N` 个 FFN token。固定训练、验证探针在 eval 模式下写入
+`monitoring/ffn_capacity.jsonl` 和 `monitoring/mechanisms.jsonl`。
+`road_softmix` 按类记录窗口道路对数量、平均权重、top-1 占比（并列平分）、
+并列率、平均最大权重、熵（nat）及投影前 inflow 极差的均值（车辆数）。
+禁止项为 null。集中或趋同只告警。容量统计仅覆盖各专家有效道路。
+`expert_gradient_statistics.csv` 给出训练步路由器及四 FFN 的裁剪前后梯度范数。
+第 1、5、20、50、100 个 epoch 的 `cross_class_expert_gradient_matrix.csv`
+用固定训练探针的融合目标、全网分母和 `autograd.grad` 统计各类对各 FFN 的
+直接梯度 L2，行是损失类别，列是排除类别。共享 head/value 无单专家专属表。
+
+### 后续获准执行时的命令
+
+在 GPU1 的本工作树仓库根目录、已激活的 `trafficflow` 环境中操作。
+各终端均需指定本工作树为代码根目录。沿用本机配置的绝对路径
+`TRAFFICFLOW_DATA_ROOT`、`TRAFFICFLOW_TMP_ROOT`、`TRAFFICFLOW_OUTPUT_ROOT`。
+先核实实际挂载、读写权限、Linux cgroup、CUDA 驱动、`nvidia-smi`、`taskset`
+和用户允许的 `CUDA_VISIBLE_DEVICES` 范围。不要设置 `MSTT_AFR_DIRECT=1`。
+首次启动前台控制器用
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+python MSTT/run_timee_loo_ffn_softmix.py start
+```
+
+另一终端查询落盘状态用
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+python MSTT/run_timee_loo_ffn_softmix.py status
+```
+
+原控制器停止后，在同一环境核实日志与原进程，再恢复原队列用
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+python MSTT/run_timee_loo_ffn_softmix.py resume
+```
+
+控制目录为 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/timee_road4_loo_ffn_softmix_v1/`。
+`controller.lock` 防重复启动，`state.json` 记录配置摘要、数据身份、路径、等待原因、
+频率、run ID、GPU UUID、CPU、命令、PID 和进程启动时刻。子进程日志追加到
+`logs/<frequency>_<run_id>.log`。窗口复用既有 mapped 缓存。
+
+控制器在占卡前核对四套窗口、日历、图、划分、scaler、schedule 和类别来源。
+输入位于 `$TRAFFICFLOW_DATA_ROOT/xuancheng26/training_data_3s/`，需要
+`shared/road_classes/road_inflow_decile4_v1.npz`、
+`shared/inflow_statistics/daily_hourly_inflow_stats_v1.npz` 及各自的 manifest。
+缺失或身份不符时停止，不自动生成。仅在另获数据生成授权后，按缺失项使用
+`python -m MSTT.data.inflow_statistics` 和 `python -m MSTT.data.road_flow_classes`，
+先核实已有文件，生成器会替换目标。来源包括 `shared/sequence_targets_12step/train/`
+和序列清单、共享物理定义、划分与节点映射、四数据集节点映射及 `graph/r_graph.npz`。
+
+每卡一项，按可见 UUID 申请仓库共享锁后复查空闲状态。训练子进程用逻辑
+`cuda:0`。无合适资源时约每 15 秒轮询。初始显存预算 14 GiB 加 2 GiB 余量，
+每进程主存预算 16 GiB，结果预算 10 GiB，另估 mapped 窗口和磁盘余量。
+这些是准入估计，须结合实际峰值、吞吐、剩余空间与失败日志核实。
+根据 affinity、CPU 空闲量、cgroup 和并发分配线程，单进程至多 15。
+不自动缩小 batch 或调整实验参数。
+
+重启核对状态、来源、原命令和进程身份，接管仍在运行的子进程。
+同时检查 `trafficflow/tasks/<run_id>/` 下的暂存结果与输出根下相同相对路径的
+正式结果。沿用 `assess_run` 和 `task_runtime.publish_result`，有效 last 续训，
+最后一轮已提交时只做收尾，已完成暂存只补发布。发布成功后核实正式目录。
+进程身份不明、两侧冲突或无可信断点时保留现场并报错，失败后不自动循环重训。
+
+### 发布后的 CPU2 留存
+
+每个 run 分别记录发布与备份。队列的 `published` 只表示正式结果完成，
+`cpu2_backup` 初始为 `pending_verification`。按根规范查 CPU2 实际输出根，
+用 `findmnt -T "$TRAFFICFLOW_OUTPUT_ROOT"` 等核实挂载源和相对目录。
+若 GPU1 的正式目录已是 CPU2 规范位置，核实完整性后免复制。否则保留 GPU1 原件，
+用可续传方式把整个原始发布目录和配套元数据复制至 CPU2，保持相对于各自输出根的
+`xuancheng26/training_results_3s/datasets/...` 路径。不得覆盖冲突目录。
+核对完成标记、检查点、预测、监控、清单及全目录文件和字节，按 run ID 在控制目录
+单独记录备份路径、时间、核对结果或失败原因。失败只补备份。以后另行授权的审计
+产物放在执行机工作树对应的 `analysis/` 路径，单文件达到 100 MB 前无损分片，
+每片小于 100 MB，附还原清单并单独提交。
+
 ## Layout
 
 ```text

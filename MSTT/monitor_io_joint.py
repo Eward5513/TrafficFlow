@@ -585,7 +585,13 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
         "tsf_block": [name for name, _param in model.named_parameters() if name.startswith("blocks.0.")],
     }
     params = dict(model.named_parameters())
-    witness = params["blocks.0.ffn.w_out.weight"].grad
+    witness_key = "blocks.0.ffn.w_out.weight"
+    if getattr(model, "softmix", False):
+        witness_key = "blocks.0.ffn.experts.0.w_out.weight"
+        names["tsf_block"] = [name for name in names["tsf_block"] if not name.startswith("blocks.0.ffn.")]
+        for key in ["router", *(f"experts.{e}" for e in range(4))]:
+            names[key] = [name for name in params if name.startswith(f"blocks.0.ffn.{key}.")]
+    witness = params[witness_key].grad
     witness = None if witness is None else witness.detach().flatten()[:8].cpu().clone()
     was_training = model.training
     device = run.device
@@ -594,7 +600,10 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
         model.eval()
         with torch.enable_grad():
             tod, dow = time_features(moved, model.config.input_window, steps_per_day=model.config.steps_per_day)
-            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"))
+            from MSTT.trainer import _day_type
+
+            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"),
+                                             day_type=_day_type(model, moved))
             final = run.criterion.denormalize(outputs["final_pred"])
             raw = run.criterion.denormalize(outputs["raw_pred"])
             truth = moved["y_raw"][:, -1].float()
@@ -604,7 +613,7 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
             grads = torch.autograd.grad(loss, targets, allow_unused=True)
     finally:
         model.train(was_training)
-    after = params["blocks.0.ffn.w_out.weight"].grad
+    after = params[witness_key].grad
     after = None if after is None else after.detach().flatten()[:8].cpu()
     if witness is None:
         unchanged = after is None
@@ -625,6 +634,8 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
             report[group] = {"parameters": 0, "grad_l2": None}
             continue
         vector = torch.cat(pieces)
+        if getattr(model, "softmix", False) and not torch.isfinite(vector).all():
+            raise RuntimeError(f"nonfinite softmix probe gradient for {group}")
         report[group] = {"parameters": int(vector.numel()), "grad_l2": float(vector.norm()), "grad_rms": float(vector.square().mean().sqrt())}
     report["note"] = "one fixed training probe; physical MAE plus the configured raw-head weight; gradients were not written back"
     return report

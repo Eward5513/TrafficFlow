@@ -285,6 +285,52 @@ def load_road_classes(path: Path, *, expected_sha256: str = "") -> dict[str, Any
     }
 
 
+def resolve_softmix_classes(config: dict[str, Any]) -> dict[str, Any]:
+    """Pin the existing shared table to its train source before comparing run identities."""
+    from data_root import PHYSICAL_DEFINITION_VERSION
+    from MSTT.data.inflow_statistics import FREQUENCY_DATASETS, default_statistics_path, load_statistics
+
+    path = default_class_path()
+    if config.get("dataset_id") not in FREQUENCY_DATASETS:
+        raise ValueError("road FFN fusion requires one of the four variable p5_p15 datasets")
+    if config.get("road_class_path") and Path(config["road_class_path"]).resolve() != path.resolve():
+        raise ValueError(f"road FFN fusion requires the shared table {path}")
+    table = load_road_classes(path, expected_sha256=config.get("road_class_sha256") or "")
+    manifest = json.loads(path.with_name(MANIFEST_NAME).read_text(encoding="utf-8"))
+    source = load_statistics(default_statistics_path())
+    metadata = source["manifest"]
+    root = xuancheng26_training_3s_root()
+    split = root / "shared" / "split_manifest.json"
+    days = json.loads(split.read_text(encoding="utf-8"))
+    with np.load(root / "graph" / "r_graph.npz", allow_pickle=False) as graph:
+        ids = [str(item) for item in graph["edge_ids"].tolist()]
+    if (len(set(ids)) != EXPECTED_NODES or ids != table["road_ids"] or ids != source["road_ids"]
+            or not np.array_equal(source["daily_raw"][:, 0], table["train_mean_inflow"])):
+        raise ValueError("road classes disagree with graph order or train-only mean inflow")
+    identity = dict(definition=DEFINITION, source_split="train", source_sha256=source["sha256"],
+                    npz_sha256=table["sha256"], uses_validation_or_test_labels=False,
+                    road_id_order_sha256=table["road_id_sha256"], class_array_sha256=table["class_array_sha256"],
+                    class_counts=[421, 282, 281, 422], train_dates=days["train"],
+                    validation_dates_excluded=sorted(days["validation"]), test_dates_excluded=sorted(days["test"]))
+    if table["class_counts"].tolist() != identity["class_counts"] or any(
+        manifest.get(key) != value for key, value in identity.items()
+    ):
+        raise ValueError(f"road class manifest disagrees with {path}, graph or train source")
+    if (not days["train"] or set(days["train"]) & (set(days["validation"]) | set(days["test"]))
+            or metadata.get("statistics_channel") != "inflow" or metadata.get("sampling_seed") is not None
+            or metadata.get("physical_definition_version") != PHYSICAL_DEFINITION_VERSION
+            or metadata.get("road_mapping_sha256") != table["road_id_sha256"]
+            or metadata.get("split_manifest_sha256") != _sha256_file(split)
+            or any(metadata.get(key) != identity[key] for key in
+                   ("train_dates", "validation_dates_excluded", "test_dates_excluded"))):
+        raise ValueError("inflow statistics do not match the shared training split and road order")
+    identity["split_manifest_sha256"] = metadata["split_manifest_sha256"]
+    if config.get("road_class_identity", identity) != identity:
+        raise ValueError("saved road class source, split or ordering changed")
+    config.update(road_class_path=str(path), road_class_sha256=table["sha256"], road_class_identity=identity)
+    return table
+
+
 def verify_configured_road_classes(config: Mapping[str, Any]) -> None:
     """Reject an enabled expert run whose class file is missing or inconsistent."""
     enabled = bool(config.get("road_class_routing_enabled", False))
