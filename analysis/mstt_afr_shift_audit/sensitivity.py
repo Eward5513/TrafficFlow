@@ -1,0 +1,106 @@
+"""Descriptive replays and dependence checks, outside model selection."""
+import numpy as np
+import pandas as pd
+
+from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import read, table
+from .design import DATES, FREQ, N, SEEDS, W, check, removed
+
+
+def influence(out):
+    """Delete the five most favorable H roads after summing all draws and dates."""
+    rows = []
+    docs = read(out/"source_manifest.json")
+    for f in FREQ:
+        hi = np.flatnonzero(np.asarray(docs[f]["decile"]) >= 8)
+        nodes = docs[f]["view"]["nodes"]
+        for split in ("validation", "test"):
+            days = DATES[split]
+            fit = "val_lodo" if split == "validation" else "val_refit"
+            for arm in "TCE":
+                totals = {}
+                for day in days:
+                    root = out/"detail/score"/f/(fit+"-"+day)
+                    for seed in SEEDS:
+                        with np.load(root/str(seed)/arm/"roads.npz") as z:
+                            for name in z.files:
+                                if name not in totals:
+                                    totals[name] = np.zeros(N)
+                                totals[name] += z[name]
+                def get(src, level="B1", family="sqrt"):
+                    return totals[f"{src}|{level}|ridge|{family}|0.25|3|visible|"]
+                if arm == "T":
+                    comparisons = {"HM-H": get("HM")-get("H"), "HM-HL": get("HM")-get("HL"),
+                                   "H-keep": get("HM"), "ALL-keep": get("groups")}
+                else:
+                    comparisons = {"MW-M": get("groups", "MW")-get("groups", "M"),
+                                   "current-sqrt": get("groups", family="current")-get("groups"),
+                                   "current-history": get("groups", family="current")-get("groups", family="history"),
+                                   "endpoints-current": get("groups", family="endpoints")-get("groups", family="current")}
+                for name, effect in comparisons.items():
+                    count = len(hi) if name.startswith("H") else N
+                    top = hi[np.argsort(-effect[hi], kind="stable")[:5]]
+                    support = len(days)*len(SEEDS)*W
+                    rows.append(dict(freq=f, arm=arm, split=split, contrast=name, n=count*support,
+                                     before=effect.sum()/(count*support), top="|".join(nodes[i] for i in top),
+                                     after=(effect.sum()-effect[top].sum())/((count-5)*support)))
+    table(out/"high_influence.csv", rows)
+    return pd.DataFrame(rows)
+
+
+def diagnostics(out):
+    donors = pd.read_csv(out/"donor_controls.csv", low_memory=False)
+    dims = ["split", "target", "name", "scale"]
+    # Partition blocks are evaluated on disjoint H roads. Sum their network contributions.
+    block = donors.name.isin(["all_middle", "isolated"])
+    geo = donors[block].copy()
+    geo["weighted_empty"] = geo["empty"]*geo.roads
+    by = dims+["freq", "date", "seed"]
+    daily = geo.groupby(by, as_index=False)[["contribution", "roads", "weighted_empty"]].sum()
+    check((daily.roads == 422).all(), "territories")
+    daily["gain"] = daily.contribution*N/422
+    daily["empty_rate"] = daily.weighted_empty/422
+    daily.to_csv(out/"isolation.csv", index=False)
+    results = []
+    for split in ("validation", "test"):
+        data = donors[(donors.split == split) & ~block]
+        for omit in [[], *removed(DATES[split])]:
+            keep = data[~data.date.isin(omit) & ~data.donor.isin(omit)]
+            obs = keep.groupby(by, as_index=False)[["gain", "contribution"]].mean()
+            spatial = daily[(daily.split == split) & ~daily.date.isin(omit)]
+            obs = pd.concat([obs, spatial], ignore_index=True)
+            for cols in (dims+["freq"], dims):
+                means = obs.groupby(cols, as_index=False).agg(gain=("gain", "mean"),
+                    contribution=("contribution", "mean"), supported=("gain", "count"), dates=("date", "nunique"))
+                means["expected"] = (len(DATES[split])-len(omit))*5*(1 if "freq" in cols else 4)
+                results.append(means.assign(removed="+".join(omit)))
+    results = pd.concat(results, ignore_index=True)
+    results.to_csv(out/"donor_macro.csv", index=False)
+    test = results[(results.split == "test") & results.freq.isna() & (results.removed == "") &
+                   (results.scale == .25)]
+    controls = test[test.target == "ALL"].set_index("name").gain.to_dict()
+    controls.update(test[test.name.isin(["M_to_H", "L_to_H"])].set_index("name").gain.to_dict())
+    base = pd.read_csv(out/"baseline.csv")
+    controls["TimeE"] = base[(base.target == "ALL") & (base.split == "test")].mae.mean()
+    actions = pd.read_csv(out/"direction.csv", low_memory=False)
+    query = actions[(actions.kind == "visible") & (actions.probe == "ridge") & (actions.level == "B1")
+                    & (actions.source == "groups") & (actions["count"] == 3) & (actions.scale == 1)
+                    & (actions.fit == "val_refit") & (actions.arm != "T")]
+    controls.update(query.groupby("family").two_oracle.mean().to_dict())
+    refs = dict(TimeE=2.411892, oracle=.07009, half=.06815, previous=.06208, next_seed=.05692,
+                other_date=-.01298, forced=-.00281, M_to_H=.13971, L_to_H=-.07370,
+                endpoints=1.5063, sqrt=1.5198, history=1.5513)
+    table(out/"approximate.csv", [dict(name=k, reference=v, actual=controls[k], difference=controls[k]-v,
+          denominator="H" if k.endswith("_H") else "ALL",
+          definition="MAE" if k in ("TimeE", "endpoints", "sqrt", "history") else "gain") for k, v in refs.items()])
+    for name in ("seed_pairs", "date_pairs"):
+        pairs = pd.read_csv(out/(name+".csv"))
+        keys = ["arm", "fit", "split", "score"]
+        if name == "date_pairs":
+            pairs = pairs[pairs["first"].isna()].fillna({"removed": ""})
+            keys += ["removed", "tolerance"]
+        values = ["rate", "half", "difference"]
+        levels = pairs.groupby(keys+["freq"], as_index=False)[values].mean()
+        complete = levels.groupby(keys).freq.transform("nunique") == 4
+        arms = levels[complete].groupby(keys, as_index=False)[values].mean()
+        both = levels[complete].assign(arm="CE").groupby(keys, as_index=False)[values].mean()
+        pd.concat([levels, arms, both], ignore_index=True).to_csv(out/(name+"_macro.csv"), index=False)
