@@ -1,5 +1,6 @@
 """Stable axes and file conventions shared by the queue and its workers."""
 import csv
+import io
 import json
 from pathlib import Path
 from zipfile import BadZipFile
@@ -36,7 +37,7 @@ def write(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False, default=str), encoding="utf-8")
 
 
-def table(path, rows):
+def table(path, rows, *, verify_existing=False):
     rows = list(rows)
     if not rows:
         return
@@ -44,10 +45,13 @@ def table(path, rows):
     fields = list(dict.fromkeys(k for row in rows for k in row))
     for start in range(0, len(rows), 60000):
         part = path if not start else path.with_name(f"{path.stem}_{start//60000:03d}.csv")
-        with part.open("x", encoding="utf-8", newline="") as f:
+        verify = verify_existing and part.exists()
+        with (io.StringIO(newline="") if verify else part.open("x", encoding="utf-8", newline="")) as f:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows[start:start+60000])
+            if verify:
+                require(part.read_bytes() == f.getvalue().encode("utf-8"), f"existing table differs: {part}")
 
 
 def rows(path):

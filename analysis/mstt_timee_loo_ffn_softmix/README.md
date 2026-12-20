@@ -13,6 +13,14 @@ python MSTT/run_timee_loo_ffn_softmix.py start
 state.json 记录 stage、jobs、日志、GPU 和 CPU 并发、报告路径、归档回执和提交 SHA。
 训练阶段保留原 resume。后处理失败检查阶段、路径与日志，不自动重复训练或审计。
 
+仅当四项已发布、验证回放全部完成、`validation_statistics` 在日块统计时报错且尚未开始跨日归并时，
+可在同一环境运行 `python MSTT/run_timee_loo_ffn_softmix.py resume-audit`。
+控制器复核任务身份、挂载、路网、最佳权重和批次，沿用原 run ID、训练统计与验证回放。
+已写完 day.json 且日表齐全的日期直接复用。其余日期从原临时日块重算，
+已有日表逐字节核对，已有点分片逐数组核对，冲突即停。验证建议冻结后才进入测试回放。
+manifest.json 的 audit_restarts 记录中断原因、原代码版本与重启时间，
+cpu.validation 的 reused_days 记录已完成日块数，计时从恢复统计开始。
+
 ## 存储与规模
 
 正式训练目录由 task_runtime 按原路径发布。CPU2 根沿用 MSTT.afr_runtime 中已配置的 TARGET，
@@ -115,6 +123,7 @@ for part in sorted((freq / "main/validation/42" / date).glob("points_*.npz")):
   common 的 under、over、inside 互斥，其余标签可重叠，贡献分母为当前组全部点。
   ranking 对权重与最优误差并列均平分，差距权重为第二与第一误差之差。
   cases 选等权减学习 I 在当日 10%、50%、90% 分位最近点，平局按窗口、道路先后。
+  cases.csv 的 road_id 为路网字符串编号，road 为道路静态权重方案的投影后 inflow 预测。
 - seeds 按种子内窗口道路点加权，paired 主表再等权平均有支持的采样种子。
   mean 是 learned_I_gain，sd、improved_seeds、improved_days、drop_min/max 和 reversal
   仅针对该项。daily 列全体共同窗口的逐日方案对照。干预分箱分母见下文。

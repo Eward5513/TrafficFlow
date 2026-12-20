@@ -305,6 +305,7 @@ def finish(root, state, results):
                              training=read(directory/"monitoring/softmix_v2/manifest.json")["identity"])
     write(root/"qc.json",evidence)
     write(root/"manifest.json",dict(code=state["revision"], experiment=state["signature"], identities=identities,
+          audit_restarts=state.get("audit_restarts", []),
           runs=[j["spec"] for j in state["jobs"]], cpu=state["cpu"], concurrent_gpu=state["gpu_peak"],
           coverage=state["coverage"], archive=receipts, protocol=PROTOCOL, edges=EDGES, training_replicates=1,
           capacity_start=state["capacity_start"], capacity_audit=state["capacity_audit"]))

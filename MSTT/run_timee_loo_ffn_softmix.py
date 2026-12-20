@@ -381,7 +381,7 @@ def supervise(path, state, configs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "status", "resume"))
+    parser.add_argument("action", choices=("start", "status", "resume", "resume-audit"))
     args = parser.parse_args()
     if args.action == "status":
         path = tmp_root() / "trafficflow" / "control" / EXPERIMENT / "state.json"
@@ -404,12 +404,18 @@ def main():
         signature = dict(experiment=EXPERIMENT, roots=runtime_roots(), config=str(CONFIG),
                          sha256=sha256_file(CONFIG), python=sys.executable)
         starting = args.action == "start"
+        resume_audit = args.action == "resume-audit"
         if starting:
             require(not path.exists() and not (ops / "logs").exists(), "queue exists, use resume")
             state = dict(signature=signature, jobs=[])
         else:
             state = read(path)
-            require(state.get("stage", "training") == "training", "resume applies only to the original training queue")
+            if resume_audit:
+                require(state.get("stage") == "validation_statistics" and state.get("error")
+                        and not state.get("audit_workers") and all(j["status"] == "published" for j in state["jobs"]),
+                        "resume-audit requires failed validation day statistics after publication")
+            else:
+                require(state.get("stage", "training") == "training", "resume applies only to the original training queue")
             require(state["signature"] == signature and [j["frequency"] for j in state["jobs"]] == list(FREQUENCIES),
                     "state/config, roots, interpreter or task matrix changed")
             for job in state["jobs"]:
@@ -439,12 +445,12 @@ def main():
         state.update(controller=dict(pid=os.getpid(), ticks=start_ticks(os.getpid()), started=now()))
         from analysis.mstt_timee_loo_ffn_softmix.pipeline import prepare, postprocess
 
-        net = prepare(state, configs)
+        net = prepare(state, configs, resume_audit=resume_audit)
         write_json(path, state)
         try:
-            if supervise(path, state, configs):
+            if not resume_audit and supervise(path, state, configs):
                 raise RuntimeError(f"training blocked, inspect {path}")
-            postprocess(state, path, net)
+            postprocess(state, path, net, resume_audit=resume_audit)
         except BaseException as exc:
             state.update(error=repr(exc), updated=now())
             write_json(path, state)

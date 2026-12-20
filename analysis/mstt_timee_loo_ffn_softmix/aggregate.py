@@ -187,7 +187,7 @@ def complement(d, mask, key, labels, fixed, pairs, common, ranking):
                             worse_size=mean(lose[lose > 0]) if (lose > 0).any() else None))
 
 
-def points(d, dest, net):
+def points(d, dest, net, *, resume=False):
     data = dict(sample=d["sample"], slot=d["slot"], y=d["y"][..., 0], obs=d["obs"], w=d["w"],
                 raw=d["learned"][..., 1, 0])
     for k in SCHEMES+["outside"]:
@@ -201,25 +201,26 @@ def points(d, dest, net):
     for start in range(0, len(data["sample"]), 128):
         path = dest / f"points_{start:03d}.npz"
         part = {k: v[start:start+128] for k, v in data.items()}
-        np.savez_compressed(path, **part)
+        if not (resume and path.exists()):
+            np.savez_compressed(path, **part)
         with np.load(path, allow_pickle=False) as z:
-            require(all(np.array_equal(v, z[k]) for k, v in part.items()), path)
+            require(set(z.files) == set(part) and all(np.array_equal(v, z[k]) for k, v in part.items()), path)
     change = abs(data["equal"]-data["y"])-abs(data["learned"]-data["y"])
     examples = []
     for kind, q in zip(("harm", "normal", "gain"), (.1, .5, .9)):
         target = np.quantile(change, q)
         i, r = np.unravel_index(abs(change-target).argmin(), change.shape)
-        examples.append(dict(kind=kind, road=net["road_id"][r], sample=data["sample"][i], slot=data["slot"][i],
+        examples.append(dict(kind=kind, road_id=net["road_id"][r], sample=data["sample"][i], slot=data["slot"][i],
                              experts=net["eligible"][r].tolist(), gain=change[i, r],
                              **{k: a[i, r].tolist() for k, a in data.items() if a.ndim >= 2}))
-    table(dest / "cases.csv", examples)
+    table(dest / "cases.csv", examples, verify_existing=resume)
 
 
-def day_worker(job):
+def day_worker(job, *, resume=False):
     start = time.monotonic()
     path, out, role, split, seed = job
     dest = out / role / split / str(seed) / path.stem
-    dest.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=resume)
     d = arrays(path)
     net = arrays(out / "network.npz")
     fixed = read(out / "fixed.json") if split != "train" else {}
@@ -270,9 +271,9 @@ def day_worker(job):
                                                         expert, slot, i[subset], j[subset], y[subset]))
     for name, records in dict(metrics=metrics, experts=candidates, common=common, pairs=pairs, ranking=ranking,
                               effective=effective).items():
-        table(dest / f"{name}.csv", records)
+        table(dest / f"{name}.csv", records, verify_existing=resume)
     if role == "main" and split != "train":
-        points(d, dest, net)
+        points(d, dest, net, resume=resume)
     write(dest / "day.json", dict(rest=int(d["rest"][0]), first=int(d["sample"][0]), last=int(d["sample"][-1]),
           windows=len(y), day=path.stem, seconds=time.monotonic()-start, input_bytes=path.stat().st_size,
           peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))

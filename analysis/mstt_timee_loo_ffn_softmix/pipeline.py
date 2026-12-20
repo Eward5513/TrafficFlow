@@ -1,5 +1,6 @@
 """Finite post-publication stages. Failures are surfaced to the foreground controller."""
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import multiprocessing
 import os
 from pathlib import Path
@@ -11,19 +12,20 @@ import numpy as np
 
 from data_root import code_root, tmp_root
 from task_runtime import runtime_env
+from MSTT.run_contract import BEST, LOSS, sha256_file
 from MSTT.run_time_decomposition import now, write_json
 from MSTT.run_timee_loo_ffn_softmix import (FREQUENCIES, GIB, HOST_BYTES, MAX_THREADS, THREAD_ENV_KEYS,
                                             lease_card, resources, visible_uuids)
 from .aggregate import day_worker
 from .capacity import capacity
-from .common import PROTOCOL, SEEDS, baseline, locate, network, read, require, write
+from .common import PROTOCOL, SEEDS, arrays, baseline, locate, network, read, require, write
 from .compare import compare
 from .delivery import archive, commit, destination, git, index_artifacts, published
 from .online import online
 from .report import finish, frequency_report
 
 
-def prepare(state, configs):
+def prepare(state, configs, *, resume_audit=False):
     require(git("branch", "--show-current") == "exp/mstt-functional-routing", "wrong checkout")
     revision = git("rev-parse", "HEAD")
     if state.get("revision", revision) != revision:
@@ -32,10 +34,34 @@ def prepare(state, configs):
     batch_id = state["jobs"][0]["spec"]["run_id"]
     root = Path(__file__).resolve().parent / "report" / batch_id
     scratch = tmp_root() / "trafficflow/tasks" / ("audit_"+batch_id)
-    require(not root.exists() and not scratch.exists() and root.resolve().is_relative_to(code_root())
-            and not git("ls-files", "--", str(root)), f"batch collision {root} or {scratch}")
+    require(root.resolve() == root and scratch.resolve() == scratch and root.is_relative_to(code_root())
+            and not git("ls-files", "--", str(root)), f"unexpected batch paths {root} or {scratch}")
     for job in state["jobs"]:
         require(destination(Path(mount["root"]) / job["spec"]["result_rel"]) == mount, job["spec"])
+    if resume_audit:
+        require(state["mount"] == mount and state["audit"] == str(root) and state["scratch"] == str(scratch)
+                and state["report"] == str(root/"REPORT.md") and scratch.is_dir()
+                and {p.name for p in root.iterdir()} == set(FREQUENCIES), "audit batch changed or already frozen")
+        require(not any(p.is_symlink() for base in (root, scratch) for p in base.rglob("*")), "aliased batch file")
+        net = network(configs[FREQUENCIES[0]])
+        for job in state["jobs"]:
+            freq = job["frequency"]
+            directory, out, _ = locate(state, freq)
+            published(job)
+            saved = arrays(out / "network.npz")
+            require(saved.keys() == net.keys() and all(np.array_equal(saved[k], net[k]) for k in net), out)
+            winners = read(out / "winners.json")
+            for role, name in (("main", BEST), ("loss", LOSS)):
+                require(winners[role]["sha256"] == sha256_file(directory/name), directory/name)
+            require(set(state["coverage"][freq]) == {"main/train"} and (out/"fixed.json").is_file()
+                    and not (out/"decision.json").exists() and not (out/"main/test").exists()
+                    and not (out/"main/validation/mean_qc.json").exists(), f"past day reduction: {out}")
+        state.setdefault("audit_restarts", []).append(dict(
+            stage=state["stage"], error=state["error"], revision=state["revision"],
+            stopped=state["updated"], resumed=now(), cpu=state["cpu"]["validation"]))
+        state.update(revision=revision, error=None, capacity_audit=capacity(state))
+        return net
+    require(not root.exists() and not scratch.exists(), f"batch collision {root} or {scratch}")
     state.update(revision=revision, mount=mount, audit=str(root), scratch=str(scratch), report=str(root/"REPORT.md"),
                  stage="training", error=None)
     state["capacity_start"] = capacity(state, configs)
@@ -96,30 +122,49 @@ def roles(out, split):
     return ["main"] if split == "train" or winners["main"]["epoch"] == winners["loss"]["epoch"] else ["main", "loss"]
 
 
-def reduce_split(state, path, split):
+def reduce_split(state, path, split, *, resume=False):
     start = time.monotonic()
     jobs = []
-    for freq in FREQUENCIES:
+    completed = []
+    for entry in state["jobs"]:
+        freq = entry["frequency"]
         directory, out, scratch = locate(state, freq)
+        expected = entry["spec"]["sources"]["classes"]
+        dates = expected["train_dates" if split == "train" else split+"_dates_excluded"]
+        windows = read(directory/"run_metadata.json")["sample_counts"][split]
         for role in roles(out, split):
             for seed in ([42] if split == "train" else SEEDS):
                 sub = Path(role) / split / str(seed)
                 qc = read(out / sub / "replay.json")
-                require(qc["dates"] and qc["windows"] == read(directory/"run_metadata.json")["sample_counts"][split],
-                        out / sub)
-                jobs.extend((scratch / sub / f"{date}.npz", out, role, split, seed) for date in qc["dates"])
-    largest = max(job[0].stat().st_size for job in jobs)
+                require(sorted(qc["dates"]) == sorted(dates) and qc["windows"] == windows, out / sub)
+                for date in qc["dates"]:
+                    block = scratch / sub / f"{date}.npz"
+                    marker = out / sub / date / "day.json"
+                    if resume and marker.is_file():
+                        record = read(marker)
+                        require(record["day"] == date and (not block.exists() or
+                                record["input_bytes"] == block.stat().st_size), marker)
+                        names = ["metrics", "experts", "effective"]
+                        if role == "main":
+                            names.extend(["common", "pairs", "ranking", "cases"])
+                        require(all((marker.parent / f"{name}.csv").stat().st_size for name in names), marker)
+                        completed.append(block)
+                    else:
+                        jobs.append((block, out, role, split, seed))
+    largest = max((job[0].stat().st_size for job in jobs), default=0)
     room = resources([])
     workers = min(len(jobs), len(room["cpus"]), room["headroom"]//(2*GIB+6*largest))
-    require(workers > 0, f"insufficient CPU or RAM for {largest} byte shards")
-    stats = state.setdefault("cpu", {})[split] = dict(processes=workers, jobs=len(jobs), largest_day=largest)
+    require(workers > 0 or not jobs, f"insufficient CPU or RAM for {largest} byte shards")
+    stats = state.setdefault("cpu", {})[split] = dict(processes=workers, jobs=len(jobs)+len(completed),
+                                                     reused_days=len(completed), largest_day=largest)
     write_json(path, state)
     for key in THREAD_ENV_KEYS:
         os.environ[key] = "1"
-    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-        for job, result in zip(jobs, pool.map(day_worker, jobs)):
-            require(Path(result).is_relative_to(job[1]), result)
-            job[0].unlink()  # private uncompressed audit input only
+    if jobs:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            for job, result in zip(jobs, pool.map(partial(day_worker, resume=resume), jobs)):
+                require(Path(result).is_relative_to(job[1]), result)
+                job[0].unlink()  # private uncompressed audit input only
     total = 0
     for freq in FREQUENCIES:
         directory, out, _ = locate(state, freq)
@@ -129,12 +174,14 @@ def reduce_split(state, path, split):
             total += coverage["points"]
         if split == "train":
             online(directory, out)
+    for block in completed:
+        block.unlink(missing_ok=True)
     stats.update(seconds=time.monotonic()-start, points=total)
     stats["points_per_second"] = total/stats["seconds"]
     write_json(path, state)
 
 
-def postprocess(state, path, net):
+def initialize_audit(state, path, net):
     root = Path(state["audit"])
     phase(state, path, "published")
     for job in state["jobs"]:
@@ -150,14 +197,23 @@ def postprocess(state, path, net):
         np.savez_compressed(out/"network.npz", **net)
         require(destination() == state["mount"], "CPU2 changed before E lookup")
         write(out / "baseline.json", baseline(directory, Path(state["mount"]["root"])))
-    for split in ("train", "validation", "test"):
-        phase(state, path, split+"_replay")
-        jobs = [(freq, split, seed) for seed in ([42] if split == "train" else SEEDS) for freq in FREQUENCIES]
-        if split == "train":
-            jobs.extend((freq, "panel", 42) for freq in FREQUENCIES)
-        gpu_jobs(state, path, jobs)
+
+
+def postprocess(state, path, net, *, resume_audit=False):
+    root = Path(state["audit"])
+    if not resume_audit:
+        initialize_audit(state, path, net)
+    splits = ("validation", "test") if resume_audit else ("train", "validation", "test")
+    for split in splits:
+        reuse = resume_audit and split == "validation"
+        if not reuse:
+            phase(state, path, split+"_replay")
+            jobs = [(freq, split, seed) for seed in ([42] if split == "train" else SEEDS) for freq in FREQUENCIES]
+            if split == "train":
+                jobs.extend((freq, "panel", 42) for freq in FREQUENCIES)
+            gpu_jobs(state, path, jobs)
         phase(state, path, split+"_statistics")
-        reduce_split(state, path, split)
+        reduce_split(state, path, split, resume=reuse)
         if split == "validation":
             predictions = {f: frequency_report(locate(state, f)[1], f, validation=True) for f in FREQUENCIES}
             write(root / "frozen.json", dict(protocol=PROTOCOL, validation=predictions, timestamp=now()))
