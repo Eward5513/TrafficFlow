@@ -15,7 +15,7 @@ from MSTT.run_temporal_mix_e_stage2 import GIB
 
 from . import BATCH, D, FREQUENCIES, H, HERE, N, REPORT, SIGNALS, SPEC, T
 from .classification import FOLDS, GRID, partitions
-from .gradients import FIELDS
+from .gradients import FIELDS, verify_daily_qc
 from .machine import identity, mounts
 from .statistics import mean
 from .storage import bind, chain, control, guard, record, seal, unseal
@@ -65,14 +65,19 @@ def cross_frequency(evidence, out):
                 if keep.sum() >= 2 and x[keep].std() > 0 and y[keep].std() > 0:
                     corr = float(np.corrcoef(x[keep], y[keep])[0, 1])
                 for k in GRID:
+                    row = dict(signal=name, a=a, b=b, view=view, k=k, valid_pairs=int(keep.sum()), correlation=corr,
+                               partition_view=None, partition_status="not_fitted",
+                               ari=None, shared=None, union=None, jaccard=None)
+                    entries.append(row)
+                    if view == "equal":
+                        continue
                     left, right = [fits[f]["all", "learned", k] for f in (a, b)]
-                    row = dict(signal=name, a=a, b=b, view=view, k=k, valid_pairs=int(keep.sum()), correlation=corr)
+                    row.update(partition_view="road_all_raw", partition_status="unsupported")
                     if "labels" in left and "labels" in right:
                         u, v = set(left["boundaries"]), set(right["boundaries"])
-                        row.update(ari=adjusted_rand_score(left["labels"], right["labels"]),
+                        row.update(partition_status="fitted", ari=adjusted_rand_score(left["labels"], right["labels"]),
                                    shared=len(u & v), union=len(u | v),
                                    jaccard=len(u & v)/len(u | v) if u or v else 1.)
-                    entries.append(row)
     csv_table(out / "cross_frequency.csv", entries)
     return entries
 
@@ -124,31 +129,57 @@ def figure(base, out, curves):
 
 def quality(base):
     dates = read(base / "bind/train_source/index.json")["dates"]
-    records = [r for d in dates for r in rows(base / "extract" / d["date"] / "qc.csv")]
-    check(records and not any(int(r["failures"]) for r in records), base)
-    scalar = [r for r in records if r["check"].endswith("_scalar")]
-    check({r["date"] for r in scalar} == {dates[i]["date"] for i in SPEC["qc_date_indices"]}, base)
-    check(any(int(r["slot"]) == 287 for r in scalar), base)
+    records, splits = [], {}
+    for index, item in enumerate(dates):
+        date = item["date"]
+        folder = base / "extract" / date
+        daily = list(rows(folder / "qc.csv"))
+        check(daily and all(r["date"] == date and not int(r["failures"]) for r in daily), folder)
+        if index in SPEC["qc_date_indices"]:
+            flow = np.asarray(read(folder / "windows.json")["road_mean_inflow"])
+            splits[date] = verify_daily_qc(daily, date, index, flow)
+        records.extend(daily)
+    scalar = [r for r in records if r["check"].endswith("_scalar") and r["source"] == "extract"]
+    expected = {dates[i]["date"] for i in SPEC["qc_date_indices"]}
+    check({r["date"] for r in scalar} == {r["date"] for r in scalar if int(r["slot"]) == 287} == expected, base)
     return dict(max_abs=max(float(r["max_abs"]) for r in records),
                 max_relative=max(float(r["max_relative"]) for r in records),
                 min_cosine=min((float(r["min_cosine"]) for r in records if r.get("min_cosine")), default=None),
+                multi_window_checks=splits, sign_changes=sum(int(r.get("sign_changes") or 0) for r in records),
                 scalar_checks=len(scalar), comparisons=len(records), failures=0)
 
 
 def analysis_text(base, curves):
     summary = read(base / "finish/scores/summary.json")
     by_family = {item["family"]: item for item in summary}
-    lines = [f"## {base.name}", "", "|方案|K|强度|测试流入 MAE|样本标准差|同窗 ΔMAE|",
+    budget = read(base / "classify/templates/plans.json")
+    lines = [f"## {base.name}", "", "|方案|生效 K|强度|测试流入 MAE|样本标准差|同窗 ΔMAE|",
              "|---|---:|---:|---:|---:|---:|"]
     for row in summary:
-        lines.append(f"|{row['family']}|{row['k']}|{row['strength']}|{number(row['mean'])}|"
+        lines.append(f"|{row['family']}|{row['effective_k'] or 'NA'}|{row['strength']}|{number(row['mean'])}|"
                      f"{number(row['sd'])}|{number(row['delta_mae'])}|")
-    lines += ["", "以下留出复现按日期等权。K 由验证选择，训练折上的整条曲线见 date_transfer.csv。", ""]
+    lines += ["", "静态与逐 TOD 为固定对照。留出复现按日期等权，仅以验证中实际启用的 K 作摘要。"
+              "各训练折的完整 K 曲线、折间 ARI 与错移结果见 date_transfer.csv。", ""]
+    for family, candidates in budget["shortlist"].items():
+        if not candidates:
+            signal = "I_unit" if family == "direction" else "delta"
+            method = "learned" if family in ("delta", "direction") else family
+            full = partitions(base / "classify", signal, "all")
+            support = {r["k"]: r["supported"] for r in curves if r["signal"] == signal
+                       and r["method"] == method and r["group"] == "all"}
+            detail = [f"K={k} 有 {support.get(k, 0)}/{D} 日支持" +
+                      ("，全训练日拟合无支持" if full["all", method, k]["status"] != "ok" else "")
+                      for k in GRID[1:]]
+            lines.append(f"- {family} 自身无完整候选，未进入验证。" + "。".join(detail) + "。")
+        elif budget["per_family"] == 0:
+            missing = "、".join(budget["unsupported"])
+            lines.append(f"- {family} 有完整候选，但 {missing} 缺少支持，统一预算为 0，未进入验证。")
+        elif not by_family[family]["correction_enabled"]:
+            lines.append(f"- {family} 强度为 0，沿用原表，验证未确定有效 K。")
     for name, family in (("delta", "delta"), ("I_unit", "direction")):
-        if family not in by_family:
-            lines.append(f"- {name} 无完整支持，未进入验证比较。")
+        if family not in by_family or not by_family[family]["k_selected"]:
             continue
-        k = by_family[family]["k"]
+        k = by_family[family]["effective_k"]
         matches = [r for r in curves if r["signal"] == name and r["k"] == k and r["group"] == "all"]
         row = next(r for r in matches if r["method"] == "learned")
         smooth = next(r for r in matches if r["method"] == "smooth")
@@ -165,14 +196,15 @@ def analysis_text(base, curves):
     lines += ["", f"修正交互能量占比 {number(all_roads['interaction'] or None)}，前后半训练日交互余弦 "
               f"{number(all_roads['interaction_split_cos'] or None)}。分层的交互余弦为 " +
               "，".join(r["group"]+" "+number(r.get("interaction_split_cos") or None) for r in effects[1:]) + "。"]
-    if "delta" in by_family:
+    if "delta" in by_family and by_family["delta"]["k_selected"]:
         discrete = by_family["delta"]
         for family in ("static", "smooth"):
             gap = discrete["mean"] - by_family[family]["mean"]
+            if not by_family[family]["correction_enabled"]:
+                lines.append(f"{family} 沿用原表，离散修正相对原表的测试差为 {gap:+.6f}。")
+                continue
             lines.append(f"离散修正相对 {family} 的冻结测试差为 {gap:+.6f}，"
                          + ("该频率观察到更低误差。" if gap < 0 else "该频率未观察到优势。"))
-        if discrete["strength"] == 0:
-            lines.append("验证选择了零强度，该离散方案实际沿用原表，不能据此支持分时。")
     lines += ["", "|目标|自身范数|全网范数|交叉范数|夹角 °|冲突率|抵消率|排除数|",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
     dates = read(base / "bind/train_source/index.json")["dates"]
@@ -202,7 +234,9 @@ def evidence_summary(base, curves):
     diagnostic = base / "describe/delta"
     effects = {r["group"]: r for r in rows(diagnostic / "effects.csv") if r["variant"] == "raw"}
     boundaries = list(rows(diagnostic / "road_boundaries.csv"))
-    result = dict(frequency=base.name, interaction=effects["all"]["interaction_split_cos"],
+    result = dict(frequency=base.name, k=None, strength=None, k_selected=False, days=None, wins=None,
+                  cv_gap=None, null_gap=None, test_smooth=None, test_static=None,
+                  interaction=effects["all"]["interaction_split_cos"],
                   boundary_corr=average(boundaries, "correlation"),
                   boundary_support=sum(bool(r["correlation"]) for r in boundaries))
     for view in ("raw", "equal"):
@@ -211,13 +245,17 @@ def evidence_summary(base, curves):
     if "delta" not in scores:
         return result
     selected = scores["delta"]
+    result.update(k=selected["effective_k"], strength=selected["strength"], k_selected=selected["k_selected"])
+    if not selected["k_selected"]:
+        return result
     candidate = {(r["group"], r["method"]): r for r in curves
-                 if r["signal"] == "delta" and r["k"] == selected["k"]}
+                 if r["signal"] == "delta" and r["k"] == selected["effective_k"]}
     main, smooth = candidate["all", "learned"], candidate["all", "smooth"]
-    result.update(k=selected["k"], strength=selected["strength"], days=main["supported"], wins=main["wins"],
-                  cv_gap=main["relative"]-smooth["relative"], null_gap=main["relative"]-main["null_relative"],
-                  test_smooth=selected["mean"]-scores["smooth"]["mean"],
-                  test_static=selected["mean"]-scores["static"]["mean"])
+    result.update(days=main["supported"], wins=main["wins"],
+                  cv_gap=main["relative"]-smooth["relative"], null_gap=main["relative"]-main["null_relative"])
+    for family in ("smooth", "static"):
+        if scores[family]["correction_enabled"]:
+            result["test_"+family] = selected["mean"]-scores[family]["mean"]
     for group in ("flow0", "flow1", "flow2", "flow3", "flow4"):
         common = candidate.get((group, "unified"))
         custom = candidate.get((group, "learned"))
@@ -232,7 +270,7 @@ def judgments(records):
              "交互分半余弦|边界分半相关及支持路数|原量 / 等路权分半同刻优势|",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for item in records:
-        days = f"{item['wins']}/{item['days']}" if "days" in item else "NA"
+        days = f"{item['wins']}/{item['days']}" if item["k_selected"] else "NA"
         values = "|".join(number(item.get(k) or None) if k == "interaction" else number(item.get(k))
                           for k in ("cv_gap", "test_smooth", "test_static", "interaction"))
         lines.append(f"|{item['frequency']}|{days}|{values}|{number(item['boundary_corr'])} "
@@ -240,21 +278,22 @@ def judgments(records):
                      f"{number(item['equal_same_minus_other'])}|")
     def show(predicate):
         return "、".join(r["frequency"] for r in records if predicate(r)) or "无"
-    lines += ["", "- 多数留出日优于错移且平均相对误差更小的频率为 " +
-              show(lambda r: r.get("days") == D and r["wins"] > D//2 and r["null_gap"] < 0) + "。",
+    lines += ["", "前三项仅纳入验证启用了 delta 修正的频率。冻结差还要求对照启用了修正。", "",
+              "- 多数留出日优于错移且平均相对误差更小的频率为 " +
+              show(lambda r: r["k_selected"] and r["days"] == D and r["wins"] > D//2 and r["null_gap"] < 0) + "。",
               "- 同 K 留出误差和冻结测试误差均优于连续平滑且强度非零的频率为 " +
-              show(lambda r: r.get("strength") and r["cv_gap"] < 0 and r["test_smooth"] < 0) + "。",
+              show(lambda r: r["test_smooth"] is not None and r["cv_gap"] < 0 and r["test_smooth"] < 0) + "。",
               "- 冻结测试优于静态修正且强度非零的频率为 " +
-              show(lambda r: r.get("strength") and r["test_static"] < 0) + "。",
+              show(lambda r: r["test_static"] is not None and r["test_static"] < 0) + "。",
               "- 交互和逐路边界分半方向均为正的频率为 " +
               show(lambda r: r["interaction"] and float(r["interaction"]) > 0 and (r["boundary_corr"] or 0) > 0) +
               "。接近零的数值证据弱，需对照各组支持。分半同刻优势为同槽余弦减循环错开 72 个有效槽的余弦。"
               "等路权后优势消失提示流量或向量尺度影响。evidence.csv 的 flow 列为组内重拟合减统一划分的留出误差，"
-              "负数支持按组划分。空白表示日期支持不足。", ""]
+              "负数支持按组划分。空白表示未启用、未评估或日期支持不足。", ""]
     return lines
 
 
-def build(root, out, reg, jobs):
+def build(root, out, reg, jobs, history):
     evidence = root / "evidence"
     check(set(p.name for p in evidence.iterdir()) == set(FREQUENCIES), evidence)
     tensors, qc, all_curves = {}, {}, []
@@ -283,18 +322,23 @@ def build(root, out, reg, jobs):
     csv_table(out / "evidence.csv", conclusions)
     csv_table(out / "date_transfer.csv", all_curves)
     cross = cross_frequency(evidence, out)
-    lines.extend(["## 跨频率复核", "", "各频独立拟合，仅比较相似度、同 K 标签和边界。"])
+    lines.extend(["## 训练集跨频率复核", "", "以下逐 K 比较各频全训练日去道路均值的 delta，独立于验证选参。"
+                  "cross_frequency.csv 的 raw 和 equal 分别记录原量和等路权相似矩阵的相关。"
+                  "只有 raw 对应独立拟合的划分。equal 未拟合，ARI 和边界指标留空。"])
     for k in GRID[1:]:
-        selected = [r for r in cross if r["view"] == "raw" and r["signal"] == "delta" and r["k"] == k]
-        lines.append(f"- K={k} 的六组频率对中有 {sum('ari' in r for r in selected)} 组可比较。"
+        selected = [r for r in cross if r["view"] == "raw" and r["partition_view"] == "road_all_raw"
+                    and r["signal"] == "delta" and r["k"] == k]
+        fitted = [r for r in selected if r["partition_status"] == "fitted"]
+        lines.append(f"- K={k} 的六组频率对中有 {len(fitted)} 组可比较划分。"
                      f"时间相似矩阵平均相关 {number(average(selected, 'correlation'))}，"
-                     f"平均 ARI {number(average(selected, 'ari'))}，边界 Jaccard {number(average(selected, 'jaccard'))}。")
+                     f"平均 ARI {number(average(fitted, 'ari'))}，边界 Jaccard {number(average(fitted, 'jaccard'))}。")
     lines.extend(["", "## 证据索引", "", "tensors.json 按频率列出每个张量的有序日期块及拼接哈希。"
                   "各频目录下 bind 保存来源与索引，extract 保存前向、梯度和逐批核验，describe 保存修正和相似性，"
                   "classify 保存折内划分与候选，panel 保存诊断，freeze 和 finish 保存验证与测试对账。"
                   "各列定义、查询和复核方法见 [README](../../README.md)。"])
     (out / "REPORT.md").write_text("\n".join(lines)+"\n", encoding="utf-8")
-    write(out / "QC.json", dict(by_frequency=qc, train_windows=D*T, road_windows=D*T*N, status="verified"))
+    write(out / "QC.json", dict(by_frequency=qc, train_windows=D*T, road_windows=D*T*N,
+                                status="verified", run_history=history))
     write(out / "tensors.json", tensors)
     write(out / "protocol.json", SPEC)
     write(out / "registration.json", reg)
@@ -319,7 +363,7 @@ def verify_delivery(path, reg):
     return dict(path=str(REPORT), sha256=sha(path / "manifest.json"), files=len(actual), status="verified")
 
 
-def deliver(root, reg, jobs):
+def deliver(root, reg, jobs, history):
     from .sources import verify_sources
 
     guard(root)
@@ -329,9 +373,10 @@ def deliver(root, reg, jobs):
     if REPORT.exists():
         result = verify_delivery(REPORT, reg)
     else:
+        check(not (control() / "accepted.json").exists(), "lost accepted report")
         summary = root / "pending" / uuid.uuid4().hex
         summary.mkdir(parents=True)
-        build(root, summary, reg, jobs)
+        build(root, summary, reg, jobs, history)
         files = {str(p.relative_to(base)): p for base in (root / "evidence", summary)
                  for p in base.rglob("*") if p.is_file()}
         data = dict(registration=reg, files={key: record(p) for key, p in sorted(files.items())})

@@ -218,6 +218,11 @@ def summarize(path, base, split, freq):
             idx = min((i for i, plan in enumerate(selected) if plan["family"] == family),
                       key=lambda i: (summaries[i]["mean"], selected[i]["strength"], selected[i]["k"]))
             chosen.append(selected[idx])
+        # Retain the tie-broken candidate and template hash even when its table is never applied.
+        for plan in chosen:
+            enabled = plan["strength"] != 0
+            plan.update(correction_enabled=enabled, effective_k=plan["k"] if enabled else None,
+                        k_selected=enabled and plan["family"] not in ("static", "tod", "original"))
         write(path / "frozen.json", dict(freq=freq, validation_sha256=sha(path / "summary.json"),
                                          test_plans=chosen, sampling_seeds=SEEDS))
 

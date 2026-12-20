@@ -2,7 +2,9 @@
 
 from contextlib import contextmanager
 import gc
+import json
 import math
+import traceback
 
 import numpy as np
 import torch
@@ -17,6 +19,7 @@ from .sources import read_day
 
 PRED = ("raw", "final")
 GRADS = ("I_net", "J_net", "I_self", "J_self", "j")
+SCALARS = (("I", "I_self", -1), ("J", "J_self", -1), ("inflow", "j", 1))
 FIELDS = {**dict.fromkeys((*PRED, "residual", "residual_raw", "abs", "abs_raw"), 4),
           **dict.fromkeys(GRADS, H)}
 
@@ -116,56 +119,98 @@ def compare(records, context, key, actual, reference, *, direction=False):
     records.append(row)
 
 
-def compute(run, model, table, batch, rows, records, context, checks=()):
+def at_base(pred, base, truth):
+    # Preserve the current derivatives, but take MAE signs (including exact zeros) at the supplied predictions.
+    return objectives({k: base[k] + (v-v.detach()) for k, v in pred.items()}, truth)
+
+
+def split_check(run, model, table, batch, rows, records, context, pos, result):
+    single = {k: v[pos:pos+1] for k, v in batch.items()}
+    idx = int(single["sample_index"][0])
+    slot = int(single["target_slot"][0])
+    sample = dict(**context, split_position=pos, checked_index=idx, slot=slot)
+    anchor = {k: result[k][pos:pos+1] for k in PRED}
+    per = compute(run, model, table, single, rows, records,
+                  {**sample, "size": 1, "sample_index": idx, "sample_indices": [idx]}, anchor=anchor)
+    truth = single["y_raw"][0, 0].float()
+    for name in PRED:
+        a, b = result[name][pos], per[name][0]
+        changes = (a-truth).sign() != (b-truth).sign()
+        compare(records, dict(**sample, sign_changes=int(changes.sum()), sign_indices=changes.nonzero().cpu().tolist()),
+                name+"_batch_split", a, b)
+    for name in GRADS:
+        compare(records, sample, name+"_batch_split", result[name][pos], per[name][0], direction=True)
+        if name != "j":
+            compare(records, sample, name+"_common_base", result[name][pos], per[name+"_common_base"][0],
+                    direction=True)
+
+
+def compute(run, model, table, batch, rows, records, context, checks=(), *, anchor=None):
     truth = batch["y_raw"][:, 0].float()
     z = table.expand(len(truth), N, H).clone().requires_grad_()
-    ordinary, out = physical(run, model, batch, z)
-    loss = objectives(ordinary, truth)
-    objective, _ = conservation_objective(run.criterion, out, batch["y_raw"], run.config)
-    compare(records, context, "J_objective", loss["J"].mean(), objective)
     with torch.no_grad():
-        original, _ = physical(run, model, batch)
-    own, _ = physical(run, model, batch, z, rows)
-    for name in PRED:
-        compare(records, context, name+"_hook", ordinary[name], original[name])
-        compare(records, context, name+"_self", own[name], original[name])
-    # Evaluate both MAE subgradients at exactly the ordinary prediction, including its true zeros.
-    base = {k: ordinary[k].detach() + (v-v.detach()) for k, v in own.items()}
-    local = objectives(base, truth)
-    result = {k: v.detach() for k, v in ordinary.items()}
-    for label in ("I", "J"):
-        result[label+"_net"] = -vjp(loss[label], z)
-        result[label+"_self"] = -vjp(local[label], z)
-    result["j"] = vjp(local["inflow"], z)
+        original = physical(run, model, batch)[0]
+    result, scalars = {}, {}
+
+    # Each call owns one graph. Retain only detached outputs and tiny scalar references across calls.
+    def differentiate(query):
+        net = query is None
+        pred, out = physical(run, model, batch, z, query)
+        for name in PRED:
+            compare(records, context, name+("_hook" if net else "_self"), pred[name], original[name])
+        if net:
+            result.update({k: v.detach() for k, v in pred.items()})
+            loss = objectives(pred, truth)
+            objective, _ = conservation_objective(run.criterion, out, batch["y_raw"], run.config)
+            compare(records, context, "J_objective", loss["J"].mean(), objective)
+        else:
+            loss = at_base(pred, result, truth)
+            result["j"] = vjp(loss["inflow"], z)
+        if anchor is not None:
+            common = at_base(pred, anchor, truth)
+        for label in ("I", "J"):
+            key = label+("_net" if net else "_self")
+            result[key] = -vjp(loss[label], z)
+            if anchor is not None:
+                result[key+"_common_base"] = -vjp(common[label], z)
+            if net and checks:
+                compare(records, context, label+"_sum_from_mean", result[key],
+                        -vjp(loss[label].mean(), z)*loss[label].numel(), direction=True)
+        if net:
+            for pos, roads in checks:
+                for road in roads:
+                    for label, name, sign in SCALARS:
+                        scalars[pos, road, name] = sign*vjp(loss[label][pos, road], z)[pos, road]
+
+    differentiate(None)
+    differentiate(rows)
     for suffix, name in (("", "final"), ("_raw", "raw")):
         result["residual"+suffix] = truth-result[name]
         result["abs"+suffix] = result["residual"+suffix].abs()
 
-    if checks:
+    def history_check():
         # Independent history leaves and the untouched attention for scalar reference VJPs.
         u = z.detach()[:, None].expand(-1, 12, -1, -1).clone().requires_grad_()
         ref, _ = physical(run, model, batch, u)
         ref_loss = objectives(ref, truth)
         for label in ("I", "J"):
-            compare(records, context, label+"_sum_from_mean", result[label+"_net"],
-                    -vjp(loss[label].mean(), z)*loss[label].numel(), direction=True)
             compare(records, context, label+"_net_steps", result[label+"_net"],
                     -vjp(ref_loss[label], u).sum(1), direction=True)
         for pos, roads in checks:
-            single = {k: v[pos:pos+1] for k, v in batch.items()}
-            per = compute(run, model, table, single, rows, records,
-                          dict(**context, split_position=pos))
-            for name in (*PRED, *GRADS):
-                compare(records, dict(**context, split_position=pos), name+"_batch_split", result[name][pos], per[name][0],
-                        direction=name in GRADS)
             for road in roads:
                 sample = dict(**context, position=pos, road=int(road), slot=int(batch["target_slot"][pos]),
                               checked_index=int(batch["sample_index"][pos]))
-                for label, name, sign in (("I", "I_self", -1), ("J", "J_self", -1), ("inflow", "j", 1)):
-                    scalar = sign*vjp(loss[label][pos, road], z)[pos, road]
+                for label, name, sign in SCALARS:
+                    scalar = scalars[pos, road, name]
                     steps = sign*vjp(ref_loss[label][pos, road], u)[pos, :, road].sum(0)
                     compare(records, sample, name+"_scalar", result[name][pos, road], scalar, direction=True)
                     compare(records, sample, name+"_steps", scalar, steps, direction=True)
+
+    if checks:
+        history_check()
+        if len(truth) > 1:
+            for pos, _ in checks:
+                split_check(run, model, table, batch, rows, records, context, pos, result)
     return result
 
 
@@ -213,6 +258,41 @@ def panel_roads(flow, date, slot):
     return [int(rng.choice(np.flatnonzero(groups == g))) for g in np.unique(groups)]
 
 
+def verify_daily_qc(records, date, index, flow):
+    """Check the same day contract before sealing and when reading the CSV back for delivery."""
+    check(records and all(r["date"] == date and not int(r["failures"]) for r in records), date)
+    expected = {(slot, road) for slot in SPEC["panel_slots"] for road in panel_roads(flow, index, slot)}
+    targets = {index*T+slot-11 for slot in SPEC["panel_slots"]}
+    for label in ("I", "J"):
+        for suffix in ("_sum_from_mean", "_net_steps"):
+            covered = {i for r in records if r["check"] == label+suffix and r["source"] == "extract"
+                       for i in range(int(r["sample_index"]), int(r["sample_index"])+int(r["size"]))}
+            check(targets <= covered, (date, label+suffix, "missing panel windows"))
+    for _, name, _ in SCALARS:
+        for suffix in ("_scalar", "_steps"):
+            actual = {(int(r["slot"]), int(r["road"])) for r in records
+                      if r["check"] == name+suffix and r["source"] == "extract"
+                      and int(r["checked_index"]) == index*T+int(r["slot"])-11}
+            check(actual == expected, (date, name+suffix, "stratified panel coverage"))
+    required = {k+"_batch_split" for k in (*PRED, *GRADS)} | {k+"_common_base" for k in GRADS if k != "j"}
+    groups = {}
+    for row in records:
+        if row["check"] not in required:
+            continue
+        ids = row["sample_indices"]
+        ids = json.loads(ids) if isinstance(ids, str) else ids
+        start, size = int(row["sample_index"]), int(row["size"])
+        pos, slot = int(row["split_position"]), int(row["slot"])
+        check(size > 1 and index*T <= start and start+size <= (index+1)*T
+              and ids == list(range(start, start+size)) and 0 <= pos < size
+              and ids[pos] == int(row["checked_index"]) == index*T+slot-11 and slot in SPEC["panel_slots"]
+              and (row["source"] == "extract" or (row["source"] == "pair" and size == 2)),
+              (date, "invalid split evidence", row))
+        groups.setdefault((row["source"], tuple(ids), pos), set()).add(row["check"])
+    check(groups and all(keys == required for keys in groups.values()), (date, "missing multi-window comparisons"))
+    return [dict(source=source, sample_indices=list(ids), checked_index=ids[pos]) for source, ids, pos in groups]
+
+
 def extract(stage, run, model, table, spec, src, limits):
     def daily(path):
         day = read_day(spec, src, 42, index)
@@ -220,23 +300,60 @@ def extract(stage, run, model, table, spec, src, limits):
         arrays = {k: np.empty((T, N, width), np.float32) for k, width in FIELDS.items()}
         qc = []
 
-        def process(start, stop):
+        def process(start, stop, *, pair_query=None):
             checks = []
             if index in SPEC["qc_date_indices"]:
                 checks = [(slot-11-start, panel_roads(flow, index, slot)) for slot in SPEC["panel_slots"]
                           if start <= slot-11 < stop]
             records = []
             batch = batch_of(day, slice(start, stop), run.device)
-            context = dict(date=date, sample_index=index*T+start, size=stop-start, query=limits["query"])
-            values = compute(run, model, table, batch, limits["query"], records, context, checks)
+            ids = batch["sample_index"].tolist()
+            query = limits["query"] if pair_query is None else pair_query
+            context = dict(date=date, source="extract" if pair_query is None else "pair",
+                           sample_index=ids[0], sample_indices=ids, size=len(ids), query=query)
+            values = compute(run, model, table, batch, query, records, context, checks)
             failures = [r for r in records if r["failures"]]
             if failures:
                 write(path / "failed_qc.json", records)
                 raise ValueError(f"{path} failed numerical reconciliation: {failures[:3]}")
+            if pair_query is not None:
+                return records
             return {name: v.detach().cpu().numpy() for name, v in values.items()}, records
+
+        def double_window(target):
+            # Never pass a probe to batches(): even the last possible retry must be one joint forward.
+            start = min(target, T-2)
+            ids = day["sample_index"][start:start+2].tolist()
+            check(ids == [index*T+start, index*T+start+1], (date, ids))
+            query = limits["query"]
+            while True:
+                try:
+                    return process(start, start+2, pair_query=query)
+                except torch.cuda.OutOfMemoryError as exc:
+                    frames = traceback.extract_tb(exc.__traceback__)
+                    ops = [f"{f.name} {f.line}" for f in frames if f.filename == __file__]
+                    failure = dict(frequency=stage.freq, date=date, sample_indices=ids, batch=2, query=query,
+                                   operation=ops or [frames[-1].name], error=str(exc),
+                                   allocated_bytes=torch.cuda.memory_allocated(run.device),
+                                   reserved_bytes=torch.cuda.memory_reserved(run.device))
+                    try:
+                        failure["free_bytes"], failure["total_bytes"] = torch.cuda.mem_get_info(run.device)
+                    except RuntimeError as err:
+                        failure["memory_query_error"] = str(err)
+                    print("double-window QC OOM", failure, flush=True)
+                    if query == 1:
+                        write(path / "pair_oom.json", failure)
+                        raise ValueError(f"{path} minimum double-window QC failed: {failure}") from exc
+                    query //= 2
+                    limits["pair_oom_retries"] = limits.get("pair_oom_retries", 0)+1
+                gc.collect()
+                torch.cuda.empty_cache()
 
         for start, stop, (values, records) in batches(T, limits, process):
             qc.extend(records)
+            if (index in SPEC["qc_date_indices"] and stop-start == 1 and start+11 in SPEC["panel_slots"]
+                    and not any(r["size"] > 1 and r["check"] == "j_batch_split" for r in qc)):
+                qc.extend(double_window(start))
             for name, array in arrays.items():
                 invalid = ~np.isfinite(values[name])
                 if invalid.any():
@@ -245,11 +362,7 @@ def extract(stage, run, model, table, spec, src, limits):
                     raise ValueError(f"nonfinite {name} at {date}/{start} in {path}")
                 array[start:stop] = values[name]
         if index in SPEC["qc_date_indices"]:
-            check(any(r["size"] > 1 and r["check"] == "j_batch_split" for r in qc),
-                  (date, "could not validate independence of a multi-window batch"))
-            for name in ("I_self", "J_self", "j"):
-                check({r["slot"] for r in qc if r["check"] == name+"_scalar"} == set(SPEC["panel_slots"]),
-                      (date, name, "scalar coverage"))
+            verify_daily_qc(qc, date, index, flow)
         for key, array in arrays.items():
             np.save(path / key, array)
         csv_table(path / "qc.csv", qc)
