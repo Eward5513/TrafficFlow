@@ -228,9 +228,34 @@ def postprocess(state, path, net, *, resume_audit=False):
     phase(state, path, "audit_commit")
     main = finish(root, state, results)
     index_artifacts(root)
-    state["artifact_bytes"] = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
-    state["artifact_commit"] = commit(root, state["revision"])
+    deliver(state, path)
+    print(main, flush=True)
+
+
+def deliver(state, path, *, resume=False):
+    root = Path(__file__).resolve().parent / "report" / state["jobs"][0]["spec"]["run_id"]
+    require(state["stage"] == "audit_commit" and state["audit"] == str(root) and root.resolve() == root,
+            "unexpected audit batch or stage")
+    manifest = read(root / "manifest.json")
+    require(manifest["code"] == state["revision"] and manifest["experiment"] == state["signature"]
+            and manifest["runs"] == [j["spec"] for j in state["jobs"]]
+            and manifest["archive"] == [j["cpu2_backup"] for j in state["jobs"]]
+            and all(r["status"] == "verified" for r in manifest["archive"]), "audit identity or archive mismatch")
+    records = state.setdefault("artifact_commits", [])
+    if resume:
+        git("merge-base", "--is-ancestor", state["revision"], "HEAD")
+    revision = git("rev-parse", "HEAD") if resume else state["revision"]
+    state.setdefault("delivery_revision", revision)
+    require(revision == (records[-1]["sha"] if records else state["delivery_revision"]), "delivery HEAD changed")
+    state.update(error=None, updated=now())
+    write_json(path, state)
+    for record in commit(root, revision, records):
+        records.append(record)
+        state.update(updated=now(), artifact_bytes=sum(r["bytes"] for r in records))
+        write_json(path, state)
+        print(now(), "audit commit", record, flush=True)
+    state["artifact_commit"] = records[-1]["sha"]
     phase(state, path, "complete")
-    print(f"训练完成 {sum(j['status']=='published' for j in state['jobs'])}/4，审计覆盖 {len(results)}/4，"
+    print(f"训练完成 {sum(j['status']=='published' for j in state['jobs'])}/4，审计覆盖 {len(state['coverage'])}/4，"
           f"归档核对 {sum(j['cpu2_backup']['status']=='verified' for j in state['jobs'])}/4",
-          main, state["report"], path, state["artifact_commit"], sep="\n", flush=True)
+          state["report"], path, state["artifact_commit"], sep="\n", flush=True)

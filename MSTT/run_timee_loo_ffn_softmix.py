@@ -381,7 +381,7 @@ def supervise(path, state, configs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "status", "resume", "resume-audit"))
+    parser.add_argument("action", choices=("start", "status", "resume", "resume-audit", "resume-delivery"))
     args = parser.parse_args()
     if args.action == "status":
         path = tmp_root() / "trafficflow" / "control" / EXPERIMENT / "state.json"
@@ -403,6 +403,22 @@ def main():
 
         signature = dict(experiment=EXPERIMENT, roots=runtime_roots(), config=str(CONFIG),
                          sha256=sha256_file(CONFIG), python=sys.executable)
+        controller = dict(pid=os.getpid(), ticks=start_ticks(os.getpid()), started=now())
+        if args.action == "resume-delivery":
+            from analysis.mstt_timee_loo_ffn_softmix.pipeline import deliver
+
+            state = read(path)
+            require(state["signature"] == signature and state["stage"] == "audit_commit"
+                    and [j["frequency"] for j in state["jobs"]] == list(FREQUENCIES)
+                    and all(j["status"] == "published" for j in state["jobs"]), "wrong delivery state")
+            state.update(controller=controller)
+            try:
+                deliver(state, path, resume=True)
+            except BaseException as exc:
+                state.update(error=repr(exc), updated=now())
+                write_json(path, state)
+                raise
+            return 0
         starting = args.action == "start"
         resume_audit = args.action == "resume-audit"
         if starting:
@@ -442,7 +458,7 @@ def main():
                 require(spec == state["jobs"][i]["spec"], f"source or path mismatch for {freq}")
         require(len({j["spec"]["run_id"] for j in state["jobs"]}) == 4, "duplicate run ID")
         require(len({c["road_class_sha256"] for c in configs.values()}) == 1, "road table changed during preflight")
-        state.update(controller=dict(pid=os.getpid(), ticks=start_ticks(os.getpid()), started=now()))
+        state.update(controller=controller)
         from analysis.mstt_timee_loo_ffn_softmix.pipeline import prepare, postprocess
 
         net = prepare(state, configs, resume_audit=resume_audit)

@@ -11,7 +11,10 @@ from task_runtime import read_publish_status
 from MSTT.afr_runtime import SOURCE, CPU2, TARGET, check_mount
 from MSTT.run_contract import assess_run, sha256_file
 from MSTT.run_time_decomposition import now
-from .common import require, write
+from .common import read, require, write
+
+
+COMMIT_BYTES = 1_800_000_000
 
 
 def git(*args, data=None):
@@ -105,26 +108,68 @@ def index_artifacts(root):
     write(root / "shards.json", files)
 
 
-def commit(root, revision):
-    require(git("rev-parse", "HEAD") == revision and git("branch", "--show-current") == "exp/mstt-functional-routing",
+def batches(sizes, relative):
+    """Keep each frequency's validation and test shards together when they fit."""
+    groups = {}
+    for name in sorted(sizes):
+        parts = Path(name).relative_to(relative).parts
+        group = "summary"
+        if len(parts) >= 4 and parts[1] == "main" and parts[2] in ("validation", "test"):
+            group = f"{parts[0]} {parts[2]}"
+        groups.setdefault(group, []).append(name)
+    for group in sorted(groups, key=lambda k: (k == "summary", k)):
+        batch, size = [], 0
+        for name in groups[group]:
+            if size + sizes[name] > COMMIT_BYTES:
+                yield group, batch, size
+                batch, size = [], 0
+            batch.append(name)
+            size += sizes[name]
+        yield group, batch, size
+
+
+def commit(root, revision, previous):
+    branch = "exp/mstt-functional-routing"
+    require(git("rev-parse", "HEAD") == revision and git("branch", "--show-current") == branch,
             "checkout changed since start")
     relative = root.relative_to(code_root()).as_posix()
-    require(not git("ls-files", "--", relative), "batch paths already in index")
     files = inventory(root)
     require(max(f["bytes"] for f in files.values()) <= 90000000, "oversized audit file")
+    manifest = read(root / "shards.json")
+    require(set(files) == set(manifest) | {"shards.json"} and
+            all(files[p] == {k: v[k] for k in ("bytes", "sha256")} for p, v in manifest.items()),
+            "audit files differ from shards.json")
     names = [f"{relative}/{p}" for p in files]
-    paths = ("\0".join(names)+"\0").encode()
     options = ["--pathspec-from-file=-", "--pathspec-file-nul"]
-    git("add", "-f", *options, data=paths)
+    staged = set(git("ls-files", "--", relative).splitlines())
+    require(staged <= set(names) and not git("diff", "--name-only", "--", relative),
+            "unexpected staged files or worktree changes in audit")
+    if staged != set(names):
+        git("add", "-f", *options, data=("\0".join(names)+"\0").encode())
     entries = git("ls-files", "--stage", "-z", "--", relative).rstrip("\0").split("\0")
-    require({s.split("\t", 1)[1] for s in entries} == set(names), "unexpected staged batch content")
+    indexed = [s.split("\t", 1)[1] for s in entries]
+    require(len(indexed) == len(names) and set(indexed) == set(names), "unexpected staged batch content")
     ids = [s.split()[1] for s in entries]
     info = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", data=("\n".join(ids)+"\n").encode())
-    require(all(line.startswith("blob ") and int(line.split()[1]) <= 90000000 for line in info.splitlines()),
-            "oversized staged blobs")
-    git("commit", "--only", "-m", f"Archive GPU1 softmix audit {root.name}", *options, data=paths)
-    sha = git("rev-parse", "HEAD")
-    require(git("rev-parse", "HEAD^") == revision and
-            set(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()) == set(names),
-            f"unexpected paths in {sha}")
-    return sha
+    sizes = {name: int(line.split()[1]) for name, line in zip(indexed, info.splitlines())
+             if line.startswith("blob ")}
+    require(sizes == {f"{relative}/{p}": v["bytes"] for p, v in files.items()}, "staged blob size mismatch")
+    plan = list(batches(sizes, relative))
+    done = {name for _, batch, _ in plan[:len(previous)] for name in batch}
+    tracked = set(git("ls-tree", "-r", "--name-only", "HEAD", "--", relative).splitlines())
+    changes = set(git("diff", "--cached", "--name-only", "--", relative).splitlines())
+    require(len(previous) <= len(plan) and tracked == done and changes == set(names) - done,
+            "unexpected prior audit commits")
+    for i, (group, batch, size) in enumerate(plan, 1):
+        if i <= len(previous):
+            continue
+        require(0 < size <= COMMIT_BYTES and git("rev-parse", "HEAD") == revision
+                and git("branch", "--show-current") == branch, "batch size or checkout changed")
+        title = f"Archive GPU1 softmix audit {root.name} {group} ({i}/{len(plan)})"
+        git("commit", "--only", "-q", "-m", title, *options, data=("\0".join(batch)+"\0").encode())
+        sha = git("rev-parse", "HEAD")
+        require(git("rev-parse", "HEAD^") == revision and
+                set(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()) == set(batch),
+                f"unexpected paths in {sha}")
+        yield dict(sha=sha, group=group, files=len(batch), bytes=size)
+        revision = sha

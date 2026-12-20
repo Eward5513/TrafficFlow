@@ -21,6 +21,14 @@ state.json 记录 stage、jobs、日志、GPU 和 CPU 并发、报告路径、�
 manifest.json 的 audit_restarts 记录中断原因、原代码版本与重启时间，
 cpu.validation 的 reused_days 记录已完成日块数，计时从恢复统计开始。
 
+审计产物按频率分别提交主最佳验证和测试明细，其余表、报告与清单最后提交。
+每次提交的 Git blob 原始字节合计最多 1,800,000,000，超出时按路径顺序继续分批。
+state.json 中 artifact_commits 逐次记录 SHA、组别、文件数和字节数，artifact_commit 保留末次 SHA。
+若在 audit_commit 阶段中断且 shards.json 已生成，确认原进程已退出后，
+使用 `python MSTT/run_timee_loo_ffn_softmix.py resume-delivery`。
+该命令只核对原批次的归档记录、分片清单、文件摘要与 Git 状态，继续本地分批提交。
+manifest.json 的 code 保留生成审计结果的版本，state.json 的 delivery_revision 记录交付起点。
+
 ## 存储与规模
 
 正式训练目录由 task_runtime 按原路径发布。CPU2 根沿用 MSTT.afr_runtime 中已配置的 TARGET，
