@@ -95,7 +95,7 @@ def diagnostics(out):
           denominator="H" if k.endswith("_H") else "ALL",
           definition="MAE" if k in ("TimeE", "endpoints", "sqrt", "history") else "gain") for k, v in refs.items()])
     for name in ("seed_pairs", "date_pairs"):
-        pairs = pd.read_csv(out/(name+".csv"))
+        pairs = pd.read_csv(out/(name+".csv"), dtype={"reason": "string"})
         keys = ["arm", "fit", "split", "score"]
         if name == "date_pairs":
             pairs = pairs[pairs["first"].isna()].fillna({"removed": ""})
