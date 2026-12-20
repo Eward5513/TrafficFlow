@@ -7,7 +7,7 @@ from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import G
 
 from .actions import costs, pick
 from .blocks import close, draws, load
-from .design import DATES, GEOMETRY, GROUPS, LAM, MID_ROADS, N, SEEDS, SIZE, W, check, old
+from .design import DATES, GEOMETRY, GROUPS, LAM, MID_ROADS, N, SEEDS, SIZE, SWAP, W, check, old
 from .pairing import replay
 
 
@@ -158,7 +158,7 @@ def baseline(db, split):
                     same = g[:, a].mean(1)
                     target = g[:, b].mean(1)
                     actions = dict(half=pick(same), previous=np.r_[0, pick(same[:-1])],
-                                   next_seed=pick(all_g[day, 42+(seed-41) % 5][:, a].mean(1)))
+                                   swap_seed=pick(all_g[day, SWAP[seed]][:, a].mean(1)))
                     actions.update({d: pick(all_g[d, seed][:, a].mean(1)) for d in others})
                     for name, act in actions.items():
                         detail[f"{j}_{a[0]}_{name}"] = np.column_stack((act, target))
@@ -166,7 +166,8 @@ def baseline(db, split):
             for name, values in results.items():
                 scores = np.reshape(values, (10, 2)).mean(1)
                 emit("other_date" if name in others else name, "ALL", scores, N,
-                     donor=name if name in others else "", minimum=scores.min(), maximum=scores.max())
+                     donor=name if name in others else "", donor_seed=SWAP[seed] if name == "swap_seed" else "",
+                     minimum=scores.min(), maximum=scores.max())
             if not others:
                 emit("other_date", "ALL", [], N)
             db.detail(f"donors/{day}_{seed}_{scale}", **detail)

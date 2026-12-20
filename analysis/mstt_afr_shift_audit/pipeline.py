@@ -102,9 +102,23 @@ def axes(done, stages):
     return dict(blocks=len(pairs), truth=seen, shared=digest(list(sorted(shared.items()))))
 
 
+def semantics(order, where):
+    from .design import CLOCK, MID_ROADS, SOURCES, TARGET
+    for model, names in order.items():
+        calendar = [k for k in names if k.rsplit("/", 1)[-1] in CLOCK]
+        check(calendar == ["clock/"+k for k in CLOCK], where, model, calendar)
+        if model.startswith("HL."):
+            other = "HM."+model.split(".", 1)[1]
+            check([k.replace(MID_ROADS, "L") for k in order[other]] == names, where, model, other)
+        if model.startswith("H.B0."):
+            for src in SOURCES:
+                if TARGET[src] == "H":
+                    check(order[src+model[1:]] == names, where, src, model)
+
+
 def locks(done, tasks):
     from .features import columns
-    from .design import BASE_COLUMNS, CURRENT, EXTRA
+    from .design import BASE_COLUMNS, CLOCK, CURRENT, EXTRA
     from .probes import strategy_name
     result = {}
     for name, spec in tasks.items():
@@ -124,6 +138,9 @@ def locks(done, tasks):
             check(lock["columns"] == expected and abs(lock["effective"]-25000*len(lock["fit"])) <= 1e-8
                   and lock["keys"] == [[d, s] for d in lock["fit"] for s in ([42] if fold == "train" else SEEDS)],
                   name, arm, "whitelist, effective support or dates")
+            semantics(lock["columns"], (name, arm))
+            expected_base = [] if arm == "T" else [*BASE_COLUMNS, *CLOCK, *CURRENT]
+            check(lock["conditional"] == expected_base, name, arm, lock["conditional"])
             result.setdefault(arm+"_"+spec["freq"], {})[fold] = digest(lock)
     check(len(result) == 12 and all(set(FOLDS)-{"train"} <= x.keys() for x in result.values()), "lock coverage")
     return result

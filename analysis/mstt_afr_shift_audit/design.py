@@ -32,7 +32,9 @@ EXTRA = {"M": ["M", "Mh", "Ma"], "W": ["D", "Dh", "Dd", "Dr", "Da"],
          "MWh": ["M", "Mh", "Ma", "Dh"], "Ma": ["Ma"], "Wa": ["Da"],
          "MWraw": ["M", "D"], "M_Da": ["M", "Mh", "Ma", "Dma"]}
 LEVELS = (*BASIC, *EXTRA)
-BASE_COLUMNS = ("decile", "mean", "hour_mean", "sin", "cos", "hour", "rest", "b")
+CLOCK = ("sin", "cos", "hour", "rest")
+BASE_COLUMNS = ("decile", "mean", "hour_mean", "b")
+SWAP = {s: SEEDS[i-1] for i, s in enumerate(SEEDS)}
 CURRENT = (*old.OBS, "relative", "numerator", "denominator", "zero_support")
 STEP = tuple(f"{k}{i}" for i in range(12) for k in ("sum", "speed", "missing", "zeros"))
 TREE = dict(max_iter=40, learning_rate=.1, max_depth=4, max_leaf_nodes=15, min_samples_leaf=500,
@@ -47,7 +49,7 @@ CONTRASTS = (("HM", "H"), ("HM", "HL"), ("B1", "B0"), ("M", "B1"), ("W", "B1"),
              ("endpoints", "current"), ("groups", "pooled"))
 TABLES = """replay_qc pairing_qc availability summary paired_effects by_date_seed by_decile drop_day
 direction donor_controls action_cost candidate_comparison physical_qc risk reliability_bins equal_budget
-width_strata seed_pairs date_pairs resources""".split()
+width_strata seed_pairs date_pairs resources q4_coverage""".split()
 
 
 def strategies(arm):
@@ -89,14 +91,16 @@ def removed(days):
     return result
 
 
-PLAN = dict(protocol="afr_shift_v1", batch=BATCH, implementation_parent=BASE, v5=[old.BASE, old.GEN],
+PLAN = dict(protocol="afr_shift_v2", batch=BATCH, implementation_parent=BASE, v5=[old.BASE, old.GEN],
             objects=[a+"_"+f for a in "TCE" for f in FREQ], runs=RUNS, experiment=EXPERIMENT,
             dates=DATES, folds=FOLDS, seeds=SEEDS, training_seed=42, model_seed=42, schedule_seed=42,
             axes=["freq", "split", "seed", "date", "slot", "road_id", "arm"], channels=CHANNELS,
             slots=[11, 287], rows=SIZE, group_counts=[421, 563, 422], sources=SOURCES, targets=TARGET,
-            columns=dict(base=BASE_COLUMNS, current=CURRENT, sequence=STEP, experts=EXTRA,
+            columns=dict(clock=CLOCK, base=BASE_COLUMNS, current=CURRENT, sequence=STEP, experts=EXTRA,
+                         conditional=(*BASE_COLUMNS, *CLOCK, *CURRENT),
                          summaries=["mean", "p25", "p50", "p75", "p90"], differences="pairwise relative"),
-            controls=["10 halves 42:51", "previous", "next seed", "same type other date", "constant",
+            swap_seed=SWAP,
+            controls=["10 halves 42:51", "previous", "swap_seed", "same type other date", "constant",
                       "forced obs>.10*b", "MID_ROADS,L,D1-7 to H", "H to MID_ROADS", "D1-9 to D10",
                       "BFS 176 exclude closed neighborhood", "wrong day M,W,MW", "frozen sqrt transfer"],
             strategies={a: list(strategies(a)) for a in "TCE"}, probes={a: list(probes(a)) for a in "TCE"},
@@ -106,9 +110,9 @@ PLAN = dict(protocol="afr_shift_v1", batch=BATCH, implementation_parent=BASE, v5
             sample="lowest BLAKE2b64 big endian 42|date|slot|road_id", cap=25000, draw_weight="1/S",
             priors=dict(k=50, days=2, points=20, hierarchy="global/group/road/hour/rest"),
             event=5, reliability=10, budgets=[.1, .25, "Q4"], tolerance=[.5, 1.], reference=.1,
-            edges="train nonzero D quartiles, fit b deciles, right closed", obs=[0, 2],
+            edges="train nonzero D quartiles, fold b deciles, LODO matched training b only, right closed", obs=[0, 2],
             post=["raw", "lower", "conservation"], contrasts=CONTRASTS, tables=TABLES,
-            extra_contrasts=["B1-keep", "MW-MW@H", "M-M@H", "W-W@H", "D-b", "Da-b",
+            extra_contrasts=["B1-keep", "MW-keep", "MW-MW@H", "M-M@H", "W-W@H", "D-b", "Da-b",
                              "MW.mean-M.mean", "MW.median-M.median"],
             calibration_edges=[.5, 1, 2, 3, 5], high_influence="remove top 5 H contributors after scoring",
             dropping={s: removed(d) for s, d in DATES.items() if s != "train"},

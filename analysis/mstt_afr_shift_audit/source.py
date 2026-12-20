@@ -1,4 +1,5 @@
 """Signed inputs. Only the decode stage may open window and prediction arrays."""
+import json
 from pathlib import Path
 
 import numpy as np
@@ -68,6 +69,87 @@ def stable(items):
     for item in items:
         path = Path(item["path"])
         check(not path.exists() if item.get("missing") else file_stamp(path) == item["after"], item)
+
+
+def metric(value, where, field, expected=None):
+    check(type(value) in (int, float) and np.isfinite(value), where, field, value)
+    if expected is not None:
+        check(np.isclose(value, expected, rtol=1e-5, atol=1e-8), where, field, value, expected, value-expected)
+    return value
+
+
+def inflows(rows, count, where):
+    check(isinstance(rows, dict) and set(rows) == set(map(str, SEEDS)), where, "seeds",
+          list(rows) if isinstance(rows, dict) else rows, SEEDS)
+    values = {}
+    for seed, row in rows.items():
+        check(isinstance(row, dict) and row.get("sample_count") == count, where, seed, "expected count", count, row)
+        values[seed] = metric(row.get("inflow_mae"), where, seed+".inflow_mae")
+    return values
+
+
+def selection(freq, run, history, meta, health):
+    path = run/"training_history.json"
+    check(len(history) == 100, freq, path, "epochs", len(history))
+    monitor, draws, sources = {}, {}, {}
+    if health.exists():
+        with health.open(encoding="utf-8") as stream:
+            for line, text in enumerate(stream, 1):
+                try:
+                    row = json.loads(text)
+                except ValueError as exc:
+                    raise ValueError((freq, health, line, str(exc))) from exc
+                check(isinstance(row, dict), freq, health, line, row)
+                i = row.get("epoch_index")
+                check(type(i) is int and 0 <= i < 100 and row.get("run_id") == run.name,
+                      freq, health, line, i, row.get("run_id"), run.name)
+                check(i not in monitor, freq, health, i, "duplicate epoch", line, monitor.get(i), row)
+                monitor[i] = row
+    fields = {str(s): f"validation_seed_{s}_inflow_mae" for s in SEEDS}
+    best, epoch = float("inf"), None
+    for i, row in enumerate(history):
+        where = freq, path, i
+        check(isinstance(row, dict) and type(row.get("epoch")) is int and row["epoch"] == i, where, "epoch", row)
+        value = metric(row.get("selection_value"), where, "selection_value")
+        metric(row.get("val_inflow_mae"), where, "val_inflow_mae", value)
+        if value < best:
+            best, epoch = value, i
+        if row.get("best_by_inflow_epoch") is not None:
+            check(row["best_by_inflow_epoch"] == epoch, where, row["best_by_inflow_epoch"], epoch)
+        if row.get("best_by_inflow_value") is not None:
+            metric(row["best_by_inflow_value"], where, "best_by_inflow_value", best)
+        present = {k for k in row if k.startswith("validation_seed_") and k.endswith("_inflow_mae")}
+        if present:
+            check(present == set(fields.values()), where, "inflow fields", present, fields)
+            draws[i] = {s: metric(row[k], where, k) for s, k in fields.items()}
+            metric(float(np.mean(list(draws[i].values()))), where, "five-seed mean", value)
+            sources[i] = "history"
+        if i in monitor:
+            record = monitor[i]
+            where = freq, health, i
+            metric(record.get("selection_value"), where, "selection_value", value)
+            samples = record.get("val_inflow_mae_per_seed")
+            if samples is None or samples == {}:
+                check(not record.get("val_seed_count") and not record.get("val_windows"), where, record)
+                continue
+            count = W*len(DATES["validation"])
+            values = inflows(samples, count, where)
+            for k, expected in (("val_seed_count", len(SEEDS)), ("val_windows", len(SEEDS)*count)):
+                check(record.get(k, expected) == expected, where, k, record.get(k), expected)
+            metric(float(np.mean(list(values.values()))), where, "five-seed mean", value)
+            if i in draws:
+                for s, number in values.items():
+                    metric(number, where, s+" vs "+str(path), draws[i][s])
+            sources[i] = "history+health" if i in draws else "health"
+            draws[i] = values
+    where = freq, run/"run_metadata.json", epoch
+    check(meta.get("best_epoch") == epoch, where, "best_epoch", meta.get("best_epoch"))
+    for k in ("best_metric", "best_by_inflow_value", "best_val_inflow_mae"):
+        if meta.get(k) is not None:
+            metric(meta[k], where, k, best)
+    return dict(epoch=epoch, value=best, best_draws=draws.get(epoch),
+                five_seed_source=[sources.get(i, "unavailable") for i in range(100)],
+                unavailable_epochs=[i for i in range(100) if i not in draws])
 
 
 def inspect(freq, idx, folder):
@@ -190,20 +272,20 @@ def inspect(freq, idx, folder):
     best = hashes["best_checkpoint.pt"]
     static = ["resolved_config.json", "run_metadata.json", "training_history.json", "best_checkpoint.pt"]
     complete = all((run/name).exists() for name in static)
-    epoch = None
+    epoch = selected = None
     if complete:
         metadata_complete(run)
         config, meta, history = (read(run/n) for n in static[:3])
         afr_meta = read(locate(view["expert"]["job"])/"run_metadata.json")
         for field in ("data_file_sha256", "state_normalization_sha256", "split_manifest_sha256", "sample_counts"):
             check(meta[field] == afr_meta[field], run, field, afr_meta[field], meta[field])
-        epoch = min(history, key=lambda x: x["selection_value"])["epoch"]
+        health = add(run/"monitoring/health.jsonl", optional=True)
+        selected = selection(freq, run, history, meta, health)
+        epoch = selected["epoch"]
         h = view["job"]["hashes"]
         expected = dict(experiment_id=EXPERIMENT, run_id=run.name, dataset_id=ds, task="AllSpC2All",
                         train_sampling_seed=42, model_seed=42, evaluation_sampling_seeds=list(SEEDS))
-        check([r["epoch"] for r in history] == list(range(100)) and all(np.isclose(r["selection_value"],
-              np.mean([r[f"validation_seed_{s}_inflow_mae"] for s in SEEDS])) for r in history)
-              and meta["best_epoch"] == epoch and meta["selection_prediction"] == "final"
+        check(meta["selection_prediction"] == "final"
               and meta["effective_selection_metric"] == "val_inflow_mae"
               and meta["graph"]["graph_sha256"] == h["r_graph.npz"]
               and meta["split_manifest_sha256"] == h["split_manifest.json"]
@@ -228,7 +310,6 @@ def inspect(freq, idx, folder):
             sidecar = add(pred.with_suffix(".identity.json"), optional=True)
             if side == "train":
                 add(pred, optional=True)
-                train = complete and pred.exists() and sidecar.exists()
             else:
                 check(str(pred) in files, pred)
                 part = f"main/{side}/{seed}/"
@@ -238,12 +319,15 @@ def inspect(freq, idx, folder):
                         loo(part+day+"/"+name, optional=name.startswith("points"))
             if sidecar.exists() and pred.exists():
                 proof = read(sidecar)
-                check(proof["checkpoint_sha256"] == best and proof["split"] == side and proof["seed"] == seed
-                      and proof["sample_count"] == W*len(days), sidecar, best)
+                for k, want in dict(run_id=run.name, checkpoint_role="inflow", checkpoint_sha256=best,
+                                    split=side, seed=seed, sample_count=W*len(days)).items():
+                    check(proof.get(k) == want, freq, sidecar, k, proof.get(k), want)
+                if side == "train":
+                    train = complete
     stable(files.values())
     small = {k: view[k] for k in ("job", "nodes", "daytypes", "scaler_sha")}
     result = dict(freq=freq, files=files, proofs=proofs, blocks=blocks, view=small, anchors=idx["anchors"],
-                  run=str(run), baseline=base, train=train, best=best, epoch=epoch, complete=complete,
+                  run=str(run), baseline=base, train=train, best=best, epoch=epoch, selection=selected, complete=complete,
                   means=classes["train_mean_inflow"].tolist(), decile=dec.tolist(), stats=classes["source_sha256"])
     write(folder/(freq+".json"), result)
     return result

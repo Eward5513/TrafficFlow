@@ -12,15 +12,12 @@ from analysis.mstt_auto_functional_routing.oracle_learnability.frozen.store impo
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import read, records, sha, table, write
 from .design import (CONTRASTS, DATES, FOLDS, FREQ, HERE, LOO, PLAN, SIZE, TABLES, old,
                      TEST, VAL, check, removed)
+from .coverage import AXES, CONFIG, FACTORS, MODEL, REASONS, complete, planned_models, q4, reasons, require_rows
 from .pipeline import axes, locks
 from .sensitivity import diagnostics, influence
 
-CONFIG = ["arm", "freq"]
-FACTORS = ["split", "fit", "kind", "target", "source", "level", "probe", "family", "scale",
-           "count", "post", "metric"]
 MEASURES = ["effect", "n", "base", "mae", "full_mae", "contribution", "benefit", "harm", "net",
             "gain_under", "gain_over", "bias", "bias_before", "changed"]
-AXES = CONFIG+FACTORS+["date", "seed"]
 
 
 def merge(parts, dest):
@@ -123,6 +120,7 @@ def data(out):
     risk["metric"], risk["effect"] = risk.task, -risk.loss
     risk["target"], risk["source"], risk["probe"] = "ALL", "groups", "tree"
     rank = pd.read_csv(out/"equal_budget.csv", low_memory=False)
+    coverage = q4(out, rank)
     rank = rank[rank.scope == "daily"].copy()
     rank["metric"], rank["effect"] = "cover"+rank.budget, rank.cover
     rank["target"], rank["source"], rank["kind"] = "ALL", "groups", "ranking"
@@ -130,6 +128,7 @@ def data(out):
     # Continuous predictions retain their own score names.
     frames = []
     for df in (action, risk, rank):
+        df["seed"] = df.seed.astype(int).astype(str)
         for k in AXES:
             if k not in df:
                 df[k] = "-"
@@ -137,7 +136,7 @@ def data(out):
     frame = pd.concat(frames, ignore_index=True)
     for k in AXES:
         frame[k] = frame[k].astype(str)
-    check(not frame.duplicated(AXES).any(), "duplicate cells")
+    frame = complete(out, frame)
     # Shared 3-action square root rows are repeated only to support paired joins.
     mask = ((frame.family == "sqrt") & (frame.level == "B1") & (frame.probe == "ridge")
             & (frame["count"] == "3") & frame.source.isin(["HML", "groups"]) & (frame.kind == "visible"))
@@ -146,43 +145,69 @@ def data(out):
         actual = frame[mask & (frame.arm == arm)]
         match = actual.merge(common, on=AXES[1:], validate="one_to_one")
         check(len(actual) == len(match) == len(common) and
-              np.allclose(match.effect_x, match.effect_y, atol=1e-8, rtol=1e-8), arm, "shared sqrt")
-    return frame, frame[~mask | (frame.arm == "T")]
+              np.allclose(match.effect_x, match.effect_y, atol=1e-8, rtol=1e-8, equal_nan=True), arm, "shared sqrt")
+    return frame, frame[~mask | (frame.arm == "T")], coverage
 
 
 def pair(frame):
+    models = planned_models()
     results = []
     for axis, pairs in (("source", [*CONTRASTS[:2], CONTRASTS[-1]]),
                         ("level", [*CONTRASTS[2:-4], ("MW", "MW@H"), ("W", "W@H"), ("M", "M@H"),
                                    ("D", "b"), ("Da", "b"), ("MW.mean", "M.mean"), ("MW.median", "M.median")]),
                         ("family", CONTRASTS[-4:-1])):
         for new, old in pairs:
-            a = frame[frame[axis] == new]
+            # Match only designs with a planned comparator. Require every physical cell of each design.
+            references = models[models[axis] == old]
+            if axis == "level" and old == "B1":
+                shared = references[references.arm == "T"]
+                references = pd.concat([references, *(shared.assign(arm=arm) for arm in "CE")])
+            if axis == "family" and old == "sqrt":
+                references = pd.concat([references, references.assign(kind="transfer")])
+            valid = references.assign(**{axis: new}).drop_duplicates()
+            a = frame[frame[axis] == new].merge(valid, on=MODEL, validate="many_to_one")
             b = frame[frame[axis] == old]
             on = [k for k in AXES if k != axis]
             # For expert additions use the shared T control when an arm-specific copy is absent.
             if axis == "level" and old == "B1" and new != "B0":
                 common = b[b.arm == "T"]
                 b = pd.concat([b, *(common.assign(arm=arm) for arm in "CE")]).drop_duplicates(on)
-            match = a.merge(b[on+["effect", "n"]], on=on, suffixes=("", "_ref"), validate="one_to_one")
-            check(len(match) and (match.n == match.n_ref).all(), new, old)
+            if axis == "family" and old == "sqrt":
+                # A frozen transfer uses precisely the visible sqrt action in this arm and cell.
+                b = pd.concat([b, b[b.kind == "visible"].assign(kind="transfer")])
+            match = a.merge(b[on+["effect", "n", *REASONS]], on=on, how="left",
+                            suffixes=("", "_ref"), validate="one_to_one")
+            check(len(match), new, old)
+            require_rows(match, match.n != match.n_ref, "missing or mismatched reference "+old)
+            for flag in REASONS:
+                match[flag] |= match.pop(flag+"_ref")
+            match["reference_kind"] = "visible" if axis == "family" and old == "sqrt" else match.kind
+            match["reference_value"] = old
             match["contrast"] = new+"-"+old
             match["absolute"] = match.effect
             match["effect"] -= match.effect_ref
             results.append(match)
-    plain = frame[(frame.metric == "gain") & (frame.kind == "visible") & (frame.level == "B1")
-                  & (frame.family == "sqrt") & (frame.arm == "T")]
-    results.append(plain.assign(contrast="B1-keep", effect_ref=0., absolute=plain.effect))
-    return pd.concat(results, ignore_index=True)
+    plain = frame[(frame.metric == "gain") & (frame.kind == "visible") & (frame.family == "sqrt")
+                  & (((frame.level == "B1") & (frame.arm == "T")) | (frame.level == "MW"))]
+    results.append(plain.assign(contrast=plain.level+"-keep", effect_ref=0., absolute=plain.effect,
+                                reference_kind="keep", reference_value="keep"))
+    result = pd.concat(results, ignore_index=True)
+    result["reason"] = reasons(result)
+    return result
 
 
 def aggregate(df, dimensions, measures):
     groups = df.groupby(dimensions, sort=False, observed=True)
     result = groups[measures].mean()
-    result["support"] = groups.effect.count()
-    result["cells"] = groups.size()
+    if "cells" in df:
+        result[["support", "cells"]] = groups[["support", "cells"]].sum()
+    else:
+        result["support"] = groups.effect.count()
+        result["cells"] = groups.size()
     result["fraction"] = result.support/result.cells
-    result["reason"] = np.where(result.support == result.cells, "", "missing denominator")
+    result[REASONS] = groups[REASONS].any()
+    result["reason"] = reasons(result)
+    result.loc[result.support != result.cells, measures] = np.nan
     return result.reset_index()
 
 
@@ -195,9 +220,6 @@ def scopes(df, factors, measures):
         if scope in ("frequency", "macro", "macro_day", "macro_seed"):
             for name, part in families(df):
                 rows = aggregate(part, columns+factors, measures)
-                if "freq" not in columns:
-                    sizes = part.groupby(columns+factors, sort=False).freq.nunique().to_numpy()
-                    rows = rows[sizes == 4]
                 pieces.append(rows.assign(scope=scope, arm=name))
         else:
             pieces.append(aggregate(df, columns+factors, measures).assign(scope=scope))
@@ -212,11 +234,11 @@ def families(df):
 
 
 def summarize(out):
-    frame, unique = data(out)
+    frame, unique, coverage = data(out)
     summary = scopes(unique, FACTORS, MEASURES)
     summary.to_csv(out/"summary.csv", index=False)
     matched = pair(frame)
-    factors = FACTORS+["contrast"]
+    factors = FACTORS+["contrast", "reference_kind", "reference_value"]
     measures = ["effect", "absolute", "effect_ref", "n"]
     stats = scopes(matched, factors, measures)
     by_day = stats[stats.scope == "macro_day"]
@@ -233,8 +255,11 @@ def summarize(out):
     conf = conf[conf.arm.isin(["C", "E"])].assign(arm="CE")
     extra = conf.assign(pos=conf.effect > 0).groupby(keys).pos.sum().rename("positive_configs")
     robust = robust.join(extra)
+    full = stats[stats.scope == "macro"].set_index(keys).fraction
+    robust.loc[full.reindex(robust.index) != 1, :] = np.nan
     stats = stats.merge(robust.reset_index(), on=keys, how="left")
-    pd.concat([matched[AXES+["contrast", *measures]].assign(scope="date_seed"), stats],
+    detail = matched[AXES+["contrast", "reference_kind", "reference_value", "reason", *measures]]
+    pd.concat([detail.assign(scope="date_seed", cells=1, support=detail.effect.notna().astype(int)), stats],
               ignore_index=True).to_csv(out/"paired_effects.csv", index=False)
     drops = []
     for scope in ("day", "macro_day"):
@@ -256,7 +281,7 @@ def summarize(out):
     pd.concat([pd.read_csv(out/"candidate_comparison.csv"), actual[cols+[
         "delta_mae", "group_oracle", "point_oracle", "random_mae", "two_oracle", "duplicates", "effective"]]],
         ignore_index=True).to_csv(out/"candidate_comparison.csv", index=False)
-    return stats, drop, summary
+    return stats, drop, summary, coverage
 
 
 def select(rows, **filters):
@@ -265,79 +290,123 @@ def select(rows, **filters):
     return rows
 
 
-def narrative(out, stats, drop, summary, checks):
+def narrative(out, stats, drop, summary, checks, coverage):
     main = dict(metric="gain", family="sqrt", probe="ridge", scale="0.25", count="3", post="raw", kind="visible")
-    h = dict(main, target="H", source="HM", arm="T", level="B1")
-    all_net = dict(h, target="ALL", source="groups")
-    risk = dict(target="ALL", source="groups", arm="CE", level="MW", probe="tree", metric="event")
-    questions = [
-        ("中组补充 H", h, "HM-H"), ("中组相对低组", h, "HM-HL"),
-        ("只改 H", h, "B1-keep"), ("全网统一", all_net, "B1-keep"),
-        ("全网观测增量", all_net, "B1-B0"), ("全网中点", dict(all_net, arm="CE", level="M"), "M-B1"),
-        ("全网间距", dict(all_net, arm="CE", level="MW"), "MW-M"),
-        ("大误差 ΔBS", risk, "MW-M"),
-        ("同预算覆盖", dict(risk, probe="-", metric="cover25%"), "MW-M"),
-        ("Q4 相对 b", dict(risk, level="D", probe="-", metric="coverQ4"), "D-b"),
-        ("间距异常 ΔBS", dict(risk, level="M_Da"), "M_Da-M"),
-        ("半宽相对开方", dict(all_net, arm="CE", family="current"), "current-sqrt"),
-        ("半宽相对历史", dict(all_net, arm="CE", family="current"), "current-history"),
-        ("移动中心", dict(all_net, arm="CE", family="endpoints"), "endpoints-current")]
-    lines = ["# AFR-Shift 探索性审计", "", "## 可见输入的证据", "",
-             "收益单位为辆／道路／5 分钟。正值为改善。概率列为 Brier 降幅，覆盖为份额差。"
-             "验证使用整日留出，测试固定四日重拟合。删日不重拟合。", "",
-             "|问题|配对|分组·输入|验证|测试|有效格|有利频率|逐一删日最小值|去 28 日|判断|",
-             "|---|---|---|---:|---:|---:|---:|---:|---:|---|"]
-    findings = {}
+    sources = (("H", "HM"), ("H", "HML"), ("ALL", "groups"))
+    lines = ["# AFR-Shift 探索性审计", "", "## 方向与专家增量", "",
+             "目标 H 每窗 422 路，ALL 每窗 1406 路。主表固定 ridge、raw、开方三动作、λ=0.25。"
+             "净降和配对改善的单位为辆／道路／5 分钟，正值有利。验证整日留出，测试固定四日重拟合。"
+             "T 为共享基准，C 为 FFN，E 为输出头，CE 对二者等权。", "",
+             "B1−keep 是实际净降，B1−B0 是新增观测收益。M 加中点位移，W 加间距 D，MW 同时加两者。"
+             "MW−M 衡量已有中点时的间距增量。HM 的 MW 使用 H 和中组专家，MW@H 仅使用 H 专家，"
+             "HML 与 groups 均使用低、中、高三组专家。", ""]
+    rows = stats[stats.scope == "macro"]
+    frequencies = stats[(stats.scope == "frequency") & (stats.fit == "val_refit")]
+    deletions = drop[(drop.scope == "macro_day") & (drop.fit == "val_refit") &
+                     ~drop.removed.str.contains("+", regex=False)]
     diagnostics = []
-    for title, query, contrast in questions:
+    header = ["|目标／来源|arm|问题|配对|验证|测试|有效格 验／测|测试有利频率|逐一删日最小值|去 28 日|判断|",
+              "|---|---|---|---|---:|---:|---|---:|---:|---:|---|"]
+
+    def add(query, contrast, title, multiplier=1):
         keys = dict(query, contrast=contrast)
-        main_rows = select(stats, scope="macro", **keys)
-        val = select(main_rows, fit="val_lodo")
-        test = select(main_rows, fit="val_refit")
-        deleted = select(drop, scope="macro_day", fit="val_refit", **keys)
-        singles = deleted[~deleted.removed.str.contains("+", regex=False)]
-        check(len(val) == len(test) == 1 and len(singles) == 5, title, len(val), len(test), keys)
+        both = select(rows, **keys)
+        val, test = select(both, fit="val_lodo"), select(both, fit="val_refit")
+        singles = select(deletions, **keys)
+        freq = select(frequencies, **keys)
+        check(len(val) == len(test) == 1 and set(singles.removed) == set(TEST) and len(singles) == len(TEST)
+              and len(freq) == len(FREQ) and set(freq.freq) == set(FREQ), keys, len(val), len(test), len(singles))
         v, t = val.iloc[0], test.iloc[0]
-        ok = t.fraction == v.fraction == 1 and np.isfinite(t.effect) and np.isfinite(v.effect)
-        stable = ok and min(t.effect, v.effect, singles.effect.min()) > 0 and t.positive_frequencies >= 3
-        findings[title] = stable
-        verdict = "方向稳定，值得独立复核" if stable else ("未见稳定增量" if ok else "证据不足")
+        ok = (t.fraction == v.fraction == 1 and (singles.fraction == 1).all() and (freq.fraction == 1).all()
+              and np.isfinite([t.effect, v.effect, *singles.effect, *freq.effect]).all())
+        minimum = singles.effect.min(skipna=False)
+        stable = ok and min(t.effect, v.effect, minimum) > 0 and t.positive_frequencies >= 3
+        verdict = "方向稳定" if stable else ("未见稳定改善" if ok else "证据不足")
         without = singles[singles.removed == TEST[2]].effect.iloc[0]
-        lines.append(f"|{title}|{contrast}|{query['source']}·{query['level']}|{v.effect:.7g}|{t.effect:.7g}|"
-                     f"{t.support}/{t.cells}|{t.positive_frequencies:.0f}/4|{singles.effect.min():.7g}|{without:.7g}|{verdict}|")
+        label = f"{t.target}／{t.source}|{t.arm}|{title}|{contrast}"
+        favorable = f"{t.positive_frequencies:.0f}/4" if ok else "NA"
+        lines.append(f"|{label}|{multiplier*v.effect:.7g}|{multiplier*t.effect:.7g}|"
+                     f"{v.support}/{v.cells} · {t.support}/{t.cells}|{favorable}|"
+                     f"{multiplier*minimum:.7g}|{multiplier*without:.7g}|{verdict}|")
         dates = ",".join(singles.loc[singles.effect <= 0, "removed"]) or "无"
-        freq = select(stats, scope="frequency", fit="val_refit", **keys)
         weak = ",".join(freq.loc[freq.effect <= 0, "freq"]) or "无"
-        diagnostics.append(f"- {title}，删后非正日期 {dates}，非正频率 {weak}，采样范围 {t.seed_min:.6g} 至 {t.seed_max:.6g}。")
-    lines += ["", "中组相对两对照"+("均支持继续。" if findings["中组补充 H"] and findings["中组相对低组"] else "未见一致优势。")]
-    for title, query in (("只改 H", h), ("全网统一", all_net)):
-        row = select(summary, scope="macro", fit="val_refit", **query).iloc[0]
-        lines.append(f"{title}，目标 MAE 从 {row.base:.7g} 到 {row.mae:.7g}，折算全网 {row.full_mae:.7g}。"
-                     f"低估、高估的净贡献分别为 {row.gain_under:.7g}、{row.gain_over:.7g}。")
-    lines.append("单用 TimeE 与观测"+("已有稳定方向收益，优先保留该方案。" if findings["全网统一"]
-                 else "未见稳定全网收益，不能据此推断双专家必需。"))
-    if findings["大误差 ΔBS"] and findings["同预算覆盖"] and findings["全网间距"]:
-        lines.append("间距同时改善风险与误差，支持继续独立复核冻结尺度头或残差修正。")
-    elif findings["大误差 ΔBS"] and not findings["全网间距"]:
-        lines.append("间距只支持风险预警，尚无稳定的方向纠偏证据。")
-    elif findings["全网中点"] and not findings["全网间距"]:
-        lines.append("中点有增量，应另用普通第二模型排除集成收益。")
+        detail = (f"删后非正日期 {dates}，非正频率 {weak}，采样范围 {multiplier*t.seed_min:.6g} 至 "
+                  f"{multiplier*t.seed_max:.6g}" if ok else f"缺项 {v.reason} {t.reason}")
+        diagnostics.append(f"- {label.replace('|', ' ')}，{detail}。")
+        return stable
+
+    lines.extend(header)
+    conclusions = []
+    def status(ok):
+        return "稳定" if ok else "未获稳定支持"
+
+    for target, src in sources:
+        base = dict(main, source=src, target=target, arm="T", level="B1")
+        net = add(base, "B1-keep", "基础策略净降")
+        obs = add(base, "B1-B0", "观测增量")
+        if src == "HM":
+            add(base, "HM-H", "中组供体")
+            add(base, "HM-HL", "中组相对低组")
+        evidence = {}
+        for arm in ("C", "E", "CE"):
+            for contrast, title in (("M-B1", "中点增量"), ("W-B1", "单加间距"), ("MW-M", "给定中点再加间距"),
+                                    ("MW-B1", "联合增量"), ("MW-keep", "联合策略净降")):
+                evidence[arm, contrast] = add(dict(base, arm=arm, level=contrast.split("-")[0]), contrast, title)
+            if src == "HM":
+                add(dict(base, arm=arm, level="MW"), "MW-MW@H", "增加中组专家")
+        row = select(summary, scope="macro", fit="val_refit", **base).iloc[0]
+        conclusions.append(f"- {target}／{src} 的 B1 测试 MAE 从 {row.base:.7g} 到 {row.mae:.7g}，"
+                           f"折算全网 {row.full_mae:.7g}。低估、高估净贡献为 {row.gain_under:.7g}、{row.gain_over:.7g}。"
+                           f"B1 净降{status(net)}，观测增量{status(obs)}。"
+                           f"CE 联合策略净降{status(evidence['CE', 'MW-keep'])}，相对 B1 的改善"
+                           f"{status(evidence['CE', 'MW-B1'])}，间距相对 M 的增量{status(evidence['CE', 'MW-M'])}。")
+        if target == "ALL":
+            network = evidence
+
+    lines += ["", "## 风险与覆盖", "", "ΔBS 为 Brier 降幅。覆盖差单位为百分点。概率只在同折内排序。", "", *header]
+    risk = dict(target="ALL", source="groups", arm="CE", level="MW", probe="tree", metric="event")
+    event = add(risk, "MW-M", "大误差 ΔBS")
+    budget = add(dict(risk, probe="-", metric="cover25%"), "MW-M", "逐日逐采样前 25% 覆盖", 100)
+    add(dict(risk, level="M_Da"), "M_Da-M", "间距异常 ΔBS")
+    lines += ["", "实际 Q4 数量下 D 相对同数量 b 的误差覆盖差。全侧按原始量统一排名，逐日逐采样先配对再等权。"
+              "数量为各配置所选行数合计，CE 合计含两个 arm。", "",
+              "|侧|arm|预算范围|Q4 数量|覆盖差（百分点）|有效格|原因|", "|---|---|---|---:|---:|---|---|"]
+    for r in coverage[coverage.fit != "train_fit"].itertuples():
+        scope = "全侧" if r.scope == "side" else "逐日逐采样"
+        lines.append(f"|{r.split}|{r.arm}|{scope}|{r.D_selected:.0f}|{r.effect:.7g}|{r.support}/{r.cells}|{r.reason}|")
+    lines += ["", "width_strata 的 b_bin 为折内描述，左右边界为左开右闭。matched 仅用共同切点，"
+              "验证用纯训练 b，缺失时标 cross_fold_not_comparable。父格和同路同 slot 的原始 b 容差配对保留。", "",
+              "## 幅度比较", "", "固定 B1、三动作和 λ=0.25。重拟合与冻结迁移分列，迁移参照同键 visible 开方动作。", "", *header]
+    for target, src in sources[1:]:
+        for kind, method in (("visible", "重拟合"), ("transfer", "冻结迁移")):
+            for contrast in ("current-sqrt", "current-history", "endpoints-current"):
+                add(dict(main, target=target, source=src, arm="CE", level="B1", kind=kind,
+                         family=contrast.split("-")[0]), contrast, method)
+
+    joint = network["CE", "MW-B1"] and network["CE", "MW-keep"]
+    width = network["CE", "MW-M"]
+    if joint and width:
+        decision = "联合策略净降、相对 B1 和给定中点后的间距改善均稳定，建议独立复核间距对方向纠偏的贡献。"
+    elif joint:
+        decision = "联合策略有稳定净降与相对收益，尚难单独归因于间距。建议用普通第二模型复核中点收益。"
     else:
-        lines.append("间距证据不足，保留分项判断。")
+        decision = "联合策略的实际净降与相对 B1 的改善未同时稳定，暂不足以建议引入双专家做方向纠偏。"
+    lines += ["", "## 综合判断", "", *conclusions, "",
+              f"全网 CE 的 Brier 改善{status(event)}，等预算风险覆盖改善{status(budget)}。{decision}",
+              "稳定要求计划格完整、验证和测试均正、测试至少三频正且同步逐一删测试日仍正。删日不重拟合。", ""]
     high = pd.read_csv(out/"high_influence.csv")
     changes = high[high.split == "test"].groupby("contrast").after.mean()
-    lines += ["", "各配置事后删去收益贡献最大的五条 H 路后，测试平均差如下。见 high_influence.csv。",
+    lines += ["各配置事后删去贡献最大的五条 H 路，测试平均差见 high_influence.csv。",
               "、".join(f"{name} 为 {value:.7g}" for name, value in changes.items()),
               "", "## 复核索引与限制", "",
-              "paired_effects.csv 取 scope=macro，验证 val_lodo、测试 val_refit。方向取 T，专家取 CE，"
-              "ridge、raw、三动作、0.25、sqrt（幅度行按配对左项）。风险取 event 和 cover25%，Q4 取 coverQ4。"
-              "summary.csv 同键给绝对量，drop_day.csv 取 macro_day。风险和预算覆盖按逐日逐采样比较。", "",
+              "paired_effects.csv 取 scope=macro，验证 val_lodo、测试 val_refit。summary.csv 同键给绝对量，"
+              "drop_day.csv 取 macro_day。Q4 见 q4_coverage.csv，图中实际净降和组 Oracle 净降分列。", "",
               *diagnostics, "", "训练内 train_fit 仅供敏感性对照。历史模型用验证选权，测试已参与研究设计。"
               "四个验证日、五个测试日，五抽样共享真值和日程。微小同向变化不代表实用突破。"
               "TimeE 已有空间混合，来源消融只衡量附加摘要。空间隔离不能排除共享车辆路径。"
               "供体真值、错日和 Oracle 不可部署。宽度不代表方差，覆盖无保证。", "",
               f"缺可选旧决策 {checks['unavailable_decision']} 块，缺投影 {checks['missing_projection']} 块。见 availability.csv。"]
-    write(out/"REPORT.md", "\n".join(lines).replace("|nan|", "|NA|"))
+    write(out/"REPORT.md", "\n".join(lines).replace("nan|", "NA|"))
 
 
 def figures(out, stats, drop):
@@ -345,7 +414,7 @@ def figures(out, stats, drop):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    def plot(name, rows, axis, labels, fields):
+    def plot(name, rows, axis, labels, fields, title=None):
         check(len(rows), name)
         rows.to_csv(out/(name+".csv"), index=False)
         fig, axs = plt.subplots(len(fields), 1, figsize=(10, 3.8*len(fields)), squeeze=False)
@@ -354,9 +423,11 @@ def figures(out, stats, drop):
                 part = section.groupby(axis)[field].mean()
                 ax.plot(part.index.astype(str), part, marker="o", label=str(value))
             ax.axhline(0, color="grey", lw=.8)
-            ax.set_ylabel(field)
+            ax.set_ylabel({"delta_mae": "Actual MAE reduction", "group_oracle": "Group oracle MAE reduction"}.get(field, field))
             ax.tick_params(axis="x", labelrotation=25)
             ax.legend(fontsize=8)
+        if title:
+            fig.suptitle(title)
         fig.tight_layout()
         fig.savefig(out/(name+".png"), dpi=150)
         plt.close(fig)
@@ -369,8 +440,14 @@ def figures(out, stats, drop):
     plot("coverage", select(rank, fit="val_refit", scope="daily").query(
          "score in ['b','D','B1.event','M.event','MW.event']"), "budget", "score", ["pp"])
     actions = pd.read_csv(out/"direction.csv", low_memory=False)
-    plot("amplitude", select(actions, fit="val_refit", kind="visible", probe="ridge", level="B1",
-         source="groups", count=3, scale=.25).query("arm != 'T'"), "family", "arm", ["delta_mae", "group_oracle"])
+    for target, src in (("H", "HML"), ("ALL", "groups")):
+        part = select(actions, fit="val_refit", target=target, source=src, probe="ridge", level="B1",
+                      count=3, scale=.25).query("arm != 'T' and kind != 'negative'").copy()
+        part["post"] = "raw"
+        check(len(part) == 2*7*len(FREQ)*len(TEST)*len(PLAN["seeds"]) and not part.duplicated(
+              CONFIG+["date", "seed", "kind", "family"]).any(), target, src, "amplitude coverage")
+        plot(f"amplitude_{target}_{src}", part, "family", ["arm", "kind"], ["delta_mae", "group_oracle"],
+             f"Target {target} / source {src}   B1 ridge, 3 actions, lambda=0.25, raw, val_refit")
 
 
 def publish(req, out):
@@ -382,12 +459,15 @@ def publish(req, out):
         checks = quality(out, run)
         diagnostics(out)
         influence(out)
-        stats, drop, summary = summarize(out)
-        narrative(out, stats, drop, summary, checks)
+        stats, drop, summary, coverage = summarize(out)
+        narrative(out, stats, drop, summary, checks, coverage)
         figures(out, stats, drop)
         missing = [k for k in TABLES if not (out/(k+".csv")).is_file()]
         check(not missing, missing)
         sources = read(out/"source_manifest.json")
+        checks["unverified_selection_epochs"] = {
+            f: doc["selection"]["unavailable_epochs"] if doc["selection"] else "static_files_unavailable"
+            for f, doc in sources.items()}
         absent = [f for f, doc in sources.items() if not doc["train"]]
         write(out/"BLOCKERS.md", "# 可用范围\n\ntrain_timee_unavailable 频率为 "+(", ".join(absent) or "无")+
               "。待补对应正式 run 的 predictions/seed_42/train.npz 和 train.identity.json。"

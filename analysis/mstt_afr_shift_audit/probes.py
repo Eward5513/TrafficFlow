@@ -139,7 +139,9 @@ def fit(db, fold):
                 model = tuple(fit_tree(x, col, np.full(len(x), 1/len(draws(days[0]))), "gain") for col in y.T)
             identical[key] = model
             save(strategy_name(spec), names, model)
-        bundle = dict(models=models, columns=columns, transform=params.get("score"), cuts=cuts)
+        conditional = list(PLAN["columns"]["conditional"]) if params else []
+        bundle = dict(models=models, columns=columns, transform=params.get("score"), cuts=cuts,
+                      conditional=conditional)
         joblib.dump(bundle, db.out/(arm+".joblib"))
         payload = {}
         numeric(dict(models=models, transforms=params, sample=np.stack([index[d] for d in days]),
@@ -147,6 +149,7 @@ def fit(db, fold):
         np.savez_compressed(path/"fit.npz", **payload)
         write(path/"selection_lock.json", dict(arm=arm, fold=fold, **FOLDS[fold], keys=keys, cuts=cuts,
               history="train" if db.doc["train"] else "validation_fold", points=len(weight), effective=float(weight.sum()),
-              columns=columns, model_count=len(models), single_class=[k for k, v in models.items() if isinstance(v, float)],
+              columns=columns, conditional=conditional, model_count=len(models),
+              single_class=[k for k, v in models.items() if isinstance(v, float)],
               prior_hits={k: v["hits"] for k, v in params.items()}, source=digest(db.doc["proofs"]),
               baseline=db.doc["best"], train_timee=db.doc["train"]))

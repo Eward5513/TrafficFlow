@@ -9,7 +9,7 @@ from analysis.mstt_afr_conditional_tendency_audit.conditional import edges
 from analysis.mstt_afr_conditional_tendency_audit.probes import sample
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import write
 from .blocks import HOUR, SLOT, draws, load, masks
-from .design import (BASE_COLUMNS, BASIC, CURRENT, EXTRA, GROUPS, N, PLAN, SIZE, SOURCES, STEP,
+from .design import (BASE_COLUMNS, BASIC, CLOCK, CURRENT, EXTRA, GROUPS, N, PLAN, SIZE, SOURCES, STEP,
                      TARGET, TRAIN, VAL, W, check)
 
 
@@ -18,6 +18,8 @@ def history(db):
     support = np.bincount(HOUR)
     arrays = {"levels": [], "CDh": [], "EDh": []}
     cuts = {}
+    if db.doc["train"]:
+        cuts["b"] = edges(np.concatenate([load(db.path(d, 42)/"b.npy").ravel() for d in TRAIN]))
     for arm in "CE":
         pool = []
         for day in TRAIN:
@@ -57,13 +59,17 @@ def fit_visible(db, day, seed, arm):
     return replace(v, hour_mean=other("levels"), Dh=None if arm == "T" else other(arm+"Dh"))
 
 
-def point(v):
+def clock(rest):
     phase = SLOT*2*np.pi/288
+    return dict(sin=np.sin(phase), cos=np.cos(phase), hour=HOUR, rest=np.full(W, rest))
+
+
+def point(v):
     num = v.obs[..., 0]-.10*v.b
     den = 1+abs(v.b)
-    cols = [v.dec, v.mean, v.hour_mean, np.sin(phase)[:, None], np.cos(phase)[:, None],
-            HOUR[:, None], v.rest, v.b, *v.obs.transpose(2, 0, 1), num/den, num, den, den == 1]
-    return {k: np.broadcast_to(x, (W, N)) for k, x in zip((*BASE_COLUMNS, *CURRENT), cols, strict=True)}
+    cols = [v.dec, v.mean, v.hour_mean, v.b, *(a[:, None] for a in clock(v.rest).values()),
+            *v.obs.transpose(2, 0, 1), num/den, num, den, den == 1]
+    return {k: np.broadcast_to(x, (W, N)) for k, x in zip(PLAN["columns"]["conditional"], cols, strict=True)}
 
 
 def ridge(x, y, weight=None):
@@ -171,11 +177,11 @@ def expert(v, params):
 
 def summaries(v, extra):
     p = point(v)
-    result = {}
+    result = {"clock": clock(v.rest)}
     for index, (name, mask) in enumerate(masks(v.dec).items()):
         row = {}
         for k, col in {**p, **extra}.items():
-            if k in ("numerator", "denominator", "relative", "zero_support", "speed"):
+            if k in (*CLOCK, "numerator", "denominator", "relative", "zero_support", "speed"):
                 continue
             x = col[:, mask]
             row[k] = x.mean(1)
@@ -195,7 +201,7 @@ def columns(src, level):
     feature = level.split("@")[0]
     check(feature in BASIC or feature in EXTRA, src, level)
     sources = SOURCES[src]
-    result = []
+    result = [("clock", k) for k in CLOCK]
     for group in dict.fromkeys([target, *sources]):
         names = list(BASE_COLUMNS) if group == target or feature != "B0" else []
         if group in sources and feature != "B0":

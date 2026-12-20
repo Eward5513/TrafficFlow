@@ -3,11 +3,11 @@ from dataclasses import replace
 
 import joblib
 import numpy as np
-from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import write
+from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import read, write
 
 from .actions import Accounting
 from .blocks import draws, side
-from .design import DATES, FOLDS, SIZE, check, probes, strategies
+from .design import DATES, FOLDS, PLAN, SIZE, check, probes, strategies
 from .features import expert, point, road_matrix, summaries, window
 from .probes import forecast, strategy_name
 from .risk import metrics
@@ -35,6 +35,14 @@ def score(db, day, fold):
     split = side(day)
     check(day in FOLDS[fold]["score"] and day not in FOLDS[fold]["fit"], day)
     bundle = {a: joblib.load(db.parents[fold]/(a+".joblib")) for a in "TCE"}
+    cuts = bundle["T"]["cuts"]
+    for arm, model in bundle.items():
+        lock = read(db.parents[fold]/"parameters"/arm/"selection_lock.json")
+        expected = [] if arm == "T" else list(PLAN["columns"]["conditional"])
+        check(lock["fold"] == fold and lock["cuts"] == model["cuts"] == cuts
+              and lock["columns"] == model["columns"] and lock["conditional"] == model["conditional"] == expected,
+              day, fold, arm, "sealed parameters")
+    db.detail("bins", fold=fold, cuts=cuts)
     donors = [d for d in DATES[split] if d != day and db.rest[d] == db.rest[day]]
     for seed in draws(day):
         shared = {}

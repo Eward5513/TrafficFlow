@@ -130,6 +130,12 @@ class Accounting:
         check(name not in self.windows and estimate.shape == (W, count-1), keys)
         estimated = np.column_stack((np.zeros(W), estimate))
         action = pick(estimated) if transfer is None else transfer
+        check((kind == "transfer") == (transfer is not None), keys)
+        if transfer is not None:
+            ref = "|".join(map(str, (src, level, probe, "sqrt", scale, count, "visible", donor)))
+            check(ref in self.windows and np.array_equal(action, self.windows[ref][:, 0])
+                  and np.array_equal(action, pick(estimated)), keys, ref)
+            keys["action_reference"] = ref
         delta = candidates(self.v, family, scale, count)
         step = apply_action(delta, action, mask)
         pred = self.v.b+step

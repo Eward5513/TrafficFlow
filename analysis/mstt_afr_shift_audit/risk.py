@@ -60,20 +60,40 @@ def budget(db, keys, scores, e, q4):
                     reason="" if count and total and event.any() else "zero denominator")
 
 
+def boundaries(db, keys, x):
+    folds = {}
+    for i, day in enumerate(DATES[keys["split"]]):
+        expected = dict(val_lodo=day, val_refit="refit", train_fit="train")[keys["fit"]]
+        path = db.parents[day]/"detail/bins.npz"
+        with np.load(path) as z:
+            fold, cuts = z["fold"].item(), z["cuts"].tolist()
+        check(fold == expected and 0 < len(cuts) <= 9 and np.isfinite(cuts).all()
+              and cuts == sorted(set(cuts)) and folds.setdefault(fold, cuts) == cuts, keys, path, fold, cuts)
+        sl = slice(i*len(SEEDS), (i+1)*len(SEEDS))
+        check(np.array_equal(x["b_bin"][sl], np.searchsorted(cuts, x["b"][sl])), keys, path)
+    if keys["fit"] == "val_lodo":
+        common = read(db.history/"history.json")["cuts"].get("b")
+        check((common is not None) == db.doc["train"], keys, "training b boundaries")
+        return folds, "train" if common is not None else "", common
+    fold, = folds
+    return folds, fold, folds[fold]
+
+
 def strata(db, keys, x, e, quartile):
     d, m, r = x["D"], x["M"], x["residual"]
     width = d*.5
-    def describe(field, value, mask):
+    def describe(field, value, mask, sl=slice(None), **context):
         n = mask.sum()
+        row = dict(keys, field=field, value=value, n=n, **context)
         if not n:
-            db.emit("width_strata", **keys, field=field, value=value, n=0, reason="empty")
+            db.emit("width_strata", **row, reason="empty")
             return
-        z = e[mask]
-        db.emit("width_strata", **keys, field=field, value=value, n=n, mean=z.mean(), median=np.median(z),
-                p90=np.quantile(z, .9), large=(z >= 5).mean(), share=ratio(z.sum(), e.sum()),
-                under=np.maximum(r[mask], 0).sum()/e.size, shift=m[mask].mean(),
-                covered=(abs(r[mask]-m[mask]) <= width[mask]).mean(), bias=-r[mask].mean(),
-                mid_bias=(m[mask]-r[mask]).mean())
+        z, residual, shift = e[sl][mask], r[sl][mask], m[sl][mask]
+        db.emit("width_strata", **row, mean=z.mean(), median=np.median(z),
+                p90=np.quantile(z, .9), large=(z >= 5).mean(), share=ratio(z.sum(), e[sl].sum()),
+                under=np.maximum(residual, 0).sum()/e[sl].size, shift=shift.mean(),
+                covered=(abs(residual-shift) <= width[sl][mask]).mean(), bias=-residual.mean(),
+                mid_bias=(shift-residual).mean())
     describe("zero", 0, d == 0)
     for j in range(1, 5):
         describe("quartile", j, quartile == j)
@@ -82,7 +102,14 @@ def strata(db, keys, x, e, quartile):
     dec = np.broadcast_to(db.dec, e.shape)
     hour = np.broadcast_to(HOUR[None, :, None], e.shape)
     rest = np.broadcast_to(np.asarray([db.rest[day] for day in DATES[keys["split"]] for _ in SEEDS])[:, None, None], e.shape)
-    for field, codes in dict(decile=dec, hour=hour, rest=rest, observed=obs, b_bin=x["b_bin"]).items():
+    folds, source, common = boundaries(db, keys, x)
+    for i, (fold, cuts) in enumerate(folds.items()):
+        sl = slice(i*len(SEEDS), (i+1)*len(SEEDS)) if keys["fit"] == "val_lodo" else slice(None)
+        for j, (left, right) in enumerate(zip(["-inf", *cuts], [*cuts, "+inf"], strict=True)):
+            for q in range(1, 5):
+                describe("b_bin", f"{j}/Q{q}", (x["b_bin"][sl] == j) & (quartile[sl] == q), sl,
+                         scope="within_fold", fold=fold, left_open=left, right_closed=right)
+    for field, codes in dict(decile=dec, hour=hour, rest=rest, observed=obs).items():
         for j in np.unique(codes):
             for q in range(1, 5):
                 describe(field, f"{j}/Q{q}", (codes == j) & (quartile == q))
@@ -98,7 +125,16 @@ def strata(db, keys, x, e, quartile):
                         coverage=ratio((error[mask] <= half[mask]).sum(), count))
     # Compare upper and lower halves of D around each parent mean, excluding constant cells.
     parent = ((np.arange(N)+hour*N)*2+rest)*3+obs
-    for level, cells in (("parent", parent), ("matched", parent*16+x["b_bin"])):
+    for level in ("parent", "matched"):
+        cells = parent
+        context = {}
+        if level == "matched":
+            if common is None:
+                db.emit("width_strata", **keys, field=level, value="above_cell_mean", n=e.size,
+                        comparable=0, coverage=0, reason="cross_fold_not_comparable")
+                continue
+            cells = parent*16+np.searchsorted(common, x["b"])
+            context = dict(b_source=source, b_cuts="|".join(map(str, common)))
         ids, inverse = np.unique(cells.ravel(), return_inverse=True)
         counts = np.bincount(inverse)
         mean = np.bincount(inverse, weights=d.ravel())/counts
@@ -114,12 +150,13 @@ def strata(db, keys, x, e, quartile):
         top = np.bincount(inverse[above], weights=e.ravel()[above], minlength=len(ids))
         diff = top[valid]/high[valid]-(sums-top)[valid]/low[valid]
         support = counts[valid].sum()
-        db.emit("width_strata", **keys, field=level, value="above_cell_mean", n=e.size,
+        db.emit("width_strata", **keys, **context, field=level, value="above_cell_mean", n=e.size,
                 constant=counts[(high == 0) | (low == 0)].sum(), single=counts[first == last].sum(),
                 low_support=counts[counts < 20].sum(), comparable=support, coverage=support/e.size,
                 difference=ratio(diff@counts[valid], support), reason="" if support else "no comparable cells")
         db.detail("cells_"+level, ids=ids, n=counts, high=high, total=sums, high_sum=top,
-                  first=first, last=last, valid=valid, mean=mean)
+                  first=first, last=last, valid=valid, mean=mean,
+                  b_cuts=common if level == "matched" else [])
 
 
 def signs(dx, dy):

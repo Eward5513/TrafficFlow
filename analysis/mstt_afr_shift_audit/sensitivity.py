@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import read, table
-from .design import DATES, FREQ, N, SEEDS, W, check, removed
+from .design import DATES, FREQ, N, SEEDS, TARGET, W, check, removed
 
 
 def influence(out):
@@ -30,17 +30,19 @@ def influence(out):
                     return totals[f"{src}|{level}|ridge|{family}|0.25|3|visible|"]
                 if arm == "T":
                     comparisons = {"HM-H": get("HM")-get("H"), "HM-HL": get("HM")-get("HL"),
-                                   "H-keep": get("HM"), "ALL-keep": get("groups")}
+                                   "H-keep": get("H"), "HM-keep": get("HM"), "ALL-keep": get("groups")}
                 else:
                     comparisons = {"MW-M": get("groups", "MW")-get("groups", "M"),
                                    "current-sqrt": get("groups", family="current")-get("groups"),
                                    "current-history": get("groups", family="current")-get("groups", family="history"),
                                    "endpoints-current": get("groups", family="endpoints")-get("groups", family="current")}
                 for name, effect in comparisons.items():
-                    count = len(hi) if name.startswith("H") else N
+                    src = name.split("-")[0] if name.startswith("H") else "groups"
+                    count = len(hi) if TARGET[src] == "H" else N
                     top = hi[np.argsort(-effect[hi], kind="stable")[:5]]
                     support = len(days)*len(SEEDS)*W
                     rows.append(dict(freq=f, arm=arm, split=split, contrast=name, n=count*support,
+                                     source=src, target=TARGET[src], n_after=(count-5)*support,
                                      before=effect.sum()/(count*support), top="|".join(nodes[i] for i in top),
                                      after=(effect.sum()-effect[top].sum())/((count-5)*support)))
     table(out/"high_influence.csv", rows)
@@ -86,7 +88,7 @@ def diagnostics(out):
                     & (actions.source == "groups") & (actions["count"] == 3) & (actions.scale == 1)
                     & (actions.fit == "val_refit") & (actions.arm != "T")]
     controls.update(query.groupby("family").two_oracle.mean().to_dict())
-    refs = dict(TimeE=2.411892, oracle=.07009, half=.06815, previous=.06208, next_seed=.05692,
+    refs = dict(TimeE=2.411892, oracle=.07009, half=.06815, previous=.06208, swap_seed=.056918,
                 other_date=-.01298, forced=-.00281, M_to_H=.13971, L_to_H=-.07370,
                 endpoints=1.5063, sqrt=1.5198, history=1.5513)
     table(out/"approximate.csv", [dict(name=k, reference=v, actual=controls[k], difference=controls[k]-v,
@@ -98,9 +100,45 @@ def diagnostics(out):
         if name == "date_pairs":
             pairs = pairs[pairs["first"].isna()].fillna({"removed": ""})
             keys += ["removed", "tolerance"]
-        values = ["rate", "half", "difference"]
-        levels = pairs.groupby(keys+["freq"], as_index=False)[values].mean()
-        complete = levels.groupby(keys).freq.transform("nunique") == 4
-        arms = levels[complete].groupby(keys, as_index=False)[values].mean()
-        both = levels[complete].assign(arm="CE").groupby(keys, as_index=False)[values].mean()
-        pd.concat([levels, arms, both], ignore_index=True).to_csv(out/(name+"_macro.csv"), index=False)
+        pair_macro(out, name, pairs, keys)
+
+
+def pair_macro(out, name, pairs, keys):
+    values = ["rate", "half", "difference"]
+    sources = read(out/"source_manifest.json")
+    cells = []
+    for split, main in (("validation", "val_lodo"), ("test", "val_refit")):
+        for fit in (main, "train_fit"):
+            for arm in "CE":
+                for f in FREQ:
+                    base = dict(arm=arm, freq=f, split=split, fit=fit, unavailable=fit == "train_fit" and not sources[f]["train"])
+                    if name == "seed_pairs":
+                        cells.extend(dict(base, date=d, score=s) for d in DATES[split]
+                                     for s in ("D", "Da", "b", "B1.event", "M.event", "MW.event"))
+                    else:
+                        cells.extend(dict(base, removed="+".join(omit), tolerance=t, score=s)
+                                     for omit in [[], *removed(DATES[split])] for t in (.5, 1.)
+                                     for s in ("D", "Da", "Ma", "B1.event"))
+    index = keys+["freq"]+(["date"] if name == "seed_pairs" else [])
+    rows = pd.DataFrame(cells).merge(pairs, on=index, how="outer", indicator=True, validate="one_to_one")
+    bad = (rows._merge == "right_only") | ((rows._merge == "left_only") != rows.unavailable)
+    check(not bad.any(), name, rows.loc[bad, index].head().to_dict("records"))
+    rows.loc[rows.unavailable, "reason"] = "train_timee_unavailable"
+
+    def combine(frame, dims, expected):
+        groups = frame.groupby(dims, sort=False)
+        result = groups[values].mean()
+        result["reason"] = groups.reason.agg(lambda x: "|".join(sorted(set(x.dropna())-{""})))
+        result["planned_frequencies"] = expected
+        for col in values:
+            count = groups[col].count()
+            # A frequency needs every planned date (and both arms for CE).
+            support = (count == groups.size()).astype(int) if "freq" in dims else count
+            result[col+"_frequencies"] = support
+            result.loc[support != expected, col] = np.nan
+        return result.reset_index()
+
+    levels = combine(rows, keys+["freq"], 1)
+    joint = combine(levels.assign(arm="CE"), keys+["freq"], 1)
+    macro = combine(pd.concat([levels, joint], ignore_index=True), keys, len(FREQ))
+    pd.concat([levels, joint, macro], ignore_index=True).to_csv(out/(name+"_macro.csv"), index=False)

@@ -12,7 +12,7 @@ from analysis.mstt_auto_functional_routing.oracle_learnability.samples import ar
 from analysis.mstt_auto_functional_routing.oracle_learnability.temporal.design import MAE
 from .blocks import SLOT, exact
 from .design import DATES, LOO, N, SEEDS, SIZE, W, check
-from .source import stable
+from .source import inflows, metric, stable
 
 
 def reference(store, split, seed):
@@ -76,7 +76,7 @@ def project(x, weight):
 def replay(store, keys, field, actual, expected, tol=2e-5):
     diff = abs(actual-expected)
     store.emit("replay_qc", **keys, field=field, actual=actual, expected=expected, maximum=diff, atol=tol)
-    check(diff <= tol, keys, field, actual, expected, diff)
+    check(diff <= tol, store.freq, keys, field, actual, expected, diff)
 
 
 def decode(store, split, seed):
@@ -191,11 +191,20 @@ def decode(store, split, seed):
                        observed_exceeds=(obs[..., 0] > y[..., 0]).sum(), opened=start)
             del x
     path = Path(doc["run"])/(split+"_sampling_metrics.json")
+    best = doc["selection"] if split == "validation" else None
+    if best:
+        check(path.exists() and doc["files"][str(path)]["expected"], store.freq, path, best["epoch"])
     if scores and path.exists():
         metrics = read(path)
-        check(metrics["sampling_seeds"] == list(SEEDS), path)
-        replay(store, dict(split=split, seed=seed), "formal.E", np.mean(scores),
-               metrics["per_seed"][str(seed)]["inflow_mae"])
-        replay(store, dict(split=split), "formal.mean", np.mean(
-            [metrics["per_seed"][str(s)]["inflow_mae"] for s in SEEDS]), metrics["mean"]["inflow_mae"])
+        keys = dict(split=split, seed=seed, file=str(path), epoch=doc["epoch"])
+        where = store.freq, keys
+        check(metrics.get("sampling_seeds") == list(SEEDS), where, metrics.get("sampling_seeds"))
+        values = inflows(metrics.get("per_seed"), W*len(scores), where)
+        mean = metric(metrics.get("mean", {}).get("inflow_mae"), where, "mean.inflow_mae")
+        replay(store, keys, "formal.E", np.mean(scores), values[str(seed)])
+        replay(store, keys, "formal.mean", np.mean(list(values.values())), mean)
+        if best:
+            replay(store, keys, "validation.selection", mean, best["value"])
+            if best["best_draws"]:
+                replay(store, keys, "validation.best_seed", values[str(seed)], best["best_draws"][str(seed)])
     stable(doc["files"].values())
