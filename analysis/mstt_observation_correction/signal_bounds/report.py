@@ -37,6 +37,7 @@ def overview(result,info,params,matched):
         f"正式映射给出 {s['controllers']} 个控制器、{s['controlled']} 条唯一受控路、{len(s['unlit'])} 条无下游灯路、"
         f"{len(s['ambiguous'])} 条多控制器路，{s['switched']} 个峰时切换，周期 {s['min_cycle']}–{s['max_cycle']} 秒。"
         '三秒程序从同源文件及正式信号表双重核对。静态信号按 SUMO 1.19 逻辑复原，未记录逐秒实灯状态。'
+        f"共隔离 {len(s['color_conflicts'])} 个程序相位连接灯色冲突，详见 mapping.json 的 color_conflicts。"
         '方向冲突时保留道路进入，排队需当前车道全部可能方向均红。切换两侧不完整的程序轮次只计入片段。',
         '','X 是同一正式抽车名单的进入子集，逐格验证 X≤Y。B=max(X,T) 是物理对照。分段加总严格还原 X。'
         '连续性、间距、可见放行都不证明整窗新增或容量。几何候选和所有经验区间均可能违约。'
@@ -103,7 +104,8 @@ def report(folder):
         attach(product('fit',f)/'tables.npz',folder/'tables'/(f+'.npz'))
     attach(product('seal')/'seal.json',folder/'seal.json')
     write(folder/'BLOCKERS.md','# 可用性\n\n必需源均已通过验收。独立配置由压缩 FCD 内嵌配置核对。'
-        '没有直接 TLS 逐秒日志，重建来源与正式表见 mapping.json。可选重复预测缺项见 inputs.json。')
+        '没有直接 TLS 逐秒日志，重建来源与正式表见 mapping.json。可选重复预测缺项见 inputs.json。\n\n'
+        f"灯色冲突已置未知，不参与排队、放行和几何判定。周期长度已核对。{info['summary']['color_conflicts']}")
     counts = defaultdict(int)
     for date_row in manifest['blocks']:
         d,key = date_row['date'],date_row['key']

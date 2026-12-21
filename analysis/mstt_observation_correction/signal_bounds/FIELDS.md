@@ -9,6 +9,9 @@
   edge 为道路下标，stop_line 为 geometry 终点，纵向距离是车道 length 减 FCD 前端 pos。
   connections 保存可见方向候选和 linkIndex。base/peak 是每程序从相位零开始逐秒灯色，
   r、y、g 表示全候选一致，否则 ?。unique_direction 要求唯一受控连接。未利用未来转向。
+  programs 为 M 图原始记录。summary.color_conflicts 列明与还原文件不同的位置。
+  控制器 34180200000215 的 0 号连接位于 34180200629_0 右转直行共享车道，两程序第 2、6 相位
+  （从 0 起）有 G/r 分歧。时长与连接相同，这些秒的该车道灯色置 ?，不推断红灯或绿灯。
   当日 qc 的 direction_unique 除以 controlled_seconds 即方向可用快照率。
 - clock.npz 的 fr 每行依次为槽、受控路列、起秒、止秒、物理周期下标、秒数、左截、右截。
   fr 按槽、受控列、起秒排序，左闭右开。cy 每行为受控列、有效起止、程序自然起点、标准周期秒数、

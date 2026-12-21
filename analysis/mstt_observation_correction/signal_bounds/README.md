@@ -40,6 +40,8 @@ git log -1 -- "analysis/mstt_observation_correction/report/cpu2/$B"
   在非激活时照常推进，[默认 WAUT 切换](https://github.com/eclipse-sumo/sumo/blob/v1_19_0/src/microsim/traffic_lights/MSTLLogicControl.cpp#L758-L815)
   直接启用目标程序，[车辆移动前完成切换](https://github.com/eclipse-sumo/sumo/blob/v1_19_0/src/microsim/MSNet.cpp#L762-L780)。
   逐秒车道颜色和周期边界来自静态程序复原。所有路网程序、灯色、受控连接与正式 M 图信号清单核对。
+  两源仅在 34180200000215 的右转连接 0 有已定位的 G/r 分歧，见 FIELDS.md。
+  争议秒不作为该车道的红绿灯证据，其他分歧或任何时长错配仍阻断。
 - 日块同时保存可见证据和隔离的事后核算。车距及条件表仅取训练日期。
   验证通过预登记的输入、MAE 和贡献恒等式后封存所有方法，测试不挑阈值。
   `act` 单独持久化动作，`validation/test` 才按同一键接入真值和 CPU2 冻结归档。

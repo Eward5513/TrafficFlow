@@ -42,8 +42,21 @@ def signals(folder, nodes):
         key = (rec['id'],rec['programID'])
         programs[key] = [(int(p['duration']),p['state']) for p in rec['phases']]
         require(rec['type']=='static' and int(rec['offset'])==0, key)
-    require(programs == {(l.get('id'),l.get('programID')):[(int(p.get('duration')),p.get('state')) for p in l]
-                         for l in net.findall('tlLogic')}, 'programs')
+    derived = {(l.get('id'),l.get('programID')):[(int(p.get('duration')),p.get('state')) for p in l]
+               for l in net.findall('tlLogic')}
+    require(derived.keys()==programs.keys(),'program identities')
+    conflicts = []
+    for key,seq in programs.items():
+        require(len(seq)==len(derived[key]),key)
+        for ph,((dt,state),(dt2,other)) in enumerate(zip(seq,derived[key])):
+            require(dt==dt2 and len(state)==len(other),(key,ph,'cycle mismatch'))
+            for link,(a,b) in enumerate(zip(state,other)):
+                if a!=b:
+                    require(key[0]=='34180200000215' and link==0 and ph in (2,6) and (a,b)==('G','r'),
+                            (key,ph,link,a,b))
+                    conflicts.append(dict(tls=key[0],program=key[1],phase=ph,link=link,
+                                          graph=a,derived=b,used='?'))
+            seq[ph] = (dt,''.join(a if a==b else '?' for a,b in zip(state,other)))
     require(switched == {k[0] for k in programs if k[1]=='1'} == {j['junctionID'] for j in wd['junctions']}, 'peak ids')
     require(not net.findall('.//stopOffset') and not net.findall('.//lane[@endOffset]'), 'stop lines')
     edges = [n['edge_id'] for n in nodes]
@@ -125,7 +138,7 @@ def signals(folder, nodes):
     fr.tofile(folder/'fragments.bin')
     table(folder/'switches.csv',list({(x['tls'],x['second']):x for x in switches}.values()))
     lengths = [sum(t for t,_ in p) for p in programs.values()]
-    summary = dict(sources=sources, controllers=len({k[0] for k in programs}),programs=len(programs),
+    summary = dict(sources=sources, color_conflicts=conflicts,controllers=len({k[0] for k in programs}),programs=len(programs),
                    min_cycle=min(lengths),max_cycle=max(lengths),switched=len(switched),
                    controlled=len(ids),unlit=[e for e in edges if not links[e]],
                    ambiguous=[e for e in edges if len(links[e])>1],
