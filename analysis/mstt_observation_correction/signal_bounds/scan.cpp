@@ -88,7 +88,7 @@ struct Car {
     Mask mask=0;
     int lane=-1,eid=0,enter=-1,frag=-1,last=-1,dist=0,type=0,still=0,stop=-1;
     int lastSeen=-1,lastPark=-1,lastCycle=-1,lastParkCycle=-1;
-    int hiddenSlot=-1,lastStop=-1;
+    int lastStop=-1;
     Mask counted=0,strict=0;
     bool enteredStop=false,everStill=false,changed=false,park=false,arrived=false,continuous=false;
 };
@@ -253,10 +253,6 @@ void scoreQueue(const vector<Car*>& all,Car* anchor,int f,int g,int l){
         if(!a->park || last-a->dist>1400 || last<=a->dist) break;
         last=a->dist;
         if((a->mask&bit) || a->enter/300!=t/300) continue;
-        if(a->hiddenSlot!=t/300){
-            a->hiddenSlot=t/300;
-            a->counted=a->strict=0;
-        }
         bool fresh=!(a->counted&bit);
         bool strict=a->frag==f && anchor->frag==f && !(a->strict&bit);
         if(fresh || strict){
@@ -344,6 +340,9 @@ void visit(const char* line){
                 int f=current(j);
                 v.frag=f;
                 v.eid=int(entries.size());
+                // The same vehicle can enter several roads in one five-minute window.
+                // Deduplicate snapshots of this entry only, across lanes and cycles.
+                v.counted=v.strict=0;
                 entries.push_back({t,l,int(v.mask),type=="freight"});
                 if(stamp[f]!=t){stamp[f]=t;truth[f][1]=0;entered.push_back(f);}
                 ++truth[f][0];++truth[f][1];

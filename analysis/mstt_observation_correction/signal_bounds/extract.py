@@ -111,9 +111,15 @@ def extract(folder,date,split):
         require(np.all((events[anchor,2]>>g)&1) and not np.any((events[hid,2]>>g)&1) and
                 np.all(events[hid,0]//300==t//300) and np.all((events[anchor,0]<=t)&(events[hid,0]<=t))
                 and np.all((laneroad[l]==j[anchor])&(j[hid]==j[anchor])),date+' queue')
-        for flag in (1,2):
-            keys = (hid.astype('i8')*len(draws)+g)[flags&flag!=0]
+        entry_draw = hid.astype('i8')*len(draws)+g
+        broad,strict = [entry_draw[(flags&flag)!=0] for flag in (1,2)]
+        for keys in (broad,strict):
             require(len(np.unique(keys))==len(keys),date+' duplicate queue')
+        orphan = np.setdiff1d(strict,broad,assume_unique=True)
+        if orphan.size:
+            save(folder/'orphan_queue.npz',entry=orphan//len(draws),draw=orphan%len(draws))
+            raise ValueError((date,'strict queue without broad witness',len(orphan)))
+        qc['queue'] = dict(broad=len(broad),strict=len(strict),orphans=0)
     save(folder/'physical.npz',Y=truth[:,:,0],y=y,entries=events.T,stops=stops.T,witnesses=queue.T)
     if split=='train':
         h = raw(work/'hist',4)
