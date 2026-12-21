@@ -139,3 +139,9 @@ directories were removed from the data disk after the five-seed metrics were cop
 
 [GPU4 第二阶段计划与命令](../analysis/mstt_auto_functional_routing/stage2/README.md) 使用专用任务
 `AFRStack2I`，由独立控制器解析 `configs/afr_stack.json`。复用普通 MSTT 单变量回归与正式暂存发布，保留旧任务枚举和 AFR 直写限制。
+
+## 局部观测修正
+
+[GPU4 逐点校准的 144 个训练任务](../analysis/mstt_observation_correction/local_calibration/README.md)
+由 `MSTT.run_local_observation_calibration` 独立调度。冻结 A、C 与 Temporal Mix E，
+每个目标槽只读当前道路的离线量，按五采样验证封存后再生成测试包。

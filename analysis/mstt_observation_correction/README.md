@@ -1,5 +1,8 @@
 # GPU4 历史先验与单路新息修正
 
+后续的 [144 项局部观测修正与 Q4 策略](local_calibration/README.md) 使用独立入口、
+逐点模型与结果目录。下文保留历史 A/B/C 实验的操作说明。
+
 仅在 exp/mstt-observation-correction 工作树根目录运行。固定矩阵在
 [MSTT/configs/observation_correction](../../MSTT/configs/observation_correction/matrix.json)。
 A 在门控前截取前 11 步，门控后补末步零 Value32，保留 12 步身份。B 只构造共享逐路 MLP 和投影，

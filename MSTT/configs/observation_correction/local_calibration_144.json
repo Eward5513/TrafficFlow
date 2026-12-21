@@ -1,0 +1,35 @@
+{
+  "batch": "timee_local_obs_calibration_144_gpu4_v1",
+  "protocol": "local_physical_inflow_277_v1",
+  "frequencies": ["30min", "1h", "2h", "day"],
+  "identities": {
+    "I0": {}, "I1": {"nid": 8}, "I2": {"tod": 8, "rest": 4},
+    "I3": {"nid": 8, "tod": 8}, "I4": {"nid": 8, "tod": 8, "rest": 4},
+    "I5": {"nid": 8, "joint": 8}
+  },
+  "features": {"F1": 8, "F2": 24},
+  "heads": {"R1": 1, "R2": 2, "R3": 1},
+  "focus": "I4__F1__R2",
+  "training": {
+    "epochs": 100, "batch_size": 16, "eval_batch_size": 32, "optimizer": "AdamW",
+    "learning_rate": 0.001, "weight_decay": 0.0001, "lr_scheduler": "cosine",
+    "lr_min": 0.000001, "lr_warmup_epochs": 5, "lr_warmup_init": 0.000001,
+    "dropout": 0.1, "clip_grad_norm": 5.0, "amp": "none", "allow_tf32": false,
+    "model_seed": 42, "train_sampling_seed": 42, "evaluation_sampling_seeds": [42,43,44,45,46],
+    "schedule_seed": 42, "shuffle_seed": 42, "loss": "mae_raw"
+  },
+  "observation_manifest": "e7b151bd686619df056615b621a872412aa241b908e7f9cb7c8fb6afbfe1f86e",
+  "v5_manifest": "6e18b64249f8dac2ba28a83b16f5ae400ce9c1a0f7cf669592cd1aeb62048008",
+  "v5_cache": "3da65e892cb51dd20baf055248f8532f552b262e86e7bdf056c4338487b1033c",
+  "cut_source": "4a588a74fc10d76a026df865fdf0dfd8d6ed065d:analysis/mstt_auto_functional_routing/report/cpu2/timee_afr_conditional_tendency_cpu2/6e36dd6ae4f9424dbe2f1e9d5e1773c4",
+  "cuts_and_counts": {
+    "C_30min": [0.1591482162475586, 2.4615261554718018, 5.521740913391113, 1947310, 1990091, 2509450],
+    "E_30min": [0.11232757568359375, 2.4287362098693848, 5.5971808433532715, 1947307, 1989111, 2521217],
+    "C_1h": [0.14698028564453125, 2.3980979919433594, 5.595719575881958, 1947310, 1971819, 2472780],
+    "E_1h": [1.0300605297088623, 2.5773425102233887, 5.910937786102295, 1947310, 1970329, 2495199],
+    "C_2h": [0.2244575023651123, 2.6564650535583496, 6.320749759674072, 1947310, 1988570, 2478534],
+    "E_2h": [1.1154954433441162, 2.6636900901794434, 6.013332366943359, 1947308, 1992112, 2505492],
+    "C_day": [0.24197101593017578, 2.4743967056274414, 6.370210886001587, 1947310, 1952349, 2515832],
+    "E_day": [0.21716880798339844, 2.108388900756836, 5.86083984375, 1947308, 1965118, 2500994]
+  }
+}
