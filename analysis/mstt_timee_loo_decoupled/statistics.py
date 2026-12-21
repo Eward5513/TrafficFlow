@@ -12,6 +12,7 @@ from .files import ROUTERS, ACTIONS, STATIC, arrays, day, read, require, save, t
 
 FAMILY_ROUTES = {"Joint": ("Joint", "R"), "S1": ("S2",)}
 HIT_GROUPS = ("both", "only_R", "only_Joint", "neither", "tie")
+INTERVENTIONS = ("single", *ACTIONS)
 
 
 def total(x):
@@ -237,6 +238,28 @@ def experts(d,net,mask,base,metrics,tables):
             tables["pairs"].append(pair_details(0,1,paired,y[rows],record))
 
 
+def extreme_cases(d,net,candidate,reference,trial,ref,*,action=None,expert=None,points=None,slots=None):
+    """Retain signed extrema in window/road order. A missing sign has no example."""
+    trial,ref = trial.reshape(-1,2),ref.reshape(-1,2)
+    gain = ref-trial
+    for j,metric in enumerate(("I","J")):
+        for label,func,sign in (("harm",np.argmin,-1),("benefit",np.argmax,1)):
+            pos = func(gain[:,j])
+            value = gain[pos,j]
+            row = dict(candidate=candidate,reference=reference,action=action,expert=expert,
+                       metric=metric,extreme=label,present=int(sign*value>0))
+            if row["present"]:
+                i,n = divmod(int(pos if points is None else points[pos]),d["y"].shape[1])
+                if points is not None:
+                    slot = slots[pos]
+                    require(net["eligible"][n,slot]==expert,(reference,action,expert,n,slot))
+                    row.update(expert_slot=slot,weight=d[reference+"_w"][i,n,slot])
+                row.update(road_id=net["road_id"][n],sample=d["sample"][i],slot=d["slot"][i],
+                           cls=net["cls"][n],truth=d["y"][i,n,0],obs=d["obs"][i,n,0],
+                           candidate_error=trial[pos,j],reference_error=ref[pos,j],gain=value)
+            yield row
+
+
 def interventions(d,net,mask,base,metrics,tables):
     y = d["y"][mask]
     coords = np.where(mask)
@@ -266,8 +289,13 @@ def interventions(d,net,mask,base,metrics,tables):
                            group_ties=int(((w[i]==best[i]).sum(-1)>1).sum()),max_weight=total(best[i]),
                            entropy_part=total(-v*np.log(v.clip(min=1e-38))))
                 row.update(zip(("p05","p50","p95"),np.quantile(v,[.05,.50,.95])))
-                pair_sums(row,ref[i],z[i,s])
+                baseline,trial = ref[i],z[i,s]
+                pair_sums(row,baseline,trial)
                 tables["interventions"].append(row)
+                if base["group"]=="all":
+                    # Only the full mask has the same flat order as the original day.
+                    tables["cases"].extend(extreme_cases(d,net,f"{role}_{action}_F{e}",role,trial,baseline,
+                                                         action=action,expert=e,points=i,slots=s))
         best = np.minimum.reduce(candidates)
         for label,z in (("best_evaluated",best),("rule",metrics[role+"_rule"][mask])):
             row = dict(**base,role=role,action=label,expert=-1,opportunities=len(ref),
@@ -479,14 +507,7 @@ def reduce_day(d,net,fixed,dest):
     comparisons.extend((role,role+"_"+ref) for role in ROUTERS for ref in (*STATIC,"fixed","rule"))
     comparisons.extend((k,k[5:]) for k in metrics if k.startswith("loss_"))
     for new,ref in comparisons:
-        diff = metrics[ref]-metrics[new]
-        for j,metric in enumerate(("I","J")):
-            for label,func in (("harm",np.argmin),("benefit",np.argmax)):
-                i,n = np.unravel_index(func(diff[...,j]),diff.shape[:2])
-                tables["cases"].append(dict(candidate=new,reference=ref,metric=metric,extreme=label,
-                     date=dest.parent.name,seed=dest.name,
-                     road_id=net["road_id"][n],sample=d["sample"][i],slot=d["slot"][i],cls=net["cls"][n],
-                     truth=d["y"][i,n,0],obs=d["obs"][i,n,0],gain=diff[i,n,j]))
+        tables["cases"].extend(extreme_cases(d,net,new,ref,metrics[new],metrics[ref]))
     for group,level,mask in groups(d,net):
         if not mask.any():
             continue
@@ -511,6 +532,9 @@ def reduce_day(d,net,fixed,dest):
             require(sum(r["n"] for r in rows)==1406*277 and
                     all(abs(sum(r[k+"_sum"] for r in rows)-total(z[...,i]))<1e-4
                         for i,k in enumerate(("I","J"))),(group,name))
+    require(len(tables["cases"])==4*(len(comparisons)+len(ROUTERS)*len(INTERVENTIONS)*4),dest)
+    for row in tables["cases"]:
+        row.update(date=dest.parent.name,seed=dest.name)
     for name,rows in tables.items():
         for row in rows:
             row.update(rates(name,row,277*1406))
@@ -530,6 +554,20 @@ def reduce_day(d,net,fixed,dest):
     return {name:len(rows) for name,rows in tables.items()}
 
 
+def timee_support(root,split,seeds):
+    """One common comparison set for metrics, candidate gains, events and cases."""
+    paired,issues = [],{}
+    for seed in seeds:
+        path = root/"main"/split/str(seed)/"replay.json"
+        item = read(path)
+        require(item["split"]==split and item["seed"]==seed,path)
+        if item["E_issue"] is None:
+            paired.append(seed)
+        else:
+            issues[str(seed)] = item["E_issue"]
+    return dict(complete=not issues,paired_seeds=paired,issues=issues)
+
+
 def statistics(state,freq,split,date,dest):
     root = Path(state["audit"])/freq
     net = arrays(root/"network.npz")
@@ -538,9 +576,15 @@ def statistics(state,freq,split,date,dest):
     previous,rows,checked = {},[],{}
     require(np.array_equal(net["eligible"],np.stack([np.flatnonzero(np.arange(4)!=c) for c in net["cls"]])),
             (freq,"eligible order"))
-    for seed in ([42] if split=="train" else SEEDS):
+    seeds = [42] if split=="train" else SEEDS
+    timee = timee_support(root,split,seeds)
+    for seed in seeds:
         base = Path(state["scratch"])/freq if split=="train" else root/"main"
         d = day(base/split/str(seed)/date,offset)
+        require(("E" in d)==(seed in timee["paired_seeds"]),(freq,split,seed,date,"TimeE coverage"))
+        if not timee["complete"]:
+            # Keep any paired predictions in the original shards, outside the split estimates.
+            d.pop("E",None)
         if seed==42:
             target = {k:d[k] for k in ("sample","slot","y","dow","rest")}
         require(all(np.array_equal(d[k],v) for k,v in target.items()),(freq,split,date,seed))
@@ -562,5 +606,5 @@ def statistics(state,freq,split,date,dest):
             hourly[role+"_candidate"] = np.stack([loss[hours==h].mean(0) for h in range(24)])
         save(dest/str(seed)/"hours.npz",hourly)
     table(dest/"changes.csv",rows)
-    write(dest/"day.json",dict(date=date,rest=int(target["rest"][0]),points=277*1406*len(previous),
+    write(dest/"day.json",dict(date=date,rest=int(target["rest"][0]),points=277*1406*len(previous),TimeE=timee,
                                checked_rows=checked,change_rows=len(rows)))

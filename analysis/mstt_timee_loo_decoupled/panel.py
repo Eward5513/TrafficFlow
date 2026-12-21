@@ -107,19 +107,28 @@ def trajectory(records,out,winners):
     for split in ("train","validation"):
         for c in range(4):
             streak = Counter()
-            prev = None
+            prev = {}
             for i in range(1,101):
                 choices = [r for r in records if r["split"]==split and r["cls"]==c and r["snapshot"]==f"epoch_{i:03d}"]
-                best = max(choices,key=lambda r:r["top1"])
-                if prev != best["expert"]:
-                    streak.clear()
-                prev = best["expert"]
-                streak["dominant"] += 1
-                for k in ("weight","top1"):
+                # Preserve the representative Top-1 row, but never award a streak to a tie.
+                record = dict(max(choices,key=lambda r:r["top1"]))
+                for k,duration in (("weight","weight_dominant"),("top1","dominant")):
+                    peak = max(r[k] for r in choices)
+                    leaders = [int(r["expert"]) for r in choices if r[k]==peak]
+                    record[k+"_leaders"] = ",".join(map(str,leaders))
+                    if k=="weight":
+                        record["leading_weight"] = peak
+                    leader = leaders[0] if len(leaders)==1 else None
+                    same = leader is not None and leader==prev.get(k)
+                    streak[duration] = streak[duration]+1 if same else int(leader is not None)
                     for t in (90,95,99):
                         field = f"{k}_{t}"
-                        streak[field] = streak[field]+1 if best[k] >= t/100 else 0
-                timeline.append(dict(**best,epoch_no=i,main=i==winners["main"]["epoch"],
+                        if leader is None or peak<t/100:
+                            streak[field] = 0
+                        else:
+                            streak[field] = streak[field]+1 if same else 1
+                    prev[k] = leader
+                timeline.append(dict(**record,epoch_no=i,main=i==winners["main"]["epoch"],
                                      loss=i==winners["loss"]["epoch"],**streak))
     table(out/"dominance.csv",timeline)
 

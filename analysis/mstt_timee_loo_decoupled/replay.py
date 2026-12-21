@@ -195,7 +195,7 @@ def matched_archive(folder,split,seed,ds,role):
     return pred
 
 
-def compare(saved,c,role,order,idx,qc):
+def compare(saved,c,role,name,order,idx,qc):
     if saved is None:
         return
     fields = dict(zip(("pred_raw","raw_pred_physical"),c.original))
@@ -203,10 +203,10 @@ def compare(saved,c,role,order,idx,qc):
         fields.update(candidate_final=c.pair[...,0,:],candidate_raw=c.pair[...,1,:],
                       candidate_coefficients=c.coefficients)
     for k,x in fields.items():
-        worst(qc,role+"_"+k,abs(x-torch.as_tensor(saved[k][idx],device=x.device)),idx,2e-4)
+        worst(qc,name+"_"+k,abs(x-torch.as_tensor(saved[k][idx],device=x.device)),idx,2e-4)
     if "w" in saved:
         w = c.w.new_zeros(len(idx),1406,4).scatter_(2,order.expand(len(idx),-1,-1),c.w)
-        worst(qc,role+"_router",abs(w-torch.as_tensor(saved["w"][idx],device=w.device)),idx,1e-6)
+        worst(qc,name+"_router",abs(w-torch.as_tensor(saved["w"][idx],device=w.device)),idx,1e-6)
 
 
 def baseline(source,run,ds,split,seed):
@@ -231,6 +231,7 @@ def baseline(source,run,ds,split,seed):
             for filename in (f"{split}_sampling_metrics.json",f"predictions/seed_{seed}/{split}.npz"):
                 require(sha256_file(root/filename)==info["sha256"][filename],root/filename)
             stored = archive(root,split,seed,ds)
+            require("pred_raw" in stored,(root,split,seed,"missing TimeE pred_raw"))
             for j,key in enumerate(("pred_raw","raw_pred_physical")):
                 if key in stored:
                     require(abs(stored[key]-pred[...,j,:]).max() <= 2e-4,key)
@@ -288,7 +289,7 @@ def replay(state,freq,split,seed,dest,scratch):
         for name,(role,r,m,_) in variants.items():
             c = candidates(role,r,m,b,order)
             checks[name].observe(c,idx)
-            compare(saved.get(name),c,role,order,idx,qc)
+            compare(saved.get(name),c,role,name,order,idx,qc)
             pair = torch.stack(c.original,-2)
             worst(qc,name+"_conservation",conservation_residual(pair[...,0,:]).abs(),idx,.001)
             worst(qc,name+"_candidate_conservation",conservation_residual(c.pair[...,0,:]).abs(),idx,.001)
@@ -349,6 +350,14 @@ def replay(state,freq,split,seed,dest,scratch):
         value = totals[name]/(len(ds)*(4218 if role=="S1" else 1406))
         metrics[name] = dict(I=value[0],J=value[1],reassembly=checks[name].result(len(ds)))
         if split!="train":
+            fields = ["pred_raw","raw_pred_physical"]
+            if role in ("S1","S2"):
+                fields.extend(("candidate_final","candidate_raw","candidate_coefficients"))
+            if role in ("S2","R"):
+                fields.append("router")
+            keys = [name+"_"+field for field in fields]
+            require(all(k in qc for k in keys),(root,split,seed,"archive maxima",keys))
+            metrics[name]["archive_maxima_keys"] = keys
             rec = read(root/f"{split}_sampling_metrics.json")["per_seed"][str(seed)]
             diff = abs(value-[rec["inflow_mae"],rec["objective_loss"]])
             require(diff.max() <= 2e-5,(name,diff))

@@ -13,11 +13,14 @@ from MSTT.run_timee_loo_ffn_softmix import FREQUENCIES
 from analysis.mstt_timee_loo_ffn_softmix.common import PROTOCOL, SEEDS
 from .files import MODELS, PRODUCED, read, require, table, write, save, marker, emit
 from .report import DIRECTION_RULE, describe, main_rows, merge
-from .statistics import FAMILY_ROUTES, HIT_GROUPS
+from .statistics import FAMILY_ROUTES, HIT_GROUPS, INTERVENTIONS
 
 POLICY = dict(PROTOCOL, observed=["0","1-2","3-4","5-9","10+"], dominance=[.90,.95,.99],
               significant=1,feasibility=1e-10, denominator_floor=1e-10,
               direction=DIRECTION_RULE, family_routes=FAMILY_ROUTES, joint_hits=HIT_GROUPS,
+              timee="all expected seeds per frequency and split",
+              rates="combine daily counts within seed, equal weight for supported seeds",
+              interventions=INTERVENTIONS, cases="strictly negative minimum and positive maximum of reference minus candidate",
               comparable="unique best and unique top at both ends",
               hypotheses=["R vs Joint","S1 vs Joint singles","S2 vs equal, fixed and train means",
                           "S2 vs R, Joint, TimeE","C3 coverage and routing","F1 wins and missed gains"],
@@ -147,13 +150,17 @@ def audit(queue,net):
         if split=="validation":
             emit(root/"VALIDATION.md",("# 验证判断\n\n"+"\n\n".join(reports)).encode())
     phase(queue,"report")
-    missing = {f:[r["E_issue"] for s in DAYS for r in coverage[f][s] if r["E_issue"]] for f in FREQUENCIES}
+    missing = {f:[f"{s} seed {r['seed']} {r['E_issue']}" for s in DAYS for r in coverage[f][s]
+                  if r["E_issue"] is not None] for f in FREQUENCIES}
     summary = ["# GPU1 四专家两阶段实验", "",
                "**TimeE 配对缺失** "+str(missing) if any(missing.values()) else "四频率 TimeE 均已配对。",
                "I 为物理尺度最终 inflow MAE。J 为四状态最终 MAE 加 0.5 倍投影前 MAE。"
                "正收益表示误差下降。S1 候选选模以每点三支为分母，单列等权预测。"]
     for a,b in (("R","Joint"),("S2","Joint"),("S2","R"),("S2","E")):
         records = [r[a+"_vs_"+b] for r in decisions["test"].values() if a+"_vs_"+b in r]
+        if not records:
+            summary.append(f"- {a} 相对 {b} 的测试结果无可比频率。")
+            continue
         summary.append(f"- {a} 相对 {b} 的测试 I 改善 {sum(r['mean_I_gain']>0 for r in records)}/{len(records)} "
                        f"个可比频率，J 改善 {sum(r['mean_J_gain']>0 for r in records)}/{len(records)} 个。")
     summary.extend(["","五个观测种子共享真值。观测变化涉及整个 12 步输入。静态均值来自训练期，"
