@@ -6,6 +6,7 @@ import torch
 
 from data_root import parse_canonical_run, sampling_window_root
 from MSTT.config import model_config_from_saved
+from MSTT.loo_contract import verify_parameters
 from MSTT.loo_protocol import COUNTS, DAYS, paths
 from MSTT.loo_training import frozen_digest
 from MSTT.model.conservation import conservation_residual
@@ -39,6 +40,8 @@ def models(state, freq, splits, net):
                 require(cfg["day_type_sha256"][split] == run.config["day_type_sha256"][split],split)
         model = run.build_model().eval()
         winners[role] = {}
+        if role != "Joint":
+            winners[role]["parameter_counts"] = verify_parameters(folder, cfg["loo_identity"], model)
         record = folder/"monitoring"/("softmix_v2" if role=="Joint" else "loo_v3")
         for key,filename in (("loss",LOSS),("main",BEST)):
             path = folder/filename

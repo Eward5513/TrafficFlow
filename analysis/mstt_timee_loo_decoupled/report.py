@@ -8,13 +8,18 @@ import numpy as np
 from MSTT.loo_protocol import DAYS
 from analysis.mstt_timee_loo_ffn_softmix.common import rows, SEEDS
 from .files import ROUTERS, arrays, read, require, table, write
-from .statistics import changes
+from .statistics import FAMILY_ROUTES, HIT_GROUPS, changes, hourly_transfer, rates
 
 KEYS = dict(metrics="scheme",paired="candidate reference",interventions="role action expert",
-            experts="family expert",pairs="family left right",oracle="role scope",events="role stage event")
+            experts="family expert",utilization="family role expert",joint_hits="metric expert outcome",
+            pairs="family left right",oracle="role scope",events="family role stage event",
+            event_experts="family stage event expert")
 LABELS = dict(S1="S1 等权参考",S1_selection="S1 候选选模",R="LOO-Refit",Joint="LOO-Joint",
               S2="LOO-Decoupled",E="TimeE")
-EXCLUDE = {"allowed","residual_corr","correlation_n","p05","p50","p95","road_bits","window_bits"}
+EXCLUDE = {"allowed","residual_corr","correlation_n","p05","p50","p95","road_bits","window_bits",
+           "I_miss_share","J_miss_share","I_miss_rate","J_miss_rate","network_gain","incidence",
+           "I_contribution","signed_contribution","gap_contribution","upper_gap_share","weight_gap_share",
+           "upper_gap_contribution","weight_gap_contribution"}
 
 
 def ratio(a,b):
@@ -35,7 +40,8 @@ def merge_items(items):
 
 def normalized(sums,measures):
     n = sums.get("opportunities",sums["n"])
-    out = {k:ratio(sums[k],n) for k in sorted(measures) if k in sums}
+    out = {k:ratio(sums[k],sums["n"] if k.endswith(("_added","_lost","_common")) else n)
+           for k in sorted(measures) if k in sums}
     if n and "xx" in sums:
         x,z = sums["x"],sums["z"]
         den = math.sqrt(max(sums["xx"]-x*x/n,0)*max(sums["zz"]-z*z/n,0))
@@ -73,31 +79,39 @@ def paired_stats(items,field,seeds,dates):
             field+"_comparable_drops":len(drops),field+"_daily":",".join(f"{d}={v:.9g}" for d,v in daily.items())}
 
 
-def rollup(root,split,name,seeds,dates,supports):
+def rollup(root,split,name,seeds,dates,supports,expected):
     keys = ["group","level",*KEYS[name].split()]
     groups = defaultdict(dict)
     specific = {}
     for seed in seeds:
         for date in dates:
-            for row in rows(root/"daily"/split/date/str(seed)/f"{name}.csv"):
+            path = root/"daily"/split/date/str(seed)/f"{name}.csv"
+            count = 0
+            for row in rows(path):
+                count += 1
                 key = tuple(row[k] for k in keys)
                 require((seed,date) not in groups[key],(key,date))
                 groups[key][seed,date] = {k:float(v) for k,v in row.items() if k not in keys and k not in EXCLUDE and v}
                 if row.get("road_bits"):
                     specific[key,seed,date] = int(row["road_bits"],16),int(row["window_bits"],16)
+            require(count==expected[seed,date][name],(path,count))
     dest = root/"summary"/split
     per_seed,summary = [],[]
     for key,items in sorted(groups.items()):
         label = dict(zip(keys,key))
         data = merge_items(items.values())
         measures = set(data)-{"n","opportunities","x","z","xx","zz","xz"}
-        per = {}
+        per,ratios = {},[]
+        network_points = len(dates)*277*1406
+        derived = rates(name,data,network_points*len(seeds))
         for s in seeds:
             sums = merge_items(r for (seed,d),r in items.items() if s==seed)
             if not sums:
                 per_seed.append(dict(**label,seed=s,n=0,missing=1))
                 continue
             means = normalized(sums,measures)
+            ratios.append(rates(name,sums,network_points))
+            means.update(ratios[-1])
             if name=="paired":
                 for k in ("I","J"):
                     means[k+"_contribution"] = -sums[k+"_gain"]/(len(dates)*277*1406)
@@ -132,14 +146,15 @@ def rollup(root,split,name,seeds,dates,supports):
                 windows[date] |= b
         summary_row = dict(**label,dates=len(windows),roads=roads.bit_count(),
                            windows=sum(i.bit_count() for i in windows.values()),seeds=len(per),
-                           missing_seeds=",".join(str(s) for s in seeds if s not in per),**data)
-        if name=="experts" and label["group"]=="cls":
+                           missing_seeds=",".join(str(s) for s in seeds if s not in per),**data,**derived)
+        if name in ("experts","utilization","event_experts") and label["group"]=="cls":
             summary_row["allowed"] = label["level"]!=label["expert"]
-        for k in sorted({k for r in per.values() for k in r}):
-            values = [r[k] for r in per.values() if r.get(k) is not None]
+        for k in sorted({k for r in per.values() for k in r}|derived.keys()):
+            source = ratios if k in derived else per.values()
+            values = [r[k] for r in source if r.get(k) is not None]
             summary_row["mean_"+k] = float(np.mean(values)) if values else None
             summary_row["sd_"+k] = float(np.std(values,ddof=1)) if len(values)>1 else None
-        for k in ("I_gain","J_gain"):
+        for k in ("I_gain","J_gain","gain"):
             if k in data:
                 summary_row.update(paired_stats(items,k,seeds,dates))
         summary.append(summary_row)
@@ -159,31 +174,244 @@ def hourly(data):
     return result
 
 
-def merge(root,split):
+def summarize_changes(dynamic):
+    grouped = defaultdict(list)
+    for row in dynamic:
+        key = tuple(row[k] for k in ("axis","role","metric","subset"))
+        counts = {k:int(row[k]) for k in ("n","ties","best_ties","any_ties","comparable","switches",
+                  "best_switches","simultaneous_switch","to_new_best","both_correct","both_correct_comparable")}
+        require(counts["comparable"]+counts["any_ties"]==counts["n"] and
+                counts["both_correct"]<=counts["both_correct_comparable"]<=counts["comparable"] and
+                0<=counts["both_correct"]<=counts["to_new_best"]<=counts["simultaneous_switch"]
+                <=min(counts["comparable"],counts["switches"],counts["best_switches"]), (key,row))
+        counts["L1"] = float(row["L1"])
+        if row["role"]=="S2":
+            for k in ("previous_weight_gain","switch_gain","simultaneous_gain","to_new_best_gain","both_correct_gain"):
+                counts[k] = float(row[k])
+        grouped[key].append(counts)
+    result = []
+    for (axis,role,metric,subset),items in sorted(grouped.items()):
+        sums = merge_items(items)
+        record = dict(axis=axis,role=role,metric=metric,subset=subset,**sums)
+        for field,den in (("L1","n"),("simultaneous_switch","comparable"),("to_new_best","simultaneous_switch"),
+                          ("both_correct","simultaneous_switch"),("both_correct_comparable","comparable"),
+                          ("previous_weight_gain","n"),
+                          ("switch_gain","switches"),("simultaneous_gain","simultaneous_switch"),
+                          ("to_new_best_gain","to_new_best"),("both_correct_gain","both_correct")):
+            if field in sums:
+                record["mean_"+field] = ratio(sums[field],sums[den])
+        result.append(record)
+    return result
+
+
+def merge(root,split,scratch):
     dates = DAYS[split]
     seeds = [42] if split=="train" else SEEDS
-    supports,prior = {},{}
+    supports,prior,expected = {},{},{}
     net = arrays(root/"network.npz")
     dynamic = []
     for date in dates:
         folder = root/"daily"/split/date
-        dynamic.extend(dict(date=date,**r) for r in rows(folder/"changes.csv"))
-        rest = read(folder/"day.json")["rest"]
+        day = read(folder/"day.json")
+        daily = [dict(date=date,**r) for r in rows(folder/"changes.csv")]
+        require(len(daily)==day["change_rows"] and day["points"]==277*1406*len(seeds),folder)
+        dynamic.extend(daily)
+        rest = day["rest"]
         for seed in seeds:
+            expected[seed,date] = day["checked_rows"][str(seed)]
             here = folder/str(seed)
             for row in rows(here/"support.csv"):
                 supports[seed,date,row["group"],row["level"]] = (int(row["road_bits"],16),int(row["window_bits"],16))
             current = hourly(arrays(here/"hours.npz"))
             if (seed,rest) in prior:
                 before,left = prior[seed,rest]
+                base = scratch if split=="train" else root/"main"
+                gain = hourly_transfer(base/split/str(seed)/date,left["S2"]["w"])
                 dynamic.extend(dict(seed=seed,date=date,**r) for r in
-                               changes(left,current,net,"same_road_hour_rest",before,date))
+                               changes(left,current,net,"same_road_hour_rest",before,date,gain))
             prior[seed,rest] = (date,current)
     table(root/"summary"/split/"changes.csv",dynamic)
+    summary = summarize_changes(dynamic)
+    axes = {"adjacent_slot","same_road_hour_rest"} | ({"seed"} if len(seeds)>1 else set())
+    require({r["axis"] for r in summary}==axes and len(summary)==len(axes)*len(ROUTERS)*2*3,split)
+    table(root/"summary"/split/"changes_summary.csv",summary)
     result = {}
     for name in KEYS:
-        result[name] = rollup(root,split,name,seeds,dates,supports)
+        result[name] = rollup(root,split,name,seeds,dates,supports,expected)
+    points = len(seeds)*len(dates)*277*1406
+    def global_count(name):
+        return sum(r.get("opportunities",r["n"]) for r in result[name] if r["group"]=="all")
+    for name,multiple in dict(experts=6,pairs=6,utilization=9,events=6,event_experts=12).items():
+        require(global_count(name)==points*multiple,(root,split,name,global_count(name)))
+    checks = dict(points=points,change_rows=len(dynamic),axes=sorted(axes),
+                  daily_rows={k:sum(r[k] for r in expected.values()) for k in KEYS},
+                  summary_rows={k:len(v) for k,v in result.items()},
+                  checked=["eligible","top1","strong","joint_hits","actual_gain","event_partition",
+                           "event_experts","S2_under_additivity","comparable_switches"])
+    write(root/"summary"/split/"qc.json",checks)
+    result["changes"] = summary
     return result
+
+
+def describe_experts(results,one,lines,decisions):
+    lines += ["","### 候选能力与分类器利用","",
+              "候选按族计一次。显著胜出要求次优误差减最优误差大于 1。"
+              "漏选指该支权重严格低于最大值。最大权重并列时 Top-1 平分。"]
+    for expert in (1,0,2,3):
+        before,after = [one("experts",family=f,expert=expert) for f in ("Joint","S1")]
+        routes = {role:one("utilization",family=f,role=role,expert=expert)
+                  for f,roles in FAMILY_ROUTES.items() for role in roles}
+        hits = {}
+        decisions[f"F{expert}"] = dict(before=before,after=after,routes=routes,joint_hits=hits)
+        lines += ["",f"#### F{expert} · 允许 {int(before['opportunities'])} 点","",
+                  f"Joint → S1 单支 I {before['mean_I_sum']:.5f} → {after['mean_I_sum']:.5f}，"
+                  f"J {before['mean_J_sum']:.5f} → {after['mean_J_sum']:.5f}。"
+                  f"I 显著领先量折合全网 {before['mean_I_gt1_contribution']:.6f} → "
+                  f"{after['mean_I_gt1_contribution']:.6f}。","",
+                  "|候选 / 权重|目标|平均权重|Top-1 份额|显胜点|唯一命中|该支并列第一|漏选|漏选 / 允许|漏选 / 显胜|",
+                  "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for role,r in routes.items():
+            for k in ("I","J"):
+                lines.append(f"|{r['family']} / {role}_w|{k}|{r['mean_weight']:.3%}|{r['mean_top1']:.3%}|"
+                             f"{int(r[k+'_gt1'])}|{int(r[k+'_hit_gt1'])}|{int(r[k+'_tied_gt1'])}|"
+                             f"{int(r[k+'_missed_gt1'])}|{fmt(r[k+'_miss_share'])}|{fmt(r[k+'_miss_rate'])}|")
+        lines += ["","旧候选显胜点按两侧唯一最大权重分组。任一侧最大权重并列单列。"
+                  "实际收益取 Joint 融合误差减 R 融合误差。","",
+                  "|目标|命中组|点数|单支领先总量|正收益|损害|净收益|全网净贡献|",
+                  "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for k in ("I","J"):
+            hits[k] = {label:one("joint_hits",expert=expert,metric=k,outcome=label) for label in HIT_GROUPS}
+            require(sum(r["opportunities"] for r in hits[k].values())==before[k+"_gt1"],(expert,k))
+            for label,r in hits[k].items():
+                lines.append(f"|{k}|{label}|{int(r['opportunities'])}|{r['advantage']:.3f}|{r['benefit']:.3f}|"
+                             f"{r['harm']:.3f}|{r['gain']:.3f}|{r['network_gain']:.8f}|")
+        regions = [r for r in results["experts"] if r["group"]=="cls_obs" and
+                   r["family"]=="S1" and r["expert"]==str(expert) and r.get("I_gt1",0)>0]
+        lines += ["","S1 有 I 显著胜出的类与观测箱及点数为 "+(
+            "、".join(f"{r['level']}（{int(r['I_gt1'])}）" for r in regions) or "无")+"。"]
+    lines += ["","### 分类集中与同点损害",""]
+
+
+def describe_changes(records,lines):
+    lines += ["","### 路由切换","",
+              "可比要求前后路由及候选最佳均唯一。切到新最佳和两端都对均限同时切换。"
+              "S2 收益固定后一点候选，比较沿用前一组权重与实际预测。跨日期先逐点应用前日同路同小时的平均权重，"
+              "再按小时平均误差。跨种子涉及整个输入窗口。","",
+              "|配对|角色|目标|集合|总数|任一并列|可比|可比中两端都对|路由切换|同时切换|切到新最佳|切换前后都对|均值 L1|S2 全组收益|S2 同时切换收益|",
+              "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for r in records:
+        if r["subset"]=="obs_changed":
+            continue
+        gains = (f"{fmt(r['mean_previous_weight_gain'])}|{fmt(r['mean_simultaneous_gain'])}"
+                 if r["role"]=="S2" else "—|—")
+        lines.append(f"|{r['axis']}|{r['role']}|{r['metric']}|{r['subset']}|{int(r['n'])}|{int(r['any_ties'])}|"
+                     f"{int(r['comparable'])}|{int(r['both_correct_comparable'])}|{int(r['switches'])}|"
+                     f"{int(r['simultaneous_switch'])}|"
+                     f"{int(r['to_new_best'])}|{int(r['both_correct'])}|{fmt(r['mean_L1'])}|{gains}|")
+
+
+DIRECTION_RULE = dict(group="C3_obs_ge5",level=1,incidence_min=.01,network_min=.001,
+                      majority=.5,required_seeds=list(SEEDS),event="S2 final under",
+                      upper_controls=["S2 raw under","Joint final under"],
+                      weight_controls=["S2_equal I","S2_fixed I"])
+
+
+def direction_checks(root,split,rule):
+    checks = {}
+    for r in rows(root/"summary"/split/"events_seeds.csv"):
+        if (r["group"],r["level"],r["role"],r["stage"],r["event"]) != (
+                rule["group"],str(rule["level"]),"S2","final","under"):
+            continue
+        if int(r["missing"]):
+            continue
+        size = float(r["opportunities"])
+        common = float(r["mean_incidence"])>=rule["incidence_min"] and float(r["event_deficit"])>1e-10
+        upper = (common and float(r["mean_upper_gap_contribution"])>=rule["network_min"]
+                 and float(r["mean_upper_gap_share"])>rule["majority"]
+                 and min(float(r["S2_other_stage_under"]),float(r["Joint_under"]))>size*rule["majority"])
+        weight = (common and float(r["mean_weight_gap_contribution"])>=rule["network_min"]
+                  and float(r["mean_weight_gap_share"])>rule["majority"]
+                  and max(float(r["S2_equal_I"]),float(r["S2_fixed_I"]))<float(r["S2_I"]))
+        checks[r["seed"]] = dict(upper=upper,weight=weight,points=int(size),scale=common)
+    return checks
+
+
+def describe_direction(root,split,select,lines,decisions):
+    lines += ["","#### C3 共同低估的方向与规模","",
+              "固定 S2 final 三支均低于真值的点。发生率分母为组内全部点，两个份额分母均为该事件的 "
+              "Σ(y−ŷ)，全网贡献分母为该划分全部种子道路点。总量与份额按点合并。"
+              "共同高估另列，旧结构重投影不受新结构的凸组合界约束。","",
+              "|C3 观测 inflow|共同低估 / 组内|发生率|共同高估|总缺口|上端缺口|权重缺口|上端份额|权重份额|上端全网贡献|权重全网贡献|",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    evidence = {}
+    for group,level,label in [("cls",3,"全部"),("C3_obs_ge5",1,"≥5"),
+                              *(("cls_obs",30+i,k) for i,k in enumerate(("0","1–2","3–4","5–9","≥10")))]:
+        current = select("events",group,level,role="S2",stage="final",event="under")
+        if not current:
+            evidence[label] = None
+            lines.append(f"|{label}|缺支持|—|—|—|—|—|—|—|—|—|")
+            continue
+        r, = current
+        over, = select("events",group,level,role="S2",stage="final",event="over")
+        singles = select("event_experts",group,level,family="S1",stage="final",event="under")
+        require(len(singles)==4 and all(a["opportunities"]==(0 if a["expert"]=="3" else r["opportunities"])
+                                       for a in singles),(label,"C3 eligibility"))
+        evidence[label] = dict(under=r,over_count=over["opportunities"],singles=singles)
+        lines.append(f"|{label}|{int(r['opportunities'])} / {int(r['n'])}|{r['incidence']:.3%}|"
+                     f"{int(over['opportunities'])}|{r['event_deficit']:.3f}|{r['upper_gap']:.3f}|"
+                     f"{r['weight_gap']:.3f}|{fmt(r['upper_gap_share'])}|{fmt(r['weight_gap_share'])}|"
+                     f"{r['upper_gap_contribution']:.7f}|{r['weight_gap_contribution']:.7f}|")
+    lines += ["","同一事件内比较各方案的 I，按有支持的种子等权。最后两列是在组内重新划分共同低估时的新增和退出点数。","",
+              "|C3 观测 inflow|S2 final|S2 raw|Joint final|R final|S2 等权|S2 固定|TimeE final|raw → final 增 / 减|Joint → S2 增 / 减|",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for label,item in evidence.items():
+        if item is None:
+            continue
+        r = item["under"]
+        values = [fmt(r.get("mean_"+k+"_I")) for k in
+                  ("S2","S2_other_stage","Joint","R","S2_equal","S2_fixed","E")]
+        if decisions["TimeE_issues"]:
+            values[-1] = "无支持"
+        lines.append(f"|{label}|"+"|".join(values)+
+                     f"|{int(r['other_stage_added'])} / {int(r['other_stage_lost'])}|"
+                     f"{int(r['other_family_added'])} / {int(r['other_family_lost'])}|")
+    lines += ["","仍固定上述 S2 final 事件。列出同点低估次数与正缺口和，并比较三套候选上端低于真值的缺口和。","",
+              "|C3 观测 inflow|S2 raw 低估点 / 缺口|Joint final 低估点 / 缺口|S1 raw 上端|旧 final 上端|S1 final 上端|",
+              "|---|---:|---:|---:|---:|---:|"]
+    for label,item in evidence.items():
+        if item is None:
+            continue
+        r = item["under"]
+        lines.append(f"|{label}|{int(r['S2_other_stage_under'])} / {r['S2_other_stage_gap']:.3f}|"
+                     f"{int(r['Joint_under'])} / {r['Joint_gap']:.3f}|{r['other_stage_upper_deficit']:.3f}|"
+                     f"{r['other_family_upper_deficit']:.3f}|{r['upper_gap']:.3f}|")
+    decisions["C3"] = evidence
+    lines += ["","全点区间外误差包含共同低估和共同高估。这些同点比较不能证明观测噪声的因果作用。"]
+    if split=="train":
+        return
+    locked = read(root.parent/"frozen.json") if split=="test" else None
+    rule = locked["policy"]["direction"] if locked else DIRECTION_RULE
+    checks = direction_checks(root,split,rule)
+    decisions.update(direction_checks=checks,direction_rule=rule)
+    if locked:
+        prior = locked["validation"][root.name]
+        key,advice = prior["direction"],prior["recommendation"]
+        lines.append("沿用验证建议，"+advice)
+        if key:
+            confirmed = all(checks.get(str(s),{}).get(key) for s in rule["required_seeds"])
+            decisions["test_confirmed"] = confirmed
+            lines.append("测试五个种子均支持锁定方向。" if confirmed else "测试未满足锁定方向的全部判据。")
+    else:
+        key = next((k for k in ("upper","weight")
+                    if all(checks.get(str(s),{}).get(k) for s in rule["required_seeds"])),None)
+        advice = {"upper":"优先复核高流量道路候选上端不足。","weight":"优先复核高流量道路的权重分配。",
+                  None:"证据不足，无法区分候选上端不足与权重分配的优先级。"}[key]
+        lines.append("验证建议为"+advice)
+    decisions.update(direction=key,recommendation=advice)
+    lines.append("判据限定 C3 观测 ≥5。每种子发生率至少 1%，较大项须过半且全网贡献至少 0.001。"
+                 "上端还要求同点 S2 raw 和 Joint final 各过半低估，权重还要求等权和固定单支同点 I 都更低。"
+                 f"五个种子中有支持 {len(checks)} 个，上端符合 {sum(v['upper'] for v in checks.values())} 个，"
+                 f"权重符合 {sum(v['weight'] for v in checks.values())} 个。验证须五个一致，测试只复核。")
 
 
 def describe(root,split,results):
@@ -209,7 +437,12 @@ def describe(root,split,results):
     lines = [f"## {root.name} · {split}", ""]
     if not complete:
         lines += ["**TimeE 未完整配对，相关比较不可用。** "+str(issues),""]
-    decisions = {}
+    winners = read(root/"main"/split/"42/replay.json")["winners"]
+    parameters = {role:winners[role]["parameter_counts"] for role in ("S1","S2","R")}
+    decisions = dict(TimeE_issues=[x for x in issues if x],parameters=parameters)
+    for role,p in parameters.items():
+        lines.append(f"- {role} 全模型 {p['total']:,}，冻结 {p['frozen']:,}，可训练 {p['trainable']:,}。")
+    lines += ["","### 同点融合收益",""]
     comparisons = [("R","Joint"),("S2","S1"),("S2","S2_equal"),("S2","S2_class"),("S2","S2_road"),
                    ("S2","S2_schedule"),("S2","R"),("S2","Joint"),("S2","E")]
     for a,b in comparisons:
@@ -223,20 +456,7 @@ def describe(root,split,results):
                      f"I 改善 {rec['I_gain_positive_seeds']}/{rec['seeds']} 个采样种子，"
                      f"{rec['I_gain_positive_days']}/{rec['dates']} 天。删日范围 "
                      f"{fmt(rec['I_gain_drop_min'])} 至 {fmt(rec['I_gain_drop_max'])}。")
-    lines += ["","### 候选与集中度",""]
-    for expert in range(4):
-        before,after = [one("experts",family=f,expert=expert) for f in ("Joint","S1")]
-        lines.append(f"- F{expert} 在共同允许集合上，Joint → S1 的 I 为 {before['mean_I_sum']:.5f} → "
-                     f"{after['mean_I_sum']:.5f}，I 领先超过一辆占比 {before['mean_I_gt1']:.3%} → "
-                     f"{after['mean_I_gt1']:.3%}，S2 平均权重 {after['mean_weight']:.3%}。"
-                     f"领先超过一辆却未获最大权重的点占允许集合 {after['mean_I_missed_gt1']:.3%}，"
-                     f"所有显著胜出的领先量折合全网 MAE {after['mean_I_gt1_contribution']:.6f}。")
-        if expert in (0,1):
-            decisions[f"F{expert}"] = dict(before=before,after=after)
-            regions = [r for r in results["experts"] if r["group"]=="cls_obs" and
-                       r["family"]=="S1" and r["expert"]==str(expert) and r.get("I_gt1",0)>0]
-            lines.append("  - 有显著胜出的类与观测箱及点数为 "+(
-                "、".join(f"{r['level']}（{int(r['I_gt1'])}）" for r in regions) or "无")+"。")
+    describe_experts(results,one,lines,decisions)
     for family,role in (("Joint","Joint"),("S1","S2")):
         pairs = select("pairs",family=family)
         corr = [r["mean_correlation"] for r in pairs if r.get("mean_correlation") is not None]
@@ -246,7 +466,7 @@ def describe(root,split,results):
         lines.append(f"- {family} 候选的平均极差 {bound['mean_range_sum']:.5f}，小于 1e-5 的比例 "
                      f"{bound['mean_tiny']:.3%}，共同低估 {under['opportunities']/under['n']:.3%}，"
                      f"按共同允许道路计算的两两残差相关范围 {span}。")
-    concentration = {}
+    concentration,damage = {},{}
     for role in ROUTERS:
         rule = one("interventions",role=role,action="rule")
         best = one("interventions",role=role,action="best_evaluated")
@@ -260,8 +480,14 @@ def describe(root,split,results):
                          f"平均权重 {top['mean_weight']:.3%}，强制单选的 I 收益 {top['mean_I_gain']:.5f}。")
         evidence = one("oracle",role=role)
         lines.append(f"  - 最大权重至少 0.95 的点占 {evidence['mean_concentrated']:.3%}，"
-                     f"逐点有效专家数均值 {evidence['mean_effective']:.3f}。"
-                     f"高集中点相对静态小时方案的全网 I 收益贡献 {evidence['mean_I_schedule_gain_high']:.6f}。")
+                     f"逐点有效专家数均值 {evidence['mean_effective']:.3f}。")
+        damage[role] = dict(points=int(evidence["concentrated"]),fraction=evidence["mean_concentrated"])
+        for k in ("I","J"):
+            gain = evidence["mean_"+k+"_schedule_gain_high"]
+            judgment = ("无支持" if not evidence["concentrated"] else
+                        "净损害" if gain<0 else "净改善" if gain>0 else "持平")
+            damage[role][k] = dict(network_gain=gain,judgment=judgment)
+            lines.append(f"  - 在这些高集中点上，{k} 相对同路小时日型静态权重为{judgment}，全网收益贡献 {gain:.7f}。")
         if role!="S2":
             lines.append(f"  - 保持权重改为投影后融合，I 收益 {evidence['mean_I_order_gain']:.6f}，"
                          f"四状态平均绝对变化 {evidence['mean_order_final_abs']:.6f}。此项仅为反事实。")
@@ -283,21 +509,14 @@ def describe(root,split,results):
             continue
         r, = data
         change = comparison("S2","Joint",group,level)
-        leader = "候选范围" if r["mean_I_mix"]>r["mean_I_missed"] else "权重差距"
         contribution = change["mean_I_contribution"] if change else None
-        lines.append(f"- {group}={level} 共 {int(r['n'])} 点，范围内不可消除 {r['mean_I_mix']:.5f}，"
-                     f"可由事后融合消除 {r['mean_I_missed']:.5f}，较大项为{leader}。"
+        lines.append(f"- {group}={level} 共 {int(r['n'])} 点，双向区间外 I_mix 为 {r['mean_I_mix']:.5f}，"
+                     f"I_learned−I_mix 为 {r['mean_I_missed']:.5f}。"
                      f"对全网 S2−Joint MAE 差贡献 {fmt(contribution)}。")
-    dynamic = list(rows(root/"summary"/split/"changes.csv"))
-    for axis in ("adjacent_slot","same_road_hour_rest","seed"):
-        items = [r for r in dynamic if r["axis"]==axis and r["role"]=="S2" and r["metric"]=="I" and r["subset"]=="all"]
-        if items:
-            n = sum(int(r["n"]) for r in items)
-            lines.append(f"- {axis} 的 S2 平均权重 L1 为 {sum(float(r['L1']) for r in items)/n:.5f}，"
-                         f"无并列切换 {sum(int(r['switches']) for r in items)} 次。")
-            if items[0].get("previous_weight_gain"):
-                gain = sum(float(r["previous_weight_gain"]) for r in items)/n
-                lines.append(f"  - 在后一个样本的候选上，相对沿用前一个样本的权重，I 收益 {gain:.6f}。")
+    describe_direction(root,split,select,lines,decisions)
+    decisions["changes"] = results["changes"]
+    describe_changes(results["changes"],lines)
+    lines += ["","### 反例与归因边界",""]
     cases = [r for p in sorted((root/"daily"/split).glob("*/*/cases.csv")) for r in rows(p)
              if r["candidate"]=="S2" and r["reference"]=="Joint" and r["metric"]=="I"]
     for r in (min(cases,key=lambda r:float(r["gain"])),max(cases,key=lambda r:float(r["gain"]))):
@@ -307,16 +526,9 @@ def describe(root,split,results):
     lines += ["", "集中度按类单独判断。相对于同路小时日型静态方案，负值表示学习权重造成净损害。"
               +"，".join(f"{k} 为 {v:.6f}" for k,v in harm.items())+"。"
               "集中和损害的关联不能代替重训干预。"]
-    if split=="validation":
-        advice = "优先复核"+("候选上端与观测过程。" if oracle["mean_I_mix"]>oracle["mean_I_missed"]
-                           else "冻结分支下的路由遗漏。")
-        decisions["recommendation"] = advice
-        lines.append("验证建议"+advice+"本批不启动追加实验。")
-    if split=="test":
-        validation = read(root/"summary/validation/decision.json")
-        lines.append("沿用验证建议，"+validation["recommendation"])
-    decisions.update(concentration=concentration,oracle=oracle,TimeE_issues=issues,
-                     schedule_gain=harm)
+    lines.append("R 与 Joint 使用相同旧候选，重置分类器也增加了优化预算。S2 同时改变监督、独立预测头与投影顺序，"
+                 "不能将差异归给单一因素。")
+    decisions.update(concentration=concentration,high_weight_effects=damage,oracle=oracle,schedule_gain=harm)
     return "\n".join(lines),decisions
 
 

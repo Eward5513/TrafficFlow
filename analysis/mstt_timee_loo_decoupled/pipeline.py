@@ -12,10 +12,13 @@ from MSTT.run_contract import sha256_file
 from MSTT.run_timee_loo_ffn_softmix import FREQUENCIES
 from analysis.mstt_timee_loo_ffn_softmix.common import PROTOCOL, SEEDS
 from .files import MODELS, PRODUCED, read, require, table, write, save, marker, emit
-from .report import describe, main_rows, merge
+from .report import DIRECTION_RULE, describe, main_rows, merge
+from .statistics import FAMILY_ROUTES, HIT_GROUPS
 
 POLICY = dict(PROTOCOL, observed=["0","1-2","3-4","5-9","10+"], dominance=[.90,.95,.99],
               significant=1,feasibility=1e-10, denominator_floor=1e-10,
+              direction=DIRECTION_RULE, family_routes=FAMILY_ROUTES, joint_hits=HIT_GROUPS,
+              comparable="unique best and unique top at both ends",
               hypotheses=["R vs Joint","S1 vs Joint singles","S2 vs equal, fixed and train means",
                           "S2 vs R, Joint, TimeE","C3 coverage and routing","F1 wins and missed gains"],
               groups=["all","cls","decile","obs","cls_obs","C3_obs_ge5","period","rest","count",
@@ -85,7 +88,7 @@ def audit(queue,net):
     for f in FREQUENCIES:
         save(root/f/"network.npz",net)
     run_phase(queue,"panels",[(f"panel_{f}","panel",True,dict(frequency=f)) for f in FREQUENCIES])
-    decisions,coverage,main = {},{},[]
+    decisions,coverage,main,reductions = {},{},[],{}
     for split,dates in DAYS.items():
         seeds = [42] if split=="train" else SEEDS
         if split=="test":
@@ -117,7 +120,7 @@ def audit(queue,net):
             ticket = dict(key=f"merge_{f}_{split}")
             if not marker(state,ticket):
                 started = time.monotonic()
-                result = merge(out,split)
+                result = merge(out,split,Path(state["scratch"])/f)
                 paragraph,decision = describe(out,split,result)
                 write(summary_dir/"decision.json",decision)
                 write(summary_dir/"overview.json",dict(paragraph=paragraph,main=list(main_rows(f,split,result))))
@@ -128,6 +131,9 @@ def audit(queue,net):
                     write(timing,dict(seconds=time.monotonic()-started,
                           peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
                 marker(state,ticket,completed=[summary_dir])
+            qc = read(summary_dir/"qc.json")
+            require(qc["points"]==COUNTS[split]*1406*len(seeds),summary_dir)
+            reductions.setdefault(f,{})[split] = qc
             record = read(summary_dir/"overview.json")
             decisions[split][f] = read(summary_dir/"decision.json")
             main.extend(record["main"])
@@ -164,7 +170,7 @@ def audit(queue,net):
                 and sha256_file(receipt)==j["receipt_sha256"],receipt)
         receipts[j["key"]] = dict(path=str(receipt),sha256=j["receipt_sha256"],bytes=read(receipt)["bytes"])
     require(len(receipts)==12 and len(coverage)==4 and sha256_file(root/"frozen.json")==state["frozen"],root)
-    write(root/"qc.json",dict(passed=True,coverage=coverage,missing_TimeE=missing,policy=POLICY))
+    write(root/"qc.json",dict(passed=True,coverage=coverage,reductions=reductions,missing_TimeE=missing,policy=POLICY))
     write(root/"manifest.json",dict(code=state["revision"],batch=root.name,signature=state["signature"],
           jobs=[dict(identity=j["identity"],spec=j["spec"],winner=j["winner"]) for j in state["jobs"]],
           receipts=receipts,inputs=state["inputs"],frozen=state["frozen"],policy=POLICY,

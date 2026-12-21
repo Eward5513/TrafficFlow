@@ -504,6 +504,11 @@ class MSTT(nn.Module):
     def parameter_count(self) -> int:
         return int(sum(param.numel() for param in self.parameters() if param.requires_grad))
 
+    def parameter_counts(self) -> dict[str, int]:
+        total = sum(p.numel() for p in self.parameters())
+        trainable = self.parameter_count()
+        return dict(total=total, frozen=total-trainable, trainable=trainable)
+
     def architecture_summary(self) -> dict[str, Any]:
         backbone_ffns = [module for module in self.modules() if isinstance(module, SwiGLU)]
         summary = {
@@ -518,8 +523,12 @@ class MSTT(nn.Module):
             "independent_ffn_count": len(backbone_ffns),
             "backbone_ffn_count": len(backbone_ffns),
             "ffn_hidden_dims": [int(ffn.w_gate.out_features) for ffn in backbone_ffns],
-            "total_parameters": self.parameter_count(),
         }
+        if hasattr(self, "router_only"):
+            counts = self.parameter_counts()
+            summary.update(total_parameters=counts["total"], parameter_counts=counts)
+        else:
+            summary["total_parameters"] = self.parameter_count()
         if self.projection is not None:
             first, last = self.projection.mlp[0], self.projection.mlp[-1]
             summary["projection_mlp"] = {

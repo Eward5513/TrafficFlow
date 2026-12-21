@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 from data_root import output_root
+from MSTT.loo_contract import expect, training_manifest
 from MSTT.model.conservation import conservation_residual
 from MSTT.model.functional_routing import digest
 from MSTT.model.road_independent import attach_router
@@ -39,8 +40,10 @@ def initialize(run, model, resume):
     check(run.data_file_sha256 == identity["train_sha256"] and
           run.graph_info["graph_sha256"] == identity["sources"]["graph"], identity)
     if resume:
-        model.road_expert_init = read_object(run.run_dir / "expert_initialization.json")
-        check(model.road_expert_init.get("identity") == identity, "wrong initialization")
+        path = run.run_dir / "expert_initialization.json"
+        model.road_expert_init = read_object(path)
+        expect(path, "identity", model.road_expert_init.get("identity"), identity)
+        expect(path, "parameter_counts", model.road_expert_init.get("parameter_counts"), model.parameter_counts())
         return
     parent = identity["parent"]
     report = model.road_expert_init
@@ -70,7 +73,7 @@ def initialize(run, model, resume):
         check_frozen(cfg, model.state_dict())
         report["router_start"] = digest(ffn.router.state_dict().items())
         report["experts"] = {"source": parent, "construction_before_load": report["experts"]}
-    report.update(identity=identity, state=digest(model.state_dict().items()),
+    report.update(identity=identity, state=digest(model.state_dict().items()), parameter_counts=model.parameter_counts(),
                   trainable={k: p.numel() for k, p in model.named_parameters() if p.requires_grad},
                   parameters={k: p.numel() for k, p in model.named_parameters()})
 
@@ -123,13 +126,15 @@ def route_summary(weights, ids):
             if c == e:
                 continue
             w = x[:, e]
-            rows.append([c, e, len(w), p[e], top[e], peak.mean(), (votes > 1).mean(),
+            rows.append([c, e, len(w), p[e], top[e], peak.mean(), ((votes > 1) & ties[:,e]).mean(),
                          entropy.mean(), np.exp(entropy).mean(), -np.dot(p, np.log(p.clip(min=1e-38))),
-                         (w < .01).mean(), (w > .95).mean(), (w > .99).mean(), *np.quantile(w, [.05,.5,.95])])
+                         (w < .01).mean(), (w > .95).mean(), (w > .99).mean(), *np.quantile(w, [.05,.5,.95]),
+                         (votes > 1).mean()])
     return np.asarray(rows)
 
 
-ROUTE_COLUMNS = "cls expert n weight top1 max_weight tie entropy effective group_entropy lt01 gt95 gt99 p05 p50 p95".split()
+ROUTE_COLUMNS = ("cls expert n weight top1 max_weight tie entropy effective group_entropy "
+                 "lt01 gt95 gt99 p05 p50 p95 group_tie").split()
 
 
 class Recorder(Evidence):
@@ -257,8 +262,8 @@ class Recorder(Evidence):
 
 
 def verify(root, cfg, epochs):
-    meta = read_object(root/"manifest.json")
-    check(meta["schema"] == 3 and meta["identity"] == cfg["loo_identity"] and meta["samples"] == 5540, root)
+    meta = training_manifest(root/"manifest.json", cfg["loo_identity"])
+    expect(root/"manifest.json", "route_columns", meta.get("route_columns"), ROUTE_COLUMNS)
     names = {"snapshots/init.pt", *(f"snapshots/step_{k:03d}.pt" for k in EARLY)}
     for epoch in range(1, epochs+1):
         online = f"online/epoch_{epoch:03d}.npz"

@@ -325,6 +325,7 @@ def final_status(
     epochs: int,
     run_id: str | None,
     include_acceptance: bool = True,
+    loo_run=None,
 ) -> dict[str, Any]:
     """Missing final artifacts for a run whose training has reached its end."""
     directory = Path(directory)
@@ -332,7 +333,11 @@ def final_status(
     stages: dict[str, str] = {}
     seeds = [int(item) for item in (meta.get("evaluation_sampling_seeds") or config.get("evaluation_sampling_seeds") or SEEDS)]
     chunked = uses_chunked_protocol(config)
-    counts = _counts(meta, directory)
+    if config.get("loo_role"):
+        from MSTT.loo_contract import check_captures, evaluation_counts, metadata_counts, verify_parameters
+        counts = evaluation_counts(directory, config, meta, seeds, run_id)
+    else:
+        counts = _counts(meta, directory)
     result: dict[str, Any] = {
         "missing": missing, "stages": stages, "seeds": seeds, "counts": counts,
         "checkpoint_sha": None, "loss_sha": None, "same_epoch": None, "chunked": chunked,
@@ -390,6 +395,8 @@ def final_status(
         stages["archives_loss"] = "ok" if ok else "missing"
         if not ok:
             missing["archives_loss"] = detail
+    if config.get("loo_role"):
+        check_captures(directory, config["loo_identity"], result)
     ok, detail = monitoring_ok(directory, config, run_id)
     stages["monitoring"] = "ok" if ok else "missing"
     if not ok:
@@ -397,9 +404,13 @@ def final_status(
     if config.get("loo_role") and not missing:
         from MSTT.prediction_archive import verify_loo
         verify_loo(directory, config, rows, result)
+        result["metadata_counts"] = metadata_counts(directory, config, meta, counts, loo_run)
+        verify_parameters(directory, config["loo_identity"])
         stages["loo"] = "ok"
     if include_acceptance:
         problems = []
+        if "metadata_counts" in result and meta.get("sample_counts") != result["metadata_counts"]:
+            problems.append(f"{directory}/run_metadata.json sample_counts needs verified train/validation/test")
         if str(meta.get("status")) != "completed":
             problems.append(f"run_metadata status is {meta.get('status')!r}")
         if chunked:
@@ -577,6 +588,10 @@ def accept_run(directory: Path, *, config: Mapping, rows: list[Mapping], status:
     sha = str(status["checkpoint_sha"])
     seeds = list(status["seeds"])
     counts = status.get("counts")
+    if config.get("loo_role"):
+        from MSTT.loo_contract import expect, metadata_counts
+        counts = metadata_counts(directory, config, meta, counts)
+        expect(directory / "run_metadata.json", "sample_counts", counts, status["metadata_counts"])
     if status.get("chunked"):
         atomic_write_json(directory / "archive_acceptance.json", {
             "status": "ok", "protocol": ARCHIVE_PROTOCOL, "checkpoint_sha256": sha, "seeds": seeds,

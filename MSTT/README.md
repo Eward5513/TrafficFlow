@@ -19,6 +19,11 @@ research baseline.
 每频率 S1 训练四个独立的 FFN 和完整预测头，S2 在正式 S1 主最佳上学习投影后权重，
 R 在旧联合主最佳上重训投影前分类器。三种角色使用独立的 `monitoring/loo_v3` 验收。
 S1 按三个候选各自的误差选模，归档中的单份预测仅作等权参考。
+本批在 `architecture.parameter_counts` 和 `expert_initialization.json` 分列全模型、
+冻结与可训练参数。S2/R 的 4,612 是可训练分类器的参数量。
+正式收尾和中断补全都在验收前核对训练清单、元数据、逐种子预测和指标，
+`sample_counts` 保留 train 5540、validation 1108、test 1385。预测归档仅覆盖后两项。
+按频率分别复核三套路由对显著胜出点的利用、C3 共同低估和专家切换，建议在验证集锁定。
 
 在 GPU1 的固定工作树根目录激活本机 TrafficFlow 环境后，保持前台会话运行。
 

@@ -1733,10 +1733,10 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
     epochs = int(config["epochs"])
     run_id = str(config.get("run_id") or "")
 
-    def status_now(include_acceptance: bool = True) -> dict[str, Any]:
+    def status_now(include_acceptance: bool = True, loo_run=None) -> dict[str, Any]:
         return contract.final_status(
             run_dir, config=config, meta=contract.read_object(run_dir / "run_metadata.json"), rows=rows,
-            epochs=epochs, run_id=run_id, include_acceptance=include_acceptance,
+            epochs=epochs, run_id=run_id, include_acceptance=include_acceptance, loo_run=loo_run,
         )
 
     status = status_now()
@@ -1869,7 +1869,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
             flush()
         if summary.get("status") != "completed" or summary.get("associations_written") is not True:
             raise ReimplementationError(f"monitoring replay ended {summary.get('status')!r}, associations_written={summary.get('associations_written')}")
-    after = status_now(include_acceptance=False)
+    after = status_now(include_acceptance=False, loo_run=run if config.get("loo_role") else None)
     if after["missing"]:
         raise ReimplementationError(
             f"{run_dir.name} is still incomplete: " + "; ".join(f"{key}: {value}" for key, value in sorted(after["missing"].items()))
@@ -1886,7 +1886,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
                         scoring_resources={**gpu_runtime_info(run.device), **peak_memory_mb(run.device)},
                         total_experiment_wall_time_sec=training["metadata"]["total_experiment_wall_time_sec"] + seconds)
             atomic_write_json(run_dir / "run_metadata.json", meta)
-    elif counts is not None:
+    elif counts is not None and not config.get("loo_role"):
         after["counts"] = counts
     contract.accept_run(run_dir, config=config, rows=rows, status=after)
     return {"run_dir": run_dir.as_posix(), "status": "completed", "checkpoint_sha256": sha}
@@ -1993,6 +1993,11 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
+        if config.get("loo_role"):
+            from MSTT.run_contract import assess_run
+            verdict = assess_run(planned_dir, run_id=config["run_id"], epochs=config["epochs"])
+            if verdict["phase"] != "complete":
+                raise ReimplementationError(f"{planned_dir}: {verdict}")
         release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -2676,13 +2681,15 @@ def train_task(
             )
             contract = final_status(
                 run_dir, config=cfg, meta=metadata, rows=history, epochs=epochs,
-                run_id=str(cfg.get("run_id") or ""), include_acceptance=False,
+                run_id=str(cfg.get("run_id") or ""), include_acceptance=False, loo_run=run if cfg.get("loo_role") else None,
             )
             if contract["missing"]:
                 raise ReimplementationError(
                     "final artifacts are incomplete: "
                     + "; ".join(f"{key}: {value}" for key, value in sorted(contract["missing"].items()))
                 )
+            if cfg.get("loo_role"):
+                metadata["sample_counts"] = contract["metadata_counts"]
             atomic_write_json(run_dir / "archive_acceptance.json", {
                 "status": "ok",
                 "protocol": "chunked_monitor_v1",

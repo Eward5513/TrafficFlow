@@ -206,11 +206,17 @@ def verify_loo(directory, config, rows, status):
     identity = config["loo_identity"]
     independent = config["loo_role"] == "S1"
     check(all(r["loo_identity"] == identity for r in rows), "wrong epoch evidence")
-    check(read_object(directory/"run_metadata.json")["loo_identity"] == identity, "metadata mismatch")
+    check(read_object(directory/"run_metadata.json").get("loo_identity") == identity,
+          f"{directory}/run_metadata.json: loo_identity mismatch")
     for role, base, epoch in (("inflow",directory,status["inflow_epoch"]),
                               ("by_loss",directory/"by_loss",status["loss_epoch"])):
         for split in ("validation", "test"):
-            report = read_object(base/f"{split}_sampling_metrics.json")
+            metrics_path = base/f"{split}_sampling_metrics.json"
+            report = read_object(metrics_path)
+            n = status["counts"][split]
+            check(read_object(base/f"{split}_metrics.json").get("sample_count") == n,
+                  f"{base}/{split}_metrics.json: sample_count must match {n}")
+            check(report["mean"].get("sample_count") == n, f"{metrics_path}: mean.sample_count must match {n}")
             estimates = []
             for seed in status["seeds"]:
                 shared = role == "by_loss" and status["same_epoch"]
@@ -222,7 +228,7 @@ def verify_loo(directory, config, rows, status):
                 m = report["per_seed"][str(seed)]
                 with np.load(path) as data:
                     y, post, raw = data["y_raw"], data["pred_raw"], data["raw_pred_physical"]
-                    n = 1108 if split == "validation" else 1385
+                    check(m.get("sample_count") == n, f"{metrics_path}: per_seed.{seed}.sample_count must match {n}")
                     check(y.shape == post.shape == raw.shape == (n,1,1406,4)
                           and np.array_equal(data["sample_index"].reshape(-1),np.arange(n))
                           and m["effective_count"] == n*(4218 if independent else 1406), path)

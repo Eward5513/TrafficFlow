@@ -39,6 +39,12 @@ python MSTT/run_timee_loo_decoupled.py resume
   AdamW、调度、随机数和历史。末轮缺收尾走已有 finish 或零额外轮次恢复。
   只缺发布时补发布，已发布的结果复核原件和回执。损坏、冲突或缺乏可信断点时返回非零，
   保留路径和错误，不覆盖已有结果。
+- LOO v3 的预测归档仅覆盖 validation、test。正式元数据 `sample_counts` 为 train 5540、
+  validation 1108、test 1385。训练计数取同身份 `monitoring/loo_v3/manifest.json` 的
+  `samples`，核对每轮样本索引和原有元数据。正常结束及重评估还核对本次数据包的
+  `split_manifest.json` 摘要与三套计数。仅补验收、安装已有捕获、重评估都要核对主最佳与
+  损失最佳的逐种子归档、身份文件和指标。缺训练证据、身份不符或数字冲突时停止。
+  只有核验后的三套计数才随完成状态写入。再次恢复复用完整结果。
 - 训练先写 `$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/<run_id>/<result_rel>`，由
   `task_runtime.publish_result` 按完成协议发布到 `$TRAFFICFLOW_OUTPUT_ROOT/<result_rel>`。
   相对路径保持 `xuancheng26/training_results_3s/datasets/variable_<freq>_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/<experiment_id>/seed_42/<run_id>/`。
@@ -87,7 +93,11 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
 `candidate_inflow_mae`、`inflow_mae`、`objective_loss`、`selection_value` 针对候选，
 `equal_reference_*` 单独复核等权口径。S1/S2 另存每槽候选和校正系数。
 
-训练目录的 `expert_initialization.json` 和 `monitoring/loo_v3/manifest.json` 描述参数、
+训练目录的 `expert_initialization.json` 中 `parameter_counts` 分列 total、frozen、trainable。
+根据 `parameters` 和 `trainable` 逐名核算，与配置和正式元数据的 `architecture.parameter_counts`、
+`architecture.total_parameters` 以及回放模型核对。S2/R 只训练分类器的 4608 个权重和 4 个偏置。
+原 `parameter_count`、断点的 `model_parameter_count` 继续按可训练参数计。
+`expert_initialization.json` 和 `monitoring/loo_v3/manifest.json` 描述参数、
 初始摘要、父身份、组序、更新、直方图和快照。每轮 `online/epoch_NNN.npz` 提供 batch
 大小、offsets、sample_index、target_slot、分支有效数 n、I/J、候选跨度 spread、
 梯度 gradient/postclip、真实更新范数 change、lr。S1 的 candidate_sums 为类 × 槽 ×
@@ -97,7 +107,9 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
 ## 交付字段字典
 
 - 根目录 `manifest.json` 记录数据、代码、预算、模型、父身份、回执索引、进程与资源。
-  `qc.json` 包含每频率、划分、种子的覆盖、指标、最大差与位置。
+  `qc.json` 包含每频率、划分、种子的覆盖、指标、参数量、最大差与位置。reductions 汇集
+  `summary/<split>/qc.json` 的日表与汇总行数、路由与事件分区、全网机会总数、分解和切换核验。
+  日块 `day.json` 记录各表行数。新表沿用相同的分片、摘要、复用核验和独立审计提交流程。
   `VALIDATION.md` 和 `frozen.json` 在测试回放前固化计划、模型摘要和判断。
   `REPORT.md`、`decision.json`、`main.csv` 与分频率报告按同一口径汇总。
   主表中 S1 候选选模和 S1 等权参考单列。比较中 gain = 参考误差 − 当前误差，正数改善。
@@ -112,7 +124,8 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
   `panel/<角色>/` 的 history、winners、curve、online、steps、epochs、routing、dominance
   分别保存历史、主次最佳、eval 面板、在线类专家统计、新任务更新、轮汇总、面板路由和连续
   主导轮数。S1 无路由。历史 epoch 从 0 开始，快照名与主次最佳轮次从 1 开始。
-  Top-1 并列平分。entropy 是逐点自然熵均值，effective 是 exp(H) 的均值，group_entropy
+  Top-1 并列平分。tie 是该专家参与最大权重并列的比例，group_tie 是组内最大权重并列比例。
+  entropy 是逐点自然熵均值，effective 是 exp(H) 的均值，group_entropy
   是平均权重的熵。按主导份额和平均权重分别跟踪 90%、95%、99% 阈值。
   `panel/gradient.csv` 和 `conflict.csv` 在严格重载第 1、5、20、50、100 轮 S1 后，
   对每个固定训练窗口隔离求导。按同一全网分母构建类 × FFN / head 两张 4×4 矩阵。
@@ -122,21 +135,46 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
   group / level 表示分组和编号。obs 按当前观测 inflow 分为 0、1–2、3–4、5–9、≥10，
   编号 0–4。count 单列速度计数。cls_obs 编码为 10×cls + obs 箱号。
   C3_obs_ge5 为额外重叠组。period 以 06、10、16、20 时分割为五段。true_zero 指真值为零。
-  metrics 给方案误差，paired 给同点净收益、正收益和损害绝对量。experts 给允许机会、
-  四通道误差、胜率和领先量，gt1 为严格领先超过 1，missed_gt1 表示此时未获最大权重。
-  pairs 在共同允许集合统计差异分位数、残差相关、异号与 I/J 胜负。events 按该角色
-  候选的 raw/final 分别划分共同低估、共同高估、覆盖，端点算覆盖。同行各方案使用同一事件集合。
-  y_minus_hi 与 hi_minus_prediction 是低估分解的两部分。cases 记录极端配对点。
+  metrics 给方案误差，paired 给同点净收益、正收益和损害绝对量，cases 记录极端配对点。
+- `experts.csv` 按 family、expert 记录机会、四通道误差、胜率和领先量。
+  pairs 按同族共同允许集合统计差异分位数、残差相关、异号与 I/J 胜负。两表每个候选族只算一次。
+  I、J 分开排名，wins 并列平分，tie 只计该支参与最佳并列，group_tie 计组内最佳并列。
+  gt1 要求次优误差减最优误差严格大于 1。gt1_gain 是这些点的单支领先总量。
+- `utilization.csv` 按 family、role、expert 统计，按每路 eligible 将三个局部槽映射到全局专家。
+  Joint 候选分别匹配 Joint_w 和 R_w，S1 候选匹配 S2_w。opportunities 为该专家允许点数。
+  weight、top1 为权重与平分并列的 Top-1 份额之和。ties、group_ties 分别计该支和组内最大权重并列。
+  每项指标的 gt1 等于 hit_gt1（唯一最大）、tied_gt1（参与最大并列）和 missed_gt1（低于最大）之和。
+  group_tied_gt1 另记这些点中组内最大权重并列。miss_share 分母为允许点，miss_rate 分母为显胜点。
+- `joint_hits.csv` 按 metric、expert、outcome 将旧候选显胜点分成 both、only_R、only_Joint、
+  neither、tie 五组。任一侧最大权重并列时优先归 tie。advantage 为单支领先总量。
+  用同点实际融合误差 Joint−R 计算 benefit（正收益）、harm（损害绝对量）、gain（净收益）及
+  network_gain（净收益除以全网点数）。只在同一目标内对互斥组求和。
+- `events.csv` 按候选族、角色、final/raw、事件统计。每个阶段的 under 为 hi < y，
+  over 为 lo > y，covered 含两个端点。Joint 与 R 共用旧候选掩码。每行所有方案固定同一集合，
+  方案名前缀下的 I、signed、under、gap 分别为绝对误差和、偏差和、低估次数、正低估缺口和。
+  other_stage 对照另一投影阶段。共同低估行的 other_stage 和 other_family 分别以另一阶段和
+  另一候选族同阶段为参照，added、lost、common 计组内新增、退出和交集点，upper_deficit
+  为该参照候选在本行事件上的正上端缺口和。incidence 的分母为组内全部点。
+- `event_experts.csv` 在同一事件内按 family、stage、event、expert 各计一次。
+  只有该支允许点进入 opportunities。mean_I、mean_signed 是该条件下的 I 与 Bias，
+  under、gap 计低估次数与缺口。I、signed、gap 的 contribution 均用全网点数作分母。
 - interventions 的 single、remove、boost10、boost25 分别为单选、移除后重算 softmax、
   向单选权重移动 10% 或 25%。rule 表示有 F3 选 F3，否则选 F2。best_evaluated 是每点
   有限方案中分别最小的 I/J。fixed 按 train 42 每类最低单支 I 选择。class、road、schedule
   是 train 42 的类、道路、道路 × 小时 × 日型平均权重。缺小时格回退道路均值，训练覆盖全部道路与类。
   `main/train/42/*_reference.npz` 和 `fixed.json` 保存训练期定义。
 - `road.npz` 和 `hours.npz` 保留道路级与小时级候选、权重和误差。
-  日目录及 `summary/<split>/changes.csv` 比较同路相邻 slot、同路同小时同日型相邻日期、
-  固定道路日期 slot 的全部种子对。ties、best_ties 分开，gt1 要求两端均显著胜出。
-  previous_weight_gain 在后一组 S2 候选上用前一组权重做对照，跨种子变化涉及整个观测窗口。
-  各表按点合并为 `summary/<split>/*_seeds.csv`，再等权计算各表 mean_、sd_（样本标准差）、
+  日目录 changes 比较同路相邻 slot 和同点全部种子对。`summary/<split>/changes.csv` 另含同路
+  同小时同日型相邻日期的逐日配对。changes_summary 按轴、角色、I/J、all、gt1 或 obs_changed
+  汇总。gt1 要求两端均显著胜出。ties、best_ties 分别计任一端路由、最佳并列，any_ties 取并集。
+  comparable 要求四个选择均唯一。switches 仅要求路由唯一，best_switches 仅要求候选最佳唯一。
+  simultaneous_switch 在可比集合要求两者都变。to_new_best 还要求路由命中后一个最佳，
+  both_correct 进一步要求前一个也命中。both_correct_comparable 另计所有可比对中的两端命中。
+  S2 的 previous_weight_gain 固定后一点候选，取沿用前组权重的误差减实际误差。
+  跨日期用前日对应小时的平均权重逐点重组，再按小时平均误差。跨种子变化涉及整个观测窗口。
+  switch_gain、simultaneous_gain、to_new_best_gain、both_correct_gain 各以对应集合计算。
+  变化表按配对数归约，mean_simultaneous_switch 分母为 comparable，后两项命中比例以同时切换为分母。
+- 其余日表按点合并为 `summary/<split>/*_seeds.csv`，再等权计算各表 mean_、sd_（样本标准差）、
   positive_seeds、positive_days、daily 与逐自然日删除范围 drop_min/max。n 为原组点数，
   有 opportunities 时以其为有效分母。空值或 missing 表示缺支持。分母 ≤1e-10 的比例留空。
 - oracle 表中 single 为最优单支，mix 为投影后凸组合最优，extra 为 single−mix，
@@ -145,6 +183,26 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
   平行或退化对计入 degenerate，可行容差 1e-10。Joint/R 的
   `post_projection_counterfactual` 仅代表改变融合位置的反事实。事后真值最优不保证可实现。
   R 与 Joint 的差异还含额外优化预算，S2 与旧模型同时改变监督、预测头和投影顺序。
+
+### 验证判断与测试复核
+
+每频率报告按类列出主导份额和权重，并在最大权重至少 0.95 的点上，分别核算相对训练期
+同路同小时同日型静态权重的 I/J 净贡献。负值代表同点净损害。R、S2 对 Joint 的实际误差
+改善另列。全点 I_mix 包含共同高估和共同低估，I_learned−I_mix 表示剩余权重差距。
+
+C3 整体、观测 inflow ≥5 和五个观测箱固定在 S2 final 共同低估点。upper_gap = Σ(y−hi)，
+weight_gap = Σ(hi−ŷ)，两项之和按点和总量核对 event_deficit = Σ(y−ŷ)。
+两项 share 均以这一事件的 event_deficit 为分母。contribution 以整个划分的全网点数为分母。
+日表与汇总表的未加前缀比例均按原始和重算，mean_ 比例按有支持种子等权。
+Joint/R 使用非线性重投影，不能套用上述凸组合界或由双向范围外误差推断观测噪声的因果作用。
+
+`decision.json` 中 F1、F0、F2、F3 将 before/after 单支能力与 routes、joint_hits 分开。
+C3、changes、high_weight_effects 分别保存条件事件、切换与高集中点证据。
+方向建议仅使用验证集 C3 观测 ≥5 的 S2 final 共同低估事件。五个种子须分别满足发生率 ≥1%、
+主项份额过半且该项全网贡献 ≥0.001。优先复核上端还要求同点 S2 raw 和 Joint final
+各有过半点低估。优先复核权重还要求同点等权与固定单支 I 均更低。
+这些阈值用于筛选复核方向，不能解释为统计显著性。缺支持或种子不一致时写“无法区分”。
+`frozen.json` 保存判据和逐频建议，测试只按锁定口径列出逐种子复核结果。
 
 ### 逐点复核
 

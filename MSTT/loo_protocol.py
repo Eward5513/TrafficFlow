@@ -12,6 +12,7 @@ from data_root import output_root, new_run_id, sampling_window_root
 from MSTT import run_contract as contract
 from MSTT.config import task_spec, validate_config
 from MSTT.data.dataset import train_data_sha256
+from MSTT.loo_contract import COUNTS, DAYS
 from MSTT.loo_training import frozen_digest
 from MSTT.run_timee_loo_ffn_softmix import (PROJECT, CONFIG, TASK, RATE, FREQUENCIES, preflight,
                                             require, read, EXPERIMENT)
@@ -23,9 +24,6 @@ from analysis.mstt_timee_loo_ffn_softmix.delivery import TARGET, destination, in
 
 PLAN = CONFIG.with_name("timee_loo_decoupled.json")
 EVIDENCE = PROJECT / "analysis/mstt_timee_loo_ffn_softmix/report/20261219T222920_0f956da2"
-DAYS = {s: [f"2023_04_{i:02d}" for i in days if i != 9] for s, days in
-        (("train", range(1,22)), ("validation",range(22,26)), ("test",range(26,31)))}
-COUNTS = {s: len(days)*277 for s,days in DAYS.items()}
 MATRIX = [(r,f) for r in ("S1","R","S2") for f in FREQUENCIES]
 
 
