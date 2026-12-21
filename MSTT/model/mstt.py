@@ -220,7 +220,7 @@ class MSTT(nn.Module):
             else None
         )
         self.inflow_statistics = self._build_inflow_statistics(config, inflow_statistics)
-        if config.observation_mode in ("prior", "innovation"):
+        if config.observation_mode in ("prior", "innovation", "history_scalar"):
             self.embedding.register_buffer("mask_last_value", torch.zeros(1, 1, 1, 32))
         self.projection = None
         if config.conservation_mode == "projected":

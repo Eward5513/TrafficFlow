@@ -139,3 +139,11 @@ directories were removed from the data disk after the five-seed metrics were cop
 
 [GPU4 第二阶段计划与命令](../analysis/mstt_auto_functional_routing/stage2/README.md) 使用专用任务
 `AFRStack2I`，由独立控制器解析 `configs/afr_stack.json`。复用普通 MSTT 单变量回归与正式暂存发布，保留旧任务枚举和 AFR 直写限制。
+
+## GPU4 独立观测与未观测流入
+
+[八项训练、恢复与配对审计](../analysis/mstt_observation_model/README.md) 使用
+`MSTT.run_observation_model` 和 `configs/observation_model/matrix.json`。
+History2X、History2U 仅由该控制器调用。两者沿用 TimeE 的六通道输入和时间表，
+复用 A 的末槽 Value 屏蔽，单标量 flatten 头不投影。各自的 inflow 指标对应
+`target_type` 指定的人群。原观测矫正 A/B/C 的入口和矩阵保持独立。

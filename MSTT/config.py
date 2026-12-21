@@ -55,6 +55,10 @@ class TaskSpec:
 
     @property
     def output_channels(self) -> tuple[str, ...]:
+        if self.target_type in ("observed_inflow", "unobserved_inflow"):
+            # The target population lives in target_type. Use the inflow
+            # metric and checkpoint slot for both scalar regressions.
+            return ("inflow",)
         return STATE_CHANNELS if self.target_type == "all" else (self.target_type,)
 
     @property
@@ -91,9 +95,15 @@ TASKS: dict[str, TaskSpec] = {
 
 # Controller-only. Keep legacy CLI choices and loops over TASKS unchanged.
 AFR_STACK = TaskSpec("AFRStack2I", "afr_stack_inflow", "inflow")
+HISTORY_TASKS = {
+    "History2X": TaskSpec("History2X", "all_sp_c", "observed_inflow"),
+    "History2U": TaskSpec("History2U", "all_sp_c", "unobserved_inflow"),
+}
 
 
 def task_spec(name: str) -> TaskSpec:
+    if name in HISTORY_TASKS:
+        return HISTORY_TASKS[name]
     if name == AFR_STACK.name:
         return AFR_STACK
     if name not in TASKS:
@@ -832,7 +842,10 @@ def validate_config(config: Mapping[str, Any]) -> None:
                         functional_routing="none", projection_supervision="all",
                         projection_mlp_hidden_dim=32, input_normalization_mode="zscore",
                         projection_raw_loss_weight=0.5, projection_consistency_weight=0.0)
-        if mode not in ("prior", "current", "innovation") or any(
+        if mode == "history_scalar":
+            required.update(conservation_mode="none", projection_raw_loss_weight=0.0,
+                            loss="mae_raw", target_mode="last-observed-step", forecast_horizon=0)
+        if mode not in ("prior", "current", "innovation", "history_scalar") or any(
                 config.get(k) != v for k, v in required.items()):
             raise ValueError("invalid observation protocol")
     if config.get("functional_routing", "none") != "none":
@@ -1096,6 +1109,10 @@ def validate_conservation_task(config: Mapping[str, Any], task: TaskSpec) -> Non
 
 def validate_value_embedding_task(config: Mapping[str, Any], task: TaskSpec) -> None:
     """Channel count and order are known once the task is. Fusion stays in ``validate_config``."""
+    if (task.name in HISTORY_TASKS) != (config.get("observation_mode") == "history_scalar"):
+        raise ValueError("history_scalar requires a dedicated inflow task")
+    if task.name in HISTORY_TASKS and config["scalar_target"]["target_type"] != task.target_type:
+        raise ValueError("scalar target and task differ")
     mode = str(config.get("value_embedding_mode", "joint_linear"))
     if mode in {"state_aux_gate", "state_aux_gate_independent_mlp"}:
         if task.input_channels != ALL_SP_C_CHANNELS:

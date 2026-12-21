@@ -2031,7 +2031,8 @@ class RunMonitor:
             return forecast_index_spans(
                 window_root, self.run.rate, split, str(self.run.config["forecast_sample_protocol"]),
             )
-        return _day_spans(window_root, self.run.rate, split, self.run.task.target_type)
+        kind = "all" if self.run.config.get("observation_mode") == "history_scalar" else self.run.task.target_type
+        return _day_spans(window_root, self.run.rate, split, kind)
 
     def _probe_batch(self, probe: Mapping[str, Any]) -> dict[str, torch.Tensor]:
         if probe["split"] == "train" and hasattr(self, "retained_train"):
@@ -2051,7 +2052,7 @@ class RunMonitor:
         forecast = int(self.run.config.get("forecast_horizon") or 0) == 1
         ram_probe = (getattr(self.run, "validation_cache", None) is not None
                      and split in self.run.datasets and probe.get("sampling_seed") == 42)
-        if self.run.task.name == "AFRStack2I":
+        if self.run.task.name == "AFRStack2I" or self.run.config.get("observation_mode") == "history_scalar":
             if split not in self.run.datasets:
                 self.run.datasets.update(self.run._open_splits((split,)))
             ram_probe = probe["sampling_seed"] == self.run.datasets[split].seed
@@ -2463,7 +2464,7 @@ class RunMonitor:
             gate_mean = None
             gate_abs_deviation = None
             gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6 and self.run.config.get("observation_mode") not in ("prior", "innovation"):
+            if gate is not None and int(moved["x"].shape[-1]) >= 6 and not hasattr(self.model.embedding, "mask_last_value"):
                 gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
                 gate_mean = gate_values.mean(axis=-1)
                 gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
@@ -2650,7 +2651,7 @@ class RunMonitor:
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is None or batch["x"].shape[-1] < 6:
             return {"applicable": False, "reason": "no auxiliary gate"}
-        if self.run.config.get("observation_mode") in ("prior", "innovation"):
+        if hasattr(self.model.embedding, "mask_last_value"):
             return {"applicable": False, "reason": "last value masked"}
         aux = batch["x"][..., 4:6]
         values = gate(aux)
@@ -2758,7 +2759,7 @@ class RunMonitor:
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
             x = batch["x"]
-            if self.run.config.get("observation_mode") in ("prior", "innovation"):
+            if hasattr(self.model.embedding, "mask_last_value"):
                 x = x[:, :-1]
             logits = gate.compute_logits(x[..., 4:6])
             gate_sigmoid = torch.sigmoid(logits)

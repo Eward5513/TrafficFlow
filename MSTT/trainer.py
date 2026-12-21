@@ -569,7 +569,12 @@ class TaskRun:
             expected_nodes=self.num_nodes,
             direction=str(config["spatial_direction"]),
         )
-        self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
+        self.history_scalar = self.config.get("observation_mode") == "history_scalar"
+        if self.history_scalar:
+            scale = self.config["scalar_target"]
+            self.mean_y, self.std_y = np.array([scale["mean"]]), np.array([scale["std"]])
+        else:
+            self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
         if self.task.name == "AFRStack2I":
             from MSTT.data.afr_stack import Package
 
@@ -644,6 +649,14 @@ class TaskRun:
         return self.mean_y, self.std_y
 
     def _open_splits(self, splits: tuple[str, ...]):
+        if self.history_scalar:
+            from MSTT.data.history_scalar import Windows
+            from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels
+
+            datasets = {s: attach(Windows(self, s), s) for s in splits}
+            self.config["calendar_sha256"] = calendar_sha256()
+            self.config.setdefault("day_type_sha256", {}).update({s: digest_of_labels(d) for s, d in datasets.items()})
+            return datasets
         if self.task.name == "AFRStack2I":
             from MSTT.data.afr_stack import Windows
             from MSTT.time_calendar import digest_of_labels
@@ -737,7 +750,11 @@ class TaskRun:
             metrics, packed = self._evaluate_single(model, split, loader, limit)
             packed["metrics"] = metrics
             return packed
-        if self.input_normalization.mode == ZSCORE_MODE:
+        if self.history_scalar:
+            from MSTT.data.history_scalar import evaluate
+
+            packed = evaluate(self, split, one)
+        elif self.input_normalization.mode == ZSCORE_MODE:
             packed = evaluate_sampling(self.loaders[split], one)
         else:
             packed = evaluate_sampling_normalized(self.loaders[split], one, self.input_normalization)
@@ -845,6 +862,12 @@ class TaskRun:
         )
         metrics["sample_count"] = int(packed["pred_raw"].shape[0])
         metrics["split"] = split
+        if self.history_scalar:
+            from MSTT.data.history_scalar import capture, UNITS
+
+            metrics.update(target_type=self.task.target_type, units=UNITS)
+            if self.capture_predictions:
+                packed = capture(self, loader, split, packed)
         if self.task.name == "AFRStack2I" and self.capture_predictions:
             from MSTT.data.afr_stack import capture
 
@@ -1886,8 +1909,11 @@ def train_task(
     atomic_write_json(run_dir / "input_normalization.json", normalization_record)
     smoke = is_smoke(cfg)
     stack = run.task.name == "AFRStack2I"
+    source_task = task_spec("AllSpC2All") if run.history_scalar else run.task
     data_sha = cfg["stack_sha256"] if stack else train_data_sha256(
-        run.data_root, run.rate, run.task, run.package["days"]["train"])
+        run.data_root, run.rate, source_task, run.package["days"]["train"])
+    if run.history_scalar and data_sha != cfg["source_sha256"]:
+        raise ReimplementationError("scalar input files differ from preflight")
     run.data_file_sha256 = data_sha
     model = run.build_model()
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
@@ -2011,6 +2037,7 @@ def train_task(
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
         if cfg.get("observation_mode") and (
                 payload["config"]["run_id"] != cfg["run_id"]
+                or payload["config"].get("scalar_target") != cfg.get("scalar_target")
                 or payload["config"].get("prior_binding") != cfg.get("prior_binding")
                 or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
             raise ReimplementationError("invalid observation training resume")
@@ -2158,10 +2185,19 @@ def train_task(
             online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
+                witness = run.history_scalar and epoch == 0 and step_index < 3
+                if witness:
+                    before = {k: p.detach().clone() for k, p in model.named_parameters()}
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
                     amp=amp, clip=clip, epoch=epoch, monitor=monitor, step_index=step_index,
                 )
+                if witness:
+                    from MSTT.data.history_scalar import record_update
+                    record_update(run, model, before, step_index)
+                    del before
+                if run.history_scalar and step_index % 100 == 0:
+                    print(f"[{run.task.target_type}] epoch={epoch} batch={step_index+1} mae={loss_value:.6f}", flush=True)
                 grad_norm_max = max(grad_norm_max, norm)
                 loss_sum += loss_value
                 loss_batches += 1

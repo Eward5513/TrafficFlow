@@ -1,0 +1,15 @@
+{
+  "batch": "timee_obs_model_gpu4_v1",
+  "historical_batch": "timee_obs_correction_gpu4_v1",
+  "historical_commit": "a305f17d974de4774123b91209f09ebba2f20976",
+  "parent": "time_decomposition/tod_jointhour.json",
+  "Q": {"task": "History2X", "experiment_id": "timee_history_observed_inflow_v1"},
+  "U": {"task": "History2U", "experiment_id": "timee_history_unobserved_inflow_v1"},
+  "rules": {
+    "nominal": 0.1,
+    "lambda": "1/3",
+    "K": "validation lower median of (Y-A)/(X-S) weighted by abs(X-S), ignore zeros, floor at 0, empty gives 0",
+    "sources": ["0.1A", "q", "Q"],
+    "Y_bins_lower": [0, 1, 2, 3, 5, 10, 20]
+  }
+}
