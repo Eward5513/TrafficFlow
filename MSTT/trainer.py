@@ -259,11 +259,13 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         return
     raw = json.loads(path.read_text(encoding="utf-8"))
     stored = with_legacy_defaults(raw)
-    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if config.get("road_class_ffn_fusion", "none") != "none":
         from MSTT.data.road_flow_classes import resolve_softmix_classes
 
         config = dict(config)
         resolve_softmix_classes(config)
+        if stored.get("loo_identity") != config.get("loo_identity"):
+            raise ReimplementationError(f"{run_dir} has a different training role or parent")
         if stored.get("softmix_record_version", 1) != config.get("softmix_record_version", 1):
             raise ReimplementationError(f"{run_dir} has different softmix recording version")
         for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
@@ -476,7 +478,7 @@ def assert_statistics_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> No
 def assert_road_class_checkpoint(payload: Mapping[str, Any], run: TaskRun) -> None:
     """Refuse a resume whose class file or stored class ids changed."""
     _check_class_state(payload, run.config, run.road_class_ids)
-    if run.config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if run.config.get("road_class_ffn_fusion", "none") != "none":
         if payload.get("graph_sha256") != run.graph_info["graph_sha256"] or payload.get("penetration_rate") != run.rate:
             raise ReimplementationError("softmix graph or observation key mismatch")
         for key, scaler in (("target_mean", run.mean_y), ("target_std", run.std_y)):
@@ -490,9 +492,14 @@ def _check_class_state(payload, config, ids):
     saved_config = payload.get("config") if isinstance(payload.get("config"), Mapping) else {}
     saved = str(payload.get("road_class_sha256") or saved_config.get("road_class_sha256") or "")
     enabled = bool(config.get("road_class_routing_enabled", False))
-    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if config.get("road_class_ffn_fusion", "none") != "none":
         assert_model_checkpoint_matches(payload, model_config(config, task_spec("AllSpC2All")).to_dict())
         assert_conservation_checkpoint(payload, config, normalization_sha256=config["normalization_sha256"])
+        if saved_config.get("loo_identity") != config.get("loo_identity"):
+            raise ReimplementationError("checkpoint belongs to a different training role or parent")
+        if config.get("loo_role"):
+            from MSTT.loo_training import check_frozen
+            check_frozen(config, payload["model_state_dict"])
         if saved_config.get("softmix_record_version", 1) != config.get("softmix_record_version", 1):
             raise ReimplementationError("softmix checkpoint recording version mismatch")
         for key in ("road_class_identity", "run_id", "dataset_id", "experiment_id", "schedule_sha256",
@@ -518,7 +525,7 @@ def _check_class_state(payload, config, ids):
     if not enabled:
         return
     expected = torch.as_tensor(ids, dtype=torch.long)
-    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if config.get("road_class_ffn_fusion", "none") != "none":
         key = "blocks.0.ffn.class_ids"
         if class_keys != [key] or state[key].dtype != expected.dtype or state[key].shape != expected.shape:
             raise ReimplementationError("invalid softmix class buffer")
@@ -603,7 +610,7 @@ class TaskRun:
         from data_root import SAMPLING_SEEDS
 
         from MSTT.afr_runtime import direct
-        softmix = config.get("road_class_ffn_fusion") == "loo_softmax_v1"
+        softmix = config.get("road_class_ffn_fusion", "none") != "none"
         if softmix and direct():
             raise ReimplementationError("road FFN fusion requires ordinary staging without MSTT_AFR_DIRECT")
         if softmix or direct() or config.get("result_write_mode") == "direct_final" or task == "AFRStack2I":
@@ -780,21 +787,32 @@ class TaskRun:
             )
         return datasets
 
-    def build_model(self) -> MSTT:
+    def build_model(self, *, s1_parent=False) -> MSTT:
+        config = self.model_config
+        if s1_parent:
+            from dataclasses import replace
+            from MSTT.model.road_independent import INDEPENDENT
+            if self.config.get("loo_role") != "S2":
+                raise ValueError("only S2 can initialize from S1")
+            config = replace(config,road_class_ffn_fusion=INDEPENDENT)
         statistics = None
         if self.inflow_statistics is not None:
             statistics = {
                 "daily_normalized": self.inflow_statistics["daily_normalized"],
                 "hourly_normalized": self.inflow_statistics["hourly_normalized"],
             }
-        return MSTT(
-            self.model_config,
+        model = MSTT(
+            config,
             self.graph,
             target_mean=self.mean_y,
             target_std=self.std_y,
             inflow_statistics=statistics,
             road_class_ids=self.road_class_ids,
         ).to(self.device)
+        if self.config.get("loo_role") and not s1_parent:
+            from MSTT.loo_training import freeze
+            freeze(model, self.config["loo_role"])
+        return model
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
         if split == "test" and self.validation_cache:
@@ -818,6 +836,10 @@ class TaskRun:
             packed = evaluate_sampling_normalized(self.loaders[split], one, self.input_normalization)
         metrics = packed["metrics"]
         metrics.update(sampling_history(packed["sampling_metrics"]) if split == "validation" else {})
+        if self.config.get("loo_role") and split == "validation":
+            for seed, values in packed["sampling_metrics"]["per_seed"].items():
+                for field in ("inflow_mae", "objective_loss", "objective_raw", "objective_final", "effective_count"):
+                    metrics[f"validation_seed_{seed}_{field}"] = values[field]
         return metrics, packed
 
     def _evaluate_single(self, model, split, loader, limit):
@@ -825,7 +847,7 @@ class TaskRun:
         amp = str(self.config["amp"])
         mean, std = self.scaler_args()
         diagnostics = {}
-        if bool(self.config.get("chunked_eval")) and self.task.name in {"All2All", "AllSpC2All"}:
+        if (self.config.get("loo_role") or self.config.get("chunked_eval")) and self.task.name in {"All2All", "AllSpC2All"}:
             from MSTT.utils.conservation_evaluation import stream_conservation_metrics
 
             capture = None
@@ -838,9 +860,16 @@ class TaskRun:
                 root = Path(self.capture_root) if self.capture_root else Path(self.run_dir) / "_capture"
                 capture = capture_path(root, role, checkpoint_sha or "unspecified", split, seed_number)
             route_counts = [0, 0]
+            routes = []
 
             def deployed(batch):
                 if not getattr(model, "routed", False):
+                    if self.config.get("loo_role") in ("S2", "R"):
+                        out = predict_with_aux(model, batch, amp=amp, device=self.device,
+                                               weight_sink=lambda w: routes.append(w.cpu()))
+                        if self.capture_predictions:
+                            out["router_weights"] = routes[-1]
+                        return out
                     return predict_with_aux(model, batch, amp=amp, device=self.device)
                 from MSTT.functional_routing import dual
 
@@ -854,7 +883,13 @@ class TaskRun:
                 _limited(loader, limit),
                 deployed,
                 criterion=self.criterion, device=self.device, config=self.config, capture_path=capture,
+                loo_ffn=model.blocks[0].ffn if self.config.get("loo_role") else None,
             )
+            if routes:
+                from MSTT.loo_training import route_summary, ROUTE_COLUMNS
+                for values in route_summary(torch.cat(routes).numpy(), model.blocks[0].ffn.class_ids.cpu().numpy()):
+                    c, e = map(int, values[:2])
+                    metrics.update({f"branch_C{c}_F{e}_{k}": float(v) for k,v in zip(ROUTE_COLUMNS[2:],values[2:])})
             if getattr(model, "routed", False):
                 if sum(route_counts) != self.num_nodes * int(packed["sample_count"]):
                     raise ValueError("inference route denominator")
@@ -870,6 +905,9 @@ class TaskRun:
                     "seed": int(seed_number),
                     "sample_count": int(packed["sample_count"]),
                 }
+                if self.config.get("loo_role"):
+                    identity.update(loo_identity=self.config["loo_identity"], prediction=metrics["prediction"],
+                                    sha256=_file_sha256(capture))
                 write_identity(capture, identity)
                 packed.update(identity)
             metrics["loss_name"] = self.criterion.describe()
@@ -936,6 +974,8 @@ class TaskRun:
         projected prediction and is not this value. Speed and snapshot count
         are not selection targets.
         """
+        if self.config.get("loo_role") == "S1":
+            return float(metrics["candidate_inflow_mae"])
         if selects_inflow_mae(self.task) and "inflow_mae" in metrics:
             return float(metrics["inflow_mae"])
         return float(metrics["mae"])
@@ -1174,6 +1214,8 @@ def write_checkpoint_comparison(
         "delta_loss_minus_inflow": delta,
         "per_seed_delta_loss_minus_inflow": per_seed_delta,
     }
+    if "prediction" in inflow_validation:
+        payload.update(prediction=inflow_validation["prediction"], selection=inflow_validation["selection"])
     atomic_write_json(Path(run_dir) / "checkpoint_comparison.json", payload)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
@@ -1266,7 +1308,10 @@ def train_step(
     else:
         outputs = predict_with_aux(model, batch, amp=amp, device=run.device,
                                    weight_sink=evidence.weights if evidence else None)
-        loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
+        if run.config.get("loo_role"):
+            loss, parts = evidence.objective(outputs, batch, epoch, step_index)
+        else:
+            loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
     run.last_online_inflow_abs = None
@@ -1276,6 +1321,9 @@ def train_step(
         inflow_index = tuple(run.channel_names).index("inflow")
         physical = run.criterion.denormalize(final.detach())
         observed = batch["y_raw"][..., inflow_index].detach().float()
+        if run.config.get("loo_role") == "S1":
+            physical = run.criterion.denormalize(outputs["candidate_final"].detach())
+            observed = observed.unsqueeze(-1)
         error = (physical[..., inflow_index] - observed).abs()
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
@@ -1362,6 +1410,8 @@ def train_step(
                     preclip_norm=norm, skipped=skipped,
                 )
     try:
+        if run.config.get("loo_role"):
+            evidence.postclip()
         grad_scaler.step(optimizer)
         if routing:
             routing.after(model)
@@ -1643,7 +1693,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
-    if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if config.get("road_class_ffn_fusion", "none") != "none":
         from data_root import parse_canonical_run
 
         identity = parse_canonical_run(run_dir)
@@ -1970,12 +2020,15 @@ def train_task(
     data_sha = cfg["stack_sha256"] if stack else train_data_sha256(
         run.data_root, run.rate, run.task, run.package["days"]["train"])
     run.data_file_sha256 = data_sha
-    model = run.build_model()
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
+    model = run.build_model(s1_parent=cfg.get("loo_role")=="S2" and resume_path is None)
+    if cfg.get("loo_role"):
+        from MSTT.loo_training import initialize
+        initialize(run, model, resume_path)
     if staged_active(model):
         from MSTT import staged_identity
 
@@ -2087,7 +2140,7 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
-        if model.softmix:
+        if model.softmix and not cfg.get("loo_role"):
             from MSTT.monitor_road_experts import _flat_expert
 
             run.softmix_initial = _flat_expert(model, "ffn", 0)
@@ -2195,7 +2248,11 @@ def train_task(
         slot_monitor.prepare_support(run, model)
     from MSTT.model.road_experts import assert_expert_training_ready
 
-    assert_expert_training_ready(model, optimizer)
+    if cfg.get("loo_role"):
+        from MSTT.loo_training import check_optimizer
+        check_optimizer(model, optimizer, cfg)
+    else:
+        assert_expert_training_ready(model, optimizer)
     monitor = RunMonitor(run, model, train_data_sha256=data_sha)
     from MSTT import afr_runtime
     if afr_runtime.direct():
@@ -2225,7 +2282,10 @@ def train_task(
                 joint_identity.on_resume(run, model, start_epoch)
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
-        if getattr(model, "softmix", False) and cfg.get("softmix_record_version") == 2:
+        if cfg.get("loo_role"):
+            from MSTT.loo_training import Recorder
+            run.softmix_evidence = Recorder(run, model, start_epoch)
+        elif getattr(model, "softmix", False) and cfg.get("softmix_record_version") == 2:
             from MSTT.softmix_evidence import Evidence
             run.softmix_evidence = Evidence(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
@@ -2336,6 +2396,12 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
+            if cfg.get("loo_role"):
+                row.update(loo_identity=cfg["loo_identity"], selection_name=val_metrics["selection"],
+                           prediction=val_metrics["prediction"],val_effective_count=val_metrics["effective_count"],
+                           **{"val_"+k:v for k,v in val_metrics.items() if k.startswith("equal_reference_")},
+                           train_loss=component_sums["total_loss"]/train_samples,
+                           train_inflow_mae_online_scope=val_metrics["selection"])
             if run.routing_monitor:
                 for seed, values in online_validation.items():
                     fields = ("inflow_mae", "objective_loss", "sample_count")
@@ -2581,6 +2647,12 @@ def train_task(
                 **model_reports(model),
             },
         )
+        if cfg.get("loo_role"):
+            from MSTT.loo_training import check_frozen
+            check_frozen(cfg, model.state_dict())
+            metadata.update(loo_identity=cfg["loo_identity"], selection_prediction=(
+                "individual_candidates" if cfg["loo_role"]=="S1" else "final"),
+                archive_prediction=val_metrics["prediction"],effective_selection_metric=val_metrics["selection"])
         metadata["total_epochs_executed"] = len(history)
         metadata["total_experiment_wall_time_sec"] += previous_wall_seconds
         for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):
@@ -2741,6 +2813,13 @@ def summary_from_disk(run_dir: Path) -> dict[str, Any]:
                 if part.startswith("seed_") and index > 0:
                     row["experiment_id"] = parts[index - 1]
                     break
+    if meta.get("loo_identity"):
+        row.update(loo_role=meta["loo_identity"]["role"],selection_metric=meta["effective_selection_metric"],
+                   archive_prediction=meta["archive_prediction"],selection_prediction=meta["selection_prediction"])
+        for prefix, metrics in (("val",val),("test",test)):
+            if metrics:
+                row.update({prefix+"_"+k:v for k,v in metrics.items() if
+                            k.startswith(("equal_reference_", "candidate_")) or k=="objective_loss"})
     row.update(flat_core(val, [], "val"))
     if test is not None:
         row.update(flat_core(test, channels, "test"))

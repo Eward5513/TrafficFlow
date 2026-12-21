@@ -123,7 +123,10 @@ class MSTT(nn.Module):
         self.config = config
         self.softmix = config.road_class_ffn_fusion != "none"
         if self.softmix:
-            from .road_softmix import validate_layout
+            if config.road_class_ffn_fusion == "loo_softmax_v1":
+                from .road_softmix import validate_layout
+            else:
+                from .road_independent import validate_layout
 
             validate_layout(config.to_dict())
             if (config.in_channels, config.out_channels) != (6, 4):
@@ -250,7 +253,11 @@ class MSTT(nn.Module):
 
             if road_class_ids is None:
                 raise ValueError("road FFN fusion requires aligned class ids")
-            install_softmix(self, road_class_ids)
+            if config.road_class_ffn_fusion == "loo_softmax_v1":
+                install_softmix(self, road_class_ids)
+            else:
+                from .road_independent import install
+                install(self, road_class_ids)
         elif config.road_class_routing_enabled or config.road_class_expert_value or config.road_class_expert_ffn or config.road_class_expert_head:
             if road_class_ids is None:
                 raise ValueError("road-class experts require the train-only class id vector")
@@ -262,6 +269,13 @@ class MSTT(nn.Module):
             from .functional_routing import install
 
             install(self)
+
+    def train(self, mode=True):
+        if getattr(self, "router_only", False):
+            super().train(False)
+            self.blocks[0].ffn.router.train(mode)
+            return self
+        return super().train(mode)
 
     def candidates(self, x, time_of_day=None, day_of_week=None, *, day_type=None, fixed_route_ids=None):
         from .functional_routing import branches
@@ -362,6 +376,19 @@ class MSTT(nn.Module):
             from .road_softmix import softmix_forward
 
             embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
+            if self.config.road_class_expert_head:
+                from .road_independent import independent_forward
+                return independent_forward(self, embedded, observed_raw, weight_sink=weight_sink)
+            if getattr(self, "router_only", False) and weight_sink is not None:
+                trace = {}
+                out = softmix_forward(self, embedded, observed_raw, probe=trace, weight_sink=weight_sink)
+                with torch.no_grad():
+                    preds = embedded.new_empty(len(x), 1406, 3, 4)
+                    for e, (idx, _, _, p) in enumerate(trace["branches"]):
+                        slot = e - (self.blocks[0].ffn.class_ids[idx] < e).long()
+                        preds[:, idx, slot] = p
+                    out["candidate_raw"] = preds
+                return out
             return softmix_forward(self, embedded, observed_raw, weight_sink=weight_sink)
         if self.routed:
             return self.candidates(x, time_of_day, day_of_week, day_type=day_type,
@@ -532,7 +559,9 @@ class MSTT(nn.Module):
             ffn = getattr(ffn, "shared", ffn)
         if self.config.road_class_expert_ffn:
             ffn = ffn.experts[0]
-        if self.config.road_class_expert_head:
+        if self.softmix and self.config.road_class_expert_head:
+            head_proj = self.head[0].proj
+        elif self.config.road_class_expert_head:
             head_proj = self.head.expert_proj.experts[0]
         else:
             head_proj = self.head.linears[0] if hasattr(self.head, "linears") else self.head.proj
@@ -557,7 +586,11 @@ class MSTT(nn.Module):
             raw_channel_order=["inflow", "outflow", "accumulation_start", "accumulation_end"],
             trainable_parameters=self.trainable_parameter_report(),
         )
-        if self.softmix:
+        if self.softmix and self.config.road_class_expert_head:
+            summary.update(road_class_ffn_fusion=self.config.road_class_ffn_fusion,
+                           shared_head=False, router=self.road_expert_init["router"],
+                           projection_feature_source="per-expert last step before mixture")
+        elif self.softmix:
             summary.update(road_class_ffn_fusion=self.config.road_class_ffn_fusion,
                            shared_head=True, router=self.road_expert_init["router"],
                            projection_feature_source="weighted last steps using pre-projection prediction weights")

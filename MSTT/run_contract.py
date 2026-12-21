@@ -225,6 +225,31 @@ def monitoring_ok(directory: Path, config: Mapping, run_id: str | None) -> tuple
         return False, "monitoring/associations/summary.json is missing"
     if run_id and summary.get("run_id") and str(summary["run_id"]) != str(run_id):
         return False, f"monitoring belongs to run {summary['run_id']}"
+    if config.get("loo_role"):
+        from MSTT.loo_training import verify
+        verify(base / "loo_v3", config, config["epochs"])
+        for name in ("health", "mechanisms", "ffn_capacity", "module_stats"):
+            file = base / f"{name}.jsonl"
+            if not file.is_file() or not file.stat().st_size:
+                return False, f"missing {name}"
+        phases = {("init",None),("best",None)} | {("epoch",i-1) for i in config["monitor_mechanism_epochs"]}
+        with (base/"mechanisms.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                key = row["phase"],row["epoch_index"]
+                if (key not in phases or row["run_id"] != config["run_id"] or
+                        {p["split"] for p in row["probes"]} != {"train","validation"}):
+                    return False, f"invalid LOO probe {key}"
+                phases.remove(key)
+                for probe in row["probes"]:
+                    routed = config["loo_role"] in ("S2","R")
+                    if (routed != ("road_softmix" in probe)
+                            or (routed and len(probe["road_softmix"]["classes"]) != 4)
+                            or (config["loo_role"] != "R" and len(probe.get("branches",[])) != 4)):
+                        return False, f"wrong branch evidence at {key}"
+        if phases:
+            return False, f"missing LOO probe phases {phases}"
+        return True, "LOO evidence verified"
     if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
         return _softmix_monitoring(base, config, run_id)
     return True, "monitoring completed"
@@ -369,6 +394,10 @@ def final_status(
     stages["monitoring"] = "ok" if ok else "missing"
     if not ok:
         missing["monitoring"] = detail
+    if config.get("loo_role") and not missing:
+        from MSTT.prediction_archive import verify_loo
+        verify_loo(directory, config, rows, result)
+        stages["loo"] = "ok"
     if include_acceptance:
         problems = []
         if str(meta.get("status")) != "completed":
@@ -501,7 +530,7 @@ def assess_run(
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
-        softmix = config.get("road_class_ffn_fusion") == "loo_softmax_v1"
+        softmix = config.get("road_class_ffn_fusion", "none") != "none"
         if ((softmix or config.get("result_write_mode") == "direct_final") and next_epoch == required
                 and meta.get("split_manifest_sha256") and not (set(status["missing"]) & UNRECOVERABLE)
                 and not any((directory / name).exists() for name in PENDING)

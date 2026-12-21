@@ -66,7 +66,7 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
         from MSTT.run_contract import BEST, LOSS, read_object
 
         config = read_object(run_dir / "resolved_config.json")
-        if config.get("road_class_ffn_fusion") == "loo_softmax_v1":
+        if config.get("road_class_ffn_fusion", "none") != "none":
             from MSTT.trainer import check_softmix_files
 
             check_softmix_files(run_dir, config, (BEST, LOSS))
@@ -85,7 +85,7 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     finished = finalize_run(run_dir, device=device)
     from MSTT.run_contract import read_object
 
-    if read_object(run_dir / "resolved_config.json").get("road_class_ffn_fusion") == "loo_softmax_v1":
+    if read_object(run_dir / "resolved_config.json").get("road_class_ffn_fusion", "none") != "none":
         from MSTT.trainer import release_resume_files
 
         if assess_run(run_dir)["phase"] != "complete":

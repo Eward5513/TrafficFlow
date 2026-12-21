@@ -1,0 +1,27 @@
+{
+  "batch": "timee_road4_loo_decoupled_12_v1",
+  "base": "timee_loo_ffn_softmix.json",
+  "roles": {
+    "S1": {
+      "experiment_id": "timee_road4_loo_independent_s1_v1",
+      "road_class_ffn_fusion": "loo_independent_v1",
+      "road_class_expert_head": true
+    },
+    "S2": {
+      "experiment_id": "timee_road4_loo_decoupled_s2_v1",
+      "road_class_ffn_fusion": "loo_post_projection_v1",
+      "road_class_expert_head": true
+    },
+    "R": {
+      "experiment_id": "timee_road4_loo_refit_v1",
+      "road_class_ffn_fusion": "loo_softmax_v1",
+      "road_class_expert_head": false
+    }
+  },
+  "legacy": {
+    "30min": ["20261219T222920_0f956da2", 38, 38, "20261208T170949_d053eed0_e", "d5bdab787af3c79d8010d5a9fe28e85a0473349ec04f18871396ea3cb1b15d4f"],
+    "1h": ["20261219T222929_d707a8a4", 96, 96, "20261208T170949_cb11c8bc_e", "407bd7f5a6e57994fb907fbe02327f1b038eaa339ce44701db65b7e42fa7c3f6"],
+    "2h": ["20261219T222929_d7f5ab85", 96, 91, "20261208T170949_925ad5a3_e", "f5f43717975a654f542ef1505589d175c1835320aece332371fd8c87e15b1fdb"],
+    "day": ["20261219T222929_4e28de1a", 73, 86, "20261208T170949_c53c3cc0_e", "cff35b61d9f412c17b29fd2860c140144e1deb5bbfcc4bea05d4cdfca6896c5f"]
+  }
+}

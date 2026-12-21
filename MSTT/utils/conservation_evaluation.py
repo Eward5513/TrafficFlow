@@ -155,7 +155,7 @@ def _accumulate_traffic(pred: np.ndarray, true: np.ndarray) -> dict[str, float]:
 
 
 @torch.no_grad()
-def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config, capture_path=None):
+def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config, capture_path=None, loo_ffn=None):
     """Batch metrics with the same means as a concatenated evaluation.
 
     Prediction arrays are written for one seed only when ``capture_path`` is set.
@@ -180,6 +180,7 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     correction_abs = 0.0
     correction_count = 0
     saw = False
+    candidate_sums = None
     for incoming in loader:
         batch = {key: value.to(device) if torch.is_tensor(value) else value for key, value in incoming.items()}
         outputs = predict_fn(batch)
@@ -230,8 +231,19 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             correction = (physical - raw_physical).abs()
             correction_abs += float(correction.double().sum())
             correction_count += int(correction.numel())
+        if config.get("loo_role") == "S1":
+            from MSTT.loo_training import cells, errors
+            sums = cells(loo_ffn, *errors(criterion, outputs, target))
+            candidate_sums = sums if candidate_sums is None else candidate_sums + sums
         samples += int(final.shape[0])
         if capture_path is not None:
+            if loo_ffn is not None:
+                for k in ("candidate_final", "candidate_raw", "candidate_coefficients", "router_weights"):
+                    if k in outputs and not (k == "candidate_raw" and config["loo_role"] == "R"):
+                        values = outputs[k]
+                        if k in ("candidate_final", "candidate_raw"):
+                            values = criterion.denormalize(values)
+                        captured.setdefault(k, []).append(values.cpu().numpy())
             captured["pred_raw"].append(physical.detach().float().cpu().numpy())
             captured["y_raw"].append(target.detach().float().cpu().numpy())
             captured["y_pred_normalized"].append(final.detach().float().cpu().numpy())
@@ -274,6 +286,26 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         metrics["raw_inflow_mae"] = raw_inflow.as_metrics()["mae"]
     if correction_count:
         metrics["projection_correction_mae"] = correction_abs / correction_count
+    if loo_ffn is not None:
+        metrics.update(prediction="fused", selection="val_inflow_mae", effective_count=samples*1406)
+    if candidate_sums is not None:
+        from MSTT.softmix_evidence import COUNTS
+        total = candidate_sums.cpu().numpy()
+        if not np.isfinite(total).all():
+            raise ValueError("nonfinite independent predictions")
+        for c in range(4):
+            for j, e in enumerate(i for i in range(4) if i != c):
+                prefix = f"branch_C{c}_F{e}_"
+                i_sum, f_sum, r_sum = total[c,j]
+                metrics.update({prefix+"n": int(samples*COUNTS[c]), prefix+"I_sum": i_sum,
+                                prefix+"J_sum": f_sum+.5*r_sum})
+        n = samples*4218
+        inflow, post, pre = total.sum((0,1))/n
+        for key in ("inflow_mae", "objective_loss", "objective_final", "objective_raw", "loss"):
+            metrics["equal_reference_"+key] = metrics[key]
+        metrics.update(prediction="equal_reference", selection="I_S1", effective_count=n,
+                       inflow_mae=inflow, candidate_inflow_mae=inflow, objective_final=post,
+                       objective_raw=pre, loss=post, objective_loss=post+.5*pre)
     prediction_file = None
     if capture_path is not None:
         payload = {key: np.concatenate(chunks, axis=0) for key, chunks in captured.items() if chunks}

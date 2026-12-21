@@ -1057,7 +1057,7 @@ class RunMonitor:
             self._write_model_input_audit()
         if snapshot_init and self.level >= 3 and any(self.probes.values()):
             self._mechanisms(epoch_index=None, phase="init")
-        if self.road_experts is None:
+        if self.road_experts is None and not self.run.config.get("loo_role"):
             from MSTT.monitor_road_experts import RoadExpertMonitor
 
             self.road_experts = RoadExpertMonitor(self.run, self.model, self.directory)
@@ -1073,7 +1073,8 @@ class RunMonitor:
         ):
             removed += _truncate_jsonl(self.directory / name, committed_epoch_index)
         if getattr(self.model, "softmix", False):
-            self.road_experts.truncate(committed_epoch_index)
+            if self.road_experts is not None:
+                self.road_experts.truncate(committed_epoch_index)
             removed += _truncate_jsonl(self.directory / "expert_routing.jsonl", committed_epoch_index)
         if self.run.task.name == "AFRStack2I" or getattr(self.model, "softmix", False):
             removed += _truncate_jsonl(self.directory / "ffn_capacity.jsonl", committed_epoch_index)
@@ -1787,6 +1788,12 @@ class RunMonitor:
                 head="shared, hooks observe each allowed branch before mixing", value="shared",
                 direct_gradients="fixed train probe, class contribution to physical fused objective, L2",
             )
+        if config.get("loo_role"):
+            payload["road_ffn_fusion"].update(role=config["loo_role"], evidence="loo_v3",
+                head="private" if config["road_class_expert_head"] else "shared",
+                direct_gradients="S1 candidate J per class, otherwise frozen")
+            if self.model.router_only:
+                payload["task_gradient_parameter"] = ["blocks.0.ffn.router.weight"]
         atomic_write_json(self.directory / "manifest.json", _py(payload))
 
     def _health(self, epoch_index, row, train_seconds, val_seconds, train_samples, validation_seeds) -> None:
@@ -2403,7 +2410,11 @@ class RunMonitor:
                 from MSTT.model.road_softmix import softmix_forward
 
                 trace = {}
-                outputs = softmix_forward(self.model, embedded, moved.get("x_raw"), probe=trace)
+                if self.model.config.road_class_expert_head:
+                    from MSTT.model.road_independent import independent_forward
+                    outputs = independent_forward(self.model, embedded, moved.get("x_raw"), probe=trace)
+                else:
+                    outputs = softmix_forward(self.model, embedded, moved.get("x_raw"), probe=trace)
                 temporal_in, spatial_in, ffn_in = trace["temporal_in"], trace["spatial_in"], trace["z"]
             else:
                 temporal_in = block.temporal_norm(embedded)
@@ -2447,7 +2458,11 @@ class RunMonitor:
             if trace is not None:
                 from MSTT.monitor_road_experts import softmix_summary
 
-                detail["road_softmix"] = softmix_summary(block.ffn, trace, self.run.criterion, outputs)
+                if "weights" in trace:
+                    detail["road_softmix"] = softmix_summary(block.ffn, trace, self.run.criterion, outputs)
+                if "candidate_coefficients" in outputs:
+                    from MSTT.loo_training import projection_report
+                    detail["branches"] = projection_report(self.run, block.ffn, outputs)
                 detail["ffn_capacity"] = dict(applicable=True, scope="allowed roads per expert", experts=[
                     dict(excluded_class=e, **summarize_ffn_capacity(
                         block.ffn.experts[e], ffn_in.index_select(2, index), delta,
@@ -2707,6 +2722,10 @@ class RunMonitor:
         }
 
     def _projection_report(self, batch, outputs) -> dict[str, Any]:
+        if "candidate_coefficients" in outputs:
+            from MSTT.loo_training import projection_report
+            return dict(applicable=True, scope="per branch before fusion",
+                        branches=projection_report(self.run, self.model.blocks[0].ffn, outputs))
         if self.model.projection is None or "correction_weights" not in outputs or tuple(self.run.channel_names) != STATE_CHANNELS:
             return {
                 "applicable": False,
@@ -3010,7 +3029,9 @@ class RunMonitor:
                 "output_channels": list(channels),
             }
         params = dict(self.model.named_parameters())
-        if "blocks.0.ffn.shared.w_out.weight" in params:
+        if getattr(self.model, "router_only", False):
+            names = ["blocks.0.ffn.router.weight"]
+        elif "blocks.0.ffn.shared.w_out.weight" in params:
             names = ["blocks.0.ffn.shared.w_out.weight"]
         elif "blocks.0.ffn.w_out.weight" in params:
             names = ["blocks.0.ffn.w_out.weight"]
@@ -3050,6 +3071,10 @@ class RunMonitor:
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
+                if self.run.config.get("loo_role") == "S1":
+                    final = self.run.criterion.denormalize(outputs["candidate_final"])
+                    raw = self.run.criterion.denormalize(outputs["candidate_raw"])
+                    truth = truth.unsqueeze(2)
                 grads = []
                 statistic_grads = []
                 losses = []
@@ -3118,6 +3143,7 @@ class RunMonitor:
                 + (
                     "Expert w_out rows are concatenated, so the cosine compares matched expert slots rather than one shared parameter."
                     if len(names) > 1
+                    else "The cosine is on the router weight." if getattr(self.model, "router_only", False)
                     else "The cosine is on the shared FFN output projection."
                 )
             ),
@@ -3453,6 +3479,8 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
+    if raw.get("loo_role"):
+        config.update(loo_role=raw["loo_role"], loo_identity=raw["loo_identity"])
     if device is not None:
         config["device"] = device
     identity = parse_canonical_run(run_dir)

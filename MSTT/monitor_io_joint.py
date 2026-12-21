@@ -591,6 +591,9 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
         names["tsf_block"] = [name for name in names["tsf_block"] if not name.startswith("blocks.0.ffn.")]
         for key in ["router", *(f"experts.{e}" for e in range(4))]:
             names[key] = [name for name in params if name.startswith(f"blocks.0.ffn.{key}.")]
+    if getattr(model, "router_only", False):
+        witness_key = "blocks.0.ffn.router.weight"
+        names = {key: [n for n in group if params[n].requires_grad] for key, group in names.items()}
     witness = params[witness_key].grad
     witness = None if witness is None else witness.detach().flatten()[:8].cpu().clone()
     was_training = model.training
@@ -607,6 +610,10 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
             final = run.criterion.denormalize(outputs["final_pred"])
             raw = run.criterion.denormalize(outputs["raw_pred"])
             truth = moved["y_raw"][:, -1].float()
+            if run.config.get("loo_role") == "S1":
+                final = run.criterion.denormalize(outputs["candidate_final"])
+                raw = run.criterion.denormalize(outputs["candidate_raw"])
+                truth = truth.unsqueeze(2)
             coefficient = float(run.config.get("projection_raw_loss_weight", 0.5))
             loss = (final - truth).abs().mean() + coefficient * (raw - truth).abs().mean()
             targets = [params[name] for group in names.values() for name in group]

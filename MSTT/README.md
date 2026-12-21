@@ -11,6 +11,27 @@ Other layouts and schedulers are in
 [IMPLEMENTATION_REFERENCE.md](IMPLEMENTATION_REFERENCE.md), which is not the
 research baseline.
 
+## GPU1 四专家独立监督和分类器复训
+
+[两阶段实验运行说明和字段字典](../analysis/mstt_timee_loo_decoupled/README.md)
+对应 [12 项配置](configs/road_class_experts/timee_loo_decoupled.json) 和
+`MSTT/run_timee_loo_decoupled.py`。批次为 `timee_road4_loo_decoupled_12_v1`。
+每频率 S1 训练四个独立的 FFN 和完整预测头，S2 在正式 S1 主最佳上学习投影后权重，
+R 在旧联合主最佳上重训投影前分类器。三种角色使用独立的 `monitoring/loo_v3` 验收。
+S1 按三个候选各自的误差选模，归档中的单份预测仅作等权参考。
+
+在 GPU1 的固定工作树根目录激活本机 TrafficFlow 环境后，保持前台会话运行。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+unset MSTT_AFR_DIRECT
+python MSTT/run_timee_loo_decoupled.py start
+```
+
+只读查看用 `python MSTT/run_timee_loo_decoupled.py status`。
+异常处理后续接原批次用 `python MSTT/run_timee_loo_decoupled.py resume`。
+正常完成包含正式发布、CPU2 回执、验证冻结、测试回放、报告和本地审计提交。推送由用户处理。
+
 ## GPU1 上的 Temporal Mix E 道路 FFN 融合实验
 
 `timee_road4_loo_ffn_softmix_v1` 使用独立配置

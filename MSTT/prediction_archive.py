@@ -190,6 +190,67 @@ def monitor_archives_ok(
     return True, "installed archives match the checkpoint"
 
 
+def verify_loo(directory, config, rows, status):
+    """Re-score installed predictions, including the unfused S1 winners."""
+    from MSTT.run_contract import read_object, sha256_file
+
+    def check(ok, reason):
+        if not ok:
+            raise ArchiveError(str(reason))
+
+    def score(post, raw, target):
+        err = np.abs(post-target)
+        return np.array([err[..., 0].mean(dtype=np.float64),
+                         err.mean(dtype=np.float64)+.5*np.abs(raw-target).mean(dtype=np.float64)])
+
+    identity = config["loo_identity"]
+    independent = config["loo_role"] == "S1"
+    check(all(r["loo_identity"] == identity for r in rows), "wrong epoch evidence")
+    check(read_object(directory/"run_metadata.json")["loo_identity"] == identity, "metadata mismatch")
+    for role, base, epoch in (("inflow",directory,status["inflow_epoch"]),
+                              ("by_loss",directory/"by_loss",status["loss_epoch"])):
+        for split in ("validation", "test"):
+            report = read_object(base/f"{split}_sampling_metrics.json")
+            estimates = []
+            for seed in status["seeds"]:
+                shared = role == "by_loss" and status["same_epoch"]
+                path = (directory if shared else base)/"predictions"/f"seed_{seed}"/f"{split}.npz"
+                tag = read_object(path.with_suffix(".identity.json"))
+                check(tag["loo_identity"] == identity and tag["run_id"] == config["run_id"]
+                      and tag["checkpoint_role"] == ("inflow" if shared else role)
+                      and tag["sha256"] == sha256_file(path), path)
+                m = report["per_seed"][str(seed)]
+                with np.load(path) as data:
+                    y, post, raw = data["y_raw"], data["pred_raw"], data["raw_pred_physical"]
+                    n = 1108 if split == "validation" else 1385
+                    check(y.shape == post.shape == raw.shape == (n,1,1406,4)
+                          and np.array_equal(data["sample_index"].reshape(-1),np.arange(n))
+                          and m["effective_count"] == n*(4218 if independent else 1406), path)
+                    result = score(post, raw, y)
+                    if independent:
+                        check(tag["prediction"] == m["prediction"] == "equal_reference"
+                              and np.max(abs(result-[m["equal_reference_inflow_mae"],
+                                                      m["equal_reference_objective_loss"]])) <= 2e-5, path)
+                        f, p = data["candidate_final"], data["candidate_raw"]
+                        check(f.shape == p.shape == (n,1,1406,3,4)
+                              and np.max(abs(f.mean(-2)-post)) <= 2e-4
+                              and np.max(abs(p.mean(-2)-raw)) <= 2e-4, path)
+                        result = score(f,p,y[...,None,:])
+                    else:
+                        w = data["router_weights"]
+                        check(w.shape == (n,1406,4) and np.max(abs(w.sum(-1)-1)) <= 1e-6, path)
+                check(np.max(abs(result-[m["inflow_mae"],m["objective_loss"]])) <= 2e-5, path)
+                if split == "validation":
+                    check(np.max(abs(result-[rows[epoch][f"validation_seed_{seed}_{k}"]
+                                              for k in ("inflow_mae","objective_loss")])) <= 2e-5, path)
+                estimates.append(result)
+            for key, values in (("mean",np.mean(estimates,0)), ("std",np.std(estimates,0,ddof=1))):
+                check(np.max(abs(values-[report[key]["inflow_mae"],report[key]["objective_loss"]])) <= 2e-5, base)
+            if split == "validation":
+                check(np.max(abs(np.mean(estimates,0)-[rows[epoch]["selection_value"],
+                                                       rows[epoch]["val_objective_loss"]])) <= 2e-5, base)
+
+
 def plan_finish(
     run_dir: Path,
     *,

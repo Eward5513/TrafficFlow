@@ -11,7 +11,7 @@ from .road_experts import (
 )
 
 
-def validate_layout(config):
+def _requirements():
     required = dict(
         road_class_ffn_fusion="loo_softmax_v1", road_class_routing_enabled=True,
         road_class_definition="road_inflow_decile4_v1", road_class_count=NUM_CLASSES,
@@ -30,6 +30,11 @@ def validate_layout(config):
         ffn_hidden_dim=176, conservation_mode="projected", projection_mlp_hidden_dim=32,
         dropout=0.1, attention_dropout=0.1, embedding_dropout=0.1, rope_base=10000.0, norm_eps=1e-6,
     )
+    return required
+
+
+def validate_layout(config):
+    required = _requirements()
     wrong = {k: (config.get(k), v) for k, v in required.items() if config.get(k) != v}
     if wrong:
         raise ValueError(f"invalid road FFN layout (actual, required): {wrong}")

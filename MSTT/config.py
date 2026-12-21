@@ -396,7 +396,7 @@ _OPTIONAL_INT_KEYS = {"ffn_hidden_dim", "max_train_batches", "max_eval_batches",
                       "base_embedding_dim", "adaptive_embedding_dim",
                       "temporal_num_heads", "spatial_num_heads", "attention_head_dim"}
 _CHOICES = {
-    "road_class_ffn_fusion": ("none", "loo_softmax_v1"),
+    "road_class_ffn_fusion": ("none", "loo_softmax_v1", "loo_independent_v1", "loo_post_projection_v1"),
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
@@ -824,7 +824,23 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
 def validate_ffn_fusion(config: Mapping[str, Any]) -> None:
     if config.get("road_class_ffn_fusion", "none") == "none":
         return
-    from MSTT.model.road_softmix import validate_layout
+    if config["road_class_ffn_fusion"] == "loo_softmax_v1":
+        from MSTT.model.road_softmix import validate_layout
+    else:
+        from MSTT.model.road_independent import validate_layout
+    role = config.get("loo_role")
+    if role or config["road_class_ffn_fusion"] != "loo_softmax_v1":
+        layouts = dict(S1="loo_independent_v1", S2="loo_post_projection_v1", R="loo_softmax_v1")
+        if layouts.get(role) != config["road_class_ffn_fusion"] or config["softmix_record_version"] != 3:
+            raise ValueError("use the decoupled queue with a matching role and structure")
+        budget = dict(epochs=100, batch_size=16, eval_batch_size=32, lr_scheduler="cosine",
+                      learning_rate=.001, weight_decay=.0001, lr_warmup_epochs=5, lr_min=1e-6,
+                      lr_warmup_init=1e-6, clip_grad_norm=5., allow_tf32=False, channel_balance="none",
+                      max_train_batches=None, max_eval_batches=None, early_stop_patience=None,
+                      evaluation_sampling_seeds=[42, 43, 44, 45, 46])
+        for key, expected in budget.items():
+            if config.get(key) != expected:
+                raise ValueError(f"changed decoupled protocol {key}")
 
     validate_layout(config)
     required = dict(target_mode="last-observed-step", forecast_horizon=0, result_write_mode="staging",
