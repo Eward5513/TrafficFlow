@@ -1,5 +1,6 @@
 """Build one self-contained generation on CPU2, then verify a lossless Git delivery."""
 import shutil
+import time
 from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import PART,deliver,verify_archive
 from .common import *
 from .summary import summarize,matches
@@ -106,7 +107,7 @@ def report(folder):
     write(folder/'BLOCKERS.md','# 可用性\n\n必需源均已通过验收。独立配置由压缩 FCD 内嵌配置核对。'
         '没有直接 TLS 逐秒日志，重建来源与正式表见 mapping.json。可选重复预测缺项见 inputs.json。\n\n'
         f"灯色冲突已置未知，不参与排队、放行和几何判定。周期长度已核对。{info['summary']['color_conflicts']}")
-    counts = defaultdict(int)
+    counts = dict(days=0,obs=0,predictions=0)
     for date_row in manifest['blocks']:
         d,key = date_row['date'],date_row['key']
         dst = folder/'detail'/d
@@ -184,15 +185,26 @@ def commit(folder):
     rel = str(dst.relative_to(ROOT))
     names = sorted(str(p.relative_to(ROOT)) for p in dst.rglob('*') if p.is_file())
     require(all((ROOT/name).stat().st_size<=PART for name in names),'oversize')
-    note(phase='staging verified delivery',files=len(names))
+    # Compress the verified files before taking the shared worktree's index lock.
+    note(phase='writing verified blobs',files=len(names))
+    expected = git('hash-object','-w','--no-filters','--stdin-paths',stdin='\n'.join(names)+'\n').splitlines()
+    index_lock = ROOT/git('rev-parse','--git-path','index.lock')
+    def wait_index(action):
+        while index_lock.exists():
+            note(phase='waiting for Git index',action=action,files=len(names))
+            time.sleep(5)
+        require(git('branch','--show-current')==BRANCH,BRANCH)
+        note(phase=action,files=len(names))
+    wait_index('staging verified delivery')
     git('add','-f','--',rel)
     index = git('ls-files','--stage','--',rel).splitlines()
     require([v.split('\t')[1] for v in index]==names,'staging scope')
     blobs = [i.split()[1] for i in index]
-    require(blobs==git('hash-object','--no-filters','--stdin-paths',stdin='\n'.join(names)+'\n').splitlines()
+    require(blobs==expected
             and all(int(k)<=PART for k in git('cat-file','--batch-check=%(objectsize)',
                 stdin='\n'.join(blobs)+'\n').splitlines()),'blob mismatch')
     if git('diff','--cached','--name-only','--',rel):
+        wait_index('committing verified delivery')
         git('commit','--only','-m','Archive verified CPU2 signal bounds '+dst.name,'--',rel)
     head = git('log','-1','--format=%H','--',rel)
     require(head and not git('diff','HEAD','--',rel) and
