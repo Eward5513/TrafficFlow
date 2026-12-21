@@ -19,7 +19,9 @@ POLICY = dict(PROTOCOL, observed=["0","1-2","3-4","5-9","10+"], dominance=[.90,.
               significant=1,feasibility=1e-10, denominator_floor=1e-10,
               direction=DIRECTION_RULE, family_routes=FAMILY_ROUTES, joint_hits=HIT_GROUPS,
               timee="all expected seeds per frequency and split",
+              timee_validation_test_metrics=["inflow_mae","objective_loss"],
               rates="combine daily counts within seed, equal weight for supported seeds",
+              network_contributions="all points of all expected seeds, empty groups contribute zero",
               interventions=INTERVENTIONS, cases="strictly negative minimum and positive maximum of reference minus candidate",
               comparable="unique best and unique top at both ends",
               hypotheses=["R vs Joint","S1 vs Joint singles","S2 vs equal, fixed and train means",
@@ -111,6 +113,10 @@ def audit(queue,net):
                         and item["points"]==COUNTS[split]*1406 and item["split"]==split and
                         set(MODELS)<=item["metrics"].keys() and
                         item["winners"]==coverage[f]["train"][0]["winners"],(split,f,s))
+                if split!="train" and item["E_issue"] is None:
+                    delta = item["E_archive_delta"]
+                    require(len(delta)==2 and all(0<=v<=PROTOCOL["metric_atol"] for v in delta),
+                            (split,f,s,"TimeE I/J",delta))
         run_phase(queue,split+"_statistics",[
             (f"reduce_{f}_{split}_{d}","statistics",False,dict(frequency=f,split=split,date=d))
             for d in dates for f in FREQUENCIES])

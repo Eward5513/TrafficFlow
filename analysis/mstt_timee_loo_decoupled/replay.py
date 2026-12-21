@@ -14,6 +14,7 @@ from MSTT.model.mstt import MSTT, MSTTConfig
 from MSTT.model.road_independent import independent_forward
 from MSTT.run_contract import BEST, LOSS, sha256_file
 from MSTT.trainer import TaskRun, assert_road_class_checkpoint, assert_run_dir_matches, predict_with_aux
+from analysis.mstt_timee_loo_ffn_softmix.common import PROTOCOL
 from analysis.mstt_timee_loo_ffn_softmix.replay import batch, chunks, dates, archive
 from analysis.mstt_timee_loo_ffn_softmix.routing import Candidates, Reassembly, embed, reference_weights
 from .files import (MODELS, ROUTERS, STATIC, arrays, day, parts, read, require, save, table, write)
@@ -157,6 +158,23 @@ def scores(post,raw,y):
     return np.array([ae[...,0].sum(dtype="d"), (ae.sum(dtype="d")+.5*abs(raw-y).sum(dtype="d"))/4])
 
 
+def archive_delta(root,split,seed,value):
+    """Compare both physical-scale scores against the same archived sampling seed."""
+    path = root/f"{split}_sampling_metrics.json"
+    per_seed = read(path).get("per_seed")
+    require(isinstance(per_seed,dict),(path,"per_seed"))
+    record = per_seed.get(str(seed))
+    require(isinstance(record,dict),(path,"per_seed",seed))
+    delta = []
+    for field,actual in (("inflow_mae",value[0]),("objective_loss",value[1])):
+        expected = record.get(field)
+        require(type(expected) in (int,float) and np.isfinite(expected),(path,seed,field,expected))
+        error = abs(float(actual)-expected)
+        require(error<=PROTOCOL["metric_atol"],(path,seed,field,"replay",actual,"archive",expected,"delta",error))
+        delta.append(error)
+    return delta
+
+
 def check_initialization(runs, b, idx, order, qc):
     # Separate instances keep the formal Joint and the trained routers untouched.
     run, joint, _ = runs["Joint"]
@@ -212,7 +230,7 @@ def compare(saved,c,role,name,order,idx,qc):
 def baseline(source,run,ds,split,seed):
     info = source["baseline"]
     if info["reason"]:
-        return None,info["reason"]
+        return None,info["reason"],None
     root = Path(info["path"])
     try:
         checkpoint = torch.load(root/BEST,map_location="cpu",weights_only=False)
@@ -227,6 +245,7 @@ def baseline(source,run,ds,split,seed):
                                      ("final_pred","raw_pred")],-2).cpu().numpy())
         pred = np.concatenate(pred)
         require(np.isfinite(pred).all(),root)
+        delta = None
         if split!="train":
             for filename in (f"{split}_sampling_metrics.json",f"predictions/seed_{seed}/{split}.npz"):
                 require(sha256_file(root/filename)==info["sha256"][filename],root/filename)
@@ -235,12 +254,11 @@ def baseline(source,run,ds,split,seed):
             for j,key in enumerate(("pred_raw","raw_pred_physical")):
                 if key in stored:
                     require(abs(stored[key]-pred[...,j,:]).max() <= 2e-4,key)
-            metrics = read(root/f"{split}_sampling_metrics.json")
-            i = scores(pred[...,0,:],pred[...,1,:],ds.y_raw[:,0])[0]/(len(ds)*1406)
-            require(abs(i-metrics["per_seed"][str(seed)]["inflow_mae"]) <= 2e-5,root)
-        return pred,None
+            value = scores(pred[...,0,:],pred[...,1,:],ds.y_raw[:,0])/(len(ds)*1406)
+            delta = archive_delta(root,split,seed,value)
+        return pred,None,delta
     except (ValueError,KeyError,IndexError,OSError,RuntimeError,TypeError) as exc:
-        return None,repr(exc)
+        return None,repr(exc),None
 
 
 @torch.no_grad()
@@ -263,7 +281,7 @@ def replay(state,freq,split,seed,dest,scratch):
     order = torch.as_tensor(net["eligible"],device=run.device)
     refs = references(out,split,ds,runs,order,net)
     issue = state.get("baseline_issues",{}).get(freq)
-    e,issue = (None,issue) if issue else baseline(state["inputs"][freq],run,ds,split,seed)
+    e,issue,e_delta = (None,issue,None) if issue else baseline(state["inputs"][freq],run,ds,split,seed)
     qc, totals, checks = {}, {}, {}
     variants = {}
     for role,(r,m,_) in runs.items():
@@ -358,16 +376,13 @@ def replay(state,freq,split,seed,dest,scratch):
             keys = [name+"_"+field for field in fields]
             require(all(k in qc for k in keys),(root,split,seed,"archive maxima",keys))
             metrics[name]["archive_maxima_keys"] = keys
-            rec = read(root/f"{split}_sampling_metrics.json")["per_seed"][str(seed)]
-            diff = abs(value-[rec["inflow_mae"],rec["objective_loss"]])
-            require(diff.max() <= 2e-5,(name,diff))
-            metrics[name]["archive_delta"] = diff.tolist()
+            metrics[name]["archive_delta"] = archive_delta(root,split,seed,value)
     if split=="train":
         write(dest/"fixed.json",{k:dict(sums=x.tolist(),slots=x.argmin(1).tolist()) for k,x in fixed.items()})
     for item in qc.values():
         sample,road,*_ = item["location"]
         item.update(road_id=str(net["road_id"][road]),date=str(days[sample]),target_slot=int(ds.target_slot[sample]))
     write(dest/"replay.json",dict(metrics=metrics,windows=len(ds),points=len(ds)*1406,winners=winners,
-          maxima=qc,E_issue=issue,dates=DAYS[split],seed=seed,split=split,
+          maxima=qc,E_issue=issue,E_archive_delta=e_delta,dates=DAYS[split],seed=seed,split=split,
           schedule_fallbacks={k:int((arrays(out/"main/train/42"/f"{k}_reference.npz")["counts"][
               ds.day_type*24+ds.target_slot//12]==0).sum()) for k in ROUTERS}))

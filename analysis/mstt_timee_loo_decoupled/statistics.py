@@ -13,6 +13,17 @@ from .files import ROUTERS, ACTIONS, STATIC, arrays, day, read, require, save, t
 FAMILY_ROUTES = {"Joint": ("Joint", "R"), "S1": ("S2",)}
 HIT_GROUPS = ("both", "only_R", "only_Joint", "neither", "tie")
 INTERVENTIONS = ("single", *ACTIONS)
+PARTITIONS = ("cls","obs","cls_obs","decile","zero_bin","true_zero","period","count","rest")
+
+# These sums use the whole network as denominator, even for an empty stratum.
+NETWORK_TERMS = {
+    "paired": {"I_contribution":"I_gain", "J_contribution":"J_gain"},
+    "experts": {"I_contribution":"I_sum", "I_gt1_contribution":"I_gt1_gain", "J_gt1_contribution":"J_gt1_gain"},
+    "interventions": {"I_network_gain":"I_gain", "J_network_gain":"J_gain"},
+    "joint_hits": {"network_gain":"gain"},
+    "event_experts": {"I_contribution":"I", "signed_contribution":"signed", "gap_contribution":"gap"},
+    "events": {"upper_gap_contribution":"upper_gap", "weight_gap_contribution":"weight_gap"},
+}
 
 
 def total(x):
@@ -24,22 +35,19 @@ def rates(name,row,network_points):
     def fraction(a,b):
         return row[a]/row[b] if row[b]>1e-10 else None
 
-    out = {}
+    # Paired MAE differences are candidate minus reference. Gains have the opposite sign.
+    sign = -1 if name=="paired" else 1
+    out = {field:sign*row[source]/network_points for field,source in NETWORK_TERMS.get(name,{}).items()
+           if source in row}
     if name=="utilization":
         for k in ("I","J"):
             out[k+"_miss_share"] = fraction(k+"_missed_gt1","opportunities")
             out[k+"_miss_rate"] = fraction(k+"_missed_gt1",k+"_gt1")
-    if name=="joint_hits":
-        out["network_gain"] = row["gain"]/network_points
-    if name=="event_experts":
-        for field in ("I","signed","gap"):
-            out[field+"_contribution"] = row[field]/network_points
     if name=="events":
         out["incidence"] = fraction("opportunities","n")
         if "event_deficit" in row:
             for field in ("upper_gap","weight_gap"):
                 out[field+"_share"] = fraction(field,"event_deficit")
-                out[field+"_contribution"] = row[field]/network_points
     return out
 
 
@@ -527,7 +535,7 @@ def reduce_day(d,net,fixed,dest):
         interventions(d,net,mask,base,metrics,tables)
         decomposition(d,net,mask,base,metrics,predictions,tables)
     for name,z in metrics.items():
-        for group in ("cls","obs","cls_obs","decile","zero_bin","true_zero","period"):
+        for group in PARTITIONS:
             rows = [r for r in tables["metrics"] if r["group"]==group and r["scheme"]==name]
             require(sum(r["n"] for r in rows)==1406*277 and
                     all(abs(sum(r[k+"_sum"] for r in rows)-total(z[...,i]))<1e-4

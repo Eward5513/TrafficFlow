@@ -67,6 +67,9 @@ python MSTT/run_timee_loo_decoupled.py resume
 的 Joint 主最佳轮次分别为 38、96、96、73。TimeE 仅采用旧清单已配对的
 `state_aux_gate_tod8_jointhour8_projected_all`。缺失或冲突在报告和 `E_issue` 中注明，
 对应比较留空。按频率和划分核对完整配对，训练要求 42，验证和测试各要求 42–46。
+验证和测试逐种子用回放的 final、raw 和真值重算 I、J，分别核对同一份
+`<split>_sampling_metrics.json` 中的 `per_seed` 字段 `inflow_mae` 和 `objective_loss`。
+任一指标缺失、非有限或绝对差超过 2e-5 时，该种子未配对。
 任一种子未配对时，该划分的日表、汇总、主表、反例、单支收益、事件和决策均排除 TimeE。
 已核对的逐点预测仍保留在原分片中，内部模型照常比较。日表与汇总 QC 的 `TimeE`
 和决策的 `TimeE_support` 给出 complete、paired_seeds 及逐种子 issues。禁止用旧分数代替逐点预测。
@@ -116,7 +119,8 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
   `VALIDATION.md` 和 `frozen.json` 在测试回放前固化计划、模型摘要和判断。
   `REPORT.md`、`decision.json`、`main.csv` 与分频率报告按同一口径汇总。
   主表中 S1 候选选模和 S1 等权参考单列。比较中 gain = 参考误差 − 当前误差，正数改善。
-  bias 或 signed = 预测 − 真值，负数低估。contribution 是组内新旧误差差之和除以全网点数。
+  bias 或 signed = 预测 − 真值，负数低估。paired 的 I_contribution 和 J_contribution
+  为组内当前误差减参考误差之和除以全网点数，负数改善。
 - 以下路径相对 `<频率>/`。`network.npz` 给出原路序字符串 road_id、cls、decile、
   eligible[1406,3]、训练期 zero_ratio 和 zero_bin。零比例箱依次为 <90%、90–<99%、
   99–<100%、100%。`main/<split>/<seed>/windows.csv` 给出 sample_index、date、
@@ -125,7 +129,8 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
   聚合 I/J 差 2e-5，权重和误差 1e-6，屏蔽项为零，物理守恒残差上限 1e-3。
   验证和测试的 metrics 按角色及异轮的 `loss_<角色>` 分开。`archive_maxima_keys` 指向
   maxima 中各自的归档误差及位置，涵盖预测和该模型保存的候选、校正系数与路由权重。
-  主最佳与损失最佳同轮时共用主归档。
+  主最佳与损失最佳同轮时共用主归档。`archive_delta` 和 TimeE 的 `E_archive_delta`
+  均按 [I, J] 记录与正式指标的绝对差。训练或该种子 TimeE 未配对时 `E_archive_delta` 为 null。
 - `panel/windows.csv` 覆盖 train 和 validation 42 每天的 slot 36、96、144、216、252。
   `panel/<角色>/` 的 history、winners、curve、online、steps、epochs、routing、dominance
   分别保存历史、主次最佳、eval 面板、在线类专家统计、新任务更新、轮汇总、面板路由和连续
@@ -201,6 +206,13 @@ raw 表示投影前。所有零值参加计算。五种子等权，主最佳按 
 - 其余日表按点合并为 `summary/<split>/*_seeds.csv`，再等权计算各表 mean_、sd_（样本标准差）、
   positive_seeds、positive_days、daily 与逐自然日删除范围 drop_min/max。n 为原组点数，
   有 opportunities 时以其为有效分母。空值或 missing 表示缺支持。分母 ≤1e-10 的比例留空。
+- 全网贡献（`*_contribution`、`network_gain`、`*_network_gain`）按日、种子或整个划分
+  的全网道路点数归约。只有核对该方案全部种子、日期的全网覆盖后，才将种子内空组的
+  贡献计零。组内均值仍缺支持，seeds、missing_seeds 反映组内支持，贡献字段的 `*_seeds`
+  包含全部预定种子。汇总 QC 核对贡献的逐种子均值与总量除以全网点数一致，并按
+  `contribution_partitions` 中各互斥分组分别加回全网值。重叠组 C3_obs_ge5 不参与加总。
+  metrics 的 I_share、J_share 以该方案相应全网误差总量为分母。分母有效时空组份额为零，
+  mean_ 为逐种子份额等权均值，无前缀的份额为全划分总量比。
 - oracle 表中 single 为最优单支，mix 为投影后凸组合最优，extra 为 single−mix，
   missed 为学习误差−mix。I 将真值截到候选区间，沿顶点与边求最优权重范围。
   J 使用同一组权重，在 float64 分块枚举八条残差零线和三条边的交点，

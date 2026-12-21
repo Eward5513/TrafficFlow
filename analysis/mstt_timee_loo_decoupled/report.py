@@ -9,8 +9,8 @@ import numpy as np
 from MSTT.loo_protocol import DAYS
 from analysis.mstt_timee_loo_ffn_softmix.common import rows, SEEDS
 from .files import ROUTERS, arrays, read, require, table, write
-from .statistics import (FAMILY_ROUTES, HIT_GROUPS, INTERVENTIONS, changes, hourly_transfer,
-                         rates, timee_support)
+from .statistics import (FAMILY_ROUTES, HIT_GROUPS, INTERVENTIONS, NETWORK_TERMS, PARTITIONS,
+                         changes, hourly_transfer, rates, timee_support)
 
 KEYS = dict(metrics="scheme",paired="candidate reference",interventions="role action expert",
             experts="family expert",utilization="family role expert",joint_hits="metric expert outcome",
@@ -19,9 +19,8 @@ KEYS = dict(metrics="scheme",paired="candidate reference",interventions="role ac
 LABELS = dict(S1="S1 等权参考",S1_selection="S1 候选选模",R="LOO-Refit",Joint="LOO-Joint",
               S2="LOO-Decoupled",E="TimeE")
 EXCLUDE = {"allowed","residual_corr","correlation_n","p05","p50","p95","road_bits","window_bits",
-           "I_miss_share","J_miss_share","I_miss_rate","J_miss_rate","network_gain","incidence",
-           "I_contribution","signed_contribution","gap_contribution","upper_gap_share","weight_gap_share",
-           "upper_gap_contribution","weight_gap_contribution"}
+           "I_miss_share","J_miss_share","I_miss_rate","J_miss_rate","incidence",
+           "upper_gap_share","weight_gap_share"}
 
 
 def ratio(a,b):
@@ -83,6 +82,8 @@ def paired_stats(items,field,seeds,dates):
 
 def rollup(root,split,name,seeds,dates,supports,expected):
     keys = ["group","level",*KEYS[name].split()]
+    network_fields = NETWORK_TERMS.get(name,{})
+    exclude = EXCLUDE.union(keys,network_fields)
     groups = defaultdict(dict)
     specific = {}
     for seed in seeds:
@@ -93,43 +94,49 @@ def rollup(root,split,name,seeds,dates,supports,expected):
                 count += 1
                 key = tuple(row[k] for k in keys)
                 require((seed,date) not in groups[key],(key,date))
-                groups[key][seed,date] = {k:float(v) for k,v in row.items() if k not in keys and k not in EXCLUDE and v}
+                groups[key][seed,date] = {k:float(v) for k,v in row.items() if k not in exclude and v}
                 if row.get("road_bits"):
                     specific[key,seed,date] = int(row["road_bits"],16),int(row["window_bits"],16)
             require(count==expected[seed,date][name],(path,count))
     dest = root/"summary"/split
     per_seed,summary = [],[]
+    network_points = len(dates)*277*1406
+    # Only assign zero contributions for empty groups of a fully observed series.
+    full = {}
+    if network_fields or name=="metrics":
+        for key,items in groups.items():
+            if key[:2]!=("all","0"):
+                continue
+            require(len(items)==len(seeds)*len(dates) and all(r["n"]==277*1406 for r in items.values()),
+                    (root,split,name,key,"incomplete network coverage"))
+            full[key[2:]] = items
     for key,items in sorted(groups.items()):
         label = dict(zip(keys,key))
         data = merge_items(items.values())
         measures = set(data)-{"n","opportunities","x","z","xx","zz","xz"}
         per,ratios = {},{}
-        network_points = len(dates)*277*1406
         derived = rates(name,data,network_points*len(seeds))
+        if network_fields or name=="metrics":
+            require(key[2:] in full,(root,split,name,key,"missing network denominator"))
+        if name=="metrics":
+            all_points = full[key[2:]]
+            for k in ("I","J"):
+                derived[k+"_share"] = ratio(data[k+"_sum"],sum(v[k+"_sum"] for v in all_points.values()))
         for s in seeds:
             sums = merge_items(r for (seed,d),r in items.items() if s==seed)
-            if not sums:
-                per_seed.append(dict(**label,seed=s,n=0,missing=1))
-                continue
-            means = normalized(sums,measures)
-            ratios[s] = rates(name,sums,network_points)
-            means.update(ratios[s])
-            if name=="paired":
-                for k in ("I","J"):
-                    means[k+"_contribution"] = -sums[k+"_gain"]/(len(dates)*277*1406)
+            if sums:
+                ratios[s] = rates(name,sums,network_points)
+            else:
+                # No conditional estimate. The seed still contributes its entire network denominator.
+                ratios[s] = {k:0.0 for k in network_fields if k in derived}
+                sums = {"n":0}
             if name=="metrics":
-                all_points = groups["all","0",label["scheme"]]
                 for k in ("I","J"):
                     denom = sum(v[k+"_sum"] for (seed,d),v in all_points.items() if seed==s)
-                    means[k+"_share"] = ratio(sums[k+"_sum"],denom)
-            if name=="experts" and sums.get("opportunities"):
-                means["I_contribution"] = sums["I_sum"]/(len(dates)*277*1406)
-                for k in ("I","J"):
-                    means[k+"_gt1_contribution"] = sums[k+"_gt1_gain"]/(len(dates)*277*1406)
-            if name=="interventions":
-                for k in ("I","J"):
-                    means[k+"_network_gain"] = sums[k+"_gain"]/(len(dates)*277*1406)
-            if name=="oracle":
+                    ratios[s][k+"_share"] = ratio(sums.get(k+"_sum",0.0),denom)
+            means = normalized(sums,measures)
+            means.update(ratios[s])
+            if name=="oracle" and sums["n"]:
                 for ref in ("equal","class","road","schedule"):
                     for k in ("I","J"):
                         gain = sums[k+"_"+ref+"_gain_high"]+sums[k+"_"+ref+"_gain_other"]
@@ -167,6 +174,27 @@ def rollup(root,split,name,seeds,dates,supports,expected):
     table(dest/(name+"_seeds.csv"),per_seed)
     table(dest/(name+".csv"),summary)
     return summary
+
+
+def check_contributions(result,seeds,points):
+    """Equal-size seeds and each exhaustive partition must recover the pooled contribution."""
+    for name,terms in NETWORK_TERMS.items():
+        totals = defaultdict(lambda:defaultdict(float))
+        for row in result[name]:
+            key = tuple(row[k] for k in KEYS[name].split())
+            for field,source in terms.items():
+                if source not in row:
+                    continue  # Only S2 final under has the two deficit terms.
+                value,pooled = row["mean_"+field],row[field]
+                expected = (-row[source] if name=="paired" else row[source])/points
+                require(row[field+"_seeds"]==len(seeds) and math.isclose(value,pooled,abs_tol=1e-10)
+                        and math.isclose(pooled,expected,abs_tol=1e-10),
+                        (name,key,row["group"],row["level"],field,value,pooled,expected))
+                totals[key,field][row["group"]] += pooled
+        for key,by_group in totals.items():
+            for group in PARTITIONS:
+                require(group in by_group and math.isclose(by_group[group],by_group["all"],abs_tol=1e-10),
+                        (name,key,group,"network contribution",dict(by_group)))
 
 
 def hourly(data):
@@ -299,16 +327,17 @@ def merge(root,split,scratch):
             and all(("I_gain" in r)==complete and ("J_gain" in r)==complete for r in result["experts"])
             and all(("E_I" in r)==complete for r in result["events"]),(root,split,"TimeE comparisons"))
     points = len(seeds)*len(dates)*277*1406
+    check_contributions(result,seeds,points)
     def global_count(name):
         return sum(r.get("opportunities",r["n"]) for r in result[name] if r["group"]=="all")
     for name,multiple in dict(experts=6,pairs=6,utilization=9,events=6,event_experts=12).items():
         require(global_count(name)==points*multiple,(root,split,name,global_count(name)))
     checks = dict(points=points,TimeE=timee,change_rows=len(dynamic),change_seed_rows=len(change_seeds),
-                  change_summary_rows=len(summary),axes=sorted(axes),
+                  change_summary_rows=len(summary),axes=sorted(axes),contribution_partitions=PARTITIONS,
                   daily_rows={k:sum(r[k] for r in expected.values()) for k in (*KEYS,"cases")},
                   summary_rows={k:len(result[k]) for k in (*KEYS,"cases")},
                   checked=["eligible","top1","strong","joint_hits","actual_gain","TimeE","cases","event_partition",
-                           "event_experts","S2_under_additivity","comparable_switches"])
+                           "event_experts","S2_under_additivity","comparable_switches","network_contributions"])
     write(root/"summary"/split/"qc.json",checks)
     result["changes"] = summary
     return result
@@ -542,8 +571,8 @@ def describe(root,split,results):
         row, = select(*args,**kw)
         return row
 
-    def comparison(candidate,reference,group="all",level=0):
-        records = select("paired",group,level,candidate=candidate,reference=reference)
+    def comparison(candidate,reference):
+        records = select("paired",candidate=candidate,reference=reference)
         if not records:
             return None
         record, = records
@@ -634,26 +663,25 @@ def describe(root,split,results):
         lines.append(f"相对 {name} 的 I 改善兑现率 {fmt(oracle.get('mean_I_'+name+'_realized'))}，"
                      f"J 兑现率 {fmt(oracle.get('mean_J_'+name+'_realized'))}。")
     contributions = {}
-    lines.append("以下贡献为组内 S2 误差减参照误差的和除以全网点数，负值表示改善。重叠组不能相加。")
+    lines.append("以下贡献为组内 S2 误差减参照误差的和除以全部种子的全网点数，负值表示改善。"
+                 "种子内空组的全网贡献为零，组内均值仅用有支持的种子。重叠组不能相加。")
     for group,level in [("cls",3),("true_zero",1),("C3_obs_ge5",1),*(("cls_obs",30+i) for i in range(5))]:
         data = select("oracle",group,level,role="S2")
         if not data:
             lines.append(f"- {group}={level} 缺支持。")
             continue
         r, = data
-        lines.append(f"- {group}={level} 共 {int(r['n'])} 点，双向区间外 I_mix 为 {r['mean_I_mix']:.5f}，"
+        lines.append(f"- {group}={level} 共 {int(r['n'])} 点，{r['seeds']} 个种子有支持，"
+                     f"双向区间外 I_mix 为 {r['mean_I_mix']:.5f}，"
                      f"I_learned−I_mix 为 {r['mean_I_missed']:.5f}。")
         effects = contributions[f"{group}={level}"] = {}
         for ref in ("Joint","R","E"):
             if ref=="E" and not complete:
                 continue
-            change = comparison("S2",ref,group,level)
-            if change is None:
-                lines.append(f"  - S2 相对 {LABELS[ref]} 的组内种子支持不完整。")
-                continue
-            effects[ref] = {k:change["mean_"+k+"_contribution"] for k in ("I","J")}
-            lines.append(f"  - S2 相对 {LABELS[ref]} 的全网差贡献为 I {effects[ref]['I']:.7f}，"
-                         f"J {effects[ref]['J']:.7f}。")
+            change = one("paired",group,level,candidate="S2",reference=ref)
+            effects[ref] = {k:change[k+"_contribution"] for k in ("I","J")}
+            lines.append(f"  - S2 相对 {LABELS[ref]} 的全网差贡献为 I {effects[ref]['I']:.7g}，"
+                         f"J {effects[ref]['J']:.7g}。")
     decisions["S2_contributions"] = contributions
     describe_direction(root,split,select,lines,decisions)
     decisions["changes"] = results["changes"]
