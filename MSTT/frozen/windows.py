@@ -22,9 +22,10 @@ def build(job, identity):
     graph, info = load_r_graph(Path(cfg["graph_path"]), r_nodes_path=Path(cfg["r_nodes"]),
                                window_node_mapping=base/"node_mapping.csv", expected_nodes=1406,
                                direction=cfg["spatial_direction"])
-    table = resolve_softmix_classes(cfg)
+    grouping = cfg.copy()
+    table = resolve_softmix_classes(grouping)
     require(info["node_ids"] == table["road_ids"] and info["graph_sha256"] == identity["sources"]["graph"]
-            and cfg["road_class_identity"] == identity["sources"]["classes"]
+            and grouping["road_class_identity"] == identity["sources"]["classes"]
             and digest(table["flow_decile"]) == identity["deciles_sha"]
             and cfg["schedule_sha256"] == identity["sources"]["schedule"], job["key"])
     e = teacher(cfg, graph, *target_scaler(base, task), identity)

@@ -217,8 +217,11 @@ def inspect(job, plan):
     graph, info = load_r_graph(Path(cfg["graph_path"]), r_nodes_path=Path(cfg["r_nodes"]),
                                window_node_mapping=Path(package["node_mapping"]), expected_nodes=1406,
                                direction=cfg["spatial_direction"])
-    table = resolve_softmix_classes(cfg)
-    require(cfg["road_class_identity"] == src["classes"] and info["node_ids"] == table["road_ids"] == prior["road"]
+    # The resolver adds class provenance in-place. It belongs to the private
+    # branches only. Keep the model config of the native parent untouched.
+    grouping = cfg.copy()
+    table = resolve_softmix_classes(grouping)
+    require(grouping["road_class_identity"] == src["classes"] and info["node_ids"] == table["road_ids"] == prior["road"]
             and info["graph_sha256"] == src["graph"] == meta["graph"]["graph_sha256"]
             and len(set(info["node_ids"])) == 1406 and np.array_equal(table["road_class_id"], prior["cls"]), ds)
     cal = load_calendar()
