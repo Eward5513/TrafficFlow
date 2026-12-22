@@ -259,7 +259,10 @@ class Split:
 
     def paired_tables(self):
         available = [p for p in CORE if p[1] != "E" or self.paired]
-        full = available+[(r, r+"_"+x) for r in ROUTES for x in STATIC]
+        # S2 vs schedule belongs to both lists, but has one set of paired observations.
+        static = [(r, r+"_"+x) for r in ROUTES for x in STATIC]
+        full = list(dict.fromkeys(available + static))
+        need(len(full) == (26 if self.paired else 22), (self.f, self.split, full))
         aggregates = {(group(r), (r["candidate"], r["reference"])): r for r in self.rows("paired")}
         for r in self.rows("paired_seeds"):
             g, pair, s = group(r), (r["candidate"], r["reference"]), int(r["seed"])
