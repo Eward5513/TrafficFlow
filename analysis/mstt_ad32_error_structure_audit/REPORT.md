@@ -120,3 +120,5 @@ D-post 用 D 已保存的 Head 输出和权重，在推理时改成联合下界�
 - PASS exclusive_contribution_sum: 30min D sum=0.9999999999304332
 
 合计 PASS 13，FAIL 0，WARNING 0，NOT_APPLICABLE 1。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

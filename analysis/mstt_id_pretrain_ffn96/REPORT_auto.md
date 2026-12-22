@@ -45,3 +45,5 @@ Machine-written summary. The reviewed narrative is in `REPORT.md`.
 - summary: ok
 - copy_clusters: ok
 - figures: ok
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

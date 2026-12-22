@@ -2,7 +2,7 @@
 
 ## 1. 数据来源、日期范围与统计方法
 
-统计对象是 `/data5/tzhang174/TrafficFlow/xuancheng26/simulation_data/fcd_data_3s` 中 3 秒信号相位批次的原始 SUMO 输出。仿真配置为 begin=0、end=86400、step-length=1 秒，FCD 采样周期也是 1 秒。时间 0 对应该仿真日的 00:00，与现有动态渗透率代码里的日内分段一致。
+统计对象是 `$TRAFFICFLOW_DATA_ROOT/xuancheng26/simulation_data/fcd_data_3s` 中 3 秒信号相位批次的原始 SUMO 输出。仿真配置为 begin=0、end=86400、step-length=1 秒，FCD 采样周期也是 1 秒。时间 0 对应该仿真日的 00:00，与现有动态渗透率代码里的日内分段一致。
 
 目录中实际有 29 天：2023_04_01 至 2023_04_30，其中没有 2023-04-09，包含 2023-04-30。2023-04-09 在路线修复阶段作为重复日移除，因此它不在这批 FCD 中。训练划分同样是这 29 天。本次没有补造 4 月 9 日，也没有丢弃 4 月 30 日。
 
@@ -192,3 +192,5 @@ FCD 时间步间隙 0，车辆时间回退 0，同一时间步重复记录 0，�
 自动验收通过：区间计数之和等于总体；≥120 分钟 ≤ ≥60 分钟 ≤ ≥30 分钟；跨越 2 小时边界的行程同时跨越 1 小时和 30 分钟边界；已完成行程没有负持续时间；tripinfo 没有重复车辆 ID。
 
 图：`figures/duration_distribution.png`，`figures/boundary_crossing.png`。
+
+[查找本批原件和旧提交](../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

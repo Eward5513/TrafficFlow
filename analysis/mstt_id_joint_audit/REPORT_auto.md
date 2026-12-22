@@ -6,10 +6,10 @@
 ## 训练状态
 | 频率 | 状态 | 运行目录 |
 | --- | --- | --- |
-| 30min | completed | /data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_54b8332a |
-| 1h | completed | /data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_dfa0d761 |
-| 2h | completed | /data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_495e79eb |
-| day | completed | /data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_2f2f3d1f |
+| 30min | completed | $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_54b8332a |
+| 1h | completed | $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_dfa0d761 |
+| 2h | completed | $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_495e79eb |
+| day | completed | $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/joint_nid16_tow16_value32_tsf64_ffn176/seed_42/20261205T223915_2f2f3d1f |
 
 ## 审计任务
 | 任务 | 状态 | 重试 |
@@ -89,3 +89,5 @@
 ![joint_vs_references_test.png](figures/joint_vs_references_test.png)
 ![compression_pareto.png](figures/compression_pareto.png)
 ![frozen_interventions.png](figures/frozen_interventions.png)
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

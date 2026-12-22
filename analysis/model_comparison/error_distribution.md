@@ -71,3 +71,5 @@ S2S 同一设置：0 MAE 0.284 / 偏差 0.263，(0,2] MAE 1.578 / 偏差 0.285�
 图：`figures/error/legacy_bias_bins_inflow_p05.png`、`figures/error/s2s_bias_bins_inflow_p05.png`、`figures/error/s2s_bias_bins_accumulation_start_p05.png`。
 
 分箱、时段和道路三分位的全部数字分别在 `tables/bias_by_magnitude.csv`、`tables/temporal_by_period.csv` 和 `tables/spatial_by_flow_tercile.csv`。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

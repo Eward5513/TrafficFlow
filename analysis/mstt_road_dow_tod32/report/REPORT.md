@@ -344,3 +344,4 @@ epoch 为 0 起始索引，共 100 个 epoch、无早停。`train_loss` 是训�
 
 ![选中表的星期两两距离](figures/fig5_weekday_distance.png)
 
+[查找本批原件和旧提交](../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
