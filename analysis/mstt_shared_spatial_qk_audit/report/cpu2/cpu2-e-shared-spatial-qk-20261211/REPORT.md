@@ -156,10 +156,12 @@ A reverse corridor is the unique road whose from_junction/to_junction swap. A[qu
 
 路径相对本轮目录。
 
-- [样本](manifests/)
-- [逐目标配对](pairs/)
-- [梯度](gradients/)
-- [任务汇总](tasks/)
-- [提交清单](COMMIT_MANIFEST.json)
+- 样本（CPU2 归档 `manifests/`）
+- 逐目标配对（CPU2 归档 `pairs/`）
+- 梯度（CPU2 归档 `gradients/`）
+- 任务汇总（CPU2 归档 `tasks/`）
+- 提交清单（CPU2 归档 `COMMIT_MANIFEST.json`）
 
 主指标是反归一化的 projected inflow MAE。raw inflow 和其他三状态在配对 CSV 里。梯度主损失是同一单位的 projected inflow MAE；原训练损失的 cosine 在梯度任务 JSON 的 training_loss_morning_evening。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

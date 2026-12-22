@@ -32,3 +32,5 @@
 损失最优 checkpoint 在 1 小时和 2 小时与 inflow 最优是同一次。30 分钟的损失最优测试 inflow MAE 低 0.002，全天高 0.007。选模规则不改变和 5%–15% 的高低关系。
 
 目录是 `datasets/variable_<period>_p5_p35/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p35/state_aux_gate_adaptive32_projected_all_monitor/seed_42/<run_id>/`。`<period>` 分别是 `30min`、`1h`、`2h`、`day`。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

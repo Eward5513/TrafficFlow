@@ -134,3 +134,5 @@ GPU3 完成后可以用同一入口把频率改成 `30min,1h,2h,day` 并换一�
 - nid_ffn64 1h: no complete 100-epoch run in the scheduler record or on the result roots
 
 测试集指标只在 Q1 里描述，没有用来选 K、做预处理、选 checkpoint、挑干预窗口或改任何超参数。
+
+[查找本批原件和旧提交](../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

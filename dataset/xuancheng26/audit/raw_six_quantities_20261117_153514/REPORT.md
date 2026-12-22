@@ -25,7 +25,7 @@
 
 全量单元格数 n=11,742,912。固定观测是 p05/p10/p20/p30/p40/p50/p70，种子 42–46。核心波动观测是 p5_p15 与 p10_p20，各有 30min/1h/2h/day，种子 42–46。p5_p35 的四种频率另列，不混进核心对照。部分观测的主表按种子分开；种子之间再给均值、标准差和最小最大。
 
-I/O/A 来自已发布日文件，并与 `sequence_targets_12step/*/full_raw` 核对。V/C/U 来自每个仿真日一次 FCD 流式扫描，29 个日期工人同时跑。抽样名单没有重抽。扫描缓存在 `/tmp/xuancheng26_raw_audit_20261117/cache`，没有写入 `training_data`。
+I/O/A 来自已发布日文件，并与 `sequence_targets_12step/*/full_raw` 核对。V/C/U 来自每个仿真日一次 FCD 流式扫描，29 个日期工人同时跑。抽样名单没有重抽。扫描缓存在 `$HISTORICAL_TMP/xuancheng26_raw_audit_20261117/cache`，没有写入 `training_data`。
 
 计数分位数来自全部单元格，方法是 NumPy 的 linear percentile。速度单元格均值用 float32 保存后再算分位数。快照层直方图是 1 km/h 分箱，格内快照分位数只对全量计算，分辨率 1 km/h。格内速度标准差由快照和与平方和精确得到，直方图步长 0.5 km/h。
 
@@ -138,18 +138,19 @@ R 图有向边 3,877 条，方向是邻接矩阵的 source→target。边上流�
 
 ## 可信度
 
-29 天的 FCD 时钟完整天数是 29。扫描记录数 5,175,064,569，进入 V/C 的有效快照 4,923,550,497。排除 internal lane 251,514,072 条、未知 lane 0 条、负速度 0 条、非有限速度 0 条；超过 40 m/s 但仍保留的快照 0 条。时间空洞 0 个，非整数时刻 0 个。读取过程中源文件大小或 mtime 发生变化的日期：无。四状态与 full_raw 的不一致：没有发现绝对差超过 1e-6 的单元格。 与已有 traffic_observations 比较了 1160 个组日，C 不一致单元格 0，V 的最大绝对差 7.62939453125e-06。固定渗透率嵌套被破坏的记录 0 条，部分观测 C 大于全量的记录 0 条。代码版本 a5eb60206d91，脚本 695fa4dd881d。工人日志在 `/home/tzhang174/TrafficFlow/dataset/xuancheng26/audit/raw_six_quantities_20261117_153514/logs/scan_progress.jsonl`。
+29 天的 FCD 时钟完整天数是 29。扫描记录数 5,175,064,569，进入 V/C 的有效快照 4,923,550,497。排除 internal lane 251,514,072 条、未知 lane 0 条、负速度 0 条、非有限速度 0 条；超过 40 m/s 但仍保留的快照 0 条。时间空洞 0 个，非整数时刻 0 个。读取过程中源文件大小或 mtime 发生变化的日期：无。四状态与 full_raw 的不一致：没有发现绝对差超过 1e-6 的单元格。 与已有 traffic_observations 比较了 1160 个组日，C 不一致单元格 0，V 的最大绝对差 7.62939453125e-06。固定渗透率嵌套被破坏的记录 0 条，部分观测 C 大于全量的记录 0 条。代码版本 a5eb60206d91，脚本 695fa4dd881d。工人日志在 `$TRAFFICFLOW_CODE_ROOT/dataset/xuancheng26/audit/raw_six_quantities_20261117_153514/logs/scan_progress.jsonl`。
 
 ## 怎样重跑
 
 ```bash
-python3 /tmp/xuancheng26_raw_audit_20261117/audit_scan.py self-check
-python3 /tmp/xuancheng26_raw_audit_20261117/audit_scan.py validate --cache /tmp/xuancheng26_raw_audit_20261117/cache --fcd gz
-python3 /tmp/xuancheng26_raw_audit_20261117/audit_scan.py scan --cache /tmp/xuancheng26_raw_audit_20261117/cache --output <audit_dir> --workers 29 --fcd gz
-python3 /tmp/xuancheng26_raw_audit_20261117/audit_aggregate.py --cache /tmp/xuancheng26_raw_audit_20261117/cache --output <audit_dir>
+python3 $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/audit_scan.py self-check
+python3 $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/audit_scan.py validate --cache $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/cache --fcd gz
+python3 $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/audit_scan.py scan --cache $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/cache --output <audit_dir> --workers 29 --fcd gz
+python3 $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/audit_aggregate.py --cache $HISTORICAL_TMP/xuancheng26_raw_audit_20261117/cache --output <audit_dir>
 ```
 
 扫描支持 `--resume`。缓存身份包括脚本版本、节点顺序、物理定义、split manifest，以及每个源文件的大小和 mtime。输入变了就不会复用旧缓存。
 
 主要文件：`tables/marginal/by_group.csv`，`tables/temporal/full_by_bin.csv`，`tables/roads/full.csv`，`tables/joint/correlation_full.csv`，`tables/speed_count/summary.csv`，`tables/sampling/paired_by_group.csv`，`quality/checks.json`。
 
+[查找本批原件和旧提交](../../../../analysis/AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

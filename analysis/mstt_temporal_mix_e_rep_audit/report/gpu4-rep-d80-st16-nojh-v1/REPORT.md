@@ -178,3 +178,5 @@ static_energy 的绝对能量为每表平均向量平方范数，等于宽度乘
 - day/d80_nojh_st16 gpu_condition — ValueError: full validation mismatch; see gpu_baseline_reconciliation.csv
 - day/d80_nojh_st16 gpu_probes — ValueError: full validation mismatch; see gpu_baseline_reconciliation.csv
 - day/d80_nojh_st16 gpu_replay — ValueError: full validation mismatch; see gpu_baseline_reconciliation.csv
+
+[查找本批原件和旧提交](../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

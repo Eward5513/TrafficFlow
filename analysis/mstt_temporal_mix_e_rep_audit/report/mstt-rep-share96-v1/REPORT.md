@@ -170,3 +170,7 @@ tables/details 按频率、来源、阶段组织。训练 probe、逐窗口和�
 ## 失败及未解锁任务
 
 - 1h/Full/gradient/10/B failed ValueError("{'context': (('Full', 10, 2009, 'inflow'), 'raw'), 'max_abs': 8.344650268554688e-06, 'relative': 1.5228685933166975e-06, 'atol': 1e-06, 'rtol': 0.0001}")
+
+本版仍为 partial。32 个训练槽位中 28 个完成训练，4 个采用通过验收的既有训练。审计项 `1h/Full/gradient/10/B` 失败，未完成的输出也已存档。
+
+[查找本批原件和旧提交](../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

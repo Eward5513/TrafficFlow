@@ -78,3 +78,5 @@
 冻结前向和探针统计在 `ffn_activation_statistics.csv`、`ffn_residual_statistics.csv`。梯度 RMS 已按参数个数开方归一。表征表是 `embedding_comparison.csv`。
 
 曲线图是 `figures/val_inflow_curves.png` 和 `figures/test_inflow_bars.png`。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
