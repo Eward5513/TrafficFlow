@@ -10,7 +10,7 @@ from torch.utils.data import default_collate
 
 from MSTT.class_time_data import require
 from MSTT.model.adaptive_spectrum import summarize_adaptive_table
-from MSTT.rep_config import SPEC
+from MSTT.rep_config import NID, SPEC
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, digest, read, sha, write
 
 ROOT = "monitoring/representation_v1"
@@ -22,7 +22,12 @@ def fingerprint(tensor):
     return hashlib.sha256(tensor.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
 
 
-def spectrum(module):
+@torch.no_grad()
+def spectrum(module, nodes=None):
+    if module.index_mode == "nid_generated":
+        _, table = module.tables(nodes.weight)
+        result = summarize_adaptive_table(table.transpose(0, 1).cpu().numpy())
+        return dict(result, parameter_count=sum(p.numel() for p in module.parameters()), **module.summary())
     table = module.adaptive_embedding.detach()
     if table.ndim == 4:
         # Feature spectrum over the full product, one position at a time.
@@ -56,6 +61,10 @@ def verify(directory, config, count):
     require(identity["representation"], config["representation"], "snapshot layout")
     require(identity["run_id"], config["run_id"], "snapshot owner")
     require(sha(root / "initial.pt"), identity["initial_sha"], "initial weights")
+    if config["representation"]["layout"] == "nid_generated":
+        require(sha(root / "pair.pt"), identity["pair_sha"], "initial predictions")
+        require(identity["parameters"], config["representation"]["parameters"], "parameter count")
+        check(identity["matched_fresh_E"], "unpaired initialization")
     if count:
         first = read(directory/"time_first_step.json")
         require(first["time_slice"], [48, 56 if config["time_layout"] == "tod_only" else 64], "first step")
@@ -217,6 +226,91 @@ class Evidence:
                     target_hits=hits[-1], uncovered=float((hits == 0).mean()),
                     peak_bytes=torch.cuda.max_memory_allocated(self.run.device))
         if self.model.adaptive is not None:
-            info["spectrum"] = spectrum(self.model.adaptive)
+            info["spectrum"] = spectrum(self.model.adaptive, self.model.embedding.node_embedding)
         write(self.root / f"epoch_{n}.json", info)
         verify(self.run.run_dir, self.run.config, n)
+
+
+class GeneratorEvidence(Evidence):
+    """Observe two distinct edges of the very same AdamW step, before clipping."""
+    @torch.no_grad()
+    def initialize(self, model):
+        from MSTT.model import MSTT
+        from MSTT.trainer import move_batch, predict_with_aux
+
+        self.model, self.module, self.shared = model, model.adaptive, True
+        require([1, *SNAPS], NID["snapshots"], "snapshot protocol")
+        total = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        require(total, self.rep["parameters"], "trainable count")
+        require(sum(p.numel() for p in model.parameters()), total, "parameter count")
+        check("adaptive.adaptive_embedding" not in model.state_dict(), "unexpected free table")
+        path = self.root / "identity.json"
+        if path.exists():
+            recorded = read(path)
+            verify(self.run.run_dir, self.run.config, 0)
+            require(recorded["data"], self.run.data_file_sha256, "training data")
+            self.identity = digest(recorded)
+            # A pre-commit interruption can leave the initial evidence without a last.
+            if not (self.run.run_dir/"last_checkpoint.pt").exists():
+                from MSTT.run_contract import _torch_load
+                model.load_state_dict(_torch_load(self.root/"initial.pt"), strict=True)
+            return
+        check(not (self.run.run_dir/"last_checkpoint.pt").exists(), "missing initial evidence on resume")
+        z = model.embedding.node_embedding.weight
+        if self.module.road_mean is not None:
+            self.module.road_mean.copy_(self.module.generator(z).reshape(1406, 12, 32).mean(1))
+        h, f = self.module.tables(z)
+        after = torch.get_rng_state()
+        with torch.random.fork_rng(devices=[]):
+            torch.set_rng_state(self.before_init)
+            cfg = replace(model.config, representation=None, adaptive_embedding_index_mode="relative_position")
+            ref = MSTT(cfg, self.run.graph, target_mean=self.run.mean_y, target_std=self.run.std_y)
+            check(torch.equal(after, torch.get_rng_state()), "fresh E RNG stream")
+            for name, param in ref.named_parameters():
+                if not name.startswith("adaptive."):
+                    check(torch.equal(param, model.get_parameter(name).cpu()), name)
+            del ref
+        model.eval()
+        batch = move_batch(default_collate([self.run.datasets["train"][1]]), self.run.device)
+        out = predict_with_aux(model, batch, amp="none", device=self.run.device)
+        pair = {"H": h.cpu(), "F": f.cpu(), **{k: out[k].cpu() for k in ("raw_pred", "final_pred")}}
+        model.train()
+        record = dict(run_id=self.run.config["run_id"], data=self.run.data_file_sha256, representation=self.rep,
+                      parameters=total, first_batch=0, checkpoints=NID["snapshots"], sample=1,
+                      input_hashes={k: fingerprint(t) for k, t in batch.items() if torch.is_tensor(t)},
+                      matched_fresh_E=True, embedding=model.embedding_summary(), rng=fingerprint(after),
+                      rms=float(f.square().mean().sqrt()), position_mean=f.mean((0, 2)).cpu().tolist(),
+                      position_std=f.std((0, 2), unbiased=False).cpu().tolist(),
+                      initial_hashes={k: fingerprint(v) for k, v in model.named_parameters()},
+                      initial_sha=save(self.root/"initial.pt", model.state_dict()),
+                      pair_sha=save(self.root/"pair.pt", pair))
+        write(path, record)
+        self.identity = digest(record)
+
+    def start(self, batch, epoch, index):
+        super().start(batch, epoch, index)
+        if self.pending:
+            def capture_direct(z):
+                z.retain_grad()
+                self.direct = z
+            self.model.embedding.observe_direct = capture_direct
+
+    def backward(self, outputs, loss):
+        gradients = {name: p.grad.detach().cpu().clone() for name, p in self.model.named_parameters()
+                     if p.grad is not None}
+        direct, generated, h = [t.grad.detach().cpu() for t in (self.direct, self.z, self.table)]
+        total = gradients["embedding.node_embedding.weight"]
+        check(torch.allclose(direct + generated, total, atol=1e-6, rtol=1e-4), "NID gradient closure")
+        if self.module.road_mean is not None:
+            check(float(h.sum(1).abs().max()) <= 1e-6, "position gradient centering")
+        self.pending.update(loss=float(loss.detach()), direct=direct, generated=generated, h_grad=h,
+                            gradients=gradients, prediction={k: outputs[k].detach().cpu()
+                                                            for k in ("raw_pred", "final_pred")})
+        del self.direct, self.z, self.table, self.module.observe_use, self.model.embedding.observe_direct
+
+    def updated(self, norm, scale, skipped):
+        check(not skipped and np.isfinite(norm), "invalid first update")
+        delta = {k: v.detach().cpu() - self.pending["before"][k] for k, v in self.model.named_parameters()}
+        self.pending.update(norm=norm, clip=scale, delta=delta)
+        self.step = save(self.root / f"step_{self.pending['epoch']}.pt", self.pending)
+        self.pending = None

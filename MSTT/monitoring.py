@@ -1628,6 +1628,8 @@ class RunMonitor:
         }
         if config.get("use_class_time_embedding") or config.get("representation"):
             params = dict(self.model.named_parameters())
+            if (config.get("representation") or {}).get("layout") == "nid_generated":
+                catalog.update({name: True for name in params if name.startswith("adaptive.")})
             for name in ("embedding.time_tables.tod", "embedding.time_tables.jointhour",
                          "class_time.st_table", "class_time.pe_table"):
                 catalog[name] = name in params

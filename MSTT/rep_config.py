@@ -1,10 +1,24 @@
-"""Share96 experiments are opt-in. Do not add their fields to legacy default dictionaries."""
+"""Opt-in representation profiles. Keep legacy default dictionaries unchanged."""
 from MSTT.class_time_data import (CODE, CONFIG_PATH, DATASETS, W112, binding_fields, config_identity,
                                   expected_values, is_binding_field, reference_values, require)
 from MSTT.model.representation import layout_fields
 from analysis.mstt_temporal_mix_e_stage2_audit.common import digest, read
 
 SPEC = read(CODE / "MSTT/configs/temporal_mix_e_rep/share96.json")
+NID = read(CODE / "MSTT/configs/temporal_mix_e_rep/nidgen96.json")
+
+
+def nid_config(freq, arm):
+    suffix, hidden, independent, count = NID["arms"][arm]
+    rep = dict(version=NID["version"], layout=NID["layout"], protocol=digest(NID), arm=arm,
+               hidden=hidden, activation="gelu" if hidden else None, bias=True, independent_mean=independent,
+               initialization=NID["init"], parameters=count)
+    return {**reference_values(), **layout_fields(rep["layout"]), "representation": rep,
+            "experiment_id": "state_aux_gate_nidgen96_v1_" + suffix,
+            "save_validation_predictions": True, "dataset_id": DATASETS[freq],
+            "reference_config_path": CONFIG_PATH, "device": "cuda:0",
+            "sampling_root": f"xuancheng26/training_data_3s/datasets/{DATASETS[freq]}/sampling_seeds",
+            "output_root": "xuancheng26/training_results_3s/MSTT"}
 
 
 def profile(frequency, arm, slots=None):
@@ -21,6 +35,14 @@ def experiment(arm):
 def check_profile(config):
     rep = config["representation"]
     freq = next(f for f, ds in DATASETS.items() if ds == config["dataset_id"])
+    if rep["layout"] == "nid_generated":
+        require(config.get("class_time_parent"), None, "fresh training")
+        for key, value in nid_config(freq, rep["arm"]).items():
+            if key == "reference_config_path":
+                require((CODE/config[key]).resolve(), CODE/value, key)
+            elif key not in ("output_root", "sampling_root", "device"):
+                require(config.get(key), value, key)
+        return
     require(rep, profile(freq, rep["arm"], rep.get("slots")), "representation protocol")
     require(config["experiment_id"], experiment(rep["arm"]), "experiment")
     require(config.get("class_time_parent"), None, "fresh training")

@@ -17,7 +17,7 @@ import torch
 from torch import nn
 
 from MSTT.model.adaptive_embedding import AdaptiveEmbedding
-from MSTT.model.representation import PositionTable, validate as validate_representation
+from MSTT.model.representation import GeneratedPositions, PositionTable, validate as validate_representation
 from MSTT.class_time_config import channels, validate_layout
 from MSTT.model.class_time_embedding import ClassTimeEmbedding
 from MSTT.model.embedding import InputEmbedding, resolve_embedding_dims
@@ -242,6 +242,7 @@ class MSTT(nn.Module):
             self.stock_head = None
         # After the head so a run keeps embedding → block → head → adaptive.
         self.adaptive = (
+            GeneratedPositions(config.representation) if rep == "nid_generated" else
             PositionTable(config, self.embedding) if rep and config.use_adaptive_embedding else
             AdaptiveEmbedding(input_window=config.input_window, num_nodes=config.num_nodes,
                               d_model=adaptive_dim, fusion=config.adaptive_embedding_fusion,
@@ -421,7 +422,9 @@ class MSTT(nn.Module):
         concatenation, on the tensor that enters temporal attention.
         """
         hidden = self.embedding(values, time_of_day, day_of_week, day_type=day_type)
-        if isinstance(self.adaptive, PositionTable):
+        if isinstance(self.adaptive, GeneratedPositions):
+            hidden = self.adaptive(hidden, self.embedding.node_embedding.weight)
+        elif isinstance(self.adaptive, PositionTable):
             hidden = self.adaptive(hidden, time_of_day, day_type, self.embedding.dropout)
         elif self.adaptive is not None:
             hidden = self.adaptive(hidden, time_of_day, day_of_week)
@@ -771,8 +774,10 @@ class MSTT(nn.Module):
                     ),
                 }.get(self.adaptive.index_mode, "[relative_position, road, width]"),
                 "initialization": None if not adaptive_on else dict(self.adaptive.init_info),
-                "shape": None if not adaptive_on else list(self.adaptive.adaptive_embedding.shape),
-                "parameters": 0 if not adaptive_on else int(self.adaptive.adaptive_embedding.numel()),
+                "shape": (None if not adaptive_on else [12, 1406, 32] if isinstance(self.adaptive, GeneratedPositions)
+                          else list(self.adaptive.adaptive_embedding.shape)),
+                "parameters": 0 if not adaptive_on else sum(p.numel() for p in self.adaptive.parameters()),
+                **(self.adaptive.summary() if isinstance(self.adaptive, GeneratedPositions) else {}),
             },
             "inflow_statistics": (
                 {"enabled": False, "status": "disabled", "daily_parameters": 0, "hourly_parameters": 0}

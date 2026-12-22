@@ -16,7 +16,7 @@ def layout_fields(layout):
         return dict(use_class_time_embedding=True, use_adaptive_embedding=False, adaptive_embedding_dim=None,
                     use_node_embedding=True, node_embedding_dim=16, base_embedding_dim=64,
                     adaptive_embedding_index_mode="relative_position", time_layout="tod_jointhour")
-    width = {"slots": 32, "absorb_node": 48, "position_node_hour": 56}[layout]
+    width = {"slots": 32, "absorb_node": 48, "position_node_hour": 56, "nid_generated": 32}[layout]
     return dict(use_class_time_embedding=False, use_adaptive_embedding=True, adaptive_embedding_dim=width,
                 use_node_embedding=width == 32, node_embedding_dim=16 if width == 32 else 0,
                 base_embedding_dim=96-width, time_layout="tod_only" if width == 56 else "tod_jointhour",
@@ -26,7 +26,7 @@ def layout_fields(layout):
 def validate(config):
     rep = config.get("representation")
     if rep is None:
-        if config.get("adaptive_embedding_index_mode") in ("slots", "absorb_node", "position_node_hour"):
+        if config.get("adaptive_embedding_index_mode") in ("slots", "absorb_node", "position_node_hour", "nid_generated"):
             raise ValueError("missing versioned representation")
         return
     required = dict(num_nodes=1406, input_window=12, steps_per_day=288, d_model=96,
@@ -41,6 +41,50 @@ def validate(config):
         slot_check(rep["slots"])
     elif "slots" in rep:
         raise ValueError("unexpected slot mapping")
+    if rep["layout"] == "nid_generated" and (
+        rep["hidden"] not in (0, 64) or rep["activation"] != ("gelu" if rep["hidden"] else None)
+        or rep["bias"] is not True or type(rep["independent_mean"]) is not bool
+    ):
+        raise ValueError("unsupported position generator")
+
+
+class GeneratedPositions(nn.Module):
+    """Only the caller owns the road embedding. No saved or cached effective table."""
+    index_mode = "nid_generated"
+    d_model = 32
+
+    def __init__(self, rep):
+        super().__init__()
+        # Keep all later modules and the training RNG on the original initialization stream.
+        nn.init.xavier_uniform_(torch.empty(12, 1406, 32))
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(42)
+            self.generator = (nn.Sequential(nn.Linear(16, 64), nn.GELU(), nn.Linear(64, 384))
+                              if rep["hidden"] else nn.Linear(16, 384))
+        # Fresh training sets the mean once on the training device before AdamW is built.
+        self.road_mean = nn.Parameter(torch.zeros(1406, 32)) if rep["independent_mean"] else None
+        self.init_info = dict(protocol=rep["initialization"], seed=42, hidden=rep["hidden"])
+
+    def tables(self, z):
+        h = self.generator(z).reshape(1406, 12, 32)
+        if self.road_mean is None:
+            return h, h
+        return h, self.road_mean[:, None] + (h - h.mean(1, keepdim=True))
+
+    def forward(self, hidden, z):
+        branch = z.view_as(z)
+        h, effective_table = self.tables(branch)
+        observe(self, branch, h)
+        tail = effective_table.transpose(0, 1).unsqueeze(0).expand(hidden.size(0), -1, -1, -1)
+        return torch.cat((hidden, tail), -1)
+
+    def summary(self):
+        return dict(generated_shape=[1406, 12, 32], persistent_table=False,
+                    generator={name: list(p.shape) for name, p in self.generator.named_parameters()},
+                    generator_parameters=sum(p.numel() for p in self.generator.parameters()),
+                    road_mean=None if self.road_mean is None else list(self.road_mean.shape),
+                    mean_parameters=0 if self.road_mean is None else self.road_mean.numel(),
+                    input_parameter="embedding.node_embedding.weight")
 
 
 def effective(name, table, mode):

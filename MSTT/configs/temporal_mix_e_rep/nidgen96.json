@@ -1,0 +1,22 @@
+{
+  "batch": "mstt-rep-nidgen96-gpu1-v1",
+  "reference": "MSTT/configs/time_decomposition/tod_jointhour.json",
+  "version": 1,
+  "layout": "nid_generated",
+  "init": "fresh_e_draw_isolated_cpu42_mean_once_v1",
+  "arms": {
+    "A": ["linear_full", 0, false, 166088],
+    "B": ["mlp_full", 64, false, 185608],
+    "C": ["linear_centered_s32", 0, true, 211080],
+    "D": ["mlp_centered_s32", 64, true, 230600]
+  },
+  "sources": {
+    "30min": "20261208T170949_d053eed0_e",
+    "1h": "20261208T170949_cb11c8bc_e",
+    "2h": "20261208T170949_925ad5a3_e",
+    "day": "20261208T170949_c53c3cc0_e"
+  },
+  "snapshots": [1, 10, 30, 60, 90, 100],
+  "review_mean": 0.010,
+  "review_max": 0.020
+}

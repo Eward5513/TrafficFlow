@@ -369,6 +369,9 @@ class InputEmbedding(nn.Module):
             if nodes != self.num_nodes:
                 raise ValueError(f"node axis {nodes} != embedding table {self.num_nodes}")
             weight = self.node_embedding.weight
+            if hasattr(self, "observe_direct"):
+                weight = weight.view_as(weight)
+                self.observe_direct(weight)
             if getattr(self, "center_nodes", False):
                 weight = weight - weight.mean(0, keepdim=True)
             node = weight[None, None, :, :]

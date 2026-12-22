@@ -94,7 +94,7 @@ def restore(audit, key, role, device):
     for name, table in tables.items():
         require(tuple(table.shape), shapes[name], name)
         check(bool(torch.isfinite(table).all()), name)
-    if job.get("share96"):
+    if job.get("share96") or job["kind"] == "nidgen":
         require(raw["representation"], job["representation"], "versioned identity")
     elif not stage and role == MAIN:
         require(array_sha256(tables["nid"].detach().cpu().numpy()), job["anchor"]["nid_sha256"], "NID")
@@ -113,6 +113,11 @@ def restore(audit, key, role, device):
         counts["frozen"] = counts["total"] - counts["trainable"]
         require(counts["frozen"], 25184 if job.get("policy") else 0, "restored frozen count")
     expected = 539904 if job["kind"] == "e" else 0
+    if job["kind"] == "nidgen":
+        rep = job["representation"]
+        expected = (26048 if rep["hidden"] else 6528) + (44992 if rep["independent_mean"] else 0)
+        require(counts["total"], rep["parameters"], "restored generator structure")
+        check("adaptive.adaptive_embedding" not in params, "free table present")
     if job.get("share96") and not stage:
         expected = {"slots": 163200, "absorb_node": 809856, "position_node_hour": 45351936}[rep["layout"]]
         tables["adaptive"] = model.adaptive.adaptive_embedding
