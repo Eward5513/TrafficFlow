@@ -148,3 +148,5 @@ NID：30min: 0.02:守住(0.93%)，0.005:守住(0.43%)，0.01:守住(0.43%)，0.0
 ![frozen_interventions.png](figures/frozen_interventions.png)
 
 详细数据见本目录 CSV；完整的自动汇总见 `REPORT_auto.md`。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

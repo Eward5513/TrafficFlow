@@ -40,3 +40,4 @@ D 组 NID 的监控更新汇总有 12 行，来自各运行的 `monitoring/updat
 
 奇异值、累计方差、维度相关、PCA/t-SNE、秩与分类、NID–Adaptive CKA 在 `figures/`。
 
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

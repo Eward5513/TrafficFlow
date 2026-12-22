@@ -2203,3 +2203,5 @@ Valid comparable dates per source: {'am': 8, 'off': 8, 'pm': 8}. Below threshold
 - 没有记录到缺项。
 
 audit id `gpu1-base-ffn-functional-p5-p15`。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

@@ -2,7 +2,7 @@
 
 本批次按验证集锁定每个频率的 36 个模型和常数。预先关注 I4/F1/R2。下表流入 MAE 的单位为辆/5 分钟。改善为 T 的 MAE 减方法 MAE，正数更好。五次采样等权，± 为样本标准差。
 
-计算检查通过。最终交付验收见 [QC](QC.json)。
+计算检查通过。最终交付验收见 QC（CPU2 归档 `QC.json`）。
 
 prepare 4 | cache_q 8 | fit 144 | selection_lock 4 | test_data 4 | test_q 8 | baseline 4 | finish 144 | publish 144 | archive 144 | replay 144 | audit 144 | epochs 14400
 
@@ -81,7 +81,7 @@ prepare 4 | cache_q 8 | fit 144 | selection_lock 4 | test_data 4 | test_q 8 | ba
 
 ## 因素对照与解释
 
-[逐频配对](pairs.csv) 和 [等权宏平均](macro.csv) 采用左减右，负数表示左侧更优。反例频率列保留未改善条件。同一模型的仅 Q4 与混合策略分别对两套掩码计分。具体修坏、修好与翻转见 examples.csv，分层结果在各模型的 groups.csv。
+逐频配对（CPU2 归档 `pairs.csv`） 和 等权宏平均（CPU2 归档 `macro.csv`） 采用左减右，负数表示左侧更优。反例频率列保留未改善条件。同一模型的仅 Q4 与混合策略分别对两套掩码计分。具体修坏、修好与翻转见 examples.csv，分层结果在各模型的 groups.csv。
 I5 与 I4 的身份宽度为 16 与 20，参数量见 training.csv。F1 的 C 已间接使用六通道。R2 两项允许抵消，系数相关，不能解释为独立因果贡献。R3 允许越界。全样本训练配合 Q4 只能说明应用范围。Q4 专训效果仍待独立验证。
 H 和名义中点规则源于历史事后复算。测试真值分层仅作事后描述。单模型种子的结论不能代表跨初始化稳定性。
 
@@ -112,4 +112,8 @@ H 和名义中点规则源于历史事后复算。测试真值分层仅作事后
 
 ## 复查
 
-[字段与重建](FIELDS.md) · [矩阵](matrix.json) · [阶段清单](stages.json) · [验收](QC.json) · [阻断](BLOCKERS.md)
+[字段与重建](FIELDS.md) · 矩阵（CPU2 归档 `matrix.json`） · 阶段清单（CPU2 归档 `stages.json`） · 验收（CPU2 归档 `QC.json`） · [阻断](BLOCKERS.md)
+
+原 QC 记录 144 项拟合完成，计算与交付核验通过，没有阻塞项。复查须先恢复前批 `timee_obs_correction_gpu4_v1` 的原始证据。
+
+[查找本批原件和旧提交](../../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

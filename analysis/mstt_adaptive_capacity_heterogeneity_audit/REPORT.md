@@ -125,3 +125,5 @@ above_history：B 1h=5.9826, B day=5.6914, F day=6.1651, E 30min=6.1486, B 2h=6.
 
 64 维参考保留了 best_checkpoint.pt，没有 best_by_loss_checkpoint.pt，也没有本轮监控目录。
 冻结干预文件 `heterogeneity_intervention_results.csv` 仍是 pending，没有填入估计值。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
