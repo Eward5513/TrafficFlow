@@ -67,3 +67,8 @@ python -B -u -m analysis.mstt_timee_frozen.tables deliver
 单独归档为同批次的 `<UTC>_<复核版本>_review` 代次，清单指向来源及其回执。
 原始训练、分片和联合表不再复制。主结果用 receipts/joint.json 定位，
 复核用 receipts/acceptance.json 定位。复核归档失败可重入 review 只续交已有证明。
+
+训练行的后续审计状态存入本批索引控制记录，与 Markdown 保持一致。
+单独手动提交五份报告和本批索引后，在交付提交仍是 HEAD 时运行
+`python -B -u -m analysis.mstt_timee_frozen.tables confirm`。它核对实际提交文件范围，
+重新验收 26 行关联的 CPU2 回执与 Markdown，记录外部 delivery.json，不自动提交或推送。

@@ -74,7 +74,7 @@ def describe(item):
     fields = [f"{item['batch']} · {item.get('identity', '')}", item.get("conditions", "待核对"),
               f"{item['branch']} {item['code']} {item['time']}",
               path if training else item.get("runs", "待核对"),
-              "尚未执行（补审计另行登记）" if training else path, details]
+              item.get("linked_audit_status", "尚未执行（补审计另行登记）") if training else path, details]
     return "| " + " | ".join(map(cell, fields))
 
 

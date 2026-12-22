@@ -5,7 +5,7 @@ import numpy as np
 
 import experiment_archive as ar
 import experiment_index as index
-from MSTT.frozen.protocol import (BRANCH, DAYS, FREQ, MODULE, SEEDS, control, read, require,
+from MSTT.frozen.protocol import (BRANCH, DAYS, FREQ, KEYS, MODULE, SEEDS, control, read, require,
                                   sha, update)
 
 G = "ABC"
@@ -733,15 +733,8 @@ def deliver(state, reports):
             item = training_event(job["result_rel"], batch)
             require(item["archive"] == training, k)
             item["scope"] = f"正式发布已验收。{detail}。本批回放 {job['audit_rel']}"
+            item["linked_audit_status"] = "本批独立回放与联合审计已验收"
             index.update(item, reports=payload, commit=False)
-            # The standard training row predates follow-up audits. Replace its placeholder
-            # for this linked batch alone and retain the normal managed-row checksum.
-            git = Path(index.git("rev-parse", "--absolute-git-dir").decode().strip())
-            with ar.locked(git/"experiments.lock"):
-                idx = ar.dr.code_root()/index.INDEX
-                row = index.describe(item).replace("尚未执行（补审计另行登记）", "本批独立回放与联合审计已验收")
-                body = index.merge(idx.read_text(encoding="utf-8"), item["key"], row)
-                ar.atomic(idx, body.encode())
     general = {str(prefix/"REPORT.md"): reports["all"]}
     update(state, "joint", f"十二项训练及独立回放、联合审计和归档验收通过，执行 {state['code']}，"
            f"报告复核 {index.head()}，详见总报告", receipt=joint,
@@ -750,13 +743,47 @@ def deliver(state, reports):
     acceptance_index(state, extra["path"], extra, reports=general)
 
 
+def confirm():
+    """Bind the manually created Markdown commit only after repository acceptance."""
+    from experiment_delivery import accepted
+
+    state = read(control()/"state.json")
+    batch = state["batch"]
+    require(index.ref() == BRANCH and state["stage"] == "verified", batch)
+    prefix = Path("analysis")/MODULE/"report"/batch
+    paths = {index.INDEX, str(prefix/"REPORT.md"), *[str(prefix/f/"REPORT.md") for f in FREQ]}
+    commit = index.head()
+    files = index.git("diff-tree", "--no-commit-id", "-r", "--name-only", "-z", commit).decode().split("\0")[:-1]
+    require(set(files) == paths and all(index.blob_at(commit, p) == (ar.dr.code_root()/p).read_bytes()
+                                        for p in paths), "expected only this batch's Markdown commit")
+    receipts = control()/"receipts"
+    members = [name for k in KEYS for name in (k+"_training", k+"_replay")]+["joint", "acceptance"]
+    saved = {}
+    for name in members:
+        receipt = read(receipts/(name+".json"))
+        kind = "training" if name.endswith("_training") else "audit"
+        item = index.event(kind, receipt["path"], batch)
+        with ar.locked(index.control()/(item["key"]+".lock")):
+            item = index.event(kind, receipt["path"], batch)
+            require(index.head() == commit and item["archive"] == receipt and
+                    item["commit"] in ("not requested", "pending", commit), name)
+            item["commit"] = commit
+            require(accepted(item, committed=True), name)
+            index.save(item)
+            saved[name] = item["key"]
+            print(name, "verified", flush=True)
+    ar.record(control()/"delivery.json", dict(batch=batch, commit=commit, rows=saved, verified=index.timestamp()))
+
+
 def main():
     import argparse
     from .release import accept, inventory
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("review", "draft", "deliver"))
+    parser.add_argument("action", choices=("review", "draft", "deliver", "confirm"))
     action = parser.parse_args().action
+    if action == "confirm":
+        return confirm()
     state, root = inventory()
     folder = control()/"narratives"
     accepted = folder/"verified.json"
