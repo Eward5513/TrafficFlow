@@ -1,6 +1,14 @@
 # 审计报告与原件索引
 
-本页对应 `exp/mstt-functional-routing` 的旧提交 `23a457739ff7bc35d3d5e55ac36e3b0c3abebe63`。报告中的训练、验证和未完成状态均以该快照为准。
+## 补充报告
+
+[四专家解耦审计 · 20261221T193721_67f2d743](mstt_timee_loo_decoupled/report/20261221T193721_67f2d743/REPORT.md)
+
+本批的原件位置与核验记录见报告末尾。下方历史索引仅覆盖此前的远端快照。
+
+## 历史快照
+
+下方目录对应 `exp/mstt-functional-routing` 的旧提交 `23a457739ff7bc35d3d5e55ac36e3b0c3abebe63`。报告中的训练、验证和未完成状态均以该快照为准。
 
 ## 找回原件
 
