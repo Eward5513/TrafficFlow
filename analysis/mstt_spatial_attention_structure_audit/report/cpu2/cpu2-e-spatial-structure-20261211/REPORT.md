@@ -132,4 +132,8 @@
 
 证据不足或结论为 MIXED / NOT_SUPPORTED 时，默认保留共享结构，不用这些描述去论证新的专家模型。
 
-完整策略排名、逐日期记录及原始指标字典随原报告保存在 CPU2。按本报告的仓库路径在 `xuancheng26/training_results_3s/audits/git_history_cleanup/20261222T064051Z_765db02c765d/records/archive.sqlite` 查询。
+完整策略排名、逐日期记录及原始指标字典随原报告保存在 CPU2。按本报告的仓库路径在 `xuancheng26/training_results_3s/audits/git_history_cleanup/20261222T134048Z_main_49233dd3038c/records/archive.sqlite` 查询。
+
+旧提交中 22 张表的换行与原清单有别，32 张独立 PNG 图的文件头已损坏。归档保存 Git 字节和原清单。上述图不作为本报告的证据。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

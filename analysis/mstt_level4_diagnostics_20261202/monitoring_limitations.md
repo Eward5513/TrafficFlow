@@ -43,3 +43,5 @@
 ## 本次没有做的补采集
 
 补上表中的 `not_recorded` 项需要读取 best checkpoint，在固定 probe 上注册 forward hook。四次运行各约 16 MB 权重，单窗口前向可以在 CPU 上完成，但不是这次交付的一部分。没有改训练代码，也没有占用 GPU。若以后补采，建议只跑 manifest 里已经固定的 8 个 probe 加上 test 的 4 个 probe，每个周期一次，保存上述缺失张量的 mean/RMS/分位数，仍然不要保存完整注意力矩阵或全量预测。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

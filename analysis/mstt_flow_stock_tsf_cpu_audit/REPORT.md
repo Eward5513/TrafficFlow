@@ -49,7 +49,7 @@ p5–p35 的 day 单独看：test Δinflow -0.0360, validation Δinflow -0.0388�
 ## 口径
 
 命令：`python -m analysis.mstt_flow_stock_tsf_cpu_audit.run_all --max-cpus 90 --resume --publish`。
-报告生成时 HEAD `44d9f9a68a167e5b040ba7f8a6f0d646eb4d8d89`。数据盘分片在 `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_flow_stock_tsf_cpu_audit`。
+报告生成时 HEAD `44d9f9a68a167e5b040ba7f8a6f0d646eb4d8d89`。数据盘分片在 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_flow_stock_tsf_cpu_audit`。
 资源：cap 90，并发上限 41，峰值 {'pids_current': 52, 'threads': 52, 'rss_gb': 114.19752883911133, 'running': 41, 'pids_peak': 0}，墙钟 2058.4414994716644 秒，等效核 31.66。
 探针 RSS 2.367473602294922 GB，用时 10.99568510055542 秒，线程 2。
 梯度分片对账见 `grad_identity.csv`（标量 L 与 conservation_objective，以及 gF+gA+gC 与总梯度的最大绝对差）。全量 inflow MAE 对账见 `replay_reconcile.csv`，容差 1e-3。α=0 应复现原投影。
@@ -62,3 +62,5 @@ best-by-loss 与 best-by-inflow 不是同一 epoch 的运行：p5_p15 2h inflow 
 采样种子 43 只复核了 p5–p15 的 30min 和 day、4 个训练日。五个评估种子的存量误差是种子等权，模型种子仍是 42。
 
 嵌入在分支之后仍然共享，联合投影也仍会把一条支路的误差送回另一支路的 hidden。拆开 TSF 不能承诺冲突消失。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

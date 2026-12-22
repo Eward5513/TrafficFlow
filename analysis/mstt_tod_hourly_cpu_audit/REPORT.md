@@ -636,7 +636,8 @@ Block60 − Native5。contribution 是该层格数占比乘以该层 MAE 差，�
 ## 6. 复现
 
 ```bash
-cd /home/tzhang174/TrafficFlow
+cd $TRAFFICFLOW_CODE_ROOT
 python -m analysis.mstt_tod_hourly_cpu_audit.run_all --max-cpus 90 --resume --publish
 ```
 
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
