@@ -90,3 +90,5 @@ D10 是训练期日均 inflow 最高的 10% 道路。delta 是五个测试种子
 - FFN 激活分布、gate/value/output 的逐步统计没有单独导出；模块梯度、更新幅度和相对更新来自 monitoring/update_modules.csv。
 
 曲线图是 `figures/train_val_curves.png` 和 `figures/train_val_gap.png`。实线是验证 inflow MAE，虚线是四通道训练 MAE。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

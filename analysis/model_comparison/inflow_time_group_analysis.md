@@ -419,3 +419,5 @@ Graph WaveNet 5% 增加输入的全网 MAE 相对变化是 +0.94%。细格子上
 ```bash
 python3 analysis/model_comparison/scripts/analyze_inflow_time_groups.py
 ```
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

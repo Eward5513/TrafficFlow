@@ -129,3 +129,4 @@ python3 analysis/mstt_input_normalization_audit_20261202/audit_input_normalizati
 
 Git HEAD `b1e5eb7e4715cd8b7e05a198f53783af5f715fc6`。脚本版本 `20261202.1`。质量检查见 `qc_checks.csv`，文件校验见 `checksums.csv`。
 
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

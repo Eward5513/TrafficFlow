@@ -79,3 +79,5 @@
 - `tables/replay_direction.csv` 是同一批 GPU 抽样上的反转走廊。`direction_mae` 的差值是干预减原路由，正值表示原路由更准；`hit_rate` 的差值是干预减原路由，负值表示原路由命中率更高。它和 `direction.csv` 的 `archive_full` 不是同一批分母。
 - `tables/attention_summary.csv` 是选中 query 对全部道路的行分布摘要。注意力变化本身不是误差改善。
 - `tables/adapter_summary.csv` 的矩阵范数来自 checkpoint 的 `W_up @ W_down`，比例来自同一批 probe 的 ΔQ/ΔK。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

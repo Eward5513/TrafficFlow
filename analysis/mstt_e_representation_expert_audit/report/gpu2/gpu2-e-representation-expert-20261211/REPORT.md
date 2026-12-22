@@ -69,3 +69,5 @@
 
 `identity.json` 记录代码、四频 checkpoint 和样本配额。`runtime.json` 记录每张卡、每个频率的阶段耗时和失败。
 `qc.json` 只对账这次写出的文件。`success.json` 只在四个频率都完成且 QC 通过后由协调器写入。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

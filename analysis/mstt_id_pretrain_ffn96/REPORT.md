@@ -131,3 +131,5 @@ TID 一致为 K=2,但轮廓系数低,本质是一条高/低流量分界。NID �
 - NID 的物理属性缺坐标与 `edge_type`,因此无法判断 NID 是否编码空间位置,只能说它与现有可用属性的关系。
 - 分通道训练 MAE 未记录。
 - 测试集只在预先固定的几何最优 K 和验证选出的容忍 K 上评分,其余 K 没有测试结果(`ops/mstt_id_pretrain_ffn96/interventions/<axis>/<freq>/test_metrics.csv`)。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

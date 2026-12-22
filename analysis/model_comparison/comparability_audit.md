@@ -1,6 +1,6 @@
 # 实验配置一致性审计
 
-比较只使用 `run_metadata.json` 中 `status=completed`、带有测试指标和测试预测、且路径符合约定的 seed 42 运行。原始单通道在 `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/`。四状态和后来的单通道目录在 `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/`。请求里写的结果根目录只覆盖前一套。
+比较只使用 `run_metadata.json` 中 `status=completed`、带有测试指标和测试预测、且路径符合约定的 seed 42 运行。原始单通道在 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/`。四状态和后来的单通道目录在 `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/`。请求里写的结果根目录只覆盖前一套。
 
 三套结果分开比较：
 
@@ -29,17 +29,17 @@ TLAST 没有原始单通道结果，也没有单独的 3 秒相位单通道目�
 
 未进入比较、但目录里确实有完成记录的运行：
 
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p05/seed_42`，状态 completed，MAE 3.726。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p10/seed_42`，状态 completed，MAE 3.370。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p20/seed_42`，状态 completed，MAE 2.926。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p30/seed_42`，状态 completed，MAE 2.796。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p40/seed_42`，状态 completed，MAE 2.636。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p50/seed_42`，状态 completed，MAE 2.438。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/gaussian_stgcn/p70/seed_42`，状态 completed，MAE 2.004。
-- S2S-GCN-LSTM `/data5/tzhang174/TrafficFlow/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p70/seed_42`，状态 completed，MAE 2.186。
-- TLAST `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/tlast/_smoke/in_all__out_all/p70/seed_42`，状态 completed，MAE 4.966。
-- TLAST `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/tlast/_smoke/in_all__out_outflow/p70/seed_42`，状态 completed，MAE 6.133。
-- TLAST `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/tlast/_smoke/in_inflow__out_inflow/p70/seed_42`，状态 completed，MAE 7.259。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p05/seed_42`，状态 completed，MAE 3.726。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p10/seed_42`，状态 completed，MAE 3.370。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p20/seed_42`，状态 completed，MAE 2.926。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p30/seed_42`，状态 completed，MAE 2.796。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p40/seed_42`，状态 completed，MAE 2.636。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p50/seed_42`，状态 completed，MAE 2.438。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/gaussian_stgcn/p70/seed_42`，状态 completed，MAE 2.004。
+- S2S-GCN-LSTM `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results/s2s_gcn_lstm/searched_trial018/p70/seed_42`，状态 completed，MAE 2.186。
+- TLAST `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/tlast/_smoke/in_all__out_all/p70/seed_42`，状态 completed，MAE 4.966。
+- TLAST `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/tlast/_smoke/in_all__out_outflow/p70/seed_42`，状态 completed，MAE 6.133。
+- TLAST `$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/tlast/_smoke/in_inflow__out_inflow/p70/seed_42`，状态 completed，MAE 7.259。
 
 `searched_trial018` 是超参搜索，`gaussian_stgcn` 是另一种边权，`_smoke` 是冒烟测试。它们的 MAE 不能补进上面的完成数。原始数据上，搜索试验 p70 的 MAE 是 2.186，Gaussian 边权 p70 是 2.004，都低于协议运行的 4.392，也仍高于同一渗透率下 STID 的 1.124。协议运行本身使用 100 个 epoch；3 秒相位上的 S2S 预算是 200 个 epoch。因此原始单通道那一个 4.392 不能代表“把四状态里的 S2S 曲线换到旧数据上”。
 
@@ -71,3 +71,5 @@ TLAST 没有原始单通道结果，也没有单独的 3 秒相位单通道目�
 ## 这一阶段不能做的事
 
 没有第二颗随机种子，不能报告均值和标准差。没有把测试集用于选模的证据，也没有发现跨天窗口。道路没有预先定义的低、中、高流量分组；误差报告里的分组是本次按测试集均值现划的。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

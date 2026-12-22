@@ -108,3 +108,4 @@ python3 analysis/mstt_temporal_channel_scaling_audit/write_report.py
 
 Use GPUs that are not already running the fixed-divisor training. Logs and the channel-stat cache stay under `xuancheng26/training_results_3s/audits/mstt_temporal_channel_scaling_audit/`. The script streams predictions and does not write a road-level NPZ.
 
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
