@@ -694,6 +694,7 @@ def sampling_run_results_dir(
     model_name: str | None = None,
     experiment_id: str = "baseline",
     run_id: str | None = None,
+    result_rel: Path | str | None = None,
 ) -> Path:
     """Return one Xuancheng run directory, including experiment and run id.
 
@@ -701,7 +702,7 @@ def sampling_run_results_dir(
 
         <results_3s>/datasets/<dataset_id>/physical_<version>/<model>/
             in_<input>__out_<target>/<observation_key>/<experiment_id>/
-            seed_<model_seed>/<run_id>/
+            training/seed_<model_seed>/<run_id>/
 
     Shanghai outputs keep the historical ``<model>/in_*__out_*/<rate>/seed_<seed>``
     layout. A path under the retired non-3s Xuancheng result tree raises.
@@ -720,39 +721,147 @@ def sampling_run_results_dir(
         raise PathLayoutError(f"cannot infer model name from {root}")
     if model not in MODEL_NAMES:
         raise PathLayoutError(f"unknown model name for a result run: {model}")
-    return (
-        base / "datasets" / dataset / f"physical_{version}" / model
-        / f"in_{input_type}__out_{target_type}" / str(rate) / str(experiment_id)
-        / f"seed_{int(model_seed)}" / str(run_id)
-    )
+    if model_name is not None:
+        result_component(model_name)
+    if physical_version == "" or dataset_id == "" or model_name == "" or rate is None:
+        raise PathLayoutError("empty result identity")
+    parent = experiment_dir(base, dataset, version, model, input_type, target_type, str(rate), experiment_id)
+    if not str(model_seed).isascii() or not str(model_seed).isdigit():
+        raise PathLayoutError("model_seed must be a nonnegative integer")
+    leaf = Path(f"seed_{int(model_seed)}") / result_component(run_id)
+    if "_smoke" in root.parts or dataset == "legacy_unknown" or version == "legacy_unknown":
+        legacy = parent / leaf
+        if "_smoke" not in root.parts and not legacy.exists() and result_rel is None:
+            raise PathLayoutError(f"read-only legacy identity: {legacy}")
+        return legacy
+    candidate = parent / "training" / leaf
+    if result_rel is None:
+        result_rel = os.environ.get("TRAFFICFLOW_RESULT_REL")
+    if result_rel is not None:
+        rel = Path(result_rel)
+        if rel.is_absolute() or ".." in rel.parts or not parse_canonical_run(result_rel):
+            raise PathLayoutError(f"invalid result_rel: {rel}")
+        for item in training_candidates(candidate):
+            if item.parts[-len(rel.parts):] == rel.parts and rel.parts[:2] == ("xuancheng26", "training_results_3s"):
+                return item
+        raise PathLayoutError(f"result_rel conflicts with {candidate}: {rel}")
+    # Include any pre-existing official leaf when the writer uses a temporary mirror.
+    if "training_results_3s" in candidate.parts and "xuancheng26" in candidate.parts:
+        start = candidate.parts.index("training_results_3s") - 1
+        absolute = output_root() / Path(*candidate.parts[start:])
+        if absolute != candidate and parse_canonical_run(absolute):
+            choices = [(tmp, final) for tmp, final in zip(training_candidates(candidate), training_candidates(absolute))
+                       if tmp.exists() or final.exists()]
+            if len(choices) > 1:
+                raise PathLayoutError(f"ambiguous result layouts: {choices}")
+            if choices:
+                return choices[0][0]
+    return resolve_training(candidate)
 
 
 PHYSICAL_DEFINITION_VERSION = "independent_fcd_v1"
 FIXED_DATASET_ID = "fixed_uniform"
 
 
+def result_component(value: object) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip() or value in (".", ".."):
+        raise PathLayoutError(f"invalid result component: {value!r}")
+    if "/" in value or "\\" in value or "\x7f" in value or any(ord(c) < 32 for c in value):
+        raise PathLayoutError(f"unsafe result component: {value!r}")
+    return value
+
+
+def experiment_dir(base, dataset_id, version, model, input_type, target_type, observation_key, experiment_id):
+    dataset, physical, name, inputs, outputs, key, experiment = map(
+        result_component, (dataset_id, version, model, input_type, target_type, observation_key, experiment_id)
+    )
+    if "__out_" in inputs or "__out_" in outputs or name not in MODEL_NAMES:
+        raise PathLayoutError("invalid task or model")
+    return (Path(base) / "datasets" / dataset / f"physical_{physical}" / name
+            / f"in_{inputs}__out_{outputs}" / key / experiment)
+
+
+def audit_generation_dir(experiment: Path, audit: str, batch: str, generation: str) -> Path:
+    if not parse_canonical_run(Path(experiment) / "training/seed_0/probe"):
+        raise PathLayoutError(f"not a canonical experiment: {experiment}")
+    return Path(experiment) / "audit" / result_component(audit) / result_component(batch) / result_component(generation)
+
+
 def parse_canonical_run(path: Path | str) -> dict[str, str]:
-    """Read dataset, version, model, experiment, and run id out of a canonical run directory."""
+    """Only training leaves, including the original seed/run layout."""
     raw = Path(path)
     parts = raw.parts
-    if "datasets" not in parts:
+    if ".." in parts or "_smoke" in parts or "\\" in str(path):
         return {}
-    index = parts.index("datasets")
-    tail = parts[index + 1 :]
-    # dataset / physical_* / model / task / key / experiment / seed_* / run_id
-    if len(tail) < 8:
+    if isinstance(path, str) and ("//" in path or "/./" in path or path.endswith("/.")):
         return {}
-    version = tail[1]
-    if version.startswith("physical_"):
-        version = version[len("physical_") :]
-    return {
-        "results_root": str(Path(*parts[:index])),
-        "dataset_id": tail[0],
-        "physical_definition_version": version,
-        "model_name": tail[2],
-        "experiment_id": tail[5],
-        "run_id": tail[7],
-    }
+    # Anchor at the results root even if a nested audit contains a datasets directory.
+    if "training_results_3s" in parts:
+        i = parts.index("training_results_3s") + 1
+    elif "datasets" in parts:
+        i = parts.index("datasets")
+    else:
+        return {}
+    tail = parts[i+1:]
+    if parts[i:i+1] != ("datasets",) or len(tail) not in (8, 9):
+        return {}
+    if len(tail) == 9 and tail[6] != "training":
+        return {}
+    dataset, physical, model, task, key, experiment = tail[:6]
+    seed, run = tail[-2:]
+    inputs, sep, outputs = task.removeprefix("in_").partition("__out_")
+    version = physical.removeprefix("physical_")
+    if (not physical.startswith("physical_") or not task.startswith("in_") or not sep
+            or not seed.startswith("seed_") or not seed[5:].isascii() or not seed[5:].isdigit()):
+        return {}
+    base = Path(*parts[:i])
+    try:
+        result_component(run)
+        experiment_dir(base, dataset, version, model, inputs, outputs, key, experiment)
+    except PathLayoutError:
+        return {}
+    return dict(results_root=str(base), dataset_id=dataset, physical_definition_version=version,
+                model_name=model, experiment_id=experiment, run_id=run, model_seed=seed[5:],
+                input_type=inputs, target_type=outputs, observation_key=key,
+                layout="training" if len(tail) == 9 else "legacy")
+
+
+def training_candidates(path: Path) -> tuple[Path, Path]:
+    info = parse_canonical_run(path)
+    if not info:
+        raise PathLayoutError(f"invalid run directory: {path}")
+    parent = path.parents[2 if info["layout"] == "training" else 1]
+    return parent / "training" / path.parent.name / path.name, parent / path.parent.name / path.name
+
+
+def resolve_training(path: Path, locked=None) -> Path:
+    """Resolve a complete identity. Never choose by mtime or an experiment prefix."""
+    new, old = training_candidates(Path(path))
+    if locked is not None:
+        for candidate in (new, old):
+            if candidate == Path(locked) or (
+                not Path(locked).is_absolute() and candidate.is_relative_to(output_root())
+                and candidate.relative_to(output_root()) == Path(locked)
+            ):
+                return candidate
+        raise PathLayoutError(f"locked result disagrees with run identity: {locked} / {path}")
+    if old.exists() and new.exists():
+        raise PathLayoutError(f"ambiguous training result, supply result_rel: {old} / {new}")
+    return old if old.exists() else new
+
+
+def training_glob(root, pattern):
+    """Read both layouts, rejecting ambiguous identities and audit subtrees."""
+    seen = set()
+    for pat in dict.fromkeys((pattern, pattern.replace("/seed_", "/training/seed_", 1))):
+        for leaf in Path(root).glob(pat):
+            if not parse_canonical_run(leaf):
+                continue
+            key = training_candidates(leaf)[0]
+            if key in seen:
+                raise PathLayoutError(f"duplicate training path for {key}")
+            seen.add(key)
+            yield leaf
 
 
 def new_run_id(model_name: str, dataset_id: str = FIXED_DATASET_ID) -> str:

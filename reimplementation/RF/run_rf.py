@@ -322,6 +322,8 @@ def main(argv: list[str] | None = None) -> int:
             "rates": [rate],
             "run_dir": str(run_dir),
             "rate_dir": str(rate_dir),
+            "result_rel": Path(*rate_dir.parts[rate_dir.parts.index("training_results_3s")-1:]).as_posix()
+            if "training_results_3s" in rate_dir.parts else None,
             "input_type": args.input_type,
             "target_type": args.target_type,
             "seed": args.seed,

@@ -131,7 +131,7 @@ def run_directory(output_root: Path, rate: str, task: str, seed: int, config: Ma
         dataset_id=str(cfg.get("dataset_id") or "") or None,
         model_name="MSTT",
         experiment_id=experiment,
-        run_id=str(run_id),
+        run_id=str(run_id), result_rel=cfg.get("result_rel"),
     )
     root = Path(output_root)
     if "_smoke" not in root.parts:

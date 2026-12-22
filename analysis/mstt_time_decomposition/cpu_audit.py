@@ -264,9 +264,11 @@ def _source_jobs(path: Path | None) -> tuple[dict | None, list[dict]]:
 
 def _recorded_control_sha() -> dict[str, str]:
     found = {}
-    if not RUNS_CSV.is_file():
+    from experiment_archive import evidence
+    runs_file = evidence(RUNS_CSV)
+    if not runs_file.is_file():
         return found
-    with RUNS_CSV.open(encoding="utf-8", newline="") as handle:
+    with runs_file.open(encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle):
             run_id = str(row.get("run_id") or "")
             if run_id in CONTROLS.values():
@@ -1734,7 +1736,9 @@ def execute(args) -> int:
         _require_products(ops, records, selection)
         from analysis.mstt_time_decomposition.report import write_report
 
-        write_report(ops, report_dir=ops / "report")
+        write_report(ops)
+        from experiment_delivery import deliver_package
+        deliver_package(ops / "audit", "mstt_time_decomposition", batch=ops.name, reports=["report/REPORT.md"])
         write_json(ops / "audit" / "runtime.json", _runtime_document(assignments))
     except AuditStop as exc:
         ops.mkdir(parents=True, exist_ok=True)
@@ -1749,5 +1753,5 @@ def execute(args) -> int:
     finally:
         if lock is not None:
             lock.close()
-    print(f"AUDIT_OK {ops / 'report' / 'REPORT.md'}", flush=True)
+    print(f"AUDIT_OK {ops / 'audit' / 'report' / 'REPORT.md'}", flush=True)
     return 0

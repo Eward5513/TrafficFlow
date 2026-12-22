@@ -52,7 +52,7 @@ python -m "$audit_module" --audit-id "$audit_id" \
 
 GPU1 盘点时 CPU affinity 为 0–127。四频 CPU 默认 24 个分片 worker，每个 4 个算子线程，名义预算为 96 个算子线程。该预算只计 worker 的算子线程。入口在导入数值库前设置线程限制，spawn worker 继承这些值。若预算超过启动进程的 affinity，入口会提示显式调小 `--workers` 或 `--threads`。每个分片内的 20 个 draw 串行执行。四组来源（主 Adaptive0、E、独立 NID FFN96、Adaptive0 的 loss checkpoint）均有效时，共 480 个分片和 9600 次 KMeans，其中主实验有 120 个分片和 2400 次 KMeans。
 
-重型缓存位于 `--cache-dir/<audit_id>`，默认四频使用 `TRAFFICFLOW_TMP_ROOT/trafficflow/audits/mstt_temporal_mix_e_adaptive0_nid_audit/<audit_id>`。失败后用相同参数恢复，分片依据 checkpoint、NID、算法、种子及产物哈希复用。共识缓存包含频率集合。通过 QC 后若要重做 CPU 审计，请换 audit ID。
+重型缓存位于 `--cache-dir/<audit_id>`，默认使用经核实的 CPU2 仓外工作目录。失败后用相同参数恢复，分片依据 checkpoint、NID、算法、种子及产物哈希复用。共识缓存包含频率集合。通过 QC 后若要重做 CPU 审计，请换 audit ID。
 
 ## 可选 GPU replay
 
@@ -92,7 +92,7 @@ python -m "$audit_module" --stage select --audit-id "$audit_id" \
 
 ## CPU2 归档
 
-归档读取可访问的轻量报告，验证所有候选、选择包和文件 SHA256，在目标文件系统内暂存并发布。CPU2 卷在当前 GPU1 会话是只读的。请在 CPU2 上运行下列命令，或者在已确认可写的 CPU2 别名挂载上运行。CPU2 的 NFS 导出为 `/data`，命令先核对导出对应的实际本地路径。若 CPU2 上无法直接读取 GPU1 报告，使用已有的主机访问方式将该报告目录复制到 CPU2 的暂存目录，再传其实际路径。只需要轻量报告树。
+每阶段把计算缓存、候选和报告原件归档到 CPU2。工作树只更新中文报告和实验索引。选择输入按回执指定代次，历史证据按本分支旧快照的文件清单读取。可单独复核一个已验收的候选包，选择锁独立存放。以下命令的源目录必须是仓外原件。
 
 ```bash
 # 在包含本审计代码的 CPU2 checkout 中执行
@@ -106,4 +106,4 @@ python -m "$audit_module" --stage archive --audit-id "$audit_id" \
   --archive-status "/tmp/$audit_id-archive-status.json"
 ```
 
-目标为 `<archive-root>/xuancheng26/training_results_3s/audits/mstt_temporal_mix_e_adaptive0_nid_audit/<audit_id>/`。原报告已归档后可用同一命令追加经明确选择的版本。若随后增加 GPU 证据或刷新验证表，给新报告快照指定新的 `--archive-id`。归档完成清单记录实际路径、文件数量和 SHA256，选定包可独立复制到第二阶段的输入根。
+所有代次按实验索引里的精确回执查询。指定 --archive-id 会固定归档版本。封存后不追加或覆盖，训练输入包通过原选择协议另行验收。

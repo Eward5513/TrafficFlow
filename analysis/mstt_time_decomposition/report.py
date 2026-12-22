@@ -9,7 +9,6 @@ from pathlib import Path
 
 from analysis.mstt_time_decomposition.common import FREQS, GROUPS, mark_named
 
-REPORT_DIR = Path(__file__).resolve().parent / "report"
 
 
 def _inputs(ops: Path) -> tuple[dict, dict, dict, dict, dict]:
@@ -36,7 +35,7 @@ def _inputs(ops: Path) -> tuple[dict, dict, dict, dict, dict]:
 def write_report(ops: Path, *, report_dir: Path | None = None) -> None:
     """Write REPORT.md only after identity, 24 light, 24 decompose, selection, and 8 deep outputs exist."""
     light, decompose, selection, deep, identity = _inputs(ops)
-    report_dir = Path(report_dir) if report_dir is not None else REPORT_DIR
+    report_dir = Path(report_dir) if report_dir is not None else Path(ops) / "audit" / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
     lines = [
         "# 时间表示分解",
@@ -83,7 +82,7 @@ def report_ready(ops: Path) -> bool:
     from MSTT.queue_logic import publish_evidence_ok
 
     marker = Path(ops) / "audit" / "markers" / "report.json"
-    report = REPORT_DIR / "REPORT.md"
+    report = Path(ops) / "audit" / "report" / "REPORT.md"
     if not marker.is_file() or not report.is_file():
         return False
     try:
@@ -119,9 +118,10 @@ def main() -> int:
     parser.add_argument("--ops", required=True)
     args = parser.parse_args()
     ops = Path(args.ops)
-    if report_ready(ops):
-        return 0
-    write_report(ops)
+    from experiment_delivery import deliver_package
+    if not report_ready(ops):
+        write_report(ops)
+    deliver_package(ops / "audit", "mstt_time_decomposition", batch=ops.name, reports=["report/REPORT.md"])
     return 0
 
 

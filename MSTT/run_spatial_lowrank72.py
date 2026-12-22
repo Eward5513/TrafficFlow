@@ -1,5 +1,6 @@
 """GPU1 spatial LR72 controller. No import-time dispatch or publication."""
 
+from experiment_archive import evidence
 import argparse
 import hashlib
 from functools import lru_cache
@@ -48,7 +49,8 @@ def source_hash(stage):
     files.update(package/(name+'.py') for name in ('contracts','replay'))
     if stage!='train':
         files.update(package/(name+'.py') for name in ('geometry','stages','predictions','gradient_groups'))
-    return sha({str(path.relative_to(root)):file_digest(path) for path in files})
+    return sha({str(path.relative_to(root)):file_digest(evidence(path) if path.parent==root/SAMPLES else path)
+                for path in files})
 
 
 def locations(job):
@@ -60,6 +62,8 @@ def locations(job):
     validate_config(cfg)
     require(cfg.get('physical_definition_version')==PHYSICAL,'wrong physical data')
     cfg['run_id']=job['run_id']
+    if job.get('result_rel'):
+        cfg['result_rel']=job['result_rel']
     return cfg,mstt_locations(cfg,TASK,RATE,resolve_output_root(cfg))
 
 
@@ -79,10 +83,10 @@ def make_manifest(ops,campaign):
     path=ops/'experiment_manifest.json'
     jobs=design()
     signature=source_hash('train')
-    catalog=read(code_root()/CATALOG)['catalog']['runs']
+    catalog=read(evidence(code_root()/CATALOG))['catalog']['runs']
     baselines=[dict(task_id='E_'+entry['frequency'],batch_id='historical',variant_id='E',mode='E',scope='dense',rank=24,
                     frequency=entry['frequency'],dataset_id=entry['dataset_id'],experiment_id=entry['experiment_id'],
-                    run_id=entry['run_id'],archive_sha256=entry['checkpoint_sha256'],spatial_lowrank=None)
+                    run_id=entry['run_id'],result_rel=str(Path('xuancheng26/training_results_3s')/entry['relative_directory']),archive_sha256=entry['checkpoint_sha256'],spatial_lowrank=None)
                for entry in catalog if entry['group']=='Base' and entry['time_layout']=='tod_jointhour']
     require(sorted(job['frequency'] for job in baselines)==sorted(FREQ),'four historical E identities required')
     frozen=read(path)
@@ -95,12 +99,19 @@ def make_manifest(ops,campaign):
             job['run_id']=f"{new_run_id('MSTT',job['dataset_id'])}_{job['task_id']}"
     check_training_run_ids(jobs)
     alljobs=[]
-    for job in jobs+baselines:
+    from data_root import output_root
+    for position,job in enumerate(jobs+baselines):
+        if frozen:
+            old=frozen["jobs"][position]
+            job["result_rel"]=old.get("result_rel") or str(Path(old["directory"]).relative_to(output_root()))
         config=config_for(job)
         job['config_sha256']=sha(config)
         job['config']=str(ops/'configs'/(job['task_id']+'.json'))
         immutable(Path(job['config']),config)
         cfg,places=locations(job)
+        job['result_rel']=str(places['result_rel'])
+        if frozen and 'result_rel' not in old:
+            job.pop('result_rel')
         job.update(directory=str(places['official_run']),resolved_config=relativize_config_paths(cfg),campaign_id=campaign,
                    model_seed=42,train_sampling_seed=42,eval_sampling_seeds=list(range(42,47)),physical_version=PHYSICAL,
                    task=TASK,penetration=RATE,baseline_recipe=BASE,completion_contract_version='MSTT_format2',
@@ -111,6 +122,8 @@ def make_manifest(ops,campaign):
                   roots=runtime_roots(),rules=RULES,jobs=alljobs)
     if frozen:
         require(sha(frozen['jobs'])==sha(alljobs) and frozen['roots']==manifest['roots'],'frozen model or paths changed')
+        for entry in frozen["jobs"]:
+            entry.setdefault("result_rel",str(Path(entry["directory"]).relative_to(output_root())))
         return frozen
     immutable(path,manifest)
     return manifest
@@ -176,8 +189,11 @@ def training(job,folder):
     from MSTT.trainer import assert_run_dir_matches
 
     cfg,places=locations(job)
+    from experiment_delivery import register_training
     if places['official_run'].exists():
-        return check_model(job)
+        result=check_model(job)
+        register_training(places['official_run'],batch=job['campaign_id'])
+        return result
     path=places['temp_run']
     assert_run_dir_matches(path,cfg,task_spec(TASK))
     verdict=assess_run(path,run_id=job['run_id'],epochs=100)
@@ -192,7 +208,7 @@ def training(job,folder):
     else:
         if phase!='complete':
             mark('RESUME_NEEDED' if phase=='resume' else 'RUNNING')
-            args=['--config',job['config'],'--task',TASK,'--penetration',RATE,'--run-id',job['run_id'],'--defer-publish']
+            args=['--config',job['config'],'--task',TASK,'--penetration',RATE,'--run-id',job['run_id'],'--result-rel',str(places['result_rel']),'--defer-publish']
             if phase=='resume':
                 args.extend(['--resume',str(path/'last_checkpoint.pt')])
             train(args)
@@ -243,6 +259,8 @@ def worker(path):
             execute(stage,job,windows()[job['frequency']],read(ops/'inputs'/(job['frequency']+'.json')),Path(task['output']),task['binding'])
         receipt['ok']=True
     except BaseException as exc:
+        from experiment_delivery import audit_failure
+        audit_failure(PACKAGE,exc,batch=ops.name,key=stage+'/'+job.get('task_id',attempt['token']))
         traceback.print_exc()
         kind='oom' if isinstance(exc,torch.cuda.OutOfMemoryError) or 'out of memory' in str(exc).lower() else (
             'missing' if isinstance(exc,FileNotFoundError) else 'identity_or_numeric' if isinstance(exc,(ValueError,KeyError,FloatingPointError)) or 'non-finite' in str(exc) else 'execution')
@@ -277,7 +295,7 @@ def disk_budget(ops,external,jobs):
           output_free=shutil.disk_usage(parent).free,tmp_free=shutil.disk_usage(tmp_root()).free))
     candidates=[(external,result+64*GIB,'external results, derived shards and report staging'),
                 (tmp_root(),temp+sum(not (tmp_root()/'trafficflow/baseline_cache'/job['archive_sha256']).exists() for job in jobs[72:])*per_model,'training TMP, mapped cache and historical cache'),
-                (code_root()/'analysis'/PACKAGE,64*GIB,'review export')]
+                (code_root()/'analysis'/PACKAGE,12_000_000,'Markdown report and index')]
     volumes={}
     for directory,size,label in candidates:
         existing_dir=next(path for path in (directory,*directory.parents) if path.is_dir())
@@ -322,7 +340,7 @@ def run(args,ops,manifest,resources):
         signal.signal(sig,lambda *_:(ops/'STOP').touch())
     rows=windows()
     samples={freq:dict(windows=rows[freq],donors=donor_map(rows[freq])) for freq in FREQ}
-    immutable(ops/'sample_manifest.json',dict(sources={name:file_digest(code_root()/SAMPLES/name) for name in ('train_manifest.json','eval_manifest.json')},frequencies=samples))
+    immutable(ops/'sample_manifest.json',dict(sources={name:file_digest(evidence(code_root()/SAMPLES/name)) for name in ('train_manifest.json','eval_manifest.json')},frequencies=samples))
     immutable(ops/'gate_donors.json',{freq:samples[freq]['donors'] for freq in FREQ})
     pre_signature=source_hash('preflight')
     pre={freq:dict(job=next(job for job in jobs if job['frequency']==freq),stage='preflight',identity=sha([pre_signature,samples[freq]])) for freq in FREQ}
@@ -394,6 +412,8 @@ def run(args,ops,manifest,resources):
                 require(baseline_info[job['task_id']]['status']=='COMPLETE',str(baseline_info[job['task_id']]))
             info=check_model(job,bindings[job['frequency']])
             if job['mode']!='E':
+                from experiment_delivery import register_training
+                register_training(Path(job['directory']),batch=campaign)
                 init=read(Path(job['directory'])/'spatial_initialization.json')
                 expected_init=read(ops/'qc'/(job['frequency']+'.json'))[job['variant_id']]
                 require(all(init[key]==expected_init[key] for key in ('canonical_dense_hash','factor_hashes','untouched_parameters_hash','router_init_hashes')), 'training initialization differs from preflight')
@@ -466,6 +486,7 @@ def main(argv=None):
     if args.plan:
         print(json.dumps(dict(jobs=design(),cpu_budget=budget(),audit_slots=args.audit_slots_per_gpu or 2),indent=2)); return 0
     campaign=validate_task_id(args.campaign_id or ('lr72-'+uuid.uuid4().hex[:12]))
+    os.environ['TRAFFICFLOW_BATCH_ID']=campaign
     ops=scheduler_dir('spatial_lowrank72')/campaign
     print('campaign:',campaign,'control:',ops,flush=True)
     if args.status or args.stop_dispatch or args.resume or args.report_only or args.audit_only:

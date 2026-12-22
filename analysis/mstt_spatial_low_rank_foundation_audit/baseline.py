@@ -1,4 +1,5 @@
 """Locate an exact historical E and stage only evidence used by LR72."""
+from experiment_archive import evidence
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +13,7 @@ from .contracts import CATALOG, file_digest, read, require, write
 
 def resolve(job, binding, baseline_root, ops, check):
     from reimplementation.common.errors import ReimplementationError
-    catalog = read(code_root()/CATALOG)['catalog']['runs']
+    catalog = read(evidence(code_root()/CATALOG))['catalog']['runs']
     entry, = [row for row in catalog if row['run_id'] == job['run_id'] and row['group'] == 'Base' and row['time_layout'] == 'tod_jointhour']
     pins={
         '30min':('20261208T170949_d053eed0_e',77,'2912fbda1c97585f57379ca644d2f66269ded8492ada18278216f4233df5f681'),

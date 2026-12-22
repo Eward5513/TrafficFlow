@@ -169,7 +169,8 @@ def main() -> None:
     parser.add_argument("--report-dir", default=str(Path(__file__).resolve().parent / "report"))
     args = parser.parse_args()
     audit = Path(args.out_root)
-    out = Path(args.report_dir)
+    from experiment_archive import scratch
+    out = scratch("mstt_road_dow_tod32")
     (out / "figures").mkdir(parents=True, exist_ok=True)
 
     new_runs = {f: C.new_run(f) for f in FREQS}
@@ -778,6 +779,8 @@ def main() -> None:
                                         "--monitor-enabled true --run-id <run_id> --device cuda:0")
     C.write_json(out / "manifest.json", manifest)
     (out / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(out, "mstt_road_dow_tod32", "report")
     C.write_marker(audit, "report", report_dir=out.as_posix(), files=sorted(p.name for p in out.iterdir()))
     print(f"[report] wrote {out / 'REPORT.md'}", flush=True)
 

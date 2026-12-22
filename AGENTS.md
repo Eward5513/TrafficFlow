@@ -76,7 +76,7 @@ config file.
   Train on sampling seed 42. Validation and test score seeds 42–46 and select
   checkpoints by the mean raw MAE. `sampling_seed`, `schedule_seed`, and
   `model_seed` are different. Results go to
-  `training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/seed_<model_seed>/<run_id>/`.
+  `training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`.
   The non-3s `xuancheng26/training_data` and `training_results` trees are gone.
   Do not recreate them. Historical runs that lack a recorded physical version
   live under `dataset_id=legacy_unknown` and `physical_legacy_unknown`.
@@ -123,3 +123,25 @@ There is no repository-wide automated test suite. Validate proportionally:
 
 Do not report an end-to-end simulation as verified unless SUMO actually ran and
 its exit code and log were checked.
+
+### Experiment delivery and recovery
+
+- Use [the delivery guide](analysis/EXPERIMENT_DELIVERY.md). Keep the dataset,
+  physical version, model, task, observation key and experiment unchanged.
+  New runs use `training/seed_<model_seed>/<run_id>` inside the experiment.
+  Resume locked legacy paths in place. Independently archive each complete
+  published run and each audit generation on verified CPU2 storage.
+- All original evidence, including arrays, tables, figures, manifests, logs
+  and QC, must stay outside Git from creation. Retain all files and verify
+  relative names, byte counts and SHA-256 before cleanup. Keep scientific QC,
+  publication, CPU2 verification, index and commit status separate.
+- Always update `analysis/EXPERIMENT_INDEX.md` in the executing checkout at
+  each stage, including reuse, failure, partial and no-commit runs. Preserve
+  prior batches, generations, manual edits and `analysis/AUDIT_REPORTS.md`.
+  Only deliver reviewed Markdown narratives and this batch's index rows.
+  Honor existing local commit permissions. Never automatically push, create
+  fallback branches or retry an old pending push. Limit commits to 2 GB.
+- A future explicit request naming the experiment, batch and scope may
+  authorize a one-time isolated audit data delivery under the guide. Use a
+  separate data commit. Never include training originals or credentials.
+  This exception is off by default and does not grant push permission.

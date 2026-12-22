@@ -1,5 +1,6 @@
 """Frozen design, window identities and exact scientific primary keys."""
 
+from experiment_archive import evidence
 import csv
 import hashlib
 import json
@@ -65,7 +66,7 @@ def windows():
         ('train', set(range(1, 22)) - {9}, [42]), ('validation', range(22, 26), range(42, 47)),
         ('test', range(26, 31), range(42, 47))) for day in dates for seed in seeds for period in PERIOD}
     for filename in ('train_manifest.json', 'eval_manifest.json'):
-        for row in read(code_root() / SAMPLES / filename)['windows']:
+        for row in read(evidence(code_root() / SAMPLES / filename))['windows']:
             win = {key: row[key] for key in ('frequency', 'split', 'date', 'period', 'sampling_seed', 'target_slot', 'window_start_slot', 'sample_index')}
             low, high, anchor = PERIOD[win['period']]
             require(win['target_slot'] == anchor and row['history_slots'] == list(range(anchor - 11, anchor + 1))

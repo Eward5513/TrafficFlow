@@ -65,7 +65,13 @@ def main(argv=None):
     if args.job not in matrix:
         parser.error(f"unknown job {args.job}")
     job, run_id = matrix[args.job], safe_id(args.run_id)
-    source = canonical_parent(args.source_root, job) / run_id
+    from data_root import resolve_training
+    from experiment_archive import cpu_root, safe
+    proposed = canonical_parent(args.source_root, job) / run_id
+    locked = None if args.mode == "inventory" else safe(args.source_root, read_object(args.receipt)["relative_path"])
+    source = resolve_training(proposed, locked)
+    if any(p and p.resolve().is_relative_to(CODE) for p in (args.receipt, args.status_file)):
+        parser.error("keep inventory and status outside the checkout")
     relative = source.relative_to(args.source_root)
     if args.mode == "inventory":
         atomic_json(args.receipt, {"key": args.job, "relative_path": relative.as_posix(),
@@ -88,13 +94,23 @@ def main(argv=None):
         if args.mode == "install":
             if args.target_root is None:
                 parser.error("install requires --target-root")
-            target = args.target_root / relative
+            require(args.target_root.resolve(), cpu_root(), "CPU2 target")
+            target = safe(cpu_root(), relative)
             if target.resolve().is_relative_to(CODE):
                 parser.error("run archives must be outside the checkout")
             require(identity(source, job, run_id), receipt["identity"], "source canonical identity")
             install_package(source, target, verify, tuple(receipt["files_sha256"]))
         require(identity(target, job, run_id), receipt["identity"], "archived canonical identity")
         verify(target)
+        if args.mode == "install":
+            from experiment_delivery import register_training
+            from data_root import output_root
+            if source.is_relative_to(output_root()):
+                register_training(source)
+            elif target.is_relative_to(output_root()):
+                register_training(target)
+            else:
+                raise ValueError("register the canonical source from its executing worktree")
         outcome = {"status": "archived" if args.mode == "install" else "verified",
                    "path": str(target), "run_id": run_id, "identity": receipt["identity"],
                    "inventory_sha256": file_sha256(args.receipt), "files": len(receipt["files_sha256"])}

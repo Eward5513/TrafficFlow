@@ -72,18 +72,7 @@ SVD 与 VO 模板乘法在固定单线程 CPU 中完成。首次更新前比对 
 最多 76 个主 checkpoint：14,820 个描述窗、456 个代表窗、19,380 条梯度、15,336 条核心门评分。以 **model/window/objective 或 family/target/donor 实际主键集合** 验收，缺失模型仍计入预期全集。静态/E 没有 router 是设计上的 `NOT_APPLICABLE`，不是缺数据的替代状态。`COMPLETE` 是工程验收，不代表低秩有效、门有用或找到独立专家。
 
 - 控制：`$TRAFFICFLOW_TMP_ROOT/trafficflow/control/spatial_lowrank72/<campaign>/`：冻结配置、源版本/哈希、运行 ID、机器与数据收据、配对 QC、donors、任务状态、日志和历史尝试。
-- 训练：现有 `training_results_3s/datasets/.../spatial_lr72_e_<variant>/seed_42/<run_id>/`，正式路径见 `experiment_manifest.json`。训练 TMP 发布后可由原契约清理。
+- 训练：现有 `training_results_3s/datasets/.../spatial_lr72_e_<variant>/training/seed_42/<run_id>/`，正式路径见 `experiment_manifest.json`。训练 TMP 发布后可由原契约清理。
 - 审计：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_spatial_low_rank_foundation_audit/<campaign>/<model>/<stage>/<identity>/`。JSONL 分片、矩阵、梯度向量及 receipt 不进 Git；report 复验 SHA 与键，不以空文件代替验收。
-- 报告：外部 `reports/<revision>/` 保存原表与重数据索引；所有审查表导出至 checkout 的 `analysis/mstt_spatial_low_rank_foundation_audit/report/gpu1/<campaign>/revisions/<revision>/`。每个文件严格小于十进制 100 MB，默认 90 MB 拆分；CSV 各 part 含相同 header，按 manifest 顺序跳过重复表头读取。JSON 超限按带路径的完整记录拆分。细节与 SHA 见 revision 内 `report_export_manifest.json`；只有通过 QC 才更新 LATEST。checkpoint、预测归档、梯度向量、N² 原矩阵不入 Git。
-
-未来正式生成后，人工检查（不属于本轮执行）：
-
-```bash
-dir="analysis/mstt_spatial_low_rank_foundation_audit/report/gpu1/$campaign"
-revision=$(jq -r .revision "$dir/LATEST.json")
-python -m analysis.mstt_spatial_low_rank_foundation_audit.export "$dir/revisions/$revision"
-git status --short -- "$dir"
-git add -- "$dir/revisions/$revision" "$dir/REPORT.md" "$dir/LATEST.json"
-git diff --cached --stat
-git commit -m "Publish reviewed LR72 report $revision"
-```
+- 完整版本在 CPU2 的 reports/<revision>/。artifact_index.json 记录逐运行与共享分片的核验回执。原表按原格式保留，版本的完整清单见 report_export_manifest.json。旧分片校验入口仍可读取历史交付。
+- 工作树 report/gpu1/<campaign>/ 只保留 REPORT.md，同步更新 analysis/EXPERIMENT_INDEX.md，不自动提交。控制目录 deliveries 下记录各版本。只有完整通过才更新控制端 LATEST.json。检查 partial 与 blocked 时先查看 coverage.json。

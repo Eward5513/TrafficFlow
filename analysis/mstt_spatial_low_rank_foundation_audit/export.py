@@ -1,38 +1,57 @@
-"""Atomic, size-bounded review exports. Raw model artifacts remain external."""
-import base64
+"""Seal LR72 results and their external dependencies. Older split exports remain readable."""
 import csv
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
-import shutil
-import sqlite3
-import tempfile
 
-from .contracts import file_digest, require, write
+import data_root as dr
+import experiment_archive as ar
+from experiment_delivery import handoff
+from .contracts import PACKAGE, file_digest, require, write
 
-
-TARGET=90_000_000
-LIMIT=100_000_000
+LIMIT=100_000_000  # Historical part format only.
 
 
-KEYS={
-    'gradient_pairwise_by_group':'model group first second objectives',
-    'gradient_pairwise':'model first second objectives','gradient_summary':'model key',
-    'gradient_conflict_summary':'model split group relation objectives',
-    'gate_effect_detail':'model window donor family target role layer state',
-    'gate_effect_summary':'model split target_period donor_period family target role layer state',
-    'gate_interventions':'model key','gate_summary':'model key path head',
-    'model_comparison_summary':'model split role state','full_metrics':'model split seed role state',
-    'native_metric_reconciliation':'model split seed metric','native_metric_reconciliation_summary':'model split metric',
-    'physical_metrics':'model split seed date period layer role state',
-    'physical_worst_cases':'candidate reference split seed period layer role state metric',
-    'paired_comparisons':'candidate reference split role state','rank_effect_summary':'candidate reference split role state',
-    'negative_transition_metrics':'candidate reference split seed date period layer role state',
-    'training_status':'model','training_metrics':'model epoch','checkpoint_comparison':'model role',
-    'spectra_summary':'model key tensor','efficiency':'model batch','attention_paired':'candidate reference key head',
-}
+def job_run(job):
+    return Path(job["result_rel"]) if job.get("result_rel") else Path(job["directory"]).relative_to(dr.output_root())
+
+
+def seal_shards(index,audit,manifest):
+    campaign=manifest["campaign_id"]
+    jobs={job["task_id"]:job for job in manifest["jobs"]}
+    receipts={}
+    for key,task in audit["tasks"].items():
+        root=Path(task["output"])
+        if not (root/"receipt.json").is_file():
+            continue
+        identifier=task["identity"]
+        model=task.get("job",{}).get("task_id")
+        identity=dict(campaign=campaign,key=key,stage=task["stage"],identity=identifier)
+        if model in jobs and task["stage"]!="derived":
+            run=job_run(jobs[model])
+            identity["run"]=str(run)
+            parent=dr.training_candidates(run)[1].parents[1]
+            target=dr.audit_generation_dir(parent,PACKAGE,campaign,ar.identifier(identity))
+        else:
+            target=ar.RESULTS/"audits"/PACKAGE/campaign/"products"/"shared"/ar.identifier(identity)
+        ref=ar.archive(root,target,identity)
+        require(file_digest(ar.verify(ref)/"receipt.json")==file_digest(root/"receipt.json"),key)
+        receipts[str(root)]=ref
+    for row in index.values():
+        if "uri" in row:
+            row["archive"]=receipts[row["uri"]]
+            row["uri"]=row["archive"]["path"]
+
+
+def export(source,report,manifest,audit,status):
+    runs=[job_run(job) for job in manifest["jobs"]
+          if audit["models"].get(job["task_id"],{}).get("status")=="COMPLETE"]
+    write(source/"report_export_manifest.json",dict(version=2,files=ar.snapshot(source)))
+    item=handoff(source,report,batch=manifest["campaign_id"],generation=source.name,runs=runs,
+                 scope=f"LR72 {status}，已验收运行 {len(runs)}/76",reports=["REPORT.md"])
+    verify_export(ar.verify(item["archive"]))
+    return item
 
 
 def encoded_row(row):
@@ -44,152 +63,6 @@ def encoded_row(row):
 def records(path):
     with path.open(encoding='utf8',newline='') as stream:
         yield from csv.reader(stream)
-
-
-def part(path,count=None):
-    return dict(name=path.name,bytes=path.stat().st_size,sha256=file_digest(path),rows=count)
-
-
-def export_csv(source,dest):
-    csv.field_size_limit(LIMIT)
-    stream=records(source)
-    header=next(stream)
-    prefix=encoded_row(header)
-    digest=hashlib.sha256()
-    count=0
-    parts=[]
-    output=None
-    columns=KEYS.get(source.stem,'').split()
-    positions=[header.index(name) for name in columns]
-    db=sqlite3.connect('')
-    if positions:
-        db.execute('create table keys (digest blob primary key) without rowid')
-    sharded=source.stat().st_size>TARGET
-    try:
-        for row in stream:
-            require(len(row)==len(header),'ragged table: '+source.name)
-            data=encoded_row(row)
-            if positions:
-                db.execute('insert into keys values (?)',(hashlib.sha256(encoded_row([row[pos] for pos in positions])).digest(),))
-            require(len(prefix)+len(data)<=TARGET,'oversized CSV record: '+source.name)
-            if output is None or output.tell()+len(data)>TARGET:
-                if output:
-                    output.close()
-                    parts.append(part(path,local))
-                name=f'{source.stem}.part{len(parts)+1:04d}.csv' if sharded or parts else source.name
-                path=dest/name
-                output=path.open('xb')
-                output.write(prefix)
-                local=0
-            digest.update(data)
-            output.write(data)
-            count+=1
-            local+=1
-    finally:
-        db.close()
-        if output:
-            output.close()
-    if not count:
-        path=dest/source.name
-        path.write_bytes(prefix)
-        local=0
-    parts.append(part(path,local))
-    check=hashlib.sha256()
-    for item in parts:
-        rows=records(dest/item['name'])
-        require(next(rows)==header,'export header mismatch')
-        seen=0
-        for row in rows:
-            check.update(encoded_row(row))
-            seen+=1
-        require(seen==item['rows'],'export count mismatch')
-    require(check.digest()==digest.digest(),'export changed normalized CSV records')
-    return dict(schema=header,primary_key=columns or ['source row ordinal'],parts=parts,rows=count,record_sha256=digest.hexdigest(),
-                reconstruction='concatenate CSV records in part order, skipping repeated headers')
-
-
-def json_parts(source,dest):
-    body=json.loads(source.read_bytes())
-    def walk(value,path):
-        encoded=json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf8')
-        if len(encoded)<TARGET//2:
-            yield dict(path=path,value=value)
-        elif isinstance(value,(list,dict)):
-            yield dict(path=path,container='list' if isinstance(value,list) else 'dict')
-            for key,child in (enumerate(value) if isinstance(value,list) else value.items()):
-                yield from walk(child,[*path,key])
-        else:
-            for offset in range(0,len(encoded),TARGET//4):
-                yield dict(path=path,offset=offset,base64_json=base64.b64encode(encoded[offset:offset+TARGET//4]).decode())
-    parts=[]
-    output=None
-    try:
-        for record in walk(body,[]):
-            data=json.dumps(record,ensure_ascii=False,separators=(',',':')).encode()+b'\n'
-            require(len(data)<=TARGET,'JSON record path exceeds part size')
-            if output is None or output.tell()+len(data)>TARGET:
-                if output:
-                    output.close()
-                    parts.append(part(path,count))
-                path=dest/f'{source.stem}.part{len(parts)+1:04d}.jsonl'
-                output=path.open('xb')
-                count=0
-            output.write(data)
-            count+=1
-    finally:
-        if output:
-            output.close()
-    parts.append(part(path,count))
-    from itertools import zip_longest
-    def restored():
-        for item in parts:
-            with (dest/item['name']).open('rb') as stream:
-                yield from map(json.loads,stream)
-    require(all(before==after for before,after in zip_longest(walk(body,[]),restored())), 'JSON record stream mismatch')
-    return dict(parts=parts,rows=sum(item['rows'] for item in parts),primary_key='JSON path and offset',
-                reconstruction='instantiate containers then assign values by typed path; concatenate decoded base64_json chunks by offset and parse JSON')
-
-
-def export(source,revision):
-    revision.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=revision.parent) as tmp:
-        dest=Path(tmp)/'revision'
-        dest.mkdir()
-        index={}
-        for path in sorted(source.iterdir()):
-            entry=dict(source_bytes=path.stat().st_size,source_sha256=file_digest(path),schema_version=1)
-            if path.suffix not in ('.csv','.md','.json','.png'):
-                index[path.name]=dict(entry,status='external_raw',uri=str(path))
-                continue
-            if path.suffix=='.csv':
-                entry.update(export_csv(path,dest))
-            elif path.stat().st_size<=TARGET:
-                shutil.copyfile(path,dest/path.name)
-                entry.update(parts=[part(dest/path.name)],reconstruction='byte identical')
-                require(entry['parts'][0]['sha256']==entry['source_sha256'],'copy mismatch')
-            elif path.suffix=='.json':
-                entry.update(json_parts(path,dest))
-            else:
-                parts=[]
-                digest=hashlib.sha256()
-                with path.open('rb') as stream:
-                    while data:=stream.read(TARGET):
-                        output=dest/f'{path.name}.part{len(parts)+1:04d}'
-                        output.write_bytes(data)
-                        digest.update(output.read_bytes())
-                        parts.append(part(output))
-                require(digest.hexdigest()==entry['source_sha256'],'binary reconstruction mismatch')
-                entry.update(parts=parts,reconstruction='concatenate bytes in order')
-            index[path.name]=dict(entry,status='exported_sharded' if len(entry['parts'])>1 else 'exported')
-        manifest=dest/'report_export_manifest.json'
-        write(manifest,dict(version=1,logical_files=index,target_bytes=TARGET,limit_exclusive=LIMIT))
-        if manifest.stat().st_size>TARGET:
-            original=Path(tmp)/manifest.name
-            manifest.rename(original)
-            write(manifest,json_parts(original,dest))
-        require(all(path.stat().st_size<LIMIT for path in dest.iterdir()),'review file exceeds decimal 100 MB')
-        verify_export(dest)
-        os.rename(dest,revision)
 
 
 def load_index(directory):
@@ -219,6 +92,16 @@ def load_index(directory):
 
 
 def verify_export(directory):
+    manifest=ar.read(directory/"report_export_manifest.json")
+    if manifest.get("version")==2:
+        listing=ar.snapshot(directory)
+        del listing["report_export_manifest.json"]
+        require(listing==manifest["files"],"revision file inventory mismatch")
+        for row in ar.read(directory/"artifact_index.json")["shards"].values():
+            if "uri" in row:
+                require(row["uri"]==row["archive"]["path"],"wrong shard")
+                ar.verify(row["archive"])
+        return
     csv.field_size_limit(LIMIT)
     index=load_index(directory)
     for name,entry in index['logical_files'].items():

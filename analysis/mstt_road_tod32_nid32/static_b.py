@@ -118,12 +118,15 @@ def scalar_fields(config: dict) -> dict:
             if not any(token in key.lower() for token in IGNORED)}
 
 
+from data_root import training_glob
+
+
 def candidate_runs(freq: str) -> list[Path]:
     from MSTT.trainer import run_is_complete
 
     root = C.RESULTS / C.DATASET[freq]
     found = []
-    for path in root.glob("physical_*/MSTT/in_all_sp_c__out_all/p5_p15/*/seed_42/*"):
+    for path in training_glob(root, "physical_*/MSTT/in_all_sp_c__out_all/p5_p15/*/seed_42/*"):
         if not path.is_dir() or "_smoke" in path.parts or path.parent.parent.name == C.B_EXP:
             continue
         if not (path / "resolved_config.json").is_file():

@@ -1195,7 +1195,8 @@ def _figures() -> None:
 
 
 def _previous_adaptive64() -> list[dict[str, Any]]:
-    path = OUT.parent / "mstt_adaptive_embedding_deep_audit" / "adaptive_energy_decomposition.csv"
+    from experiment_archive import evidence
+    path = evidence("analysis/mstt_adaptive_embedding_deep_audit/adaptive_energy_decomposition.csv")
     rows = read_csv(path)
     grouped: dict[str, dict[str, Any]] = {}
     for row in rows:

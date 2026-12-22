@@ -45,7 +45,8 @@ EXPERIMENT = "state_aux_gate_road_dow_tod32_projected_all_monitor"
 CONTROL_EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 AUDIT_PACKAGE = "analysis.mstt_road_dow_tod32"
 AUDIT_DIR = PROJECT_ROOT / "analysis/mstt_road_dow_tod32"
-AUDIT_DATA = LazyPath(lambda: output_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME)
+from experiment_archive import scratch
+AUDIT_DATA = LazyPath(lambda: scratch(OPS_NAME) / "products")
 DATASETS = (
     ("30min", "variable_30min_p5_p15"),
     ("1h", "variable_1h_p5_p15"),
@@ -144,10 +145,13 @@ def load_state(allowed: list[int]) -> dict:
     return {"gpus": allowed, "jobs": jobs, "tasks": stored.get("tasks", [])}
 
 
+from data_root import training_glob
+
+
 def locate_run(job: dict) -> Path | None:
     root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
-        path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
+        path for path in training_glob(root, f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
     ]
     return matches[0] if len(matches) == 1 else None

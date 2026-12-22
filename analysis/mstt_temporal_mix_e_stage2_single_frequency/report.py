@@ -47,7 +47,8 @@ def comparison_original(job, root, lookup, identity, source):
         return {"status": "不可比", "reason": (row or {}).get("reason") or "缺少通过身份核验的历史记录"}
     try:
         run_id = safe_id(row["run_id"])
-        directory = canonical_parent(root, job, experiment) / run_id
+        from data_root import resolve_training
+        directory = resolve_training(canonical_parent(root, job, experiment) / run_id)
         verdict = assess_run(directory, run_id=run_id, epochs=100)
         require(verdict["phase"], "complete", f"{directory} run contract")
         config = read_object(directory / "resolved_config.json")
@@ -67,7 +68,7 @@ def comparison_original(job, root, lookup, identity, source):
         require(meta["effective_selection_metric"], "val_inflow_mae", "historical selection metric")
         require(row["selection_rule"], "best_by_inflow", "source coverage selection rule")
         require(file_sha256(directory / "best_checkpoint.pt"), row["checkpoint_sha256"], "historical checkpoint")
-        return {"status": "可比", "run_id": run_id, "epoch": row["epoch"], "checkpoint_sha256": row["checkpoint_sha256"],
+        return {"status": "可比", "canonical_run": str(directory), "run_id": run_id, "epoch": row["epoch"], "checkpoint_sha256": row["checkpoint_sha256"],
                 "splits": scores(directory)}
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
         return {"status": "不可比", "reason": str(exc)}
@@ -97,8 +98,17 @@ def metric_rows(result):
 def build_report(plan, state, root, history_root, source_report, out, archive_status=None, class_archive_status=None):
     plan_by_key = {entry["key"]: entry for entry in plan.get("jobs", [])}
     by_key = {entry["key"]: entry for entry in state.get("jobs", [])}
-    source_manifest = read_json(source_report / "manifest.json", {})
-    source_coverage = read_json(source_report / "coverage.json", {})
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import audited_file
+    from experiment_archive import scratch
+    from experiment_delivery import handoff
+    destination = out
+    out = scratch(OPS, destination.name)/"reports"/destination.name
+    try:
+        source_manifest = read_json(audited_file(source_report, "manifest.json"), {})
+        source_coverage = read_json(audited_file(source_report, "coverage.json"), {})
+    except (OSError, ValueError, RuntimeError) as exc:
+        source_manifest, source_coverage = {}, {}
+        atomic_json(out/"source_failure.json", {"reason":str(exc)})
     historical = {(row["frequency"], row["source"]): row for row in source_coverage.get("sources", [])
                   if row.get("source") in {"e", "adaptive0"}} if source_manifest.get("audit_id") == AUDIT_ID else {}
     history_results = {}
@@ -207,6 +217,9 @@ def build_report(plan, state, root, history_root, source_report, out, archive_st
         "files_sha256": {file: file_sha256(out / file) for file in files},
         "jobs": [{field: row.get(field) for field in ("key", "run_id", "status", "git_revision", "binding")} for row in statuses],
     })
+    runs = [row["canonical_run"] for row in [*statuses, *history_results.values()] if "canonical_run" in row]
+    handoff(out, destination, batch=destination.name, runs=runs, reports=["REPORT.md"],
+            scope=f"Stage2 完成 {done}/20，标签验收 {ready}/20，{qc['status']}")
     return done == ready == 20
 
 

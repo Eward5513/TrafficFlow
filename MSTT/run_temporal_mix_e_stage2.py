@@ -178,9 +178,10 @@ def canonical_result(job, root, run_id=None):
     from MSTT.class_time_data import canonical_parent
     from MSTT.run_contract import assess_run
 
+    from data_root import resolve_training, training_candidates
     parent = canonical_parent(root, job)
     if run_id:
-        path = parent / validate_task_id(run_id)
+        path = resolve_training(parent / validate_task_id(run_id), job.get("result_rel"))
         if not path.exists():
             return None
         require_run(job, path)
@@ -189,8 +190,8 @@ def canonical_result(job, root, run_id=None):
             raise ValueError(f"official run {path} has phase {verdict['phase']}: {verdict['reason']}")
         return path
     matches = []
-    if parent.is_dir():
-        for path in sorted(parent.iterdir()):
+    for candidate in training_candidates(parent/"probe"):
+        for path in sorted(candidate.parent.glob("*")):
             if not path.is_dir() or path.name.startswith("."):
                 continue
             try:
@@ -212,7 +213,11 @@ def locations(job):
 
     config = configure_sampling(load_config(Path(job["binding"]["config"])), model_name="MSTT")
     config.update(run_id=job["run_id"], physical_definition_version=PHYSICAL)
-    return mstt_locations(config, TASK, RATE, resolve_output_root(config))
+    if job.get("result_rel"):
+        config["result_rel"] = job["result_rel"]
+    places = mstt_locations(config, TASK, RATE, resolve_output_root(config))
+    job["result_rel"] = str(places["result_rel"])
+    return places
 
 
 def plan_action(job):
@@ -237,6 +242,7 @@ def plan_action(job):
         if not any((path / name).exists() for name in weights):
             job.setdefault("abandoned_run_ids", []).append(job["run_id"])
             job["run_id"] = new_run_id("MSTT", job["dataset_id"])
+            job.pop("result_rel", None)
             return "fresh", Path(locations(job)["temp_run"])
         raise ValueError(verdict["reason"])
     if phase in {"finish", "complete"}:
@@ -331,7 +337,7 @@ def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads):
         cmd = [sys.executable, "-m", "MSTT.finish_run", "--run-dir", str(path), "--device", "cuda:0" if card else "cpu"]
     else:
         cmd = [sys.executable, "-m", "MSTT.train", "--config", job["binding"]["config"],
-               "--task", TASK, "--penetration", RATE, "--run-id", job["run_id"]]
+               "--task", TASK, "--penetration", RATE, "--run-id", job["run_id"], "--result-rel", job["result_rel"]]
         if action in {"resume", "finalize"}:
             cmd.extend(("--resume", str(path / "last_checkpoint.pt")))
     wrapper = [sys.executable, "-m", MODULE, "--worker", str(recipe)]
@@ -340,6 +346,7 @@ def launch(ops, jobs, job, action, path, job_handle, gpu_handle, card, threads):
     write(recipe, {**job, "config": job["binding"]["config"], "config_file_sha256": job["binding"]["config_file_sha256"]})
     save_state(ops, jobs)
     env = runtime_env(task_id=job["run_id"])
+    env.setdefault("TRAFFICFLOW_BATCH_ID", OPS)
     env.update(dict.fromkeys(THREAD_VARIABLES, str(threads)))
     env.update({WORKER_TOKEN: job["token"], "CUDA_VISIBLE_DEVICES": uuid_value or "", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
     inherit = [handle.fileno() for handle in (job_handle, gpu_handle) if handle is not None]
@@ -394,6 +401,8 @@ def reap(ops, job, processes):
         try:
             published = canonical_result(job, output_root(), job["run_id"])
             if published:
+                from experiment_delivery import register_training
+                register_training(published, batch=os.environ.get("TRAFFICFLOW_BATCH_ID", OPS))
                 job.update(status="completed", reason="canonical run accepted", official_run=str(published), pid=None, exit_code=code)
                 return
         except ValueError as exc:
@@ -655,7 +664,9 @@ def main(argv=None):
                 if requested and path is None:
                     raise ValueError(f"explicitly adopted run is absent: {requested}")
                 if path is not None:
-                    job.update(run_id=path.name, status="completed", official_run=str(path), reason="canonical run accepted")
+                    from experiment_delivery import register_training
+                    register_training(path, batch=os.environ.get("TRAFFICFLOW_BATCH_ID", OPS))
+                    job.update(run_id=path.name, result_rel=str(path.relative_to(output_root())), status="completed", official_run=str(path), reason="canonical run accepted")
                 elif job["status"] == "completed":
                     job.update(status="blocked", reason="previously accepted canonical run is absent")
                 elif args.retry_failed and job["status"] in {"failed", "blocked"} and job["key"] in (args.job or keys):

@@ -24,7 +24,10 @@ from analysis.mstt_nid_deep_audit.common import (
 )
 
 CODE = Path(__file__).resolve().parents[2]
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_spatiotemporal_representation_audit")
 PRIMARY_GROUP = "D"
 PRIMARY_ROLE = "primary"
 CLUSTER_SEEDS = (42, 43, 44, 45, 46)

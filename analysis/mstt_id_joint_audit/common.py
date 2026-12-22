@@ -42,7 +42,10 @@ ROAD_KEY = "embedding.node_embedding.weight"
 WEEK_KEY = "embedding.week_embedding.weight"
 LOW_HISTORY_THRESHOLD = 21
 REPO = Path(__file__).resolve().parents[2]
-REPORT_DIR = REPO / "analysis" / "mstt_id_joint_audit"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+REPORT_DIR = scratch("mstt_id_joint_audit")
 ADAPTIVE0 = "state_aux_gate_adaptive0_projected_all_monitor"
 ADAPTIVE32 = "state_aux_gate_adaptive32_projected_all_monitor"
 K_GRID = (2, 3, 4, 6, 8, 10, 12, 16, 24, 32, 48, 64, 96, 128, 256)
@@ -75,10 +78,13 @@ def run_dir_of(frequency: str) -> Path | None:
     return Path(job["run_directory"])
 
 
+from data_root import training_glob
+
+
 def find_run(frequency: str, experiment: str) -> tuple[Path | None, str]:
     """Latest finished run of ``experiment`` on this frequency's dataset (seed 42), with a status string."""
     root = results_root() / "datasets" / DATASET[frequency]
-    found = [path for path in root.glob(f"physical_*/MSTT/*/*/{experiment}/seed_42/*")
+    found = [path for path in training_glob(root, f"physical_*/MSTT/*/*/{experiment}/seed_42/*")
              if "_smoke" not in path.parts and path.is_dir() and (path / "best_checkpoint.pt").is_file()]
     done = sorted(path for path in found if closed(path))
     if done:

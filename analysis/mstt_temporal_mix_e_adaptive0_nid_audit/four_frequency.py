@@ -1,5 +1,6 @@
 """Read-only historical comparison and evidence for choosing a shared embedding."""
 
+from .common import audited_file
 from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
@@ -51,16 +52,16 @@ def _shape_comparison(left, right):
 
 def _historical_labels(history: Path, key, roads) -> np.ndarray:
     preprocess, k = key
-    source = history / "candidates" / preprocess / f"k_{k}"
-    item = read_json(source / "manifest.json", {})
+    source = Path("candidates") / preprocess / f"k_{k}"
+    item = read_json(audited_file(history, source/"manifest.json"), {})
     if (
         item.get("scope") != "two_frequency_provisional" or item.get("frequencies") != list(DEFAULT_FREQUENCIES)
         or item.get("status") != "published" or item.get("node_order_sha256") != roads["road_ids_sha256"]
         or item.get("preprocess") != preprocess or item.get("k") != k
     ):
         raise ValueError("historical candidate missing or its scope/node order differs")
-    csv = source / "road_class_mapping.csv"
-    npy = source / "road_class_ids.npy"
+    csv = audited_file(history, source/"road_class_mapping.csv")
+    npy = audited_file(history, source/"road_class_ids.npy")
     if file_sha256(csv) != item.get("mapping_sha256") or file_sha256(npy) != item.get("ids_sha256"):
         raise ValueError("historical candidate file hashes differ")
     labels = np.load(npy, allow_pickle=False)
@@ -77,7 +78,7 @@ def _historical_labels(history: Path, key, roads) -> np.ndarray:
 
 
 def _history_comparison(history, roads, train, partitions, curves):
-    root = read_json(history / "manifest.json", {})
+    root = read_json(audited_file(history, "manifest.json"), {})
     compatible = (
         root.get("scope") == "two_frequency_provisional"
         and root.get("frequencies") == list(DEFAULT_FREQUENCIES)
@@ -244,7 +245,7 @@ def write_evidence(report, history, roads, train, partitions, consensus, recomme
         "complete_frequency_pairs": complete,
         "two_frequency_comparison": {
             "path": str(history.resolve()), "node_order_compatible": compatible,
-            "manifest_sha256": file_sha256(history / "manifest.json") if compatible else None,
+            "manifest_sha256": file_sha256(audited_file(history, "manifest.json")) if compatible else None,
             "candidates_compared": sum(row["status"] == "ready" for row in history_rows),
             "shape_input": "verified current train dates and official day types" if train else "unavailable",
         },

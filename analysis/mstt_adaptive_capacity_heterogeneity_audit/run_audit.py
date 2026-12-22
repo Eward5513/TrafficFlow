@@ -21,7 +21,10 @@ if str(CODE) not in sys.path:
 from data_root import data_root  # noqa: E402
 from MSTT.adaptive_capacity import DATASETS, GROUPS, REFERENCE_EXPERIMENT, REFERENCE_RUNS  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_adaptive_capacity_heterogeneity_audit")
 OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_adaptive_capacity_heterogeneity"
 RESULTS = data_root() / "xuancheng26" / "training_results_3s" / "datasets"
 METRIC_KEYS = (

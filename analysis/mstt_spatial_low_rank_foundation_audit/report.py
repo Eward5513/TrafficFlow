@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 import time
 
 import numpy as np
@@ -361,6 +360,8 @@ def merge_report(ops,external,manifest,audit=None):
     write(destination/'coverage.json',dict(status=status,completed_keys=dict(counts),missing=missing,
           expected={stage:sum(len(expected(stage,job,samples[job['frequency']])) for job in jobs if stage in applicable(job)) for stage in STAGES}))
     write(destination/'qc_summary.json',dict(status=status,verified_shards=len(roots),failed=[row for row in missing if row['status']=='FAILED']))
+    from .export import seal_shards
+    seal_shards(index,audit,manifest)
     write(destination/'artifact_index.json',dict(shards=index,tables={name:dict(rows=count,sha256=file_digest(destination/(name+'.csv'))) for name,count in tables.counts.items()}))
     for name in ('experiment_manifest','audit_manifest','baseline_identity','environment_receipt','init_pairing_qc','gate_donors'):
         if (ops/(name+'.json')).is_file():
@@ -376,16 +377,13 @@ def merge_report(ops,external,manifest,audit=None):
           'Positive paired error deltas mean worse. Date-cluster intervals describe four validation or five test dates, not independent training replicates.',
           'r16 is primary; r8 stresses compression. r24 preserves the dense head rank limit. All comparisons use one training seed.',
           'Gate interventions diagnose a frozen function; they are not ConstantGate retraining. Inspect post-normalization and prediction changes, not gate variance alone.',
-          'Completion describes identity and coverage, not evidence of improvement.',*findings(destination),f'Full reproducible tables and shard index: {destination}']
+          'Completion describes identity and coverage, not evidence of improvement.',*findings(destination),'完整表格和 artifact_index.json 见同代 CPU2 原件。']
     (destination/'REPORT.md').write_text('\n\n'.join(text)+'\n',encoding='utf-8')
     small=code_root()/'analysis'/PACKAGE/'report/gpu1'/manifest['campaign_id']
-    revision=small/'revisions'/version
     from .export import export
-    export(destination,revision)
-    if (revision/'REPORT.md').exists():
-        with tempfile.NamedTemporaryFile(dir=small,delete=False) as temp:
-            temp.write((revision/'REPORT.md').read_bytes())
-        os.replace(temp.name,small/'REPORT.md')
-    write(small/'LATEST.json',dict(status=status,revision=version,index=f'revisions/{version}/report_export_manifest.json',external=str(destination)))
+    item=export(destination,small,manifest,audit,status)
+    write(ops/"deliveries"/(version+".json"),item)
+    if status=="COMPLETE":
+        write(ops/"LATEST.json",dict(status=status,revision=version,archive=item["archive"]))
     print(status,destination,flush=True)
     return 0 if status=='COMPLETE' else 2

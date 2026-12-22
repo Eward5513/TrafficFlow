@@ -45,7 +45,8 @@ def main() -> None:
     parser.add_argument("--audit", type=Path, required=True)
     args = parser.parse_args()
     ops = Path(args.ops)
-    audit = Path(args.audit)
+    from experiment_archive import scratch
+    audit = scratch("mstt_id_pretrain_ffn96")
     audit.mkdir(parents=True, exist_ok=True)
     ops64_state = ops.parent / "mstt_id_pretrain" / "state.json"
     models = tables.registry(ops, ops64_state)
@@ -77,6 +78,8 @@ def main() -> None:
     (audit / "qc.json").write_text(json.dumps(qc, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
     write_manifest(store, qc)
     (audit / "REPORT_auto.md").write_text(auto_report(store, qc), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(audit, "mstt_id_pretrain_ffn96")
     print(f"[id-report-ffn96] wrote {audit}", flush=True)
 
 
