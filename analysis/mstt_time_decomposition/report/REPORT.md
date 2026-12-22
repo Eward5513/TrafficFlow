@@ -115,3 +115,5 @@ A−Control 看官方两类日历替换七类星期。B−A 和 D−C 看小时�
 初始化说明：A–E 共用当前代码的 RNG 顺序。占位 TOD/DOW 消耗发生在 NID 的 trunc_normal 之前，因此 NID 初值不声称与 Control 相同。块、头和 Adaptive 是否相同以 init_identity.json 的哈希为准。
 
 本轮只覆盖宣城、当前划分和这一次训练初始化。
+
+[查找本批原件和旧提交](../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

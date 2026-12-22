@@ -37,7 +37,7 @@
 
 ## 1. 锁定的源运行与环境
 
-- 代码 HEAD `4589cf0581`（工作区存在其他实验对 `MSTT/{config,trainer,model/*}.py` 的未提交修改；回放的 checkpoint 与其兼容，每个分片都校验参数哈希前后不变）。CODE_ROOT=`/home/tzhang174/TrafficFlow`，DATA_ROOT=`/data5/tzhang174/TrafficFlow`；审计重数据在 `…/training_results_3s/audits/mstt_ad32_p5_p35_day_dow_audit/`（不在 git 树）。
+- 代码 HEAD `4589cf0581`（工作区存在其他实验对 `MSTT/{config,trainer,model/*}.py` 的未提交修改；回放的 checkpoint 与其兼容，每个分片都校验参数哈希前后不变）。CODE_ROOT=`$TRAFFICFLOW_CODE_ROOT`，DATA_ROOT=`$TRAFFICFLOW_DATA_ROOT`；审计重数据在 `…/training_results_3s/audits/mstt_ad32_p5_p35_day_dow_audit/`（不在 git 树）。
 - 配置：`state_aux_gate_adaptive32_projected_all_monitor`，d_model 96，699,136 参数，AllSpC2All，conservation-projected，model seed 42，train sampling seed 42，评估 seeds 42–46，按 5 seed 验证 inflow MAE 均值选 `best_checkpoint.pt`。
 
 | frequency | band | run_id | best_epoch_one_based | best_by_loss_epoch_one_based | selected_validation_inflow_mae | checkpoint_sha256 |
@@ -585,8 +585,10 @@ zero 与旧结果逐位一致；mean/wkwe 与旧值差 0.002–0.007，原因是
 单一入口（会自动进入 `TasksMax=50` 的 systemd 用户 scope；已完成的分片会被跳过，不会覆盖）：
 
 ```bash
-cd /home/tzhang174/TrafficFlow
+cd $TRAFFICFLOW_CODE_ROOT
 python3 -m analysis.mstt_ad32_p5_p35_day_dow_audit.run_audit --workers 40
 ```
 
 只重算表格与报告：`python3 -m analysis.mstt_ad32_p5_p35_day_dow_audit.run_audit --stages analyze,report`。机器可读清单：`manifest.json`；每日 schedule/实际 p：`tables/actual_p_by_date_seed.csv`；逐日误差贡献：`tables/gap_by_date*.csv`；干预配对：`tables/dow_summary.csv`、`tables/dow_by_*.csv`；宽/窄 gap 变化：`tables/dow_gap_changes.csv`；资源峰值：`tables/resource_peaks.json`。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

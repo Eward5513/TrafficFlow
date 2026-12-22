@@ -1816,4 +1816,8 @@ frequency    model  validation_delta  test_delta status
       day LR72_072          0.229856    0.192433     支持
 ```
 
-Full reproducible tables and shard index: /mnt/cpu2Data/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_spatial_low_rank_foundation_audit/spatial-lr72-e-gpu1-v1/reports/1797234586426445309
+Full reproducible tables and shard index: $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_spatial_low_rank_foundation_audit/spatial-lr72-e-gpu1-v1/reports/1797234586426445309
+
+本版仍为 PARTIAL。`LR72_042` 的 gradients 阶段未通过数值校验，依赖该结果的 gradient 阶段被阻塞。原覆盖表记录两项缺口。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

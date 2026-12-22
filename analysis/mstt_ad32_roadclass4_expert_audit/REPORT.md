@@ -147,3 +147,4 @@
 - no extra training loss: PASS. loss remains final MAE plus 0.5 raw MAE
 - other running experiments were not stopped: PASS. scheduler only launches on idle GPUs and withdraws on a race
 
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

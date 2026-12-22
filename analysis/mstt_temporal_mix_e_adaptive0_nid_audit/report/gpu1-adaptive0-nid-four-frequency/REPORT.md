@@ -40,7 +40,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 1h | validation | nid_ffn96 | accumulation_start_mae | 0.7577 | 0.7644 | -0.0067 | -0.0088 |
 | 1h | validation | nid_ffn96 | accumulation_end_mae | 0.7634 | 0.7701 | -0.0067 | -0.0087 |
 | 1h | validation | nid_ffn96 | inflow_wape | 19.7374 | 21.0175 | -1.2801 | -0.0609 |
-| 1h | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous |
+| 1h | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous |
 | 1h | test |  | mae | 1.6950 |  |  |  |
 | 1h | test |  | inflow_mae | 2.5664 |  |  |  |
 | 1h | test |  | outflow_mae | 2.6013 |  |  |  |
@@ -59,7 +59,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 1h | test | nid_ffn96 | accumulation_start_mae | 0.8035 | 0.8053 | -0.0018 | -0.0023 |
 | 1h | test | nid_ffn96 | accumulation_end_mae | 0.8086 | 0.8105 | -0.0018 | -0.0023 |
 | 1h | test | nid_ffn96 | inflow_wape | 21.3189 | 21.5623 | -0.2435 | -0.0113 |
-| 1h | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous |
+| 1h | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous |
 | 2h | validation |  | mae | 1.5333 |  |  |  |
 | 2h | validation |  | inflow_mae | 2.2704 |  |  |  |
 | 2h | validation |  | outflow_mae | 2.3095 |  |  |  |
@@ -78,7 +78,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 2h | validation | nid_ffn96 | accumulation_start_mae | 0.7729 | 0.7757 | -0.0028 | -0.0037 |
 | 2h | validation | nid_ffn96 | accumulation_end_mae | 0.7806 | 0.7818 | -0.0012 | -0.0015 |
 | 2h | validation | nid_ffn96 | inflow_wape | 20.0693 | 21.1244 | -1.0551 | -0.0499 |
-| 2h | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous |
+| 2h | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous |
 | 2h | test |  | mae | 1.6538 |  |  |  |
 | 2h | test |  | inflow_mae | 2.4888 |  |  |  |
 | 2h | test |  | outflow_mae | 2.5236 |  |  |  |
@@ -97,7 +97,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 2h | test | nid_ffn96 | accumulation_start_mae | 0.7981 | 0.7965 | 0.0016 | 0.0020 |
 | 2h | test | nid_ffn96 | accumulation_end_mae | 0.8048 | 0.8007 | 0.0041 | 0.0051 |
 | 2h | test | nid_ffn96 | inflow_wape | 20.6744 | 20.9214 | -0.2470 | -0.0118 |
-| 2h | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous |
+| 2h | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous |
 | 30min | validation |  | mae | 1.4916 |  |  |  |
 | 30min | validation |  | inflow_mae | 2.2162 |  |  |  |
 | 30min | validation |  | outflow_mae | 2.2494 |  |  |  |
@@ -116,7 +116,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 30min | validation | nid_ffn96 | accumulation_start_mae | 0.7494 | 0.7614 | -0.0121 | -0.0159 |
 | 30min | validation | nid_ffn96 | accumulation_end_mae | 0.7512 | 0.7649 | -0.0137 | -0.0179 |
 | 30min | validation | nid_ffn96 | inflow_wape | 19.5907 | 20.5902 | -0.9994 | -0.0485 |
-| 30min | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous |
+| 30min | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous |
 | 30min | test |  | mae | 1.6645 |  |  |  |
 | 30min | test |  | inflow_mae | 2.5203 |  |  |  |
 | 30min | test |  | outflow_mae | 2.5526 |  |  |  |
@@ -135,7 +135,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | 30min | test | nid_ffn96 | accumulation_start_mae | 0.7925 | 0.8037 | -0.0112 | -0.0140 |
 | 30min | test | nid_ffn96 | accumulation_end_mae | 0.7928 | 0.8070 | -0.0142 | -0.0175 |
 | 30min | test | nid_ffn96 | inflow_wape | 20.9357 | 21.3938 | -0.4581 | -0.0214 |
-| 30min | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous |
+| 30min | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous |
 | day | validation |  | mae | 1.5000 |  |  |  |
 | day | validation |  | inflow_mae | 2.2180 |  |  |  |
 | day | validation |  | outflow_mae | 2.2548 |  |  |  |
@@ -154,7 +154,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | day | validation | nid_ffn96 | accumulation_start_mae | 0.7602 | 0.7644 | -0.0042 | -0.0054 |
 | day | validation | nid_ffn96 | accumulation_end_mae | 0.7671 | 0.7704 | -0.0034 | -0.0044 |
 | day | validation | nid_ffn96 | inflow_wape | 19.6060 | 20.3836 | -0.7776 | -0.0381 |
-| day | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous |
+| day | validation | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous |
 | day | test |  | mae | 1.6173 |  |  |  |
 | day | test |  | inflow_mae | 2.4335 |  |  |  |
 | day | test |  | outflow_mae | 2.4685 |  |  |  |
@@ -173,7 +173,7 @@ split 用窗口目录的 `split_manifest.json`，哈希必须等于训练 metada
 | day | test | nid_ffn96 | accumulation_start_mae | 0.7811 | 0.7869 | -0.0058 | -0.0074 |
 | day | test | nid_ffn96 | accumulation_end_mae | 0.7860 | 0.7930 | -0.0070 | -0.0088 |
 | day | test | nid_ffn96 | inflow_wape | 20.2147 | 21.2385 | -1.0238 | -0.0482 |
-| day | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous |
+| day | test | nid_ffn64 |  |  |  |  | reference_unavailable no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous |
 
 测试划分的行只描述结果，不参与选择。
 
@@ -399,9 +399,11 @@ CV 用总体标准差除以均值；均值为 0 时 CV 记为空。
 
 ## 不可判定的参照
 
-- nid_ffn64 30min: no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous
-- nid_ffn64 1h: no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous
-- nid_ffn64 2h: no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous
-- nid_ffn64 day: no complete 100-epoch run under /mnt/cpu2Data/tzhang174/TrafficFlow: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous
+- nid_ffn64 30min: no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_9dc0e1c5: phase=blocked: training_history.json is absent or not continuous, 20261205T032815_7c857163: phase=blocked: training_history.json is absent or not continuous
+- nid_ffn64 1h: no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_18805af1: phase=blocked: training_history.json is absent or not continuous, 20261205T032857_19c01824: phase=blocked: training_history.json is absent or not continuous
+- nid_ffn64 2h: no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_4dc0e8c8: phase=blocked: training_history.json is absent or not continuous, 20261205T033407_8803e613: phase=blocked: training_history.json is absent or not continuous
+- nid_ffn64 day: no complete 100-epoch run under $TRAFFICFLOW_OUTPUT_ROOT: 20261205T021805_6673e83e: phase=blocked: training_history.json is absent or not continuous, 20261205T055427_0a3d45a4: phase=blocked: training_history.json is absent or not continuous
 
 测试集指标只在 Q1 里描述，没有用来选 K、做预处理、选 checkpoint、挑干预窗口或改任何超参数。
+
+[查找本批原件和旧提交](../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

@@ -204,3 +204,5 @@ SwiGLU 的导数是 `σ(z)(1+z(1-σ(z)))`，`fraction_silu_derivative_lt_0.01` �
 | 明确没有记录的层 | `tensor_flow_schema.csv` 的 `not_recorded`，`monitoring_limitations.md` |
 
 `evidence_index.csv` 保存本报告引用的官方测试 inflow，以及每个产物文件的大小。具体分位数和分组 MAE 以对应 CSV 为准，避免在索引里再做一次未标明的平均。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
