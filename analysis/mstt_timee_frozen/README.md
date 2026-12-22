@@ -46,3 +46,24 @@ CPU 校准仅用验证，按日留一和完整验证分别解加权绝对误差�
 `audits/mstt_timee_frozen/<批次>/products/report/all/<代次>`。schema.json 说明数组和重建式。
 归档用 task_runtime 及 experiment_archive，执行中逐段登记 experiment_index。
 报告经复核后单独本地提交，只纳入本批 Markdown 与索引。无自动推送或旧队列入口。
+
+## CPU2 回读与本地报告
+
+队列达到 verified 后，在同一工作树和根路径下隐藏 CUDA，运行以下入口。
+review 重新核对 25 份 CPU2 回执、主副检查点、窗口顺序、配对块及完整和留日解。
+draft 将表格写至控制目录的 narratives/draft。复核表格并在 narratives/reviewed
+以 all.md、30min.md、1h.md、2h.md、day.md 撰写各篇结论。deliver 核对草案未变，
+插入结论并以文件锁更新正文和本批索引。三步都不提交，交付仅暂存本批 Markdown。
+
+```bash
+export CUDA_VISIBLE_DEVICES=""
+python -B -u -m analysis.mstt_timee_frozen.tables review
+python -B -u -m analysis.mstt_timee_frozen.tables draft
+# 完成五篇结论复核后
+python -B -u -m analysis.mstt_timee_frozen.tables deliver
+```
+
+复核以联合归档为输入。独立发布检查、完整控制器终态和未随上一代次封存的控制日志
+单独归档为同批次的 `<UTC>_<复核版本>_review` 代次，清单指向来源及其回执。
+原始训练、分片和联合表不再复制。主结果用 receipts/joint.json 定位，
+复核用 receipts/acceptance.json 定位。复核归档失败可重入 review 只续交已有证明。
