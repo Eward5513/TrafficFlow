@@ -63,13 +63,13 @@ def review():
 def inventory():
     folder = review()
     index = folder/"artifact_manifest.json"
-    require(git("rev-parse", f"{BASE}:{index.relative_to(code_root())}") == git("hash-object", str(index)),
-            "v3 review manifest differs from pinned Git blob")
+    from experiment_archive import evidence
+    index = evidence(index)
     entries = {r["path"]: r for r in read(index)["files"]}
     names = ["QC.json", "plan.json", "source_manifest.json", "dataset_manifest.json",
              "selection_lock.json", "decision_manifest.json", "classifier_metrics.csv", "metrics_by_day_seed.csv"]
     for name in names:
-        path = folder/name
+        path = evidence(folder/name)
         require(path.stat().st_size == entries[name]["bytes"] and sha(path) == entries[name]["sha256"], path)
     qc = read(folder/"QC.json")
     require(qc["passed"] and qc["generation"] == GEN and qc["package"] == "combined"

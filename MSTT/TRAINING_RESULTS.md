@@ -1,5 +1,8 @@
 # MSTT 训练结果
 
+
+> 新正式任务沿用完整实验目录，训练写入 `training/seed_<model_seed>/<run_id>/`，单实验审计写入 `audit/<审计名>/<批次ID>/<代次ID>/`。下文旧布局及统计为历史记录，恢复按锁定的原路径。原件分别验收到 CPU2，每次结束更新本工作树索引。常规交付只含 Markdown 报告与索引，另行授权的审计原件例外见[归档与恢复说明](../analysis/EXPERIMENT_DELIVERY.md)。不自动推送。
+
 整理时间：2026-12-10 14:40 +0800。下面是数据盘上已经写出测试指标的 MSTT 运行。自适应宽度 0、8、16 的五种子指标已抄进本文，对应训练目录已从数据盘删除。冒烟运行不收录。`projection_raw_loss_weight` 为 0.25 和 1 的两次守恒投影扫描在写出指标前因显存不足失败，没有数字。10%–20% 波动渗透率里，原版 C、四状态独立输入编码、六通道 `all_sp_c`，以及四状态嵌入上的速度辅助门控，四个周期都已写出五种子测试指标。5%–15% 里，四状态独立输入编码、去掉守恒投影的四状态独立输入编码、前 11 步时间辅助损失、前 11 步辅助预测上的门控交叉注意力、双路径历史 TSF、共享嵌入的两阶段投影 TSF、共享 TSF 的 MLP 预测头、四路 32 维独立 TSF、道路宽度 4 的四路全上下文共享 TSF、道路宽度 16 的四路全上下文共享 TSF、道路宽度 16 的四路全上下文独立 TSF、道路宽度 16 共享上下文上的 48-token 预测头、四状态嵌入上的速度辅助门控、速度辅助门控的 MSE 训练、速度门控加上前 11 步时间辅助损失、速度与观测数分路门控、第二层独立 value MLP 的两阶段投影、第一层速度门控的两阶段投影，以及训练抽样种子 43、监控等级 4 的速度辅助门控、嵌入 dropout 全关的速度辅助门控、只对门控后 value 做 dropout 的速度辅助门控，以及四个状态共用一个 z-score 的 Adaptive32，四个周期都已写出五种子测试指标。道路宽度 4 的四路全上下文独立 TSF 在 2026-11-16 06:35–06:39 UTC 停在第 63、40、38、28 个 epoch，四个周期都有 checkpoint，没有 `test_sampling_metrics.json`，当前没有进程也没有排队。
 
 数字都在 `/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/`。固定渗透率的历史运行迁在：
@@ -9,7 +12,7 @@ datasets/legacy_unknown/physical_legacy_unknown/MSTT/
     in_<input>__out_<target>/<rate>/<experiment_id>/seed_<model_seed>/<run_id>/
 ```
 
-新的运行写在：
+该快照当时的运行写在：
 
 ```text
 datasets/<dataset_id>/physical_<version>/MSTT/

@@ -17,7 +17,10 @@ if str(CODE) not in sys.path:
 
 from data_root import data_root  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_p5_p35")
 EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 RUNS = {
     "30min": ("variable_30min_p5_p35", "20261203T234244_8e00da70"),
@@ -36,11 +39,14 @@ LABELS = {"30min": "30 分钟", "1h": "1 小时", "2h": "2 小时", "day": "全�
 CHANNELS = ("inflow_mae", "outflow_mae", "accumulation_start_mae", "accumulation_end_mae", "mae")
 
 
+from data_root import training_glob
+
+
 def _run_dir(dataset_id: str, run_id: str) -> Path:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / dataset_id
     matches = [
         path
-        for path in root.glob(f"physical_*/MSTT/*/*/{EXPERIMENT}/seed_42/{run_id}")
+        for path in training_glob(root, f"physical_*/MSTT/*/*/{EXPERIMENT}/seed_42/{run_id}")
         if path.is_dir()
     ]
     if len(matches) != 1:
@@ -209,6 +215,8 @@ def main() -> None:
     if any(item["epochs"] != "PASS" or item["parameters"] != "PASS" or item["seeds"] != "PASS" or item["selection"] != "PASS" or item["checkpoints"] != "PASS" or item["status"] != "completed" for item in qc):
         raise RuntimeError(f"qc failed: {qc}")
     (OUT / "REPORT.md").write_text("\n".join(lines), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_ad32_p5_p35")
     print(f"wrote {OUT}")
 
 

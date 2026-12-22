@@ -269,4 +269,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import os
     main()
+    if os.environ.get("TRAFFICFLOW_AUDIT_CONTROLLER") != "analysis.mstt_tod_hourly_cpu_audit":
+        from experiment_delivery import deliver_package
+        deliver_package(C.OUT, "mstt_tod_hourly_cpu_audit")

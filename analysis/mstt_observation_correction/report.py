@@ -13,22 +13,9 @@ from .statistics import BANDS
 
 def deliver(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
-    size = src.stat().st_size
-    sha = sha256_file(src)
-    if size <= 90_000_000:
-        shutil.copyfile(src, dst)
-        require(sha256_file(dst) == sha, dst)
-        return
-    parts, check = [], hashlib.sha256()
-    with src.open("rb") as stream:
-        while buf := stream.read(89_999_999):
-            path = dst.with_name(dst.name + f".part{len(parts):04d}")
-            path.write_bytes(buf)
-            parts.append(dict(name=path.name, size=len(buf), sha256=sha256_file(path)))
-            check.update(path.read_bytes())
-    require(check.hexdigest() == sha, dst)
-    write(dst.with_suffix(dst.suffix+".parts.json"), dict(filename=src.name, size=size, sha256=sha,
-                                                         parts=parts, restore="Concatenate in manifest order."))
+    require(src.is_file() and not src.is_symlink() and not dst.exists(), src)
+    shutil.copyfile(src, dst)
+    require(src.stat().st_size == dst.stat().st_size and sha256_file(dst) == sha256_file(src), dst)
 
 
 def plot(folder, main, group):
@@ -211,7 +198,7 @@ def report(batch, folder):
                       f"日均 C−A 最大为 {day.freq} 的 {day.date}（{day.difference:+.5f}）。"
                       f"反向修正累计损害 {dr.loc['opposite','damage']:.1f}，同向过冲损害 {dr.loc['overshot','damage']:.1f}。", ""])
     lines.extend(history_section(tmp))
-    lines.extend(["![四频比较](mae.png)", "![观测分档](benefit.png)", "![新息曲线](innovation.png)",
+    lines.extend(["原图与绘图数据见 CPU2 同代原件。",
                   "## 解释范围", "",
                   "A 仅移除当前片显式输入。前片末存量与当前初存量的相等比例见各频 data.json。"
                   "C 的先验在训练日内拟合，留出日存在分布偏移。C 只看到当前本路，TimeE 可看当前全网。架构、可见范围与额外训练预算的各自效应未识别。",
@@ -223,11 +210,10 @@ def report(batch, folder):
                               boundary={f: counts[f]["train"]["boundary_equal"] for f in FREQ},
                               windows=dict(train=7789240, validation=7789240, test=9736550)))
     shutil.copyfile(PACKAGE/"README.md", tmp/"FIELDS.md")
-    files = [p for p in tmp.rglob("*") if p.is_file()]
-    require(shutil.disk_usage(PACKAGE).free > 3*sum(p.stat().st_size for p in files), "checkout space")
-    require(not dest.exists(), dest)
-    for p in files:
-        deliver(p, dest/p.relative_to(tmp))
-    manifest = {str(p.relative_to(dest)): [p.stat().st_size, sha256_file(p)] for p in dest.rglob("*") if p.is_file()}
-    write(dest/"manifest.json", manifest)
-    return dict(report=str(dest), blockers=blocks, manifest_sha256=sha256_file(dest/"manifest.json"))
+    from experiment_delivery import handoff
+    manifest = {str(p.relative_to(tmp)): [p.stat().st_size, sha256_file(p)] for p in tmp.rglob("*") if p.is_file()}
+    write(tmp/"manifest.json", manifest)
+    runs = [j["relative_path"] for group in ("jobs", "controls") for j in batch[group].values()]
+    item = handoff(tmp, dest, batch=BATCH, generation=generation, runs=runs,
+                   scope=f"四频审计，阻断项 {len(blocks)}")
+    return dict(report=str(dest), delivery=item, blockers=blocks, manifest_sha256=sha256_file(tmp/"manifest.json"))

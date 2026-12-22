@@ -43,7 +43,7 @@ python -B -m "$module" --stage all --audit-id "$audit_id" --workers 116 --resume
 - `compute` 含预检，产出 116 个频率×日期统计分片和收据。`report --resume` 只接受完整匹配的统计分片，执行确定性归并、日期重抽样、制表、制图和发布。`all` 连续执行上述阶段。
 - 同一临时目录首次创建后，再用该 ID 进入下一阶段必须加 `--resume`。进程持有独立 flock。分片签名绑定全批输入内容、计算源码、NumPy 版本、配置、schema、频率、日期和种子。载荷与收据均校验 SHA-256。单改制表或报告可复用计算分片。全批任一输入改变令原计算指纹失效。缺任务时拒绝发布，已有正式目录永不覆盖。
 - 申请 116 个单线程进程。按 CPU affinity、cgroup v2 各层配额、预留 4 核、1 分钟负载、I/O 压力和内存压低并发。内存按每进程 1 GiB 加 4 GiB 余量规划。全量在父进程按日只读共享，部分缓存约 3.8 GB，按任务只读映射。进度文件由父进程写入。汇总单进程执行，按频率加载，跨日均值按 128 次重抽样一批计算。
-- 发布路径为 `analysis/mstt_observation_model/report/cpu2/<audit_id>/`。原件保留在 `$work/package_*`。只有全流程或报告阶段成功、`published=true`、目标目录的 `QC.json` 技术通过并核实清单才算完成。提交前单独复核文件、分片及新提交 blob 的大小，只暂存该 ID 的正式交付目录。程序不执行 Git 写入。
+- CPU2 按 audit_id 和代次保存原始包。只有逐文件核验、原件 QC.json 技术通过、报告和实验索引已写入且 delivery.json 验收通过后才算交付。工作树 analysis/mstt_observation_model/report/cpu2/<audit_id>/ 只接收报告，程序不自动提交或推送。
 
 ## 身份依据
 

@@ -18,7 +18,7 @@ SCRATCH = OUT / ".trafficflow-scratch" / BATCH
 PACKAGE = ROOT / "analysis/mstt_observation_model"
 DELIVERY = PACKAGE / "report/gpu4" / BATCH
 OLD = SPEC["historical_batch"]
-TREE = SPEC["historical_commit"] + ":analysis/mstt_observation_correction/report/gpu4/" + OLD
+TREE = "analysis/mstt_observation_correction/report/gpu4/" + OLD
 SPLITS = ("validation", "test")
 KEYS = [a+"_"+f for f in FREQ for a in "QU"]
 DAYS = {s: [f"2023_04_{i:02}" for i in days if i != 9] for s, days in
@@ -33,8 +33,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def historical_bytes(name):
+    from experiment_archive import historical
+    # This batch predates the model branch and is pinned to the correction experiment.
+    source = ("exp/mstt-observation-correction", SPEC["historical_commit"])
+    return historical(TREE, TREE+"/"+name, origin=source).read_bytes()
+
+
 def legacy(name, manifest):
-    data = git("cat-file", "blob", TREE+"/"+name)
+    data = historical_bytes(name)
     require([len(data), digest(data)] == manifest[name], name)
     return data
 
@@ -73,7 +80,7 @@ def controls(f, old, manifest, graph, package, source_sha):
     for arm in "ACE":
         job = old["controls"][f] if arm == "E" else old["jobs"][arm+"_"+f]
         cfg = configuration(f, arm)
-        directory = run_directory(resolve_output_root(cfg), RATE, TASK, 42, cfg)
+        directory = run_directory(resolve_output_root(cfg), RATE, TASK, 42, dict(cfg, result_rel=job["relative_path"]))
         row = evidence[arm]
         require(directory == OUT/job["relative_path"] and directory.name == job["run_id"] == row["run_id"],
                 (arm, directory))
@@ -169,7 +176,7 @@ def plan(training):
     from MSTT.train import resolve_output_root
     from MSTT.trainer import run_directory, model_config
 
-    raw = git("cat-file", "blob", TREE+"/manifest.json")
+    raw = historical_bytes("manifest.json")
     manifest = json.loads(raw)
     old = json.loads(legacy("batch.json", manifest))
     require(old["batch"] == OLD and read(CONFIG/"observation_correction/matrix.json")["parent"] == SPEC["parent"],

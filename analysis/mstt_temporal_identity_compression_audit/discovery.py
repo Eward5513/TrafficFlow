@@ -58,7 +58,8 @@ TABLE_SHAPE = {"tod": TOD_SHAPE, "tid": TID_SHAPE}
 
 
 def run_directory(dataset_id: str, experiment_id: str, run_id: str) -> Path:
-    return results_root() / "datasets" / dataset_id / PHYSICAL / LAYOUT / experiment_id / "seed_42" / run_id
+    from data_root import resolve_training
+    return resolve_training(results_root() / "datasets" / dataset_id / PHYSICAL / LAYOUT / experiment_id / "seed_42" / run_id)
 
 
 def model_key(group: str, frequency: str) -> str:

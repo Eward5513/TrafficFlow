@@ -1,4 +1,5 @@
 """Frozen GPU replay. Each full window contributes once. No optimizer is constructed."""
+from data_root import parse_canonical_run
 from collections import defaultdict
 import io
 import os
@@ -44,7 +45,7 @@ def restore(job, signature):
                  evaluation_sampling_seeds=list(SEEDS), task="AllSpC2All", penetration="p5_p15", epochs=100,
                  physical_definition_version="independent_fcd_v1", input_normalization_mode="zscore",
                  normalization_sha256=run.package["state_normalization_sha256"],
-                 experiment_id=root.parents[1].name, time_layout="tod_jointhour",
+                 experiment_id=parse_canonical_run(root)["experiment_id"], time_layout="tod_jointhour",
                  calendar_sha256=run.config["calendar_sha256"], schedule_sha256=run.config["schedule_sha256"],
                  definition_sha256=run.config["definition_sha256"], forecast_horizon=0, loss="mae_raw",
                  projection_raw_loss_weight=.5, projection_consistency_weight=0, projection_supervision="all",

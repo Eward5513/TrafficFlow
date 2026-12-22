@@ -59,6 +59,7 @@ def train(job, stage):
 
     cfg = job["config"].copy()
     protocol(cfg)
+    cfg["result_rel"] = job["relative_path"]
     loc = mstt_locations(cfg, job["task"], RATE, resolve_output_root(cfg))
     rid = job["run_id"]
     dest, temp = loc["official_run"], loc["temp_run"]
@@ -74,7 +75,9 @@ def train(job, stage):
         write(receipt(job["key"], "published"), dict(path=dest, run_id=rid, time=time.time()))
         listing = files(dest)
         require("last_checkpoint.pt" in listing and listing == files(temp), ("archive mismatch", dest))
-        return dict(cpu2_verified=True, mount=check_mount(dest), relative_path=job["relative_path"],
+        from experiment_delivery import register_training
+        item = register_training(dest, batch=BATCH)
+        return dict(cpu2_verified=True, registration=item["key"], mount=check_mount(dest), relative_path=job["relative_path"],
                     files=listing, total_bytes=sum(v[0] for v in listing.values()))
     runtime.begin_task(rid)
     verdict = assess_run(temp, run_id=rid, epochs=100)
@@ -115,7 +118,7 @@ def worker(request):
             require(any(c["uuid"] == req["uuid"] and os.getpid() in c["pids"]
                         for c in query_gpus(check_compute_mode=True).values()), "GPU handshake")
         write(folder/"handshake.json", dict(pid=os.getpid(), ticks=start_ticks(os.getpid()), **req))
-        os.environ.update(TRAFFICFLOW_TMP_ROOT=str(SCRATCH), MSTT_OBS_SCRATCH=str(SCRATCH))
+        os.environ.update(TRAFFICFLOW_BATCH_ID=BATCH, TRAFFICFLOW_TMP_ROOT=str(SCRATCH), MSTT_OBS_SCRATCH=str(SCRATCH))
         if stage == "audit":
             from analysis.mstt_observation_model.audit import audit
             result = audit(batch, key, folder)
@@ -127,7 +130,9 @@ def worker(request):
         record = dict(request=req, pid=os.getpid(), finished=time.time(), **result)
         write(folder/"result.json", record)
         write(receipt(key, stage), record)
-    except BaseException:
+    except BaseException as exc:
+        from experiment_delivery import audit_failure
+        audit_failure(PACKAGE.name, exc, batch=BATCH, key=stage+"/"+key)
         write(folder/"failure.json", dict(error=traceback.format_exc(), request=req, time=time.time()))
         raise
 
@@ -201,11 +206,20 @@ def accepted(k, s, binding, parents, src):
     if s == "train":
         require(record["trained"], k)
     elif s == "archive":
+        from experiment_delivery import register_training
         require(record["cpu2_verified"] and (OUT/record["relative_path"]/"archive_acceptance.json").is_file(), k)
+        require(files(OUT/record["relative_path"]) == record["files"], k)
+        register_training(OUT/record["relative_path"], batch=BATCH)
     elif s == "audit":
         require(record["blocks"] == 45 and record["qc"] and files(Path(record["tables"])) == record["files"], k)
     else:
-        require(record["accepted"] and record["blocks"] == 180 and files(DELIVERY) == record["files"], k)
+        from experiment_archive import verify
+        from experiment_delivery import accepted as delivered
+        if not delivered(record.get("delivery")):
+            return
+        original = verify(record["delivery"]["archive"])
+        require(record["accepted"] and record["blocks"] == 180 and files(original) == record["files"]
+                and read(original/"QC.json")["verified_blocks"] == 180, k)
     return sha256_file(path)
 
 
@@ -297,8 +311,8 @@ def main():
         OPS.mkdir(parents=True, exist_ok=True)
         SCRATCH.mkdir(parents=True, exist_ok=True)
         for p in (runtime.gpu_lock_dir(), OPS, SCRATCH, PACKAGE):
-            require(os.access(p, os.W_OK) and os.statvfs(p).f_favail > 10000, p)
-        require(shutil.disk_usage(PACKAGE).free > 8*GIB and shutil.disk_usage(OPS).free > 64*GIB, "space")
+            require(os.access(p, os.W_OK) and os.statvfs(p).f_favail > (128 if p == PACKAGE else 10000), p)
+        require(shutil.disk_usage(PACKAGE).free > 12_000_000 and shutil.disk_usage(OPS).free > 64*GIB, "space")
         src = sources()
         hardware = dict(mount=check_mount(SCRATCH), memory=resources(), locks=str(runtime.gpu_lock_dir()),
                         devices=query_gpus(check_compute_mode=True), disk={str(p): [shutil.disk_usage(p).free,

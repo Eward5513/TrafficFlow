@@ -65,7 +65,14 @@ def summarize(output_root: Path) -> None:
     from MSTT.trainer import merge_summary, run_is_complete, summary_from_disk
 
     rows = []
-    for meta in sorted(output_root.glob("in_*__out_*/p*/seed_*/run_metadata.json")):
+    from data_root import training_glob, xuancheng26_training_results_3s_root
+    root = xuancheng26_training_results_3s_root()
+    if output_root.is_relative_to(root) and "_smoke" not in output_root.parts:
+        metadata = (p / "run_metadata.json" for p in training_glob(
+            root, "datasets/*/physical_*/MSTT/*/*/*/seed_*/*") if p.is_relative_to(output_root) or output_root.name == "MSTT")
+    else:
+        metadata = output_root.glob("in_*__out_*/p*/seed_*/run_metadata.json")
+    for meta in sorted(metadata):
         if run_is_complete(meta.parent):
             rows.append(summary_from_disk(meta.parent))
     merged = merge_summary(output_root, rows) if rows else []
@@ -146,6 +153,8 @@ def main(argv=None) -> int:
         return 0
     from task_runtime import scheduler_dir
 
+    from data_root import new_run_id
+    os.environ.setdefault("TRAFFICFLOW_BATCH_ID", new_run_id("MSTT"))
     log_dir = scheduler_dir("mstt_run_experiments") / "_logs"
     pending: "queue.Queue[tuple[str, str]]" = queue.Queue()
     for job in jobs:

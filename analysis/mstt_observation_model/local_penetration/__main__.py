@@ -256,9 +256,12 @@ def execute(args, work, dest, progress):
                 require(git("branch", "--show-current") == BRANCH and code_hashes() == code
                         and git("rev-parse", "HEAD") == run["commit"], "checkout changed")
 
-            deliver(work, dest, run, verify)
+            from experiment_delivery import accepted
+            item = deliver(work, dest, run, verify)
+            require(accepted(item), dest)
+            save(work/"delivery.json", item)
     save(work / "run.json", run)
-    progress.emit(status="complete", stage=args.stage, published=dest.exists())
+    progress.emit(status="complete", stage=args.stage, published=args.stage in ("all", "report"))
 
 
 def main():
@@ -281,21 +284,29 @@ def main():
     require(work.resolve() == work and not work.is_relative_to(paths.xuancheng26_training_3s_root()),
             "unsafe scratch directory")
     dest = PACKAGE.parent / "report/cpu2" / args.audit_id
-    require(dest.resolve() == dest and not dest.exists(), f"refusing existing/linked {dest}")
+    require(dest.resolve() == dest and (args.resume or not dest.exists()), f"refusing existing/linked {dest}")
     if args.resume:
         require(work.is_dir(), f"missing {work}")
     else:
         work.mkdir(parents=True)
     with (work / "lock").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not dest.exists(), str(dest))
+        if dest.exists():
+            from experiment_delivery import accepted, for_report
+            item = for_report(dest)
+            require(args.resume and item["batch"] == args.audit_id and accepted(item), dest)
+            save(work/"delivery.json", item)
+            Progress(work).emit(status="complete", stage="report", published=True)
+            return
         for name in ("cache", "details"):
             (work / name).mkdir(exist_ok=True)
         progress = Progress(work)
         try:
             os.environ["MPLCONFIGDIR"] = str(work / "mpl")
             execute(args, work, dest, progress)
-        except BaseException:
+        except BaseException as exc:
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_observation_model_local_penetration", exc, batch=args.audit_id, key=args.stage)
             log = work / f"failure_{time.time_ns()}.log"
             log.write_text(traceback.format_exc(), encoding="utf-8")
             progress.emit(status="failed", running=0, error=str(log))

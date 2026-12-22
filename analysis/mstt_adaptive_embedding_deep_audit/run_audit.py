@@ -31,7 +31,10 @@ from evaluate_intervention import (
     state_sha,
 )
 
-CACHE = Path("/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_adaptive_embedding_deep_audit")
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch, evidence
+CACHE = scratch("mstt_adaptive_embedding_deep_audit") / "cache"
 RUNS = {
     "30min": "20261117T144759_1e0955e2",
     "1h": "20261117T144759_4361df93",
@@ -60,7 +63,7 @@ def load_context(period: str) -> dict:
     cluster = np.load(CACHE / "scale_cluster.npy")
     profile = np.load(CACHE / "train_inflow_profile.npy")
     adjacency = np.load(CACHE / "adjacency.npy")
-    stats = list(__import__("csv").DictReader(open("/home/tzhang174/TrafficFlow/analysis/mstt_road_pattern_nid_audit/road_statistics.csv", encoding="utf-8")))
+    stats = list(__import__("csv").DictReader(open(evidence("analysis/mstt_road_pattern_nid_audit/road_statistics.csv"), encoding="utf-8")))
     inflow = np.asarray([float(row["mean"]) for row in stats if row["channel"] == "inflow"])
     spread = np.asarray([float(row["std"]) for row in stats if row["channel"] == "inflow"])
     direction_path = CACHE / f"flow_direction_{period}.npy"

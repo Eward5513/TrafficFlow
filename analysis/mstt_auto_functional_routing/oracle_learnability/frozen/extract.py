@@ -1,4 +1,5 @@
 """One CPU forward per road window. The classifier input is a router pre-hook, never a branch output."""
+from data_root import parse_canonical_run
 from datetime import datetime
 import hashlib
 import time
@@ -50,7 +51,7 @@ def restore(source, info):
             "original validation selection")
     task = task_spec("AllSpC2All")
     require(tuple(task.output_channels) == STATES and tuple(task.input_channels) == CHANNELS, "channel order")
-    for k, v in dict(run_id=job["run_id"], dataset_id=job["dataset"], experiment_id=run.parents[1].name,
+    for k, v in dict(run_id=job["run_id"], dataset_id=job["dataset"], experiment_id=parse_canonical_run(run)["experiment_id"],
                      task=task.name, model_seed=42, train_sampling_seed=42, evaluation_sampling_seeds=list(SEEDS),
                      input_normalization_mode="zscore", calendar_sha256=info["hashes"]["calendar.csv"],
                      normalization_sha256=job["hashes"]["state_normalization.json"], functional_routing=job["name"],

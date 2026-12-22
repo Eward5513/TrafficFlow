@@ -85,3 +85,5 @@ k 是流入对应的六个标准化增益。delta_raw 与 delta_final 分别为�
 paired 表用左减右，负数表示左侧更好。groups 表的 gain 为 A MAE 减 C MAE，net 为该档改善总量。
 流量档从 0 开始，依次为 0、1、2、3–4、5–9、10–19、≥20。observed_truth 按
 2 × 观测非零指示量加真值非零指示量编码。WAPE 为百分数。
+
+同代原件（含逐点块、图、QC 和 manifest）在 CPU2 验收。报告目录只生成 Markdown 并更新本工作树实验索引，不自动提交。已有批次按原 relative_path 恢复，训练证据按历史索引或明确的已验证回执定位。

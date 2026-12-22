@@ -1,5 +1,4 @@
 """Chinese interpretation, unclipped figures, and verified publication."""
-import hashlib
 import shutil
 import time
 import uuid
@@ -9,8 +8,6 @@ import numpy as np
 
 from .common import ATOL, BINS, FREQ, RTOL, STATES, require, save, sha
 from .tables import JUMPS, aggregate
-
-LIMIT = 90_000_000
 
 
 def select(rows, **keys):
@@ -108,7 +105,7 @@ def markdown(folder, tables, run, qc):
     lines += ["", "同日同路同格固定全量和发车日程，只换抽中车辆。假设五个种子条件独立同分布。"
               "原均值平方多计单次抽样方差的 1/5。表中 pp 为百分点，RMS 不可相加。负估计保留符号，"
               "不代表真实负方差。总体按事件或存量暴露加权，一辆车可有多次暴露。",
-              "", "![四频占比](figures/shares.png)", "", "![绝对量](figures/absolute.png)",
+              "", "四频占比图见 CPU2 原件 figures/shares.png", "", "绝对量图见 CPU2 原件 figures/absolute.png",
               "", "## 分区、对照时间轴和通道", "",
               "H、N 均值单位为比例平方。括号区间按整日配对重抽 2000 次，取 2.5% 和 97.5% 分位。"
               "验证和测试仅 4 和 5 日，优先参阅 dates.csv 和 leave_date.csv。两种存量共享相邻快照，分别报告。",
@@ -145,7 +142,7 @@ def markdown(folder, tables, run, qc):
               "|---|---|---|---|---|---|"]
     for r in select(tables["bands"], state="inflow"):
         lines.append(f"|{r['freq']}|{r['band']}|{int(r['valid'])}|{num(r['H'])}|{num(r['N'])}|{estimate(r)}|")
-    lines += ["", "![流量](figures/flow_bins.png)", "", "![切换](figures/events.png)", "",
+    lines += ["", "流量图见 CPU2 原件 figures/flow_bins.png", "", "切换图见 CPU2 原件 figures/events.png", "",
               "下表比较共同的切换后 0–9 分钟。各跳幅档单位为百分点。日程各异，频率差也受暴露与跳幅构成影响。"
               "每日逐段 p、跳幅与暴露见 schedule.csv，同档配对差见 paired.csv。", "",
               "|频率|名义 p 范围|平均绝对跳幅 pp|各跳幅档暴露（从小到大）|各档 H % 与区间|",
@@ -254,29 +251,17 @@ def deliver(work, dest, run, verify):
     save(folder / "QC.json", dict(qc, technical="PASS"))
     files = sorted(p for p in folder.rglob("*") if p.is_file())
     size = sum(p.stat().st_size for p in files)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    require(shutil.disk_usage(dest.parent).free > size + (32 << 20), "checkout space")
-    stage = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}")
-    stage.mkdir()
-    manifest = {}
-    for path in files:
-        name = str(path.relative_to(folder))
-        entry = dict(size=path.stat().st_size, sha256=sha(path), parts=[])
-        manifest[name] = entry
-        combined = hashlib.sha256()
-        with path.open("rb") as stream:
-            while block := stream.read(LIMIT):
-                suffix = f".part{len(entry['parts'])+1:04d}" if entry["size"] > LIMIT else ""
-                target = stage / (name+suffix)
-                target.parent.mkdir(exist_ok=True, parents=True)
-                target.write_bytes(block)
-                copied = target.read_bytes()
-                require(block == copied, name)
-                combined.update(copied)
-                entry["parts"].append(dict(path=name+suffix, size=len(copied),
-                                           sha256=hashlib.sha256(copied).hexdigest()))
-        require(entry["size"] > 0 and combined.hexdigest() == entry["sha256"], name)
-    save(stage / "manifest.json", dict(files=manifest, bytes_before_split=size,
-                                      rebuild="Concatenate parts in listed order and verify size and SHA-256."))
-    require((stage / "manifest.json").stat().st_size <= LIMIT and not dest.exists(), str(dest))
-    stage.rename(dest)
+    from experiment_delivery import handoff
+    from experiment_archive import verify as verify_archive, read
+    manifest = {str(p.relative_to(folder)): {"bytes": p.stat().st_size, "sha256": sha(p)} for p in files}
+    require(all(row["bytes"] > 0 for row in manifest.values()), "empty evidence")
+    save(folder/"manifest.json", dict(files=manifest, bytes=size))
+    verify()
+    conditions = ", ".join(f"variable_{freq}_p5_p15/p5_p15" for freq in FREQ)
+    item = handoff(folder, dest, batch=run["args"]["audit_id"], generation=folder.name,
+                   module="mstt_observation_model_local_penetration", independent=True,
+                   reports=["REPORT.md"], scope=f"116 个日期块，采样 {run['seeds']}，{conditions}")
+    original = verify_archive(item["archive"])
+    require(read(original/"manifest.json")["files"] == manifest and
+            read(original/"QC.json")["technical"] == "PASS", original)
+    return item

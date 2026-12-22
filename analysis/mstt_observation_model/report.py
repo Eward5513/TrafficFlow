@@ -299,21 +299,18 @@ def report(batch, folder):
     write(root/"QC.json", dict(verified=len(runs), audits=4, totals=totals, replay=checks,
                                verified_blocks=sum(r["blocks"] for r in checks), unresolved=[]))
     manifest = files(root)
-    require(max(v[0] for v in manifest.values()) < 90_000_000, "split oversized outputs before delivery")
+    from experiment_delivery import handoff
+    from experiment_archive import verify
     write(root/"manifest.json", manifest)
     listing = files(root)
-    require(shutil.disk_usage(DELIVERY.parents[2]).free > 2*sum(v[0] for v in listing.values()), "checkout space")
-    DELIVERY.parent.mkdir(parents=True, exist_ok=True)
-    if DELIVERY.exists() and files(DELIVERY) != listing:
-        previous = read(receipt("combined", "report"))
-        require(previous["files"] == files(DELIVERY), "unexpected delivery contents")
-        shutil.copytree(DELIVERY, folder/"previous")
-        require(files(folder/"previous") == previous["files"], "preserve previous report")
-        for name in previous["files"].keys()-listing.keys():
-            (DELIVERY/name).unlink()
-    shutil.copytree(root, DELIVERY, dirs_exist_ok=True)
-    require(files(DELIVERY) == listing, "checkout verification")
+    inputs = [job["relative_path"] for job in batch["jobs"].values()]
+    inputs.extend(ctrl["relative_path"] for d in batch["data"].values() for ctrl in d["controls"].values())
+    require(sum(r["blocks"] for r in checks) == 180, "point replay")
+    item = handoff(root, DELIVERY, batch=BATCH, generation=folder.name, runs=inputs,
+                   reports=["REPORT.md"], scope="四频八次训练，180 块逐点重放")
+    original = verify(item["archive"])
+    require(files(original) == listing and read(original/"manifest.json") == manifest, original)
     for f in FREQ:
         for s in SPLITS:
-            reconstruct(DELIVERY, batch, f, s)
-    return dict(accepted=True, blocks=180, totals=totals, files=listing, delivery=str(DELIVERY), verified_at=time.time())
+            reconstruct(original, batch, f, s)
+    return dict(accepted=True, blocks=180, totals=totals, files=listing, delivery=item, verified_at=time.time())

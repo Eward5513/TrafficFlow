@@ -31,8 +31,14 @@ DATA = Path("/data5/tzhang174/TrafficFlow/xuancheng26")
 SHARED = DATA / "training_data_3s/shared"
 SEQ = SHARED / "sequence_targets_12step"
 RESULTS = DATA / "training_results_3s/datasets"
-CACHE = DATA / "training_results_3s/audits/mstt_adaptive_embedding_deep_audit"
-OUT = CODE / "analysis/mstt_adaptive_embedding_deep_audit"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+CACHE = scratch("mstt_adaptive_embedding_deep_audit") / "cache"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_adaptive_embedding_deep_audit")
 PRIOR = CODE / "analysis/mstt_road_pattern_nid_audit"
 CHANNELS = ("inflow", "outflow", "accumulation_start", "accumulation_end")
 PERIODS = ("30min", "1h", "2h", "day")

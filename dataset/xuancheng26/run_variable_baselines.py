@@ -370,6 +370,7 @@ def build_tasks(training_root: Path, results_root: Path) -> list[dict]:
                     "observation_key": OBSERVATION_KEY,
                     "run_id": run_id,
                     "run_dir": str(run_dir),
+                    "result_rel": str(Path("xuancheng26/training_results_3s") / run_dir.relative_to(results_root)),
                     "config": "" if model.get("cpu") else str(config_path(model["name"])),
                     "status": "blocked" if error else "pending",
                     "attempt": 0,
@@ -494,6 +495,9 @@ def child_env(task: dict, gpu_index: int, threads: int) -> dict[str, str]:
     from task_runtime import runtime_env
 
     env = runtime_env()
+    if task.get("run_dir"):
+        parts = Path(task["run_dir"]).parts
+        env["TRAFFICFLOW_RESULT_REL"] = task.get("result_rel") or str(Path(*parts[parts.index("training_results_3s") - 1:]))
     env["PYTHONPATH"] = str(code_root())
     env["PYTHONUNBUFFERED"] = "1"
     text = str(threads)
@@ -848,7 +852,9 @@ def adopt_running(tasks: list[dict]) -> tuple[dict[int, str], set[str]]:
 
 def finish_task(task: dict, exit_code: int | None) -> None:
     from data_root import output_root
+    from experiment_delivery import register_training
     from task_runtime import publish_mirror_of
+    task.pop("publish_error", None)
 
     try:
         publish_mirror_of(output_root() / "xuancheng26" / "training_results_3s" / str(task["model"]))
@@ -859,12 +865,14 @@ def finish_task(task: dict, exit_code: int | None) -> None:
     task["exit_code"] = exit_code
     # A restarted scheduler tracks adopted jobs by pid and does not have the
     # child exit status. A finished run directory is enough in that case.
-    if complete and exit_code in (0, None):
+    if complete and not task.get("publish_error"):
+        register_training(Path(task["run_dir"]))
+    if complete and exit_code in (0, None) and not task.get("publish_error"):
         task["status"] = "completed"
         task["error"] = None
     else:
         task["status"] = "failed"
-        task["error"] = reason or f"exit {exit_code}"
+        task["error"] = task.get("publish_error") or reason or f"exit {exit_code}"
 
 
 def launch_task(

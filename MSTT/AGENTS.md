@@ -112,8 +112,7 @@ Follow the root `AGENTS.md`. Check this machine's `~/.bashrc` and
 to start it. Do not add tests or run tests, `--help`, training, or audits
 unless the user explicitly authorizes that execution. After an authorized
 training run is published, copy the complete official result to CPU2 on the
-same relative path. Write audit deliverables into the executing checkout's
-existing audit directory, and split any file that would exceed GitHub's limit.
+same relative path. Keep all original audit evidence on verified CPU2 storage.
 Commit implementation and generated audit results separately. Commit locally.
 Do not push.
 
@@ -129,3 +128,5 @@ reading and they are not the current experiment spec.
 - [README.md](README.md) — entry points. Its "default" is `configs/default.json`.
 - Parent config `configs/time_decomposition/tod_jointhour.json`, plus
   `MSTT/time_tables.py`, `MSTT/model/embedding.py`, and `MSTT/trainer.py`.
+
+Follow [experiment delivery](../analysis/EXPERIMENT_DELIVERY.md). Archive each training run and audit generation independently. Update the executing checkout’s experiment index on every outcome. Local delivery is restricted to Markdown reports and this batch’s index rows. A one-time original audit export requires separate explicit authorization. Never automatically push.

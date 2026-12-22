@@ -56,12 +56,12 @@ def review():
 def inventory():
     folder = review()
     path = folder/"artifact_manifest.json"
-    require(git("rev-parse", f"{BASE}:{path.relative_to(code_root())}") == git("hash-object", str(path)),
-            "untrusted v5 manifest")
+    from experiment_archive import evidence
+    path = evidence(path)
     manifest = read(path)
     require(manifest["generation"] == GEN and manifest["status"] == "complete", path)
     for item in manifest["files"]:
-        file = folder/item["path"]
+        file = evidence(folder/item["path"])
         require(file.stat().st_size == item["bytes"] and sha(file) == item["sha256"], file)
     qc = read(folder/"QC.json")
     require(qc["passed"] and qc["generation"] == GEN and qc["status"] == "complete"

@@ -43,7 +43,16 @@ def paths(batch):
     return result, scratch, archive
 
 
+def source_file(path):
+    from experiment_archive import evidence
+    path = Path(path)
+    if path.is_relative_to(code_root()/"analysis") and "report" in path.parts and path.suffix.lower() != ".md":
+        return evidence(path)
+    return path
+
+
 def sha(path):
+    path = source_file(path)
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -53,6 +62,7 @@ def digest(value):
 
 
 def read(path):
+    path = source_file(path)
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -71,6 +81,7 @@ def write(path, data):
 
 
 def records(path):
+    path = source_file(path)
     with path.open(encoding="utf-8", newline="") as file:
         yield from csv.DictReader(file)
 

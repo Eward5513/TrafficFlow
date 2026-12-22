@@ -35,6 +35,10 @@ from .design import (ANCHOR, BATCH, EXPECTED, HERE, PLAN, STAGES, dependencies,
 git = old.git
 
 
+# Same implementation after history cleanup. Keep the original evidence pin in design.py.
+CLEAN_BASE = "eed4bfac4a165ac5ba3d264cdef3a0d4b543e142"
+
+
 class Phase:
     """Controller IO counters are cumulative, so record deltas between stage boundaries."""
 
@@ -235,28 +239,13 @@ def worker(path):
 
 
 def commit(dest):
-    manifest = read(dest/"artifact_manifest.json")
-    require(read(dest/"QC.json")["passed"] and manifest["status"] == "complete"
+    from experiment_delivery import commit_report, originals
+    folder = originals(dest)
+    manifest = read(folder/"artifact_manifest.json")
+    require(read(folder/"QC.json")["passed"] and manifest["status"] == "complete"
             and dest == paths(BATCH)[2]/manifest["generation"], "result scope")
-    verify_archive(dest, manifest["files"])
-    rel = str(dest.relative_to(code_root()))
-    names = {str(p.relative_to(code_root())) for p in dest.rglob("*") if p.is_file()}
-    def guard():
-        staged = set(git("diff", "--cached", "--name-only", "--no-renames").splitlines())
-        require(git("branch", "--show-current") == old.BRANCH and staged <= names, "branch or staged paths")
-    guard()
-    git("add", "--", rel)
-    guard()
-    require(set(git("ls-files", "--", rel).splitlines()) == names, "archive index")
-    for name in sorted(names):
-        require(int(git("cat-file", "-s", ":"+name)) <= PART and
-                git("rev-parse", ":"+name) == git("hash-object", "--no-filters", name), name)
-    verify_archive(dest, manifest["files"])
-    if git("diff", "--cached", "--name-only", "--", rel):
-        guard()
-        git("commit", "--only", "-m", "docs(audit): archive CPU2 AFR conditional tendency "+dest.name, "--", rel)
-    require(not git("diff", "HEAD", "--", rel), "archive commit")
-    return git("log", "-1", "--format=%H", "--", rel)
+    verify_archive(folder, manifest["files"])
+    return commit_report(dest, old.BRANCH)
 
 
 class Controller:
@@ -499,20 +488,23 @@ class Controller:
             try:
                 if not dest.exists():
                     size = sum(f["bytes"] for f in read(raw/"artifact_manifest.json")["files"])
-                    shortage = disk(self.scratch, self.root, self.archive, archive=2*size)
+                    shortage = disk(self.scratch, self.root, self.archive, archive=12_000_000)
                     require(not shortage, f"archive space {shortage}")
-                deliver(raw, dest)
-                verify_archive(dest, read(dest/"artifact_manifest.json")["files"])
+                original = deliver(raw, dest)
+                verify_archive(original, read(original/"artifact_manifest.json")["files"])
             except Exception as exc:
                 write(self.session/"delivery_failed.json", dict(raw=str(raw), dest=str(dest), error=repr(exc)))
                 raise
-            status.update(archive=str(dest))
+            status.update(archive=str(original), review=str(dest))
             require(process(os.getpid())["peak"] <= 32*GIB, "delivery exceeds 32 GiB")
             if (self.root/"STOP").exists():
                 self.status("stopped", **status)
                 return 3
             if self.args.commit_results:
                 status.update(commit=commit(dest))
+        elif (raw/"artifact_manifest.json").is_file():
+            original = deliver(raw, self.archive/raw.name)
+            status.update(archive=str(original))
         self.history["delivery"] = delivery.elapsed()
         self.history["report_and_delivery"] = timer.elapsed()
         require(self.history["report_and_delivery"]["peak_rss_kib"]*1024 <= 32*GIB, "delivery exceeds 32 GiB")
@@ -526,13 +518,13 @@ def main():
     cli.add_argument("--resume", action="store_true")
     cli.add_argument("--jobs", type=int, choices=range(1, 25))
     cli.add_argument("--cpus", type=int, default=120)
-    cli.add_argument("--commit-results", action="store_true")
+    cli.add_argument("--commit-results", action="store_true", help="Commit verified reports and index locally only")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     require(socket.gethostname().split(".")[0].lower() == "cpu2" and Path.cwd() == code_root()
             and Path(git("rev-parse", "--show-toplevel")) == code_root() and HERE.is_relative_to(code_root())
             and args.cpus > 0 and git("branch", "--show-current") == old.BRANCH
-            and git("merge-base", "HEAD", ANCHOR) == ANCHOR, "CPU2 / checkout / branch / budget")
+            and git("merge-base", "HEAD", CLEAN_BASE) == CLEAN_BASE, "CPU2 / checkout / branch / budget")
     if args.worker:
         return worker(args.worker)
     require(not args.commit_results or args.until == "report", "commit requires report")

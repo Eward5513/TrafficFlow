@@ -54,9 +54,9 @@ exit.json 和 worker.log。控制器继续其余依赖已满足的任务。修�
 
 汇总阶段复核八份完整归档，再根据交付明细独立回算各频和四频主表、配对差及 K 最优性。
 预期 180 块，验证 31,156,960 点，测试 38,946,200 点。只有 status.json 中 accepted 为真且
-remaining、active、waiting、failed 为空才完成。逐块 NPZ 均须小于 90 MB。
-交付后对照 manifest.json 检查，代码和产物分开本地提交，单次变更 blob 总量上限为
-2,000,000,000 字节。程序不自动提交或推送。
+remaining、active、waiting、failed 为空才完成。按原有计算粒度保留逐块 NPZ。CPU2 逐文件验收 manifest.json 和独立重放结果。
+历史输入按矩阵记录的观测修正分支旧提交、批次和路径查询本分支清理库。
+工作树只更新报告和实验索引。程序不自动提交或推送。
 
 ### 启动前自审
 

@@ -123,6 +123,8 @@ def write_report() -> None:
         lines.append(f"与流量统计绝对相关最高的一条主成分记录是 {top['frequency']} PC{top['component']} 对 {top['target']}，Pearson {float(top['pearson']):.3f}。符号不作跨模型比较。")
     lines.extend(["", "## 图表", "", "奇异值、累计方差、维度相关、PCA/t-SNE、秩与分类、NID–Adaptive CKA 在 `figures/`。", ""])
     (OUT / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_nid_deep_audit")
     qc = {
         "cuda_visible_devices": "",
         "checkpoints_read_only": True,

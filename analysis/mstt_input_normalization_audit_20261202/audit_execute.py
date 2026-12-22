@@ -70,7 +70,7 @@ def parse_args():
     script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description="Audit MSTT six-channel input normalization on CPU.")
     parser.add_argument("--data-root", type=Path, default=None)
-    parser.add_argument("--output-dir", type=Path, default=script_dir)
+    parser.add_argument("--output-dir", type=Path, help="Separate, unsealed CPU2 working directory")
     parser.add_argument("--penetration", default="p5_p15")
     parser.add_argument("--frequencies", nargs="+", default=["30min", "1h", "2h", "day"])
     parser.add_argument("--dataset-ids", nargs="*", default=None)
@@ -1211,10 +1211,14 @@ def main() -> None:
         raise RuntimeError(f"average rank self-check failed: {ranks}")
     if args.self_test_only:
         return
-    output = Path(args.output_dir).resolve()
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from experiment_archive import RESULTS, cpu_root, scratch, require
+    output = Path(args.output_dir).absolute() if args.output_dir else scratch(Path(__file__).resolve().parent.name)
+    require(output.resolve() == output and output.is_relative_to(cpu_root() / RESULTS / ".audit-work"), output)
     output.mkdir(parents=True, exist_ok=True)
     (output / "figures").mkdir(exist_ok=True)
-    tmp = Path(f"/tmp/mstt_input_norm_audit_{os.getpid()}")
+    tmp = scratch("mstt_input_normalization_audit_tmp") / f"worker-{os.getpid()}-{time.time_ns()}"
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)

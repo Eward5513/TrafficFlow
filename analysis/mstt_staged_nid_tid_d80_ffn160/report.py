@@ -215,7 +215,8 @@ def week_detail_rows(audit: Path) -> tuple[list[dict], list[dict], list[dict]]:
 
 def compression_rows(audit: Path) -> list[dict]:
     rows = []
-    historical = common.read_csv(Path(__file__).resolve().parents[1] / "mstt_temporal_identity_compression_audit/compression_thresholds.csv")
+    from experiment_archive import evidence
+    historical = common.read_csv(evidence("analysis/mstt_temporal_identity_compression_audit/compression_thresholds.csv"))
     pending = bool(historical) and set(historical[0]).issuperset({"status"}) and all(r.get("status") == "pending" for r in historical)
     for frequency in FREQUENCIES:
         locked = common.read_json(audit / "frozen" / frequency / "locked_scheme.json")
@@ -325,7 +326,7 @@ def main() -> None:
     args = parser.parse_args()
     ops = Path(args.ops) if args.ops else common.ops_dir()
     audit = Path(args.audit_data) if args.audit_data else common.audit_data_root()
-    out = Path(args.output_dir)
+    out = REPORT_DIR
     out.mkdir(parents=True, exist_ok=True)
     state = common.read_json(ops / "state.json", {})
     jobs = {(job["stage"], job["frequency"]): job for job in state.get("jobs", [])}
@@ -448,6 +449,8 @@ def main() -> None:
     lines += ["## 9. 文件", "", "所有表格在本目录；检查点、表格数组、候选库与回放账本在数据盘 "
               f"`{audit.as_posix()}`。"]
     (out / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(out, "mstt_staged_nid_tid_d80_ffn160")
     print(f"[staged-report] wrote {out / 'REPORT.md'}", flush=True)
 
 
