@@ -1251,8 +1251,10 @@ def conservation_output_root(config: Mapping[str, Any], root: Path, *, explicit:
         if mode != "none" and part.startswith(("v0.1", "v0.2", "v0.3", "v0.4")) and not part.startswith("v0.2_concat_A2A_"):
             raise ValueError(f"conservation experiments must not write into legacy experiment {root}")
     # Check the whole experiment root, including other rates/tasks, before any writes.
-    for path in root.glob("p*/*/seed_*/resolved_config.json"):
-        stored_mode = json.loads(path.read_text(encoding="utf-8")).get("conservation_mode", "none")
-        if stored_mode != mode:
-            raise ValueError(f"{root} already contains conservation_mode={stored_mode}; use an independent root")
+    for pattern in ("p*/*/seed_*/resolved_config.json", "p*/*/seed_*/*/resolved_config.json",
+                    "p*/*/training/seed_*/*/resolved_config.json"):
+        for path in root.glob(pattern):
+            stored_mode = json.loads(path.read_text(encoding="utf-8")).get("conservation_mode", "none")
+            if stored_mode != mode:
+                raise ValueError(f"{root} already contains conservation_mode={stored_mode}; use an independent root")
     return root

@@ -1,7 +1,7 @@
 """Paths, sample lock, and gradient geometry for the flow/stock TSF audit.
 
 Importing this module caps implicit numeric threads and hides CUDA before numpy or torch.
-Heavy shards stay on the data disk. The git tree keeps code and the light tables.
+CPU2 holds all evidence. Only the Markdown report and experiment index enter Git.
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ _SPEC.loader.exec_module(P)
 
 import numpy as np  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
-AUDIT_DATA = P.data_root() / "xuancheng26/training_results_3s/audits/mstt_flow_stock_tsf_cpu_audit"
+from experiment_archive import scratch
+OUT = scratch("mstt_flow_stock_tsf_cpu_audit")
+AUDIT_DATA = OUT / "products"
 CODE_VERSION = "flow_stock_tsf_v1"
 TASKS_MAX = 90
 RECONCILE_MAE = 1e-3

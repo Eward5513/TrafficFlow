@@ -155,25 +155,11 @@ def _marker_completed(ops: Path, name: str) -> dict | None:
     return body if isinstance(body, dict) and body.get("status") == "completed" else None
 
 
-def _remote_has(sha: str, branch: str) -> bool:
-    import subprocess
-
-    root = Path(__file__).resolve().parents[2]
-    try:
-        out = subprocess.run(
-            ["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=root, check=True,
-            capture_output=True, text=True, timeout=60,
-        ).stdout
-    except (subprocess.SubprocessError, OSError):
-        return False
-    return sha in out
-
-
-def task_artifact_ok(ops: Path, task: dict, *, remote: bool = False) -> bool:
+def task_artifact_ok(ops: Path, task: dict) -> bool:
     """True when the artifact that publish will accept exists for this task.
 
     The controller uses it to adopt a finished task whose process handle was lost, and to keep a
-    completed record honest. ``remote`` adds the ``git ls-remote`` check for the publish task.
+    completed record honest.
     """
     ops = Path(ops)
     kind = task.get("kind")
@@ -210,16 +196,19 @@ def task_artifact_ok(ops: Path, task: dict, *, remote: bool = False) -> bool:
             body = json.loads((ops / "FINAL.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return False
-        if not isinstance(body, dict) or body.get("status") != "published" or not body.get("sha"):
+        from experiment_delivery import accepted
+        try:
+            return (isinstance(body, dict) and body.get("status") == "delivered_local"
+                    and accepted(body.get("delivery"), committed=True))
+        except (OSError, ValueError, KeyError, RuntimeError):
             return False
-        return _remote_has(str(body["sha"]), str(body.get("branch") or "main")) if remote else True
     return True
 
 
 def _contract_holds(ops: Path, task: dict) -> bool:
     """A completed task stays completed only when its artifact still passes."""
-    return task_artifact_ok(ops, task, remote=False)
+    return task_artifact_ok(ops, task)
 
 
 def finished(state) -> bool:
-    return bool(state.get("published")) or state.get("terminal") in {"published", "blocked"}
+    return bool(state.get("delivered_local")) or state.get("terminal") == "blocked"

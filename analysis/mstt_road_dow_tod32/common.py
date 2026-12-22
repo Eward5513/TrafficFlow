@@ -1,7 +1,7 @@
 """Shared helpers for the RoadDowTod32 audit: run lookup, table loading, markers, thread caps.
 
-Audit outputs live on the data disk under ``training_results_3s/audits/mstt_road_dow_tod32``; the git tree keeps only
-code and the lightweight report. Every worker caps BLAS threads before importing numpy or torch.
+CPU2 holds all evidence. Only the Markdown report and experiment index enter Git.
+Every worker caps BLAS threads before importing numpy or torch.
 """
 
 from __future__ import annotations
@@ -33,7 +33,8 @@ FREQUENCIES = (
 )
 DATASET = dict(FREQUENCIES)
 RESULTS = data_root() / "xuancheng26/training_results_3s/datasets"
-AUDIT_DATA = data_root() / "xuancheng26/training_results_3s/audits/mstt_road_dow_tod32"
+from experiment_archive import scratch
+AUDIT_DATA = scratch("mstt_road_dow_tod32") / "products"
 OPS = data_root() / "xuancheng26/training_results_3s/operations/mstt_road_dow_tod32"
 TABLE_KEY = "adaptive.adaptive_embedding"
 DOW, TOD, ROADS, WIDTH = 7, 288, 1406, 32
@@ -81,12 +82,15 @@ def write_marker(out_root, key: str, **payload) -> None:
     write_json(marker_path(out_root, key), {"status": "complete", "key": key, "finished_at": now(), **payload})
 
 
+from data_root import training_glob
+
+
 def run_directories(freq: str, experiment: str) -> list[Path]:
     root = RESULTS / DATASET[freq]
     from MSTT.trainer import run_is_complete
 
     found = [
-        path for path in root.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
+        path for path in training_glob(root, f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
         if path.is_dir() and "_smoke" not in path.parts and run_is_complete(path)
     ]
     return sorted(found)

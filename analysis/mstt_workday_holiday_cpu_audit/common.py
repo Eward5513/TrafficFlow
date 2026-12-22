@@ -1,7 +1,6 @@
 """Paths, thread caps and the frozen 2023 holiday calendar for the workday/holiday CPU audit.
 
-Heavy outputs go to the data disk (``AUDIT_DATA``); the git tree keeps code, the light tables, the figures and the
-Chinese report. ``cap_threads`` runs before numpy or torch are imported by the caller.
+Original products and derived tables stay on CPU2. Only reviewed Markdown enters Git.
 """
 
 from __future__ import annotations
@@ -29,10 +28,12 @@ FREQS, BANDS, BAND_LABEL, SAMPLING_SEEDS = P.FREQS, P.BANDS, P.BAND_LABEL, P.SAM
 split_dates, weekday_of, WEEKDAY_NAMES = P.split_dates, P.weekday_of, P.WEEKDAY_NAMES
 run_dir, window_root, dataset_id = P.run_dir, P.window_root, P.dataset_id
 
-OUT = Path(__file__).resolve().parent
+from experiment_archive import scratch
+OUT = scratch("mstt_workday_holiday_cpu_audit")
 AUDIT_NAME = "mstt_workday_holiday_cpu_audit"
-AUDIT_DATA = P.data_root() / "xuancheng26/training_results_3s/audits" / AUDIT_NAME
-OLD_AUDIT_DATA = P.AUDIT_DATA
+AUDIT_DATA = OUT / "products"
+from experiment_archive import cpu_root, RESULTS
+OLD_AUDIT_DATA = cpu_root() / RESULTS / "audits/mstt_ad32_p5_p35_day_dow_audit"
 OLD_TABLES = P.OUT / "tables"
 TASKS_MAX = 90
 CODE_VERSION = "workday_holiday_v1"

@@ -73,8 +73,7 @@ python -m MSTT.run_spatial_proxy_attention report-only spa8-r1
 `python -m MSTT.supervise_spa8 run <id> --nid-dir <目录> --commit-delivery`。
 监督进程在失败时等待旧 worker 释放控制锁，按同一计划 resume，最多三次尝试。
 STOP 阻止重试。监督状态在控制根的 supervisor.json，日志重定向到 CPU2 scratch。
-仅显式指定 --commit-delivery 时，在 COMPLETE 后重新核验目录、分片拼接哈希、
-暂存范围与 blob 大小，单独本地提交本 ID 的交付目录。不会 push。
+仅显式指定 `--commit-delivery` 才会复核 CPU2 原件、报告和索引并本地提交本批 Markdown。不会 push。
 原始 NID 可取自 gpu1-base-ffn-functional-p5-p15 的 road_class_assignment 表，
 按各频 E 检查点、提交清单和道路顺序核对，保留 nid_k4 原编号及 CSV 来源。
 
@@ -113,8 +112,7 @@ BASELINE_MISSING，保留独立 SPA 审计。已绑定对照的身份或数值�
 - 失败频率保留现场，其余频率继续，整体 INCOMPLETE。跨频配对、挂载、资源、数学、
   数值、哈希或覆盖错误不能写 COMPLETE。先核对 status 和对应日志。报告重建用已封存频率证据。
   若已存在正式目录，report-only 只在 CPU2 的 delivery-* 重建并记录路径，绝不覆盖。
-  恢复时允许同 ID 打包中断留下的未跟踪分片目录，report-only 也允许同 ID 的未跟踪正式目录。
-  其他未跟踪文件和所有已跟踪改动仍会阻塞执行。中断分片保留，重新打包使用新目录。
+  恢复仅容许本批报告和实验索引的交付变动，旧的提交或推送状态不授予新的权限。
 
 ## 样本、干预与预算
 
@@ -202,7 +200,7 @@ roster 顺序，按明细核对各 key 的窗口数及分层支持。每频 17,3
 V/U/Z/J、Wo2 方向和 update。投影前输入来自 H、P、Z，未归一化 Q/K 可由同一
 checkpoint 的 q_proj/k_proj 重建。生产模型不挂常驻 hook。仅这些大缓存留在 CPU2。
 
-正式交付到 `analysis/mstt_spatial_proxy_attention_audit/report/gpu4/<id>/`。
+仅报告写入 `analysis/mstt_spatial_proxy_attention_audit/report/gpu4/<id>/`。
 顶层 REPORT、SUMMARY、PLAN、RULES、IDENTITY、QC、COVERAGE、RUNTIME、BLOCKERS、
 ARTIFACT_MANIFEST 及 figures、tables 按频率关联。PLAN.design.scopes 由 key 连接操作。
 各频 manifests/identity.json 以 UID 连接日期、seed、道路顺序、源文件与检查点，
@@ -222,8 +220,4 @@ donors、controls、operations、receipts 给出上游和替换张量摘要。�
 
 预估映射约 62 GB，C+B 约 3.37 GB，H/残差与其他缓存约 36 GB，正式干预预测未压缩
 约 3.12 GB，锚点约 0.63 GB，其余统计、物理、分组和图表预计数 GB 至十余 GB。
-初始预算为 scratch 220 GB、output 40 GB、checkout 32 GB。交付前按实际体积另留 Git 空间。
-每个文件最大 89,000,000 字节，超出则按 part 序号从 0 开始按字节拼接，核验原始 SHA256 后
-再读 NPZ。分片不可单独解压。CPU2 保留未拆原件。全量逐文件核验后才原子发布正式目录。
-未来单独提交正式审计目录，提交前检查暂存文件和待推送历史中的 blob 大小。禁止将训练原件、
-scratch 缓存、未拆超限文件或 LFS 指针放入提交。前台 runner 不提交、不推送。
+初始预算为 CPU2 scratch 220 GB、output 40 GB。工作树预留 12 MB 存放报告和索引。CPU2 逐文件复核完整原件、PLAN、ARTIFACT_MANIFEST 和 COMPLETE，按代次登记。[交付说明](../EXPERIMENT_DELIVERY.md) 规定了仅限一次另行授权的审计数据例外。

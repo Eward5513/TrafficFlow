@@ -27,7 +27,7 @@ BRANCH = "exp/mstt-attention-lowrank"
 STAGES = ("train", "archive", "capture", "intervene", "aggregate")
 GPU = {"train", "capture", "intervene"}
 GB = 10**9
-GIT_ESTIMATE = 32 * GB
+REPORT_ESTIMATE = 12_000_000
 BULK_ESTIMATE = 220 * GB
 
 
@@ -62,15 +62,11 @@ def mounted(path, role):
 def environment(action, audit_id):
     require(socket.gethostname().split(".")[0].lower() == "gpu4", "GPU4 execution only")
     require(code_root() == ROOT and command("git", "branch", "--show-current") == BRANCH, "wrong worktree")
-    exclusions = []
+    exclusions = [":(exclude,literal)analysis/EXPERIMENT_INDEX.md"]
     if action in ("resume", "audit-only", "report-only"):
-        # A previous pack may have left untracked parts or a complete delivery.
-        # Tracked changes anywhere still invalidate the frozen checkout.
-        require(not command("git", "status", "--porcelain", "--untracked-files=no"), "tracked changes")
         delivery = REPORT.relative_to(ROOT)
-        exclusions.append(f":(exclude,glob){delivery}/.{audit_id}.*.partial/**")
-        if action == "report-only":
-            exclusions.append(f":(exclude,literal){delivery}/{audit_id}")
+        for name in ("REPORT.md", "BLOCKERS.md"):
+            exclusions.append(f":(exclude,literal){delivery}/{audit_id}/{name}")
     require(not command("git", "status", "--porcelain", "--untracked-files=normal", "--", ".", *exclusions),
             "dirty checkout")
     rc = (Path.home() / ".bashrc").read_text(encoding="utf-8")
@@ -88,7 +84,7 @@ def environment(action, audit_id):
                 f"scratch overlaps {root}")
     return dict(roots={k: str(v) for k, v in roots.items()}, python=sys.executable,
                 output=mounted(output_root(), "OUTPUT_ROOT"), scratch=mounted(scratch, "TMP_ROOT"),
-                checkout_free=shutil.disk_usage(ROOT).free, git_estimate=GIT_ESTIMATE,
+                checkout_free=shutil.disk_usage(ROOT).free, report_estimate=REPORT_ESTIMATE,
                 bulk_estimate=BULK_ESTIMATE, sha=command("git", "rev-parse", "HEAD"),
                 branch=BRANCH, config=sha(CONFIG), parent=sha(PARENT), protocol=digest([plan(), RULES]))
 
@@ -118,6 +114,8 @@ def new_plan(name, env, nid):
             path = nid.resolve() / f"{freq}.json"
             if path.is_file():
                 job["nid"] = dict(path=str(path), hash=sha(path))
+        from analysis.mstt_spatial_proxy_attention_audit.identity import locations
+        job["result_rel"] = str(locations(job)["result_rel"])
         jobs[freq] = job
     return dict(name=name, env=env, jobs=jobs, design=plan(), rules=RULES)
 
@@ -199,6 +197,8 @@ def stage_action(stage, job, base, note):
         elif action in ("resume", "wait", "retry"):
             require(action == "resume" or not (temp / "last_checkpoint.pt").exists(), "damaged last checkpoint")
             argv = arguments(job)
+            if job.get("result_rel"):
+                argv.extend(["--result-rel", job["result_rel"]])
             if action == "resume":
                 argv.extend(["--resume", str(temp / "last_checkpoint.pt")])
             note["train_argv"] = argv
@@ -214,6 +214,8 @@ def stage_action(stage, job, base, note):
             check_config(read(temp / "resolved_config.json"), resolved(job))
             require(publish_mstt_run(places) == official, "unexpected publication")
         _mstt_contract(official)
+        from experiment_delivery import register_training
+        register_training(official)
         note["published"] = True
         check_config(read(official / "resolved_config.json"), resolved(job))
         note["storage"] = mounted(output_root(), "OUTPUT_ROOT")
@@ -410,6 +412,7 @@ def main():
         print(json.dumps(read(control / "status.json"), ensure_ascii=False, indent=2))
         return
     env = environment(args.action, args.audit_id)
+    os.environ["TRAFFICFLOW_BATCH_ID"] = args.audit_id
     root = Path(env["scratch"]["path"]) / "mstt_spa8" / args.audit_id
     if args.action == "plan":
         print(json.dumps(dict(env=env, design=plan(), resources=limits()), indent=2))
@@ -421,9 +424,17 @@ def main():
         if args.action == "run":
             require(not path.exists() and not root.exists() and not (REPORT / args.audit_id).exists(), "id collision")
             require(env["scratch"]["free"] >= BULK_ESTIMATE and env["output"]["free"] >= 40*GB
-                    and env["checkout_free"] >= GIT_ESTIMATE, f"BLOCKED insufficient capacity {env}")
+                    and env["checkout_free"] >= REPORT_ESTIMATE, f"BLOCKED insufficient capacity {env}")
             write(path, new_plan(args.audit_id, env, args.nid_dir))
         design = read(path)
+        if design["env"]["sha"] != env["sha"] and args.action == "report-only":
+            from experiment_delivery import accepted
+            prior = read(control / "local_delivery.json")
+            require(accepted(prior) and prior["code"] == design["env"]["sha"], "prior report drift")
+            command("git", "merge-base", "--is-ancestor", prior["code"], "HEAD")
+            delta = command("git", "diff", "--name-only", prior["code"], "HEAD").splitlines()
+            require(set(delta) <= set(prior["reports"]) | {"analysis/EXPERIMENT_INDEX.md"}, "code drift")
+            env["sha"] = prior["code"]
         for key in ("sha", "protocol", "python", "config", "parent", "roots"):
             require(design["env"][key] == env[key], f"{key} changed")
         for key in ("output", "scratch"):
@@ -467,6 +478,8 @@ def main():
         finally:
             write(control / "status.json", state)
         if state["status"] not in ("COMPLETE", "REBUILT"):
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_spatial_proxy_attention_audit", state.get("error", state["status"]), batch=args.audit_id)
             raise SystemExit(state["status"])
 
 

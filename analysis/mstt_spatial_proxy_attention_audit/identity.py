@@ -41,6 +41,8 @@ def locations(job):
     parent = resolved(job, True)
     diff = {k for k in cfg.keys() | parent.keys() if cfg.get(k) != parent.get(k)}
     require(diff == {"experiment_id", "spatial_attention", "spatial_proxy_num"}, f"parent drift: {diff}")
+    if job.get("result_rel"):
+        cfg["result_rel"] = job["result_rel"]
     return train.mstt_locations(cfg, TASK, RATE, train.resolve_output_root(cfg))
 
 
@@ -131,17 +133,18 @@ def winners(job, official, bound):
     train_hash = train_data_sha256(run.data_root, RATE, run.task, run.package["days"]["train"])
     spa, record = load_winner(run, job, official, train_hash)
     models, records = {"SPA": spa}, {"SPA": record}
-    parent_dir = official.parents[2] / read(PARENT)["experiment_id"] / "seed_42"
+    from data_root import training_candidates, training_glob
+    parent_dir = training_candidates(official)[1].parents[2] / read(PARENT)["experiment_id"]
     if bound is not None:
         if "E" in bound["models"]:
             path = Path(bound["models"]["E"]["path"])
-            require(path.parent == parent_dir and not path.is_symlink(), f"unexpected E path {path}")
+            require(training_candidates(path)[1].parent == parent_dir / "seed_42" and not path.is_symlink(), f"unexpected E path {path}")
             models["E"], records["E"] = load_winner(run, job, path, train_hash, True)
         return run, models, dict(models=records, train_hash=train_hash, rejected=bound["rejected"],
                                  baseline=bound["baseline"])
     hint = HINTS[job["frequency"]]
     failures = {}
-    for path in sorted(parent_dir.glob("*"), key=lambda p: (p.name != hint, p.name)):
+    for path in sorted(training_glob(parent_dir.parent, parent_dir.name + "/seed_42/*"), key=lambda p: (p.name != hint, p.name)):
         if not path.is_dir() or path.is_symlink():
             continue
         try:
@@ -272,7 +275,9 @@ def official_files(identity, archive, expected=None):
     result = {}
     for role, record in identity["models"].items():
         path = Path(record["path"])
-        target = spa if role == "SPA" else spa.parents[2] / read(PARENT)["experiment_id"] / "seed_42" / path.name
+        from data_root import resolve_training, training_candidates
+        parent = training_candidates(spa)[1].parents[2] / read(PARENT)["experiment_id"]
+        target = spa if role == "SPA" else resolve_training(parent / "seed_42" / path.name, path)
         scope = f"{job['frequency']} {role} {path}"
         require(path == target and not path.is_symlink() and record["role"] == role, f"{scope} role or path")
         files = published_files(path)

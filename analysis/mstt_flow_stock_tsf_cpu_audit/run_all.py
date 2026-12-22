@@ -4,7 +4,7 @@
 
 The process enters one user scope with TasksMax, binds at most 90 CPUs, probes one backward,
 then keeps the worker count inside the memory budget and the task cap. ``--publish`` commits
-and pushes this directory only after every shard succeeds.
+
 """
 
 from __future__ import annotations
@@ -241,26 +241,18 @@ def available_gb() -> float:
     return 0.0
 
 
-def publish() -> str:
-    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "pack.threads", "GIT_CONFIG_VALUE_0": "1"}
-    subprocess.run(["git", "add", "--", PKG.replace(".", "/")], cwd=CODE, check=True, env=env)
-    staged = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=CODE, check=True, capture_output=True, text=True, env=env).stdout.split()
-    foreign = [path for path in staged if not path.startswith(PKG.replace(".", "/") + "/")]
-    if foreign:
-        raise SystemExit(f"refusing to publish outside the audit directory: {foreign}")
-    subprocess.run(["git", "diff", "--cached", "--check"], cwd=CODE, check=True, env=env)
-    message = "MSTT flow-stock TSF CPU audit: gradient conflict and frozen stock intervention on eight Adaptive32 runs"
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=CODE, check=True, env=env)
-    subprocess.run(["git", "push"], cwd=CODE, check=True, env=env)
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=CODE, capture_output=True, text=True, check=True, env=env).stdout.strip()
+def publish(commit: bool, scope: str):
+    from experiment_delivery import deliver
+    return deliver(C.OUT, CODE / PKG.replace(".", "/"), commit=commit, scope=scope)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-cpus", type=int, default=C.TASKS_MAX)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", action="store_true", help="Commit verified Markdown and index locally")
     args = parser.parse_args()
+    os.environ["TRAFFICFLOW_AUDIT_CONTROLLER"] = PKG
     cap = min(args.max_cpus, C.TASKS_MAX)
     reexec(cap)
     chosen = bind_cpus(cap)
@@ -300,16 +292,22 @@ def main() -> None:
     C.OUT.joinpath("tables").mkdir(exist_ok=True)
     C.write_json(C.OUT / "tables" / "resource.json", state)
     env = {**os.environ, "PYTHONPATH": CODE.as_posix()}
-    subprocess.run([sys.executable, "-m", f"{PKG}.analyze"], cwd=CODE, check=False, env=env)
-    subprocess.run([sys.executable, "-m", f"{PKG}.report"], cwd=CODE, check=False, env=env)
+    subprocess.run([sys.executable, "-m", f"{PKG}.analyze"], cwd=CODE, check=True, env=env)
+    subprocess.run([sys.executable, "-m", f"{PKG}.report"], cwd=CODE, check=True, env=env)
     print(f"[audit] done wall={wall:.0f}s peak={state['peak']} failures={state['failures']}", flush=True)
     if state["failures"]:
+        publish(False, f"部分失败 {state['failures']}")
         raise SystemExit(f"failed jobs: {state['failures']}")
-    if args.publish:
-        sha = publish()
-        print(f"[audit] published {sha}", flush=True)
+    receipt = publish(args.publish, "科学检查与覆盖见报告")
+    print(f"[audit] index={receipt['index']} local commit={receipt['commit']}", flush=True)
     del held
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (Exception, SystemExit) as exc:
+        if not isinstance(exc, SystemExit) or exc.code:
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_flow_stock_tsf_cpu_audit", exc)
+        raise

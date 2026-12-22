@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .protocol import FREQS, REPORT, atomic, freeze, match_files, read, require, sha, write
 
-LIMIT = 89_000_000
+from experiment_archive import scratch
 
 
 def sources(base):
@@ -57,7 +57,7 @@ def schema(path):
 
 
 def pack(root, generated, name):
-    target = REPORT / name
+    target = scratch("mstt_spatial_proxy_attention_audit", name) / generated.name
     require(not target.exists(), f"refusing to overwrite {target}")
     items = []
     sealed = {}
@@ -72,37 +72,28 @@ def pack(root, generated, name):
         items.append((base / "sealed.json", Path(freq) / "sealed.json"))
     items.extend((p, p.relative_to(generated)) for p in sorted(generated.rglob("*")) if p.is_file())
     needed = sum(p.stat().st_size for p, _ in items)
-    require(shutil.disk_usage(REPORT.parents[1]).free >
-            needed * 2 + 500_000_000, f"BLOCKED: {target} needs {needed} bytes plus Git space")
-    staging = REPORT / f".{name}.{time.time_ns()}.partial"
+    require(shutil.disk_usage(target.parent).free >
+            needed + 500_000_000, f"BLOCKED: {target} needs {needed} bytes on CPU2")
+    staging = target.parent / f".{name}.{time.time_ns()}.partial"
     staging.mkdir(parents=True)
     records, formats = [], {}
     for path, rel in items:
         size = path.stat().st_size
-        parts = []
-        combined = hashlib.sha256()
         layout = schema(path)
         key = hashlib.sha256(str(layout).encode()).hexdigest()
         formats[key] = layout
-        with path.open("rb") as stream:
-            for index in range(max(1, (size+LIMIT-1)//LIMIT)):
-                part = rel if size <= LIMIT else Path(f"{rel}.part{index:05d}")
-                data = stream.read(LIMIT)
-                dest = staging / part
-                atomic(dest, lambda f: f.write(data))
-                actual = dest.read_bytes()
-                require(actual == data and len(actual) < 90_000_000, f"bad shard {part}")
-                combined.update(actual)
-                parts.append(dict(path=str(part), index=index, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
-        require(combined.hexdigest() == sha(path) and sum(p["size"] for p in parts) == size, str(rel))
+        dest = staging / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)
+        digest = sha(dest)
+        require(digest == sha(path) and dest.stat().st_size == size, str(rel))
         if path in sealed:
-            require(combined.hexdigest() == sealed[path], f"{path} changed after verification")
-        records.append(dict(path=str(rel), size=size, sha256=combined.hexdigest(), parts=parts, schema=key,
-                            row_key=path.stem))
+            require(digest == sealed[path], f"{path} changed after verification")
+        parts = [dict(path=str(rel), index=0, size=size, sha256=digest)]
+        records.append(dict(path=str(rel), size=size, sha256=digest, parts=parts, schema=key, row_key=path.stem))
     write(staging / "ARTIFACT_MANIFEST.json", dict(files=records, schemas=formats, bytes=needed,
-          rebuild="Concatenate parts as bytes by ascending index, then check original size and SHA256 before opening. "
-                  "Use UID/name, keys and strata arrays with PLAN and manifests/identity.json."))
-    require(all(p.stat().st_size < 90_000_000 for p in staging.rglob("*") if p.is_file()), "oversize blob")
+          rebuild="Unsplit files. Verify size and SHA256 against PLAN and the sealed manifests."))
     write(staging / "COMPLETE", dict(manifest=sha(staging / "ARTIFACT_MANIFEST.json"), files=len(records)))
     require(not target.exists(), "delivery collision")
     os.rename(staging, target)
+    return target

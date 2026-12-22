@@ -252,6 +252,8 @@ def write_report() -> None:
         "",
     ]
     (OUT / "REPORT.md").write_text("\n".join(lines), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_spatiotemporal_representation_audit")
     seen = set()
     inventory_rows = []
     for row in spectrum:

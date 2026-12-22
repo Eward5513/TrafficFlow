@@ -5,7 +5,7 @@
 The process re-executes itself inside one user scope (``systemd-run --user --scope -p TasksMax=90``) and checks that
 ``pids.max`` is 90 and that it is a member. Every child is single threaded, so the scope is the budget for the whole
 tree. A job starts only while the live task count stays below the cap minus a margin. With ``--publish`` the same
-process commits and pushes the report when every shard is present.
+
 """
 
 from __future__ import annotations
@@ -144,21 +144,18 @@ def run_pool(jobs: list[Job], cap: int, cg: Path, state: dict) -> None:
     state["failures"] = failures
 
 
-def publish() -> str:
-    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "pack.threads", "GIT_CONFIG_VALUE_0": "1"}
-    subprocess.run(["git", "add", PKG.replace(".", "/")], cwd=CODE, check=True, env=env)
-    message = "Workday/holiday CPU audit: official 2023 calendar against the seven-row DOW on eight Adaptive32 runs"
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=CODE, check=True, env=env)
-    subprocess.run(["git", "push"], cwd=CODE, check=True, env=env)
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=CODE, capture_output=True, text=True, check=True).stdout.strip()
+def publish(commit: bool, scope: str):
+    from experiment_delivery import deliver
+    return deliver(C.OUT, CODE / PKG.replace(".", "/"), commit=commit, scope=scope)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-threads", type=int, default=C.TASKS_MAX)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", action="store_true", help="Commit verified Markdown and index locally")
     args = parser.parse_args()
+    os.environ["TRAFFICFLOW_AUDIT_CONTROLLER"] = PKG
     cap = min(args.max_threads, C.TASKS_MAX)
     reexec_in_scope(cap)
     scope = verify_scope(cap)
@@ -179,10 +176,15 @@ def main() -> None:
     state["wall_seconds"] = time.time() - t0
     C.write_json(C.OUT / "tables" / "run_state.json", state)
     print(f"[audit] done wall={state['wall_seconds']:.0f}s peak={state['peak']}", flush=True)
-    if args.publish:
-        sha = publish()
-        print(f"[audit] published {sha}", flush=True)
+    receipt = publish(args.publish, "科学检查与覆盖见报告")
+    print(f"[audit] index={receipt['index']} local commit={receipt['commit']}", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (Exception, SystemExit) as exc:
+        if not isinstance(exc, SystemExit) or exc.code:
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_workday_holiday_cpu_audit", exc)
+        raise

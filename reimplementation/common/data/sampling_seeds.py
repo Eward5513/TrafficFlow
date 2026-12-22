@@ -285,7 +285,7 @@ def sampling_rate_dir(output_root, config: Mapping, rate) -> Path:
     if not run_id:
         raise ValueError("config is missing run_id; configure_sampling must run before creating a result directory")
     dataset_id = config.get("dataset_id")
-    return sampling_run_results_dir(
+    result = sampling_run_results_dir(
         output_root,
         str(config.get("input_type") or "inflow"),
         str(config.get("target_type") or "inflow"),
@@ -295,8 +295,16 @@ def sampling_rate_dir(output_root, config: Mapping, rate) -> Path:
         dataset_id=str(dataset_id) if dataset_id else None,
         model_name=str(config.get("model_name") or "") or None,
         experiment_id=str(config.get("experiment_id") or "baseline"),
-        run_id=str(run_id),
+        run_id=str(run_id), result_rel=config.get("results_by_rate", {}).get(str(rate)) or config.get("result_rel"),
     )
+    from data_root import parse_canonical_run
+    if isinstance(config, dict) and parse_canonical_run(result):
+        start = result.parts.index("training_results_3s") - 1
+        rel = Path(*result.parts[start:]).as_posix()
+        config.setdefault("results_by_rate", {})[str(rate)] = rel
+        if len(config.get("rates") or []) == 1:
+            config["result_rel"] = rel
+    return result
 
 
 def task_metadata_dir(output_root, config: Mapping) -> Path:

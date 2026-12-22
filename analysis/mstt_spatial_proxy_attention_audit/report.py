@@ -366,8 +366,12 @@ def deliver(root, control, design, state):
                             SUMMARY=dict(status="verified before packaging", recommendations=advice,
                                          proxy_count=len(cards), limitations=limitations)).items():
         write(dst / f"{name}.json", value)
-    if state["action"] == "report-only" and (REPORT / design["name"]).exists():
-        state["rebuilt"] = str(dst)
-        return "REBUILT"
-    pack(root, dst, design["name"])
-    return "COMPLETE"
+    from experiment_delivery import deliver as deliver_reports
+    original = pack(root, dst, design["name"])
+    item = deliver_reports(original, REPORT / design["name"], batch=design["name"],
+                           generation=original.name,
+                           runs=[job["result_rel"] for job in design["jobs"].values() if job.get("result_rel")],
+                           reports=["REPORT.md", "BLOCKERS.md"])
+    write(control / "local_delivery.json", item)
+    state["delivery"] = item["key"]
+    return "REBUILT" if state["action"] == "report-only" else "COMPLETE"

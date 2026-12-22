@@ -142,7 +142,9 @@ def pair_search() -> list[dict]:
             "use_node_embedding", "dow_embedding_dim", "tod_embedding_dim", "node_embedding_dim", "pretrain_id_axis",
             "ffn_hidden_dim", "epochs", "batch_size", "learning_rate", "conservation_mode", "value_embedding_mode",
             "fixed_zero_tail_dim", "use_adaptive_embedding")
-    for p in sorted(glob.glob(str(base / "*/physical_*/MSTT/*/*/*/seed_*/*/resolved_config.json"))):
+    from data_root import training_glob
+    for p in sorted(str(leaf / "resolved_config.json") for leaf in training_glob(
+            base, "*/physical_*/MSTT/*/*/*/seed_*/*") if (leaf / "resolved_config.json").is_file()):
         if "_smoke" in p:
             continue
         cfg = json.loads(open(p, encoding="utf-8").read())

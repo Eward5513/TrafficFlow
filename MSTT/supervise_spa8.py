@@ -16,12 +16,17 @@ from task_runtime import scheduler_dir, validate_task_id
 
 
 def commit_delivery(control, plan):
-    directory = REPORT / control.name
-    relative = str(directory.relative_to(ROOT))
+    from experiment_archive import verify
+    from experiment_delivery import accepted, retry
+    item = read(control / "local_delivery.json")
+    directory = verify(item["archive"])
     require(command("git", "branch", "--show-current") == BRANCH and
-            command("git", "rev-parse", "HEAD") == plan["env"]["sha"], "checkout changed")
-    require(read(control / "status.json")["status"] == "COMPLETE" and
-            read(directory / "PLAN.json") == plan, "unaccepted delivery")
+            item["batch"] == control.name and item["key"] == read(control / "status.json")["delivery"], "checkout changed")
+    require(read(control / "status.json")["status"] in {"COMPLETE", "REBUILT"} and
+            read(directory / "PLAN.json") == plan and accepted(item), "unaccepted delivery")
+    command("git", "merge-base", "--is-ancestor", plan["env"]["sha"], item["code"])
+    delta = command("git", "diff", "--name-only", plan["env"]["sha"], item["code"]).splitlines()
+    require(set(delta) <= set(item["reports"]) | {"analysis/EXPERIMENT_INDEX.md"}, "execution changed")
     manifest = directory / "ARTIFACT_MANIFEST.json"
     complete = read(directory / "COMPLETE")
     require(sha(manifest) == complete["manifest"], "manifest changed")
@@ -35,45 +40,29 @@ def commit_delivery(control, plan):
             name = part["path"]
             path = directory / name
             require(path.resolve().is_relative_to(directory) and name not in expected and
-                    part["index"] == i and path.stat().st_size == part["size"] < 90_000_000, name)
-            data = path.read_bytes()
-            require(hashlib.sha256(data).hexdigest() == part["sha256"], name)
-            combined.update(data)
-            size += len(data)
+                    part["index"] == i and path.stat().st_size == part["size"], name)
+            require(sha(path) == part["sha256"], name)
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(4 << 20), b""):
+                    combined.update(block)
+                    size += len(block)
             expected.add(name)
         require(size == record["size"] and combined.hexdigest() == record["sha256"], record["path"])
     actual = {str(p.relative_to(directory)) for p in directory.rglob("*") if p.is_file()}
     require(expected == actual and not any(p.is_symlink() for p in directory.rglob("*")), "unexpected delivery files")
-    require(all((directory / name).stat().st_size < 90_000_000 for name in expected), "oversize delivery")
-    require(not command("git", "status", "--porcelain", "--untracked-files=no"), "tracked changes")
-    command("git", "add", "--", relative)
-    paths = {f"{relative}/{name}" for name in expected}
-    require(set(command("git", "diff", "--cached", "--name-only").splitlines()) == paths, "staged set mismatch")
-    objects = command("git", "ls-files", "--stage", "--", relative).splitlines()
-    blobs = {line.split()[1]: line.split("\t", 1)[1] for line in objects}
-    listing = subprocess.check_output(["git", "cat-file", "--batch-check"], cwd=ROOT, text=True,
-                                      input="".join(key+"\n" for key in blobs))
-    sizes = {}
-    for line in listing.splitlines():
-        key, kind, size = line.split()
-        require(kind == "blob" and int(size) < 90_000_000, blobs[key])
-        sizes[key] = int(size)
-    for line in objects:
-        path = ROOT / line.split("\t", 1)[1]
-        require(path.stat().st_size == sizes[line.split()[1]], f"filtered blob: {path}")
-    require(command("git", "rev-parse", "HEAD") == plan["env"]["sha"] and
-            not command("git", "diff", "--name-only", "--", relative), "checkout drift before commit")
-    print(command("git", "commit", "--only", "-m", f"Deliver verified SPA8 audit {control.name}", "--", relative))
-    head = command("git", "rev-parse", "HEAD")
-    require(command("git", "rev-parse", "HEAD^") == plan["env"]["sha"] and
-            set(command("git", "diff-tree", "--no-commit-id", "--name-only", "-r", head).splitlines()) == paths,
-            "unexpected commit contents")
-    return dict(commit=head, files=len(paths), max_blob=max(sizes.values()))
+    item = retry(item["key"], commit=True)
+    require(accepted(item, committed=True), "local delivery pending")
+    write(control / "local_delivery.json", item)
+    return dict(commit=item["commit"], files=len(item["reports"]))
 
 
 def supervise(args, control):
     status = control / "supervisor.json"
     action = args.action
+    if args.commit_delivery and action == "resume" and (control/"local_delivery.json").is_file():
+        result = commit_delivery(control, read(control/"plan.json"))
+        write(status, dict(status="COMPLETE", **result))
+        return
     for attempt in range(1, 4):
         if (control / "STOP").exists():
             write(status, dict(status="paused", attempt=attempt))
@@ -108,7 +97,7 @@ def main():
     parser.add_argument("action", choices=("run", "resume"))
     parser.add_argument("audit_id", type=validate_task_id)
     parser.add_argument("--nid-dir", type=Path)
-    parser.add_argument("--commit-delivery", action="store_true")
+    parser.add_argument("--commit-delivery", action="store_true", help="Commit verified local reports and experiment index only")
     args = parser.parse_args()
     control = scheduler_dir("mstt_spa8") / args.audit_id
     control.mkdir(parents=True, exist_ok=True)
