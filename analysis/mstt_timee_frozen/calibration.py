@@ -125,6 +125,11 @@ def solve(residual, delta, divisor=1.):
     error = r-t*d
     # Recompute a subgradient interval without sorting and without dividing by tiny d.
     hits = abs(error) <= 4*np.finfo(float).eps*(abs(r)+abs(t*d))
+    # A zero direction has no vote even when its residual is exactly zero.
+    # Most constant residuals are not hits and must not be subtracted from them.
+    constant_hits = int(np.count_nonzero((d == 0) & hits))
+    ties = int(hits.sum()) - constant_hits
+    require(0 <= ties <= row["used"] and 0 <= constant_hits <= zero, row)
     slope = -np.sum(np.sign(error[~hits])*d[~hits])
     radius = abs(d[hits]).sum()
     tol = 1e-9*max(1., row["mass"])
@@ -136,7 +141,7 @@ def solve(residual, delta, divisor=1.):
         row[field] = float(actual*divisor)
     require(row["mae"] <= min(row["left"], row["right"])+1e-9, row)
     return dict(row, t=t, zero=zero, endpoint=t in (0., 1.), lower_slope=float(slope-radius),
-                upper_slope=float(slope+radius), ties=int(hits.sum())-zero,
+                upper_slope=float(slope+radius), ties=ties, zero_exact=constant_hits,
                 tie_rule="lower median clipped to [0,1], zero mass -> E or GROUP")
 
 
