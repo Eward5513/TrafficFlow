@@ -134,7 +134,9 @@ def winner(t):
 def representatives(t):
     return list(dict.fromkeys(["R0", "R1", "R4", "A4", "A1", "A3", "L1", "L2", "L3", "G2", "D3",
                                winner(t), RANK[t]["ranking"][0], *RANK[t]["budgets"].values(),
-                               *([] if t == "S" else [*JOINT, "C3", "V1", "V2", "biasc"]+
+                               "R5", "D4", "M",
+                               *([] if t == "S" else [*JOINT, "R0h", "R0c", "R1h", "R1c", "A4c", "L3h",
+                                                       "R1pool", "C3", "V1", "V2", "biasc"]+
                                  (["V3"] if t == "B" else []))]))
 
 
@@ -158,7 +160,8 @@ def results():
     prose("每块 277 × 1,406 点，所有零值和负预测保留。先加总一个频率和抽样下所有日期的绝对误差，"
           "除以实际点数，再对抽样和频率等权。单位为辆／道路／5 分钟。下文 O、V、T 依次为同步整日折外、"
           "四日全量拟合及冻结测试。收益一律为参照 MAE 减当前 MAE。S 和 P_E 的默认参照为 E，P_B 为 B。"
-          "R0、R1、R4 分别为本目标的等权、动态、训练时表，各自估计外层系数。S 表示纯专家，E 表示 P_E，B 表示 P_B。")
+          "R0、R1、R4 分别为本目标的等权、动态、训练时表，各自估计外层系数。S 表示纯专家，E 表示 P_E，B 表示 P_B。"
+          "分区和反事实表的 oof、full、test 分别对应 O、V、T。")
     prose("令 H=A+K[X−(1−c)A]，B=(1−λ)E+λH。P_E=E+α(S−E)，P_B=B+(1−λ)α(S−E)。"
           "每支先投影再融合，同点权重作用于完整向量。纯专家只在允许的三支内估计。再分别在 E、B 上重新估计 α。"
           "J 系列直接以最终误差确定 β。表中 h、c、pool 分别表示外层按两半、四类和四频共用。"
@@ -460,6 +463,22 @@ def branches():
             if (t, before) in KEYS:
                 row(t, before, after, vec(gain(t, after, s, ALL, before) for s in SIDES))
     close()
+    details("固定单支偏好与联合解的留日变化")
+    prose("每个频率、留出日和类各算一次，共 64 次。相对该频四日全量解，比较正权集合、最大权重的全局编号，"
+          "以及内权或联合 β 向量的最大 L1 变化。联合 α=0 记为没有首选支，平手取小编号。")
+    table("目标 方案 换集合 换首支 最大向量变化")
+    for t, methods in [("S", ["A1", "A2", "A3", "A4", "L1", "L3", "G2", "G3"]), ("E", JOINT), ("B", JOINT)]:
+        for k in methods:
+            def selection(f, h):
+                p = FIT[f][h]
+                return np.array(p["weights"][k] if t == "S" else p["methods"][t][k]["beta"])
+            a, b = [np.vstack([selection(f, h if hold else "full") for f, h in product(FREQ, FOLDS[1:])])
+                    for hold in (False, True)]
+            def lead(v):
+                return np.where(v.sum(1) > 0, v.argmax(1), -1)
+            row(t, k, np.any((a > 0) != (b > 0), axis=1).sum(), (lead(a) != lead(b)).sum(),
+                abs(a-b).sum(1).max())
+    close()
     details("动态响应反事实，同一 α₂ 下 R1 相对各对照的优势")
     prose("固定当前种子的候选、X、E、B 和标签。换入相同频率、日、slot、道路的另一抽样权重，"
           "分别求四次绝对误差后取均值。正值是原种子权重更准。高分歧按本频训练折三支极差的 75% 分位切分。")
@@ -490,6 +509,23 @@ def bounds():
                 a = v/v[0]
                 row(t, k, g, "固定" if fixed else "自由", a[8], a[1], a[2], a[9],
                     vec([a[3], 1-a[3]-a[4], a[4]], 6), a[5], a[6], a[7], aggregate("R0")[7]/v[0]-a[7])
+    close()
+    details("C3 低 X 的收益缩水，按可达区间和选权差额分解")
+    prose("全部以 C3 低 X 内部点数为分母。上限收益是起点误差减真实标签到区间的距离，"
+          "选权差额为当前误差减区间距离。实际收益等于上限收益减选权差额。"
+          "固定 α 只让内部权重变，自由界还让 α 逐点变。两种界都不能当成推理策略。")
+    table("目标 方案 界 验/测起点MAE 验/测区间MAE 验/测可达收益 验/测选权差额 可达变化 差额变化 实际变化")
+    for t, k in product(TARGETS, ("R0", "R1", "R4", "A4", "L1", "L3", "G2")):
+        for fixed in range(1 if t == "S" else 2):
+            rows = []
+            for s in (V, T):
+                v = data(t, k, s, ALL, "oracle").sum((0, 1, 2))[fixed, 3]
+                actual = average_group(t, k, s)[0][3]
+                base = (v[8]+actual)/v[0]
+                rows.append([base, v[2]/v[0], base-v[2]/v[0], v[9]/v[0], actual/v[0]])
+            change = np.subtract(rows[1], rows[0])
+            need(abs(change[2]-change[3]-change[4]) < 1e-9, "hull closure")
+            row(t, k, "固定" if fixed else "自由", *(vec(x) for x in np.asarray(rows).T[:4]), *change[2:])
     close()
 
 
@@ -607,6 +643,22 @@ def migration():
 
 
 def visible():
+    details("从组内 MAE 到全网贡献，含两半、四类和主分区")
+    prose("H0、H1 为低、高半，C0–3 为整类，末两行单拆 C3。各组独立成行，不能跨层相加。"
+          "每行给出起点、等权、动态、时表和同一目标的折外第一名，依次用组内分母和全网分母。")
+    table("目标 期 组 点数 占比 起点MAE R0/R1/R4/首选组内MAE 对应全网贡献")
+    for t, s in product(TARGETS, SIDES):
+        ks = ["R0", "R1", "R4", winner(t)]
+        vals, counts = average_group(t, "R0", s)
+        errs = np.stack([data(t, k, s, ALL, "oracle").sum((0, 1, 2))[0, :, 8] for k in ks])
+        for name, idx in zip(("H0", "H1", "C0", "C1", "C2", "C3", "C3低", "C3高"),
+                             ([0, 1], [2, 3, 4], [0], [1], [2], [3, 4], [3], [4])):
+            n = counts[idx].sum()
+            total = (errs[0]+vals)[idx].sum()
+            group_err = errs[:, idx].sum(1)
+            row(t, s, name, int(n), pc(n, counts.sum()), total/n, vec(group_err/n),
+                vec((total-group_err)/counts.sum()))
+    close()
     details("可见分组的支持和条件增量")
     prose("对照为相同目标的全局 R0。分组顺序见系数表，V3 零值退回全局。最差日按全网净收益选取。"
           "V1 与 C3 的差单独衡量阈值的额外作用。")
