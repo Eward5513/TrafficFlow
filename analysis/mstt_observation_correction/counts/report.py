@@ -138,6 +138,51 @@ def details(f, rows, frozen, lock, qc):
     return "\n".join(text)
 
 
+def stability(batch, folder, text):
+    records, summary = {}, []
+    for key, job in batch["jobs"].items():
+        root = OUT/job["relative_path"]
+        history = read(root/"training_history.json")
+        rows = records[key] = []
+        for i,row in enumerate(history):
+            epoch = read(root/"count_evidence"/f"epoch_{i:03d}.json")
+            t = epoch["train"]
+            for split in ("train","validation"):
+                entry = epoch[split]
+                s = entry["sums"]
+                require(not entry["skipped"] and not entry["nonfinite"] and not s.get("invalid")
+                        and sum(s["face"])==entry["n"] and not any(s["final_negative"])
+                        and entry["maxima"]["final_residual"]<=1e-4, (key,split,i))
+                if job["arm"]!="B":
+                    require(sum(s["candidate_count"])==sum(s["hard"])==entry["n"],(key,split,i))
+            g = np.asarray(t["preclip"])
+            require(len(g)==row["train_batches"]==347 and np.isfinite(g).all()
+                    and np.isclose(g.max(),row["grad_norm_max"]), (key,i))
+            rows.append(dict(epoch=i+1,peak=float(g.max()),peak_step=int(g.argmax()),clipped=int((g>5).sum()),
+                             val=row["val_inflow_mae"],floor=sum(t["sums"]["weight_floor"]),weights=t["n"]*4,
+                             hits=sum(t["sums"]["hits"]),gradient_changes=sum(t["sums"]["hit_gradient_changed"]),
+                             roundtrip=t["maxima"]["roundtrip"],seconds=row["epoch_total_seconds"]))
+        top = max(rows,key=lambda r:r["peak"])
+        nxt = rows[top["epoch"]]["val"] if top["epoch"]<len(rows) else None
+        require(len(rows)==100, key)
+        def total(k):
+            return sum(r[k] for r in rows)
+        summary.append([key,total("clipped")/34700,top["peak"],top["epoch"],top["peak_step"],top["val"],nxt,
+                        total("floor")/total("weights"),top["floor"]/top["weights"],total("hits"),
+                        total("gradient_changes"),max(r["roundtrip"] for r in rows),total("seconds")/3600])
+    write(folder/"stability.json",records)
+    text.extend(["","### 训练稳定性和硬值监督",
+                 "每项 34,700 步，裁剪占比按裁剪前范数超过 5 计，峰值步从 0 计。"
+                 "极小权重按原 Softmax 值低于 1e−12 的通道点统计。表内命中、梯度改变和往返偏差均取训练全程。"
+                 "梯度改变数是假如用标准化往返结果监督，硬解已命中真值却将得到非零 MAE 次梯度的次数。"
+                 "所有记录均无非有限梯度或跳步，硬值实际直接用车辆数监督。"])
+    table(text,"运行|裁剪占比|范数峰值|峰值轮|峰值步|该轮验证流入|下一轮|极小权重率|峰值轮极小权重率|命中|假设往返的梯度改变|往返最大偏差|训练验证卡时",summary)
+    peak = max(summary,key=lambda r:r[2])
+    text.append(f"裁剪前最大范数出现在 {peak[0]} 第 {peak[3]} 轮。极小权重会放大加权代价对状态的敏感度。"
+                "表中按轮汇总的共现不能证明某个权重导致某个梯度峰值。所有运行使用相同裁剪和预算。"
+                f"训练与逐轮验证合计 {sum(r[-1] for r in summary):.2f} 卡时，未计入排队、最终重放和归档。")
+
+
 def interpret(metrics, pins, locked, investigations):
     """Answer the predeclared questions without optimizing over test results."""
     tests = [metrics[f]["test"] for f in FREQ]
@@ -295,6 +340,7 @@ def generate(batch,req):
             "STE 是温度 1 的近似导数。验证拟合和顺序重投影均在冻结后进行。"]
     text += [f"- [{f} 的来源、逐采样、日期、分层、梯度、参数、宽搜索及顺序]({f}/FULL_REPORT.md)" for f in FREQ]
     text += interpret(metrics,pins,locked,investigations)
+    stability(batch,folder,text)
     summaries = {}
     for split in ("validation","test"):
         def mean(k):
@@ -321,6 +367,13 @@ def generate(batch,req):
         failures.append(dict(stage=row["stage"],key=row["key"],attempt=row["attempt"],head=row["head"],
                              error=read(p)["error"]))
     text += ["","## 执行与恢复",f"记录到 {len(failures)} 个工作进程失败尝试。"]
+    log = (OPS/"controller.log").read_text()
+    if "FileNotFoundError" in log and "audit/release.json" in log:
+        text.append("首次预检时 GPU4 镜像缺少发布审计元数据。bf5fb91c4 比对五份本地元数据与 CPU2 原件，"
+                    "再核对后者的发布记录、725 个窗口及失败清单。")
+    if "TypeError: 'PosixPath' object is not callable" in log:
+        text.append("路径预检遇到同名参数遮蔽输出根函数。0781bdfe6 恢复按环境解析正式根。"
+                    "两次预检退出时均未训练，随后按同一批次重新预检。")
     text += [f"分支 `{batch['branch']}`，汇总版本 `{req['head']}`，GPU4，物理定义 independent_fcd_v1，"
              "任务 AllSpC2All，部分观测 p5_p15。训练 20 日，验证 4 日，测试 5 日。"
              "每个日块含目标槽 11–287 和 1406 条道路。按清单保留字符串道路 ID，五采样为 42–46。",
