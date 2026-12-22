@@ -1,7 +1,7 @@
 """Paths, thread caps and the frozen TOD-table interventions.
 
 ``cap_threads`` runs before numpy or torch. Checkpoints and window files are read only. Heavy shards go to
-the data disk; the git tree keeps code, the light tables, the figures and the Chinese report.
+CPU2 with all other evidence. Only the Markdown report and experiment index enter Git.
 """
 
 from __future__ import annotations
@@ -36,9 +36,10 @@ DATASETS = P.DATASETS
 calendar_row, centroids = H.calendar_row, H.centroids
 HOLIDAY_NOTICE = H.HOLIDAY_NOTICE
 
-OUT = Path(__file__).resolve().parent
+from experiment_archive import scratch
+OUT = scratch("mstt_tod_hourly_cpu_audit")
 AUDIT_NAME = "mstt_tod_hourly_cpu_audit"
-AUDIT_DATA = P.data_root() / "xuancheng26/training_results_3s/audits" / AUDIT_NAME
+AUDIT_DATA = OUT / "products"
 CODE_VERSION = "tod_hourly_v1"
 TASKS_MAX = 90
 RECONCILE_MAE = 1e-3

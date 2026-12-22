@@ -331,12 +331,20 @@ def run(args):
     archived = args.source.absolute()
     work = args.work.absolute()
     dest = args.output.absolute()
-    need(work == work.resolve() and work.is_relative_to(Path(roots["tmp_root"])) and
+    from experiment_archive import cpu_root, RESULTS, component
+    cpu = cpu_root()
+    component(args.batch)
+    need(work == work.resolve() and work.is_relative_to(cpu/RESULTS/".compact-work") and
          not work.is_relative_to(code) and not work.is_relative_to(archived), work)
     need(0 < args.workers <= len(os.sched_getaffinity(0)), "CPU affinity")
     print("Checking sealed archive", archived, flush=True)
     src = ARCHIVE = Source(archived, args.batch)
-    need(dest == dest.resolve() == code/src.path/"compact" and not dest.exists(), dest)
+    parent = cpu/RESULTS/"audits/mstt_timee_loo_decoupled"/args.batch/"extracts"
+    need(dest == dest.resolve() and dest.parent == parent and not dest.exists() and
+         not dest.is_relative_to(code) and not dest.is_relative_to(archived) and
+         not archived.is_relative_to(dest) and not dest.is_relative_to(work) and
+         not work.is_relative_to(dest) and not archived.is_relative_to(work), dest)
+    component(dest.name)
     files_py = ("compact.py","compact_io.py","compact_points.py","compact_tables.py")
     version = subprocess.check_output(["git","log","-1","--format=%H","--",*(module/k for k in files_py)],
                                       cwd=code, text=True).strip()
@@ -347,7 +355,7 @@ def run(args):
     WORK = work/digest
     need(WORK.resolve() == WORK, WORK)
     WORK.mkdir(parents=True, exist_ok=True)
-    need(shutil.disk_usage(work).free > 10*1024**3 and shutil.disk_usage(code).free > 100*1024**2, "capacity")
+    need(shutil.disk_usage(work).free > 10*1024**3 and shutil.disk_usage(cpu).free > 100*1024**2, "capacity")
     print("Archive verified", src.total, "work", WORK, "workers", args.workers, flush=True)
     qc, tables = Checks(), defaultdict(list)
     tables["reference"] = src.reference
@@ -410,13 +418,18 @@ def run(args):
     save(stage/"manifest.sha256", (sha(blob)+"  manifest.json\n").encode())
     payload = {p.name:info(p.read_bytes()) for p in stage.iterdir()}
     total = sum(r["bytes"] for r in payload.values())
-    need(total < 100_000_000, ("unexpected compact size",total))
+    need(0 < total < 100_000_000 and shutil.disk_usage(cpu).free > total, ("unexpected compact size",total))
     # Publish only a fully read-back result, never overwrite an existing package.
+    need(cpu_root() == cpu and dest == dest.resolve() and not dest.exists(), dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(".compact-"+str(os.getpid()))
     shutil.copytree(stage,tmp)
     need(payload == {p.name:info(p.read_bytes()) for p in tmp.iterdir()} and not dest.exists(), dest)
+    need(cpu_root() == cpu and tmp.stat().st_dev == cpu.stat().st_dev and not dest.exists(), dest)
     tmp.rename(dest)
+    from experiment_delivery import deliver
+    deliver(dest, code/src.path/"compact", batch=args.batch, generation=dest.name,
+            module="mstt_timee_loo_decoupled_extract", reports=[], scope="离线提取完整性已验收")
     print("VERIFIED", dest, "bytes", total, "files", len(payload), "compression", src.total/total,
           "seconds", round(time.monotonic()-start,2), flush=True)
 

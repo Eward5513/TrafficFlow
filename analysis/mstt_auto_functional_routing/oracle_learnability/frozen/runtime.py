@@ -52,7 +52,7 @@ def space(items, root, scratch, archive):
     # Upper bounds on daily feature stores and dual snapshot predictions. Budget uncompressed legacy caches.
     main = sum(totals[k] for k in ("mean96", "supervision", "decisions"))
     legacy_cache = 45*SIZE*(16*124+4*(32+120))
-    estimates = dict(output=main+32*GIB, temporary=legacy_cache+16*GIB, checkout=16*GIB)
+    estimates = dict(output=main+32*GIB, temporary=legacy_cache+16*GIB, checkout=12_000_000)
     volumes = {}
     for kind, path in zip(estimates, (root, scratch, archive.parent)):
         path.mkdir(parents=True, exist_ok=True)

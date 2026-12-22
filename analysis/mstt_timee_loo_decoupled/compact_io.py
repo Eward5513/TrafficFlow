@@ -75,11 +75,13 @@ class Checks:
 
 class Source:
     def __init__(self, root, batch):
+        from experiment_archive import cpu_root, component
+        component(batch)
         self.root = root
         self.batch = batch
         self.path = Path("analysis/mstt_timee_loo_decoupled/report") / batch
         need(batch and Path(batch).name == batch and batch not in (".", "..")
-             and root.resolve() == root == data_root.output_root()/self.path, root)
+             and root.resolve() == root == cpu_root()/self.path, root)
         self.meta = root.parents[1]/"archive_meta"/batch
         receipt = json.loads((self.meta/"receipt.json").read_bytes())
         data = (root/"shards.json").read_bytes()

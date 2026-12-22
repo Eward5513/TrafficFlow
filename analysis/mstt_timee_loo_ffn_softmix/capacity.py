@@ -70,9 +70,9 @@ def capacity(state, configs=None):
     largest = 1406*max(sum(c[k] for c in counts.values())*factor
                        for k, factor in (("train",1),("validation",10),("test",10)))
     reserve("day_blocks", Path(state["scratch"]), largest*800 + 4*GIB, ["audit"])
-    reserve("worktree", Path(state["audit"]), points*240 + 3*GIB, ["audit","delivery"])
-    objects = Path(git("rev-parse","--git-path","objects"))
-    reserve("git_objects", code_root()/objects, points*240 + 3*GIB, ["delivery"])
+    reserve("cpu2_evidence", Path(state["audit"]), points*240 + 3*GIB, ["audit","delivery"])
+    reserve("reports", code_root(), 12_000_000, ["delivery"])
+    reserve("verified_copy", Path(state["audit"]), points*240 + 3*GIB, ["delivery"])
     for group in devices.values():
         group["peak"] = max(group["phases"].values())
     result = dict(samples=counts, existing_mapped=ready, pending_mapped=pending, devices=devices)

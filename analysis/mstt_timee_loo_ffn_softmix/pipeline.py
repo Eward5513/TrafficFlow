@@ -20,7 +20,7 @@ from .aggregate import day_worker
 from .capacity import capacity
 from .common import PROTOCOL, SEEDS, arrays, baseline, locate, network, read, require, write
 from .compare import compare
-from .delivery import archive, commit, destination, git, index_artifacts, published
+from .delivery import archive, reports_only, destination, git, index_artifacts, published
 from .online import online
 from .report import finish, frequency_report
 
@@ -32,10 +32,12 @@ def prepare(state, configs, *, resume_audit=False):
         state.setdefault("previous_revisions", []).append(state["revision"])
     mount = destination()
     batch_id = state["jobs"][0]["spec"]["run_id"]
-    root = Path(__file__).resolve().parent / "report" / batch_id
+    from experiment_archive import cpu_root, RESULTS
+    import os
+    os.environ["TRAFFICFLOW_BATCH_ID"] = batch_id
+    root = cpu_root() / RESULTS / ".audit-work/mstt_timee_loo_ffn_softmix" / batch_id
     scratch = tmp_root() / "trafficflow/tasks" / ("audit_"+batch_id)
-    require(root.resolve() == root and scratch.resolve() == scratch and root.is_relative_to(code_root())
-            and not git("ls-files", "--", str(root)), f"unexpected batch paths {root} or {scratch}")
+    require(root.resolve() == root and scratch.resolve() == scratch and root.is_relative_to(cpu_root()), f"unexpected batch paths {root} or {scratch}")
     for job in state["jobs"]:
         require(destination(Path(mount["root"]) / job["spec"]["result_rel"]) == mount, job["spec"])
     if resume_audit:
@@ -233,7 +235,8 @@ def postprocess(state, path, net, *, resume_audit=False):
 
 
 def deliver(state, path, *, resume=False):
-    root = Path(__file__).resolve().parent / "report" / state["jobs"][0]["spec"]["run_id"]
+    from experiment_archive import cpu_root, RESULTS
+    root = cpu_root() / RESULTS / ".audit-work/mstt_timee_loo_ffn_softmix" / state["jobs"][0]["spec"]["run_id"]
     require(state["stage"] == "audit_commit" and state["audit"] == str(root) and root.resolve() == root,
             "unexpected audit batch or stage")
     manifest = read(root / "manifest.json")
@@ -241,21 +244,15 @@ def deliver(state, path, *, resume=False):
             and manifest["runs"] == [j["spec"] for j in state["jobs"]]
             and manifest["archive"] == [j["cpu2_backup"] for j in state["jobs"]]
             and all(r["status"] == "verified" for r in manifest["archive"]), "audit identity or archive mismatch")
-    records = state.setdefault("artifact_commits", [])
-    if resume:
-        git("merge-base", "--is-ancestor", state["revision"], "HEAD")
-    revision = git("rev-parse", "HEAD") if resume else state["revision"]
-    state.setdefault("delivery_revision", revision)
-    require(revision == (records[-1]["sha"] if records else state["delivery_revision"]), "delivery HEAD changed")
+    files = read(root / "shards.json")
+    from .delivery import inventory
+    actual = inventory(root)
+    require(set(actual) == set(files) | {"shards.json"} and all(
+        all(actual[name][k] == entry[k] for k in ("bytes", "sha256")) for name, entry in files.items()),
+        "changed audit evidence")
+    reports_only(state, root, "mstt_timee_loo_ffn_softmix")
     state.update(error=None, updated=now())
-    write_json(path, state)
-    for record in commit(root, revision, records):
-        records.append(record)
-        state.update(updated=now(), artifact_bytes=sum(r["bytes"] for r in records))
-        write_json(path, state)
-        print(now(), "audit commit", record, flush=True)
-    state["artifact_commit"] = records[-1]["sha"]
     phase(state, path, "complete")
     print(f"训练完成 {sum(j['status']=='published' for j in state['jobs'])}/4，审计覆盖 {len(state['coverage'])}/4，"
           f"归档核对 {sum(j['cpu2_backup']['status']=='verified' for j in state['jobs'])}/4",
-          state["report"], path, state["artifact_commit"], sep="\n", flush=True)
+          state["report"], path, state["report_commit"], sep="\n", flush=True)

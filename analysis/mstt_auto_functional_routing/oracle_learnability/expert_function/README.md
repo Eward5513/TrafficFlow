@@ -1,5 +1,7 @@
 # CPU2 冻结 AFR 专家功能、选择性切换与错误定位
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 本目录定义单批次 `timee_afr_expert_function_routing_error_cpu2`。以下命令只供另行授权正式审计后执行。入口不会调用神经网络前向、重训分类器、生成数据、申请 GPU 或修改 v5。授权实施本身不产生实测结论。
 
 ## 启动、恢复与交付
@@ -41,7 +43,7 @@ find "$T" -name progress.json -printf '%T@ %p\n' | sort -nr | head
 
 控制器独占 flock，worker 继承锁。每次会话在 O/operations 下写状态与 events.jsonl。T 下按阶段、对象、签名和代次保存请求、worker.log、进度、收据和紧凑列。记录进程、实际线程、RSS、CPU、I/O、可用量与错误。每阶段最多 8 个对象进程，默认每项至多 15 算子线程，affinity 不重叠。按 cgroup、可见 CPU 与内存下调，`--jobs`、`--cpus` 可进一步限制。限制 BLAS、OMP、NumExpr、Torch，interop 为 1。每 worker 按 40 GiB 准入和峰值验收，无内核硬隔离。共用旧控制器的内存计算，最多 384 GiB、可用一半且保留 max(64 GiB, 有效总量 20%)。资源不足时保留现场。初次 T 预留 96 GiB，恢复 40 GiB，O 预留 20 GiB。图表和汇总由单进程完成。
 
-原件在 O/reports/代次，正式交付到 G/代次。按 artifact_manifest.json 中 parts 的顺序在 Git 外二进制串接，核对原件 bytes 和 SHA-256。复用 delivery 的逐片、流式重组及 checkout 容量校验，每片最多 89,999,999 字节。仅完整包可通过上述显式开关在当前分支单独提交，拒绝无关暂存项并核对索引 blob。入口不 push。CPU2 保留未拆分原件。不要把 T 或旧预测、训练数据放入 Git。
+完整原件保留在 CPU2，按代次核验和检索。
 
 ## 身份与时间顺序
 

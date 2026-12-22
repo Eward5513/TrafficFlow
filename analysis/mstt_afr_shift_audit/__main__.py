@@ -34,6 +34,10 @@ from .pipeline import axes, execute, graph, locks
 git = old.git
 
 
+# Same implementation after history cleanup. Keep the original evidence pin in design.py.
+CLEAN_BASE = "a95f9f5cbd1be024df982ddd6a5ebe46768bcbd4"
+
+
 def implementation():
     root = code_root()
     files = [root/name for name in ("data_root.py", "task_runtime.py", "reimplementation/stgcn/validation.py",
@@ -99,29 +103,13 @@ def worker(request):
 
 
 def commit(dest):
-    manifest = read(dest/"artifact_manifest.json")
-    check(read(dest/"QC.json")["passed"] and manifest["status"] == "complete"
+    from experiment_delivery import commit_report, originals
+    folder = originals(dest)
+    manifest = read(folder/"artifact_manifest.json")
+    check(read(folder/"QC.json")["passed"] and manifest["status"] == "complete"
           and dest == paths(BATCH)[2]/manifest["generation"], dest)
-    verify_archive(dest, manifest["files"])
-    rel = str(dest.relative_to(code_root()))
-    names = {str(p.relative_to(code_root())) for p in dest.rglob("*") if p.is_file()}
-
-    def guard():
-        staged = set(git("diff", "--cached", "--name-only", "--no-renames").splitlines())
-        check(git("branch", "--show-current") == old.BRANCH and staged <= names, "staged paths", staged-names)
-    guard()
-    git("add", "--", rel)
-    guard()
-    check(set(git("ls-files", "--", rel).splitlines()) == names, "archive index")
-    for name in sorted(names):
-        check(int(git("cat-file", "-s", ":"+name)) <= PART
-              and git("rev-parse", ":"+name) == git("hash-object", "--no-filters", name), name)
-    verify_archive(dest, manifest["files"])
-    if git("diff", "--cached", "--name-only", "--", rel):
-        guard()
-        git("commit", "--only", "-m", "docs(audit): archive CPU2 AFR-Shift "+dest.name, "--", rel)
-    check(not git("diff", "HEAD", "--", rel), dest)
-    return git("log", "-1", "--format=%H", "--", rel)
+    verify_archive(folder, manifest["files"])
+    return commit_report(dest, old.BRANCH)
 
 
 class Controller:
@@ -317,8 +305,8 @@ class Controller:
             shortage = disk(self.scratch, self.root, self.archive, archive=total*(1 if dest.exists() else 2))
             check(not shortage, "delivery space", shortage)
         self.status("delivery", originals=str(raw))
-        deliver(raw, dest)
-        verify_archive(dest, read(dest/"artifact_manifest.json")["files"])
+        original = deliver(raw, dest)
+        verify_archive(original, read(original/"artifact_manifest.json")["files"])
         self.status("complete", destination=str(dest), commit=commit(dest) if self.args.commit_results else None)
         return 0
 
@@ -339,13 +327,13 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--cpus", type=int, default=120)
     parser.add_argument("--jobs", type=int, choices=range(1, 25))
-    parser.add_argument("--commit-results", action="store_true")
+    parser.add_argument("--commit-results", action="store_true", help="Commit verified reports and index locally only")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     check(socket.gethostname().split(".")[0].lower() == "cpu2" and Path.cwd() == code_root()
           and HERE.is_relative_to(code_root()) and Path(git("rev-parse", "--show-toplevel")) == code_root()
           and git("branch", "--show-current") == old.BRANCH and args.cpus > 0
-          and git("merge-base", "HEAD", BASE) == BASE, "CPU2 checkout/branch/base/budget")
+          and git("merge-base", "HEAD", CLEAN_BASE) == CLEAN_BASE, "CPU2 checkout/branch/base/budget")
     assert_code_and_data_separated()
     if args.worker:
         return worker(args.worker)

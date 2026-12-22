@@ -303,27 +303,16 @@ def report(identity, done, errors, folder, tick, commit_results):
     files = [dict(ref(p), path=p.name) for p in sorted(folder.iterdir()) if p.is_file()]
     write(folder/"artifact_manifest.json", dict(generation=folder.name, files=files, status=qc["status"]))
     dest = paths()[2]/folder.name
-    deliver(folder, dest)
-    result = dict(passed=passed, review=str(dest), qc=ref(dest/"QC.json"), original=str(folder))
+    original = deliver(folder, dest)
+    result = dict(passed=passed, review=str(dest), qc=ref(original/"QC.json"), original=str(folder))
     if passed and commit_results:
         result["commit"] = commit(dest)
     return result
 
 
 def commit(dest):
-    manifest = read(dest/"artifact_manifest.json")
-    verify_archive(dest, manifest["files"])
-    rel = str(dest.relative_to(code_root()))
-    names = {str(p.relative_to(code_root())) for p in dest.rglob("*") if p.is_file()}
-    for stage in ("before", "after"):
-        require(git("branch", "--show-current") == BRANCH and
-                set(git("diff", "--cached", "--name-only", "--no-renames").splitlines()) <= names, stage)
-        if stage == "before":
-            git("add", "--", rel)
-    require(set(git("ls-files", "--", rel).splitlines()) == names, "review file list")
-    for p in names:
-        require(int(git("cat-file", "-s", ":"+p)) <= PART
-                and git("rev-parse", ":"+p) == git("hash-object", "--no-filters", p), p)
-    git("commit", "--only", "-m", "docs(audit): archive GPU4 AFR stage2 "+dest.name, "--", rel)
-    require(not git("diff", "HEAD", "--", rel), "uncommitted review")
-    return git("log", "-1", "--format=%H", "--", rel)
+    from experiment_delivery import commit_report, originals
+    folder = originals(dest)
+    manifest = read(folder/"artifact_manifest.json")
+    verify_archive(folder, manifest["files"])
+    return commit_report(dest, BRANCH)

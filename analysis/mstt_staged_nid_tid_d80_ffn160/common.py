@@ -31,7 +31,10 @@ WEEK_KEY = "embedding.week_embedding.weight"
 RECONCILE_ATOL = 1e-3
 LOW_HISTORY_THRESHOLD = 21
 REPO = Path(__file__).resolve().parents[2]
-REPORT_DIR = REPO / "analysis" / OPS_NAME
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+REPORT_DIR = scratch("mstt_staged_nid_tid_d80_ffn160")
 
 REFERENCE_QUEUES = {
     "ffn96": ("mstt_id_pretrain_ffn96", "pretrain_{axis}16_value32_tsf48_ffn96"),
@@ -172,10 +175,13 @@ def chain_jobs() -> dict[tuple[str, str], dict[str, Any]]:
     return {(job["stage"], job["frequency"]): job for job in state.get("jobs", [])}
 
 
+from data_root import training_glob
+
+
 def locate_run(dataset_id: str, experiment_id: str, run_id: str) -> Path | None:
     root = results_root() / "datasets" / dataset_id
     matches = [
-        path for path in root.glob(f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
+        path for path in training_glob(root, f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
         if "_smoke" not in path.parts and path.is_dir()
     ]
     return matches[0] if len(matches) == 1 else None

@@ -1,5 +1,7 @@
 # GPU4 AFR v5 完整时序路由与两阶段独立 TSF
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 协议 `afr_temporal_flatten_two_stage_v5`，固定批次 `timee_afr_v5_temporal_flatten_two_stage_gpu4`。
 本目录只定义执行流程。下列命令供代码审查通过、用户另行授权正式执行后使用。
 
@@ -209,7 +211,7 @@ f364d9cf43bb4014a7f12a3172113517。C_1h 保留 56 个 v2 块和 9 个 v3 补缺�
   阈值附录沿用 v4，在各方法的验证 p1 上整组移动同分值，扫描流入 MAE 和 BA，默认规则保持 argmax。
   验证锁只应用测试一次。MAE 输出分数不保证校准。
 - 交付目录 G/<generation> 包括 REPORT.md、QC.json、BLOCKERS.md、清单、明细表和资源统计。
-  实际缺项保留，QC.passed 为 false。超过 89,999,999 字节的文件按 artifact_manifest.json 中 parts 顺序
+完整原件保留在 CPU2，按代次核验和检索。
   在 Git 外二进制拼接，逐片和重组均核对字节数与 SHA256。原件留在 CPU2。
   --commit-results 仅暂存交付清单内文件并独立本地提交，不 push。无关暂存项、身份或权限问题会记录
   commit_blocked。保留现场，排除原因后使用 report 恢复命令。

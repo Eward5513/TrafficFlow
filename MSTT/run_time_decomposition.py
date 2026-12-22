@@ -330,7 +330,11 @@ def job_dir(job: dict) -> Path | None:
         config["dataset_id"] = job["dataset_id"]
         config["experiment_id"] = job["experiment_id"]
         official = resolve_output_root(config, explicit_conservation=config.get("conservation_mode") not in (None, "none"))
-        visible = mstt_locations(config, "AllSpC2All", "p5_p15", official)["visible"]
+        if job.get("result_rel"):
+            config["result_rel"] = job["result_rel"]
+        places = mstt_locations(config, "AllSpC2All", "p5_p15", official)
+        job["result_rel"] = str(places["result_rel"])
+        visible = places["visible"]
         return Path(visible)
     except (Exception, SystemExit) as exc:  # noqa: BLE001
         log(f"run directory lookup failed {job['key']}: {exc}")
@@ -631,6 +635,7 @@ def revalidate_completed(state: dict) -> None:
     A job that still passes becomes ``accepted``. One that no longer passes goes back to
     resume, finish, or blocked from its own evidence, and its audit tasks are released again by the planner.
     """
+    state["delivered_local"] = load_planner().task_artifact_ok(OPS, {"kind": "publish", "key": "publish"})
     for job in state["jobs"]:
         if job.get("status") != "completed":
             continue
@@ -655,11 +660,11 @@ def reap_orphan_tasks(state: dict, leases: dict, handles: dict) -> None:
         lease = leases.pop(task.get("gpu_uuid") or "", None)
         if lease is not None:
             lease.release()
-        if planner.task_artifact_ok(OPS, task, remote=task.get("kind") == "publish"):
+        if planner.task_artifact_ok(OPS, task):
             task["status"] = "completed"
             task["error"] = None
             if task.get("kind") == "publish":
-                state["published"] = True
+                state["delivered_local"] = True
             log(f"task adopted from artifact {task['key']}")
         else:
             task["attempts"] = int(task.get("attempts") or 0) + 1
@@ -1004,7 +1009,7 @@ def main() -> int:
                     if lease is not None:
                         lease.release()
                 succeeded = process.returncode == 0 and load_planner().task_artifact_ok(
-                    OPS, task, remote=task.get("kind") == "publish",
+                    OPS, task,
                 )
                 task["status"] = "completed" if succeeded else "queued"
                 task["attempts"] = int(task.get("attempts") or 0) + (0 if succeeded else 1)
@@ -1012,7 +1017,7 @@ def main() -> int:
                     task["status"] = "blocked"
                     task["error"] = f"exit {process.returncode}" if process.returncode else "exit 0 without its artifact"
                 if task["key"] == "publish" and succeeded:
-                    state["published"] = True
+                    state["delivered_local"] = True
                 log(f"task {task['status']} {task['key']} exit={process.returncode}")
                 task["pid"] = task["gpu"] = task["gpu_uuid"] = task["cpus"] = task["start_ticks"] = None
         reap_orphan_tasks(state, leases, handles)
@@ -1127,8 +1132,8 @@ def _terminal(state: dict) -> str | None:
     jobs_done = all(job["status"] in {"completed", "blocked"} for job in state["jobs"])
     tasks = state.get("tasks") or []
     tasks_done = all(task.get("status") in {"completed", "blocked", "skipped"} for task in tasks) if tasks else False
-    if state.get("published"):
-        return "published"
+    if state.get("delivered_local"):
+        return "delivered_local"
     if jobs_done and tasks and tasks_done and any(task.get("status") == "blocked" for task in tasks):
         return "blocked"
     if jobs_done and not tasks and all(job["status"] == "blocked" for job in state["jobs"]):

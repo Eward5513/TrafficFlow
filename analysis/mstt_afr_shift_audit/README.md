@@ -1,5 +1,7 @@
 # AFR-Shift 全网偏差方向与专家间距增量审计
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 协议 `afr_shift_v2`，批次 `timee_afr_shift_cpu2`。只读冻结预测，在 CPU2 拟合小型统计探针。本文描述未来运行方法，未声明数据可用性或实测收益。训练、回放网络、调度 GPU 和更新既有批次均不在入口内。
 
 ## 后续另行授权时使用
@@ -43,7 +45,7 @@ mv "$O/STOP" "$O/STOP.$(date +%s)"
 - O 下 `controller.lock` 由控制器和子进程共享。operations 保存各次清单、状态、心跳、失败证据，barriers 封存全局锁，reports/代次保留未拆分原件。T 下按阶段、频率、折或日期、签名和代次保留请求、worker.log、output、收据。保留 T 供恢复。失败先查 status 的 errors、running 和相应 generation 的 failure.json。恢复原来源后使用同批次 --resume。新启动拒绝覆盖。
 - `capacity.py` 沿用 CPU2 的 affinity、cgroup v1/v2 和 MemAvailable 下限。算子最多 120 核且留一核，--cpus 和 --jobs 可降低预算。prepare/test 最多 16×2，历史与无拟合统计最多 12×1，按频率和折拟合 8×15，逐日评分 24×5，跨日 16×1，报告 1×4。进程绑互斥核，BLAS、NumExpr、Torch inter-op 限一线程，HGB 可用分配的 OpenMP 线程。线程数为上限。控制器单线程，预留 max(128 GiB, 有效总量 15%) 和 8 GiB，worker 合计不超过 960 GiB。逐日投影和评分每进程预算 24 GiB，排序和配对 32 GiB，拟合及报告 48 GiB。内存、在途预留、峰值 RSS 或按设备合计的磁盘预算不足会限流或阻断。详见 resources.csv、execution.json 和最终 status。
 - 首次与恢复均重新盘点文件身份、代码、版本、PLAN、参数及上游收据。按频率绑定来源，失效的收据及依赖它的任务重建。全局锁变化会使依赖它的测试和评分失效。仅交付失败时保留同一已验报告。局部失败见 operations 下 QC.json、availability.csv 和 BLOCKERS.md，独立成功的任务保留在 T，完整验收失败退出非零。STOP 退出码 3。
-- G/代次按 artifact_manifest.json 核验后交付。单片至多 89,999,999 字节。大文件按 parts 数组顺序在 Git 外二进制串接，先核对各片 bytes、sha256，再核对完整原件同字段。默认不提交。显式提交只暂存完整代次，拒绝无关暂存项并核对索引 blob，不 push。不交付训练输入、checkpoint、可执行的 joblib、临时缓存或日志。
+完整原件保留在 CPU2，按代次核验和检索。
 
 ## 来源、单位与边界
 

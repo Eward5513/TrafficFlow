@@ -99,8 +99,10 @@ def baseline(directory, archive_root):
 
     config = read(directory / "resolved_config.json")
     meta = read(directory / "run_metadata.json")
-    relative = directory.parents[2].relative_to(output_root()) / E_NAME / "seed_42"
-    bases = list(dict.fromkeys(root/relative for root in (output_root(), archive_root)))
+    from data_root import training_candidates
+    experiment = training_candidates(directory)[1].parents[2].relative_to(output_root()) / E_NAME
+    bases = list(dict.fromkeys(root/experiment/layout for root in (output_root(), archive_root)
+                               for layout in ("seed_42", "training/seed_42")))
     excluded, candidates, conflicts = {}, {}, []
     fingerprints = {}
     files = ["resolved_config.json", "run_metadata.json", "best_checkpoint.pt", "training_history.json"]
@@ -110,7 +112,7 @@ def baseline(directory, archive_root):
     for base in bases:
         try:
             require(base.resolve() == base, "aliased baseline directory")
-            if base == archive_root/relative:
+            if base.is_relative_to(archive_root):
                 require(base.stat().st_dev == archive_root.stat().st_dev, "unexpected CPU2 E filesystem")
             entries = sorted(base.iterdir())
         except (OSError, ValueError) as exc:

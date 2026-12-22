@@ -15,10 +15,11 @@ from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import d
 from .design import (BASE, DATES, EXPERIMENT, FREQ, GEOMETRY, LOO, RUNS, SEEDS, SIZE, W, check, old)
 
 
+from experiment_archive import evidence
+
+
 def anchored(path):
-    rel = path.relative_to(code_root())
-    check(old.git("rev-parse", f"{BASE}:{rel}") == old.git("hash-object", str(path)), path)
-    return sha(path)
+    return sha(evidence(path))
 
 
 def index():
@@ -28,7 +29,7 @@ def index():
     doc = read(manifest)
     check(doc["status"] == "complete" and doc["generation"] == old.GEN, manifest)
     for row in doc["files"]:
-        path = manifest.parent/row["path"]
+        path = evidence(manifest.parent/row["path"])
         check(path.stat().st_size == row["bytes"] and sha(path) == row["sha256"], path)
     qc = read(manifest.parent/"QC.json")
     plan = read(manifest.parent/"plan.json")
@@ -164,7 +165,7 @@ def inspect(freq, idx, folder):
 
     def loo(name, optional=False):
         entry = idx["shards"][freq+"/"+name]
-        return add(LOO/freq/name, expected=entry["sha256"], size=entry["bytes"], optional=optional)
+        return add(evidence(LOO/freq/name), expected=entry["sha256"], size=entry["bytes"], optional=optional)
 
     def signed(item, role="output", optional=False):
         p = resolve_role_path(item["path"], role=role, parameter="AFR")

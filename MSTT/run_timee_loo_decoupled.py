@@ -23,7 +23,7 @@ from MSTT.run_timee_loo_ffn_softmix import (
 
 EXPERIMENT = "timee_road4_loo_decoupled_12_v1"
 BRANCH = "exp/mstt-functional-routing"
-AUDIT = PROJECT/"analysis/mstt_timee_loo_decoupled/report"
+from experiment_archive import cpu_root, RESULTS
 
 
 def invoke(state, path, ticket):
@@ -347,6 +347,7 @@ def main():
         signature = dict(experiment=EXPERIMENT,roots=runtime_roots(),python=sys.executable,
                          plan=sha256_file(PLAN),base=sha256_file(CONFIG))
         mount = destination()
+        require(cpu_root() == Path(mount["root"]), "CPU2 root changed")
         starting = args.action == "start"
         if starting:
             require(not path.exists() and not (path.parent/"logs").exists(),"batch exists, use resume")
@@ -362,7 +363,8 @@ def main():
         state.update(controller=dict(pid=os.getpid(),ticks=start_ticks(os.getpid()),started=now()),error=None)
         bases = matrix(state,starting)
         batch = state["jobs"][0]["spec"]["run_id"]
-        root = AUDIT/batch
+        os.environ["TRAFFICFLOW_BATCH_ID"] = batch
+        root = cpu_root()/RESULTS/".audit-work/mstt_timee_loo_decoupled"/batch
         scratch = tmp_root()/"trafficflow/tasks"/("audit_loo_"+batch)
         require(root.resolve()==root and scratch.resolve()==scratch and
                 (not starting or (not root.exists() and not scratch.exists())),root)
@@ -393,9 +395,11 @@ def main():
             deliver(state,path)
             state.update(stage="completed",ended=now())
             queue.save()
-            print(path.parent,root,[j["spec"]["official_run"] for j in state["jobs"]],state["artifact_commits"])
+            print(path.parent,root,[j["spec"]["official_run"] for j in state["jobs"]],state["report_commit"])
         except BaseException as exc:
             state.update(error=repr(exc),updated=now())
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_timee_loo_decoupled", exc, batch=batch)
             write_json(path,state)
             raise
 

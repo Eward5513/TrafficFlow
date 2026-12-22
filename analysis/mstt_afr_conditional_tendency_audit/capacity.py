@@ -55,7 +55,7 @@ def process(pid):
 
 def disk(scratch, output, checkout, increment=0, report=0, archive=0):
     demands = {}
-    for path, size in ((scratch, 6*GIB+increment), (output, GIB+report), (checkout, GIB+archive)):
+    for path, size in ((scratch, 6*GIB+increment), (output, GIB+report), (checkout, max(archive, 12_000_000))):
         while not path.exists():
             path = path.parent
         device = path.stat().st_dev

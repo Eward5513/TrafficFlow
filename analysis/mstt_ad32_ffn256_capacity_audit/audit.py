@@ -20,7 +20,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data_root import data_root  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_ffn256_capacity_audit")
 FIGURES = OUT / "figures"
 FREQUENCIES = ("30min", "1h", "2h", "day")
 SEEDS = (42, 43, 44, 45, 46)
@@ -64,12 +67,13 @@ def mean_std(values: list[float]) -> tuple[float, float]:
     return float(array.mean()), std
 
 
+from data_root import training_glob
+
+
 def locate(frequency: str, model: str) -> Path:
     dataset = data_root() / "xuancheng26/training_results_3s/datasets" / f"variable_{frequency}_p5_p15"
     matches = [
-        path for path in dataset.glob(
-            f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{EXPERIMENT[model]}/seed_42/*"
-        )
+        path for path in training_glob(dataset, f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{EXPERIMENT[model]}/seed_42/*")
         if path.is_dir() and "_smoke" not in path.parts and (path / "run_metadata.json").is_file()
     ]
     completed = [path for path in matches if read_json(path / "run_metadata.json").get("status") == "completed"]
@@ -810,6 +814,8 @@ def write_report(performance, decile_rows, scenario_rows, activation_rows, gradi
         "",
     ])
     (OUT / "REPORT.md").write_text("\n".join(lines), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_ad32_ffn256_capacity_audit")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def preflight(dataset, run_id):
+def preflight(dataset, run_id, result_rel=None):
     from MSTT.config import load_config, overlay_args, task_spec, validate_config
     from MSTT.data.dataset import input_scaler, target_scaler, validate_state_package
     from MSTT.data.graph import load_r_graph
@@ -63,6 +63,8 @@ def preflight(dataset, run_id):
 
     config = overlay_args(load_config(CONFIG), argparse.Namespace(dataset_id=dataset))
     config["run_id"] = validate_task_id(run_id)
+    if result_rel:
+        config["result_rel"] = result_rel
     require(config["experiment_id"] == EXPERIMENT and config["road_class_ffn_fusion"] == "loo_softmax_v1"
             and config["physical_definition_version"] == PHYSICAL_DEFINITION_VERSION
             and RATE in config["observation_keys"] and config.get("schedule_sha256")
@@ -257,7 +259,7 @@ def argv_for(job):
         return [sys.executable, "-u", "MSTT/finish_run.py", "--run-dir", path, "--device", device]
     argv = [sys.executable, "-u", "MSTT/train.py", "--config", str(CONFIG), "--task", TASK,
             "--dataset-id", spec["dataset"], "--penetration", RATE, "--train-sampling-seed", "42",
-            "--model-seed", "42", "--experiment-id", EXPERIMENT, "--run-id", spec["run_id"],
+            "--model-seed", "42", "--experiment-id", EXPERIMENT, "--run-id", spec["run_id"], "--result-rel", spec["result_rel"],
             "--road-class-sha256", spec["sources"]["classes"]["npz_sha256"],
             "--monitor-enabled", "true", "--device", device]
     if job["action"] == "resume":
@@ -448,7 +450,8 @@ def main():
         for i, freq in enumerate(FREQUENCIES):
             dataset = f"variable_{freq}_{RATE}"
             run_id = new_run_id("MSTT", dataset) if starting else state["jobs"][i]["spec"]["run_id"]
-            config, spec = preflight(dataset, run_id)
+            locked = None if starting else state["jobs"][i]["spec"]["result_rel"]
+            config, spec = preflight(dataset, run_id, locked)
             configs[freq] = config
             if starting:
                 require(not any(Path(spec[k]).exists() for k in ("temp_run", "official_run")), "run ID collision")
@@ -470,6 +473,8 @@ def main():
         except BaseException as exc:
             state.update(error=repr(exc), updated=now())
             write_json(path, state)
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_timee_loo_ffn_softmix", exc, batch=Path(state["audit"]).name)
             print(f"{state['stage']} failed, inspect {path} and {state['audit']}", file=sys.stderr)
             raise
         return 0

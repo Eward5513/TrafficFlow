@@ -53,9 +53,11 @@ def points(store, split, seed, day, start, y, obs):
           and record["first"] == start and record["last"] == start+W-1, record)
     pieces = []
     for j in (0, 128, 256):
-        path = folder/f"points_{j:03}.npz"
-        if not path.exists():
+        from experiment_archive import evidence
+        name = folder/f"points_{j:03}.npz"
+        if str(name.relative_to(LOO)) not in read(LOO/"shards.json"):
             continue
+        path = evidence(name)
         sl = slice(j, j+128)
         with np.load(path, allow_pickle=False) as z:
             exact(z["sample"].reshape(-1), np.arange(start, start+W)[sl], path)

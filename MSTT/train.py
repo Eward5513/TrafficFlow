@@ -51,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the temp run but leave publishing to the parent process",
     )
+    parser.add_argument("--result-rel", help="Exact persisted run path for an existing --run-id")
     add_config_arguments(parser)
     return parser
 
@@ -59,11 +60,15 @@ def apply_explicit_run_id(config: dict, args: argparse.Namespace) -> dict:
     """Keep a scheduler-assigned run id after sampling configuration creates one."""
     run_id = getattr(args, "run_id", None)
     if run_id is None:
+        if getattr(args, "result_rel", None):
+            raise SystemExit("--result-rel requires --run-id")
         return config
     text = str(run_id).strip()
     if not text or "/" in text or "\\" in text:
         raise SystemExit(f"error: invalid run id {run_id!r}")
     config["run_id"] = text
+    if getattr(args, "result_rel", None):
+        config["result_rel"] = args.result_rel
     return config
 
 
@@ -76,6 +81,16 @@ def mstt_locations(config: dict, task: str, rate: str, official_base: Path) -> d
     if not config.get("run_id"):
         config["run_id"] = new_run_id("MSTT", str(config.get("dataset_id") or "fixed_uniform"))
     task_id = validate_task_id(str(config["run_id"]))
+    from task_runtime import read_publish_status
+    saved = read_publish_status(task_id) or {}
+    if "_smoke" not in Path(official_base).parts and not config.get("result_rel"):
+        from data_root import parse_canonical_run
+        persisted = saved.get("result_rel")
+        identity = parse_canonical_run(persisted) if persisted else {}
+        if (identity and identity["dataset_id"] == (config.get("dataset_id") or "fixed_uniform")
+                and identity["model_seed"] == str(config["seed"]) and identity["observation_key"] == rate
+                and identity["experiment_id"] == (config.get("experiment_id") or "baseline")):
+            config["result_rel"] = persisted
     official_run = run_directory(official_base, rate, task, int(config["seed"]), config)
     root = output_root().resolve()
     result_rel = official_run.resolve().relative_to(root)
@@ -90,6 +105,19 @@ def mstt_locations(config: dict, task: str, rate: str, official_base: Path) -> d
                     official_run=official_run, visible=official_run, write_base=official_base,
                     smoke=False, temp_complete=False, official_complete=run_is_complete(official_run))
     work = task_dir(task_id)
+    if "_smoke" not in result_rel.parts:
+        from data_root import parse_canonical_run, training_candidates, resolve_training
+        if parse_canonical_run(result_rel):
+            locked = config.get("result_rel")
+            if not locked:
+                present = [rel for rel in training_candidates(result_rel)
+                           if (work / rel).exists() or (root / rel).exists()]
+                if len(present) > 1:
+                    raise ValueError(f"conflicting published and temporary results: {present}")
+                locked = present[0] if present else result_rel
+            official_run = resolve_training(official_run, locked)
+            result_rel = official_run.relative_to(root)
+            config["result_rel"] = result_rel.as_posix()
     temp_run = work / result_rel
     official_complete = official_run.exists() and run_is_complete(official_run)
     temp_complete = temp_run.exists() and run_is_complete(temp_run)
@@ -174,35 +202,45 @@ def main(argv: list[str] | None = None) -> dict:
             check_softmix_files(temp, config, (LAST,))
     config["official_output_root"] = Path(places["official_base"]).resolve().relative_to(official_root().resolve()).as_posix()
     config["output_root"] = config["official_output_root"]
-    if places["official_complete"] and not args.overwrite:
-        summary = summary_from_disk(Path(places["official_run"]))
-    elif places["temp_complete"] and not args.overwrite and (places["smoke"] or args.defer_publish):
-        summary = summary_from_disk(Path(places["temp_run"]))
-    elif places["temp_complete"] and not args.overwrite:
-        summary = summary_from_disk(publish_mstt_run(places))
-    else:
-        # Claim the selected GPU before the multi-gigabyte window load. Otherwise
-        # the card looks idle to other schedulers until the model is first moved.
-        if str(config.get("device") or "").startswith("cuda"):
-            import torch
-
-            torch.cuda.set_device(torch.device(config["device"]))
-            torch.empty(1, device=config["device"])
-        direct_final = config.get("result_write_mode") == "direct_final"
-        if not direct_final:
-            begin_task(str(places["task_id"]))
-        summary = train_task(
-            config,
-            task=args.task,
-            rate=rate_tag(args.penetration),
-            output_root=Path(places["write_base"]),
-            overwrite=bool(args.overwrite),
-            resume=args.resume,
-        )
-        if direct_final:
-            _mstt_contract(Path(places["official_run"]))
-        elif not places["smoke"] and not args.defer_publish:
+    try:
+        if not places["smoke"]:
+            from experiment_delivery import remember_run
+            remember_run(places["result_rel"])
+        if places["official_complete"] and not args.overwrite:
+            from experiment_delivery import register_training
+            register_training(Path(places["official_run"]))
+            summary = summary_from_disk(Path(places["official_run"]))
+        elif places["temp_complete"] and not args.overwrite and (places["smoke"] or args.defer_publish):
+            summary = summary_from_disk(Path(places["temp_run"]))
+        elif places["temp_complete"] and not args.overwrite:
             summary = summary_from_disk(publish_mstt_run(places))
+        else:
+            # Claim the selected GPU before the multi-gigabyte window load. Otherwise
+            # the card looks idle to other schedulers until the model is first moved.
+            if str(config.get("device") or "").startswith("cuda"):
+                import torch
+
+                torch.cuda.set_device(torch.device(config["device"]))
+                torch.empty(1, device=config["device"])
+            direct_final = config.get("result_write_mode") == "direct_final"
+            if not direct_final:
+                begin_task(str(places["task_id"]))
+            summary = train_task(
+                config,
+                task=args.task,
+                rate=rate_tag(args.penetration),
+                output_root=Path(places["write_base"]),
+                overwrite=bool(args.overwrite),
+                resume=args.resume,
+            )
+            if direct_final:
+                _mstt_contract(Path(places["official_run"]))
+            elif not places["smoke"] and not args.defer_publish:
+                summary = summary_from_disk(publish_mstt_run(places))
+    except (Exception, SystemExit) as exc:
+        from experiment_delivery import training_failure
+        training_failure(places["result_rel"], exc)
+        raise
     summary["result_rel"] = Path(places["result_rel"]).as_posix()
     summary["run_dir"] = Path(summary.get("run_dir") or places["visible"]).as_posix()
     if not places["smoke"] and not args.defer_publish and Path(places["official_run"]).exists():

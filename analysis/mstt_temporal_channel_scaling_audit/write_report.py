@@ -19,7 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from channel_rank import ROLE_ORDER, equal_weight_mean, sample_std  # noqa: E402
 
-AUDIT_DIR = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+AUDIT_DIR = scratch("mstt_temporal_channel_scaling_audit")
 ROOT = AUDIT_DIR.parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -523,7 +526,8 @@ def scaling_status() -> list[dict[str, Any]]:
     root = xuancheng26_training_results_3s_root()
     experiment = "state_aux_gate_raw4_speed2_count300_clip50_sampling43_monitor"
     rows = []
-    for seed_dir in sorted(root.glob(f"datasets/*/physical_*/MSTT/*/*/{experiment}/seed_*")):
+    from data_root import training_glob
+    for seed_dir in sorted({leaf.parent for leaf in training_glob(root, f"datasets/*/physical_*/MSTT/*/*/{experiment}/seed_*/*")}):
         dataset_id = seed_dir.parts[seed_dir.parts.index("datasets") + 1]
         for run_dir in sorted(path for path in seed_dir.iterdir() if path.is_dir()):
             meta_path = run_dir / "run_metadata.json"
@@ -633,6 +637,8 @@ def main() -> None:
             "- B: not run.\n"
         )
         (AUDIT_DIR / "REPORT.md").write_text(report, encoding="utf-8")
+        from experiment_delivery import deliver_package
+        deliver_package(AUDIT_DIR, "mstt_temporal_channel_scaling_audit")
         raise SystemExit(report)
     for payload in payloads:
         check_slices(payload)
@@ -697,6 +703,8 @@ def main() -> None:
     (AUDIT_DIR / "qc.json").write_text(json.dumps(qc, indent=2), encoding="utf-8")
     (AUDIT_DIR / "run_manifest.json").write_text(json.dumps(manifest(payloads, scaling), indent=2), encoding="utf-8")
     (AUDIT_DIR / "REPORT.md").write_text(render_report(payloads, summary, [], scaling) + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(AUDIT_DIR, "mstt_temporal_channel_scaling_audit")
     print(f"wrote tables for {', '.join(payload['period'] for payload in payloads)}")
 
 

@@ -14,7 +14,7 @@ from MSTT.run_time_decomposition import now, write_json
 from MSTT.run_timee_loo_ffn_softmix import GIB, require, read
 from analysis.mstt_timee_loo_ffn_softmix.capacity import mapped
 from analysis.mstt_timee_loo_ffn_softmix.delivery import (
-    destination, published, TARGET, inventory, git, batches, COMMIT_BYTES,
+    destination, published, TARGET, inventory, git, reports_only,
 )
 
 
@@ -59,7 +59,8 @@ def capacity(state, configs):
     add("train_replay",state["scratch"],training*2304+8*GIB,["audit","delivery"])
     final = evaluation*2560+36*GIB
     add("shards_and_tables",state["audit"],final,["audit","delivery"])
-    add("git_objects",code_root()/git("rev-parse","--git-path","objects"),final,["delivery"])
+    add("verified_copy", state["audit"], final, ["delivery"])
+    add("reports", code_root(), 12_000_000, ["delivery"])
     for device in devices.values():
         device["peak"] = max(device["phases"].values())
         require(device["free"] >= device["peak"], f"insufficient space {device}")
@@ -68,6 +69,8 @@ def capacity(state, configs):
 
 def archive(state, job, ops):
     source, rel, status = published(job)
+    from experiment_delivery import register_training
+    register_training(source, batch=Path(state["audit"]).name)
     target = TARGET/rel
     side = TARGET/"xuancheng26/training_results_3s/operations"/state["signature"]["experiment"]/source.name
     for path in (target,side):
@@ -79,13 +82,6 @@ def archive(state, job, ops):
         require(record["identity"] == job["identity"] and record["inventory"] == files == inventory(target)
                 and record["metadata"] == inventory(side) and record["status"] == "verified", receipt)
         return
-    if target != source:
-        target.mkdir(parents=True, exist_ok=True)
-        if any(target.iterdir()):
-            existing = inventory(target)
-            require(all(files.get(k) == v for k,v in existing.items()), f"conflict at {target}")
-        subprocess.run(["rsync","-a","--ignore-existing",str(source)+"/",str(target)+"/"],
-                       stdin=subprocess.DEVNULL,check=True)
     require(destination(target) == state["mount"] and inventory(target) == files, target)
     side.mkdir(parents=True,exist_ok=True)
     for filename in job["logs"]:
@@ -115,7 +111,7 @@ def index(root):
         if path.is_dir() or path == root/"shards.json":
             continue
         name = path.relative_to(root).as_posix()
-        require(path.suffix in {".npz",".json",".csv",".md"} and 0 < path.stat().st_size <= 90_000_000, path)
+        require(path.suffix in {".npz",".json",".csv",".md"} and 0 < path.stat().st_size, path)
         entry = files[name] = dict(bytes=path.stat().st_size,sha256=sha256_file(path))
         if path.suffix == ".npz":
             with np.load(path,allow_pickle=False) as z:
@@ -151,8 +147,6 @@ def index(root):
 
 def deliver(state, path):
     root = Path(state["audit"])
-    rel = root.relative_to(code_root()).as_posix()
-    previous = state.setdefault("artifact_commits",[])
     manifest = root/"shards.json"
     expected = Path(state["scratch"])/"delivery.json"
     require(sha256_file(expected)==state["delivery_sha256"],expected)
@@ -168,45 +162,5 @@ def deliver(state, path):
     require(read(expected)=={k:v["sha256"] for k,v in records.items()},"unregistered or changed report file")
     require(artifacts.keys() == records.keys() | {"shards.json"} and all(
         artifacts[k] == {field:v[field] for field in ("bytes","sha256")} for k,v in records.items()),manifest)
-    sizes = {rel+"/"+k:v["bytes"] for k,v in artifacts.items()}
-    require(max(sizes.values()) <= 90_000_000 and not git("diff","--name-only","--",rel),root)
-    plan = list(batches(sizes,rel))
-    revision = state["revision"]
-    chain = git("rev-list","--reverse",revision+"..HEAD").splitlines()
-    require(len(previous) <= len(chain) <= len(plan),chain)
-    options = ["--pathspec-from-file=-","--pathspec-file-nul"]
-    for i,(group,names,size) in enumerate(plan):
-        require(git("branch","--show-current") == "exp/mstt-functional-routing"
-                and size <= COMMIT_BYTES,group)
-        if i < len(chain):
-            sha = chain[i]
-        else:
-            require(git("rev-parse","HEAD") == revision,"unexpected HEAD")
-            data = ("\0".join(names)+"\0").encode()
-            git("add","-f",*options,data=data)
-            staged = git("diff","--cached","--raw","--no-abbrev","--",rel).splitlines()
-            ids = [r.split()[3] for r in staged]
-            info = git("cat-file","--batch-check=%(objecttype) %(objectsize)",data=("\n".join(ids)+"\n").encode())
-            require({r.split("\t")[1]:int(v.split()[1]) for r,v in zip(staged,info.splitlines())
-                     if v.startswith("blob ") and r.split()[4]=="A"} == {n:sizes[n] for n in names}
-                    and len(staged)==len(names) and not git("diff","--name-only","--",rel),
-                    "unexpected staged audit files or filters")
-            git("commit","--only","-q","-m",f"Archive GPU1 decoupled audit {root.name} {group} ({i+1}/{len(plan)})",
-                *options,data=data)
-            sha = git("rev-parse","HEAD")
-        require(git("rev-parse",sha+"^") == revision and
-                set(git("diff-tree","--no-commit-id","--name-only","-r",sha).splitlines()) == set(names),sha)
-        changed = git("diff-tree","--no-commit-id","--raw","--no-abbrev","-r",sha).splitlines()
-        ids = [line.split()[3] for line in changed]
-        info = git("cat-file","--batch-check=%(objecttype) %(objectsize)",data=("\n".join(ids)+"\n").encode())
-        require({row.split("\t")[1]:int(v.split()[1]) for row,v in zip(changed,info.splitlines())
-                 if v.startswith("blob ")} == {n:sizes[n] for n in names},sha)
-        item = dict(sha=sha,group=group,first=names[0],last=names[-1],files=len(names),bytes=size)
-        if i < len(previous):
-            require(item == previous[i],sha)
-        else:
-            previous.append(item)
-            write_json(path,state)
-        revision = sha
-    require(git("rev-parse","HEAD") == revision and not git("diff","HEAD","--name-only","--",rel)
-            and set(git("ls-tree","-r","--name-only","HEAD","--",rel).splitlines()) == set(sizes),root)
+    reports_only(state, root, "mstt_timee_loo_decoupled")
+    write_json(path, state)

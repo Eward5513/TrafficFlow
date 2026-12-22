@@ -29,7 +29,7 @@ python MSTT/run_timee_loo_decoupled.py resume
   CPU、GPU UUID、日志、轮次、阶段、等待原因、失败、父摘要、发布与留存计数、交付批次和 SHA。
   `logs/` 隔离不同角色、频率、run 和尝试。已有批次拒绝第二次 start。
 - 启动时复核 Git 分支、身份、路径与权限，核对 NFS 来源、设备和挂载读写模式。
-  以设备为单位合并 mapped 缓存、12 份结果、预测、110 份快照、训练日块、工作树和 Git 对象预算。
+  以设备为单位合并 mapped 缓存、12 份结果、预测、110 份快照、训练日块、CPU2 原件与工作树报告预算。
   正式审计前按已发布状态再估算。短缺时保留现场。CPU 预检子进程隐藏全部 GPU，严格加载四个旧父。
 - GPU1 表示主机。允许的显卡受 `CUDA_VISIBLE_DEVICES`、空闲情况、显存和共享 UUID 锁约束。
   每个 GPU 子进程只见一张卡，使用 `cuda:0`。按 affinity、cgroup、可用内存、
@@ -55,9 +55,7 @@ python MSTT/run_timee_loo_decoupled.py resume
 - 审计使用首个 S1 的唯一 run ID 作为批次目录名。临时日块、工作单元完成清单和交付登记位于
   `$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/audit_loo_<批次目录名>/`。
   已完成单元复核 SHA 后复用，未完成单元可重算，已有文件必须逐字节相同。
-  本目录 `report/<批次目录名>/` 只交付登记过的审计文件。分批提交限制原始 blob 合计
-  1,800,000,000 字节。按文件名集、前驱、大小和本地历史续接，保护无关修改。无自动 push。
-  成功要求 12 项发布、12 份核验、四频率全覆盖、QC 和全部本地审计提交。
+  CPU2 按代次保存未删减原件。成功要求 12 项发布、12 份核验、四频率全覆盖、QC、报告与本批索引的本地提交。
 
 ## 实验与证据
 
@@ -299,12 +297,12 @@ export CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_TH
 batch=20261221T193721_67f2d743
 report=analysis/mstt_timee_loo_decoupled/report/$batch
 python -u -m analysis.mstt_timee_loo_decoupled.compact --batch "$batch" \
-  --source "$TRAFFICFLOW_OUTPUT_ROOT/$report" --output "$TRAFFICFLOW_CODE_ROOT/$report/compact" \
-  --work "$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/compact_loo_$batch" --workers 6
+  --source "$TRAFFICFLOW_OUTPUT_ROOT/$report" --output "$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/audits/mstt_timee_loo_decoupled/$batch/extracts/v1" \
+  --work "$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/.compact-work/$batch/v1" --workers 6
 ```
 
 输入归档完成后保持只读。中间统计按清单与逐点代码摘要复用，每个评估日五个种子
 组成一个断点，完成标记含中间文件摘要。失败后在输出目录尚未生成时原命令可续接。
-复算使用尚无 compact 的独立工作树。原训练日表只作汇总，不要求训练点分片。
+复算使用 CPU2 上新的独立代次目录，暂存和输出均在封存原件树之外。原训练日表只作汇总，不要求训练点分片。
 原始结果与精简结果不可混放。只在片序、身份、数值闭合、解压回读均通过后发布新目录。
-输出索引见 compact/manifest.json，原验证决策和事后诊断的口径见 compact/README.md。
+输出索引见 输出目录的 manifest.json，原验证决策和事后诊断的口径见 输出目录的 README.md。

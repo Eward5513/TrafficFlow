@@ -13,8 +13,11 @@ import numpy as np
 from data_root import xuancheng26_training_results_3s_root
 
 CODE = Path(__file__).resolve().parents[2]
-OUT = Path(__file__).resolve().parent
-CACHE = xuancheng26_training_results_3s_root() / "audits" / "mstt_temporal_dominant_channel_deep_audit"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_temporal_dominant_channel_deep_audit")
+CACHE = OUT / "cache"
 D_MODEL = 128
 HEADS = 4
 HEAD_DIM = 32

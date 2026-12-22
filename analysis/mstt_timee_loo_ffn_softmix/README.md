@@ -21,12 +21,11 @@ state.json 记录 stage、jobs、日志、GPU 和 CPU 并发、报告路径、�
 manifest.json 的 audit_restarts 记录中断原因、原代码版本与重启时间，
 cpu.validation 的 reused_days 记录已完成日块数，计时从恢复统计开始。
 
-审计产物按频率分别提交主最佳验证和测试明细，其余表、报告与清单最后提交。
-每次提交的 Git blob 原始字节合计最多 1,800,000,000，超出时按路径顺序继续分批。
+原件按原科学协议逐文件验收归档 CPU2。只在本地提交本批 Markdown 报告和索引。
 state.json 中 artifact_commits 逐次记录 SHA、组别、文件数和字节数，artifact_commit 保留末次 SHA。
 若在 audit_commit 阶段中断且 shards.json 已生成，确认原进程已退出后，
 使用 `python MSTT/run_timee_loo_ffn_softmix.py resume-delivery`。
-该命令只核对原批次的归档记录、分片清单、文件摘要与 Git 状态，继续本地分批提交。
+该命令只核对原批次的归档记录、分片清单、文件摘要与 Git 状态，继续本地报告与索引提交。
 manifest.json 的 code 保留生成审计结果的版本，state.json 的 delivery_revision 记录交付起点。
 
 ## 存储与规模
@@ -46,7 +45,7 @@ receipts/run_id.json 记录源、目标、时间和逐文件校验。归档和�
 CPU 池按 affinity、配额、当前空闲和最大日块字节估算，每进程一个算子线程。
 启动前的 capacity_start 和四项发布后的 capacity_audit 都按实际设备号分账。
 分别累计各设备在训练、审计、交付期间的新增字节，取该设备峰值和自身 free 比较。
-目录未创建时取最近已存在祖先。Git 对象库由 Git 解析，允许与工作树分盘。
+目录未创建时取最近已存在祖先。工作树仅预留轻量报告及索引空间。
 样本数来自四份 split 清单，复核时与发布元数据逐一比对。空间估计如下。
 
 - mapped 依训练 42、评估 42–46 的缓存指纹去重。有效清单对应数组字节记 existing_mapped，
@@ -56,7 +55,7 @@ CPU 池按 affinity、配额、当前空闲和最大日块字节估算，每进�
   其他情况另计四份归档。GPU1 本机配置的 NFS 来源、目标与 MSTT.afr_runtime 的约定一致，
   仍由启动及归档时的实际挂载、设备和写权限决定能否执行。
 - 日块按四频同一划分合计窗口数乘 1406，训练乘 1，评估按双最佳异轮乘 10，
-  取最大划分每点 800 字节再加 4 GiB。工作树与 Git 对象各按四频验证和测试
+  取最大划分每点 800 字节再加 4 GiB。CPU2 暂存与验收副本各按四频验证和测试
   主最佳全部五种子窗口道路点每点 240 字节再加 3 GiB。空间预算不触发清盘。
 
 resources/*.json、day.json、manifest.json 和控制状态记录计时、点数、吞吐、峰值及大小。

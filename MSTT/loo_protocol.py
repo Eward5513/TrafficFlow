@@ -24,6 +24,8 @@ from analysis.mstt_timee_loo_ffn_softmix.delivery import TARGET, destination, in
 
 PLAN = CONFIG.with_name("timee_loo_decoupled.json")
 EVIDENCE = PROJECT / "analysis/mstt_timee_loo_ffn_softmix/report/20261219T222920_0f956da2"
+from experiment_archive import evidence as old_evidence
+from data_root import parse_canonical_run, training_candidates
 MATRIX = [(r,f) for r in ("S1","R","S2") for f in FREQUENCIES]
 
 
@@ -50,7 +52,7 @@ def parent(path, rel, epoch, sha):
     data = torch.load(path/contract.BEST, weights_only=False, map_location="cpu")
     cfg = data["config"]
     require(data["epoch"]+1 == epoch and cfg["run_id"] == path.name
-            and cfg["experiment_id"] == path.parents[1].name, path)
+            and cfg["experiment_id"] == parse_canonical_run(path)["experiment_id"], path)
     return dict(run_id=path.name, epoch=epoch, sha256=sha, result_rel=str(rel),
                 cpu2=path == TARGET/rel, experiment_id=cfg["experiment_id"],
                 frozen=frozen_digest(data["model_state_dict"]))
@@ -58,11 +60,15 @@ def parent(path, rel, epoch, sha):
 
 def timee(joint, freq, rel, name):
     try:
-        evidence = read(EVIDENCE/freq/"baseline.json")
-        require(evidence == read(EVIDENCE/"manifest.json")["identities"][freq]["baseline"], freq)
+        evidence = read(old_evidence(EVIDENCE/freq/"baseline.json"))
+        require(evidence == read(old_evidence(EVIDENCE/"manifest.json"))["identities"][freq]["baseline"], freq)
         old = evidence["path"]
         require(Path(old).name == name and not evidence["reason"], evidence)
-        rel = Path(rel).parents[2]/E_NAME/"seed_42"/name
+        rel = training_candidates(Path(rel))[1].parents[2]/E_NAME/"seed_42"/name
+        previous = Path(old)
+        require(parse_canonical_run(previous) and any(previous.parts[-len(c.parts):] == c.parts
+                for c in training_candidates(rel)), "old control identity mismatch")
+        rel = next(c for c in training_candidates(rel) if previous.parts[-len(c.parts):] == c.parts)
         root = paths(rel)
         for filename, sha in evidence["sha256"][old].items():
             require(contract.sha256_file(root/filename) == sha, root/filename)
@@ -86,13 +92,13 @@ def timee(joint, freq, rel, name):
 
 def inspect_frequency(freq, plan):
     name, epoch, loss_epoch, other, sha = plan["legacy"][freq]
-    manifest = read(EVIDENCE/"manifest.json")
+    manifest = read(old_evidence(EVIDENCE/"manifest.json"))
     require(manifest["experiment"]["sha256"] == contract.sha256_file(CONFIG), CONFIG)
     recorded, = [r for r in manifest["runs"] if r["run_id"] == name]
     cfg, spec = preflight(f"variable_{freq}_{RATE}", name)
     require(all(spec[k] == recorded[k] for k in ("dataset","run_id","sources","result_rel")), recorded)
     root = paths(recorded["result_rel"])
-    winners = read(EVIDENCE/freq/"winners.json")
+    winners = read(old_evidence(EVIDENCE/freq/"winners.json"))
     require(winners == manifest["identities"][freq]["winners"]
             and winners["main"] == dict(epoch=epoch,sha256=sha)
             and winners["loss"]["epoch"] == loss_epoch
@@ -164,6 +170,8 @@ def configuration(state, job, base=None):
         base, current = preflight(spec["dataset"], spec["run_id"])
         require(current["sources"] == spec["sources"], "inputs changed during queue")
     cfg = dict(base, **read(PLAN)["roles"][role])
+    if spec.get("result_rel"):
+        cfg["result_rel"] = spec["result_rel"]
     cfg.update(run_id=spec["run_id"], softmix_record_version=3, loo_role=role, loo_identity=job["identity"])
     validate_config(cfg)
     return cfg
@@ -206,6 +214,8 @@ def matrix(state, starting):
                    spec=dict(dataset=dataset, run_id=run_id, sources=source["sources"],
                              mapped_bytes=source["mapped_bytes"]))
         cfg = configuration(state, job, base)
+        if not starting:
+            cfg["result_rel"] = old["spec"]["result_rel"]
         places = mstt_locations(cfg, TASK, RATE, resolve_output_root(cfg))
         job["spec"].update({k:str(places[k]) for k in ("result_rel","temp_run","official_run")})
         require(destination(TARGET/places["result_rel"]) == state["mount"], places)

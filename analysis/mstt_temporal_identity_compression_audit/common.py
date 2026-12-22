@@ -19,7 +19,10 @@ from typing import Any, Iterable
 import numpy as np
 
 CODE = Path(__file__).resolve().parents[2]
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_temporal_identity_compression_audit")
 if str(CODE) not in sys.path:
     sys.path.insert(0, str(CODE))
 
