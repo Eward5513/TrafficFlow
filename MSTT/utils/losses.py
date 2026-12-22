@@ -54,6 +54,11 @@ class RawScaleLoss(nn.Module):
     def denormalize(self, normalized: torch.Tensor) -> torch.Tensor:
         return normalized.float() * self.std + self.mean
 
+    def final_counts(self, outputs):
+        if "final_physical" in outputs:
+            return outputs["final_physical"]
+        return self.denormalize(outputs["final_pred"])
+
     def elementwise(self, prediction_normalized: torch.Tensor, target_raw: torch.Tensor) -> torch.Tensor:
         if prediction_normalized.shape != target_raw.shape:
             raise ValueError(f"prediction {tuple(prediction_normalized.shape)} != target {tuple(target_raw.shape)}")
@@ -98,7 +103,12 @@ def conservation_objective(criterion: RawScaleLoss, outputs, target_raw, config)
     supervision = str(config.get("projection_supervision", "all"))
     if supervision != "all":
         raise ValueError(f"projection_supervision must be 'all', got {supervision!r}")
-    supervised = criterion(outputs["final_pred"], target_raw)
+    if config.get("count_projection", "E") != "E":
+        # Exact integer hits must have zero MAE subgradient even when z-score
+        # round trips introduce a one-ulp error.
+        supervised = (outputs["final_physical"] - target_raw.float()).abs().mean()
+    else:
+        supervised = criterion(outputs["final_pred"], target_raw)
     total = supervised
     supervised_key, raw_key = _objective_part_keys(criterion)
     parts = {supervised_key: supervised}

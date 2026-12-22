@@ -183,7 +183,8 @@ def project_joint_lower_bound(
 
 
 class ConservationProjection(nn.Module):
-    def __init__(self, d_model: int, hidden_dim: int, mean, std, *, joint_obs_lower_bound: bool = False) -> None:
+    def __init__(self, d_model: int, hidden_dim: int, mean, std, *, joint_obs_lower_bound: bool = False,
+                 count_projection: str = "E") -> None:
         super().__init__()
         mean = torch.as_tensor(mean, dtype=torch.float32).clone()
         std = torch.as_tensor(std, dtype=torch.float32).clone()
@@ -192,6 +193,9 @@ class ConservationProjection(nn.Module):
         if not bool(torch.isfinite(mean).all() and torch.isfinite(std).all() and (std > 0).all()):
             raise ValueError("projection target scaler must be finite with positive std")
         self.joint_obs_lower_bound = bool(joint_obs_lower_bound)
+        self.count_projection = count_projection
+        if count_projection != "E" and (joint_obs_lower_bound or count_projection not in ("N", "J2", "J4")):
+            raise ValueError("invalid count projection or conflicting observation bound")
         self.register_buffer("target_mean", mean)
         self.register_buffer("target_std", std)
         self.mlp = nn.Sequential(nn.Linear(d_model + 4, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, 4))
@@ -235,7 +239,15 @@ class ConservationProjection(nn.Module):
             raw_fp32 = raw_normalized.float()
             weights = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1)).softmax(dim=-1)
             raw_physical = raw_fp32 * self.target_std + self.target_mean
-            if self.joint_obs_lower_bound:
+            extra = {}
+            if self.count_projection != "E":
+                from .count_projection import project
+
+                hard, stats = project(raw_physical, weights, self.count_projection,
+                                      ste=self.training and torch.is_grad_enabled())
+                final_physical = hard.float()
+                extra.update(final_physical=final_physical, projection_details=stats)
+            elif self.joint_obs_lower_bound:
                 if observed_raw is None:
                     raise RuntimeError(
                         f"{caller} requires batch['x_raw'][:, -1, :, :4] from the same sample. "
@@ -258,6 +270,7 @@ class ConservationProjection(nn.Module):
             "final_pred": final_normalized,
             "correction_weights": weights,
             "raw_conservation_residual": conservation_residual(raw_physical),
+            **extra,
         }
 
     def forward(

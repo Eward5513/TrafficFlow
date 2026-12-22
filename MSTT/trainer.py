@@ -382,7 +382,7 @@ def predict(model: MSTT, batch: Mapping[str, torch.Tensor], *, amp: str, device:
     return output.float().unsqueeze(1)
 
 
-def predict_with_aux(model, batch, *, amp, device):
+def predict_with_aux(model, batch, *, amp, device, details=None):
     """Projected and raw predictions with a step axis, matching ``batch['y']``."""
     tod, dow = time_features(batch, model.config.input_window, steps_per_day=model.config.steps_per_day)
     with autocast_context(device, amp):
@@ -390,6 +390,8 @@ def predict_with_aux(model, batch, *, amp, device):
             batch["x"], tod, dow, observed_raw=batch.get("x_raw"), day_type=_day_type(model, batch),
             fixed_route_ids=batch.get("fixed_route_ids"),
         )
+    if details is not None:
+        details.update(outputs["projection_details"])
     return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
 
@@ -597,6 +599,10 @@ class TaskRun:
         }
         self.validation_cache = None
         self.routing_monitor = None
+        if self.config.get("count_projection", "E") != "E" and "validation" in self.datasets:
+            from MSTT.afr_runtime import ValidationCache
+            self.datasets["validation"].dates = self.package["days"]["validation"]
+            self.validation_cache = ValidationCache(self, 24, time.monotonic() - load_start)
         if direct():
             from MSTT.afr_runtime import ValidationCache
             self.validation_cache = ValidationCache(self, config.get("validation_cache_gib") or 128,
@@ -766,7 +772,12 @@ class TaskRun:
 
             def deployed(batch):
                 if not getattr(model, "routed", False):
-                    return predict_with_aux(model, batch, amp=amp, device=self.device)
+                    stats = getattr(self, "count_validation", None)
+                    details = {} if stats is not None else None
+                    out = predict_with_aux(model, batch, amp=amp, device=self.device, details=details)
+                    if stats is not None:
+                        stats.observe(self, batch, out, details)
+                    return out
                 from MSTT.functional_routing import dual
 
                 pair = dual(model, batch)
@@ -1188,7 +1199,8 @@ def train_step(
         supervised_name = "supervised_mae" if run.criterion.describe() == "mae_raw" else "supervised_loss"
         parts = {supervised_name: loss, "total_loss": loss}
     else:
-        outputs = predict_with_aux(model, batch, amp=amp, device=run.device)
+        details = {} if hasattr(run, "count_train") else None
+        outputs = predict_with_aux(model, batch, amp=amp, device=run.device, details=details)
         loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
@@ -1197,7 +1209,8 @@ def train_step(
     if monitor is not None and monitor.active() and "inflow" in tuple(run.channel_names):
         final = outputs["final_pred"] if mode != "none" else prediction
         inflow_index = tuple(run.channel_names).index("inflow")
-        physical = run.criterion.denormalize(final.detach())
+        physical = (outputs["final_physical"].detach() if mode == "projected" and "final_physical" in outputs
+                    else run.criterion.denormalize(final.detach()))
         observed = batch["y_raw"][..., inflow_index].detach().float()
         error = (physical[..., inflow_index] - observed).abs()
         run.last_online_inflow_abs = float(error.sum())
@@ -1210,7 +1223,15 @@ def train_step(
         if not torch.isfinite(backward):
             raise ReimplementationError("non-finite observation loss")
         parts.update(objective_loss=loss, obs_z_mse=obs, backward_loss=backward)
+    verify = None
+    if hasattr(run, "count_train"):
+        from MSTT.count_monitor import PROBES, probe
+        run.count_train.observe(run, batch, outputs, details)
+        if epoch in PROBES and step_index == 0:
+            verify = probe(run, model, epoch, batch, outputs, details, parts)
     grad_scaler.scale(backward).backward()
+    if verify is not None:
+        verify()
     if run.config.get("observation_mode") == "innovation":
         for name in ("expected", "gain"):
             parts[name + "_grad_l2"] = torch.linalg.vector_norm(torch.stack(
@@ -1291,6 +1312,12 @@ def train_step(
                     batch_size=int(batch["y_raw"].shape[0]), clip_scale=scale,
                     preclip_norm=norm, skipped=skipped,
                 )
+    if hasattr(run, "count_train"):
+        if skipped or not math.isfinite(norm):
+            raise FloatingPointError(f"bad update {epoch=} {step_index=} {skipped=} {norm=}")
+        run.count_train.steps.append(norm)
+        if step_index % 100 == 0:
+            print(f"count step {epoch=} {step_index=} {norm=}", flush=True)
     try:
         grad_scaler.step(optimizer)
         if routing:
@@ -1861,7 +1888,7 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
-        if not config.get("observation_mode"):
+        if not config.get("observation_mode") and config.get("count_projection", "E") == "E":
             release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -1891,6 +1918,11 @@ def train_task(
     run.data_file_sha256 = data_sha
     model = run.build_model()
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
+
+    count_enabled = cfg.get("count_projection", "E") != "E"
+    if count_enabled:
+        from MSTT import count_monitor
+        run.count_folder = count_monitor.initialize(run, model)
 
     resume_path = resume
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
@@ -2009,7 +2041,7 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
-        if cfg.get("observation_mode") and (
+        if (cfg.get("observation_mode") or count_enabled) and (
                 payload["config"]["run_id"] != cfg["run_id"]
                 or payload["config"].get("prior_binding") != cfg.get("prior_binding")
                 or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
@@ -2149,6 +2181,8 @@ def train_task(
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
+            if count_enabled:
+                run.count_train = count_monitor.Epoch()
             if afr_runtime.direct():
                 afr_runtime.check_mount(run_dir)
             epoch_start = time.perf_counter()
@@ -2190,7 +2224,14 @@ def train_task(
             train_seconds = time.perf_counter() - epoch_start
             if run.routing_monitor:
                 afr_runtime.check_mount(run_dir)
+            if count_enabled:
+                run.count_validation = count_monitor.Epoch()
             val_metrics, val_packed = run.evaluate(model, "validation", cfg.get("max_eval_batches"))
+            if count_enabled:
+                evidence = dict(epoch=epoch, train=run.count_train.finish(train_samples),
+                                validation=run.count_validation.finish(int(val_metrics["sample_count"])*5))
+                count_monitor.save_checked(run.count_folder / f"epoch_{epoch:03d}.json", evidence)
+                del run.count_train, run.count_validation
             validation_seeds = validation_seed_report(val_packed)
             if stack:
                 stack_validation = val_packed["sampling_metrics"]["per_seed"]
@@ -2538,7 +2579,7 @@ def train_task(
         metadata["status"] = "completed"
         atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
-        if not cfg.get("observation_mode"):
+        if not cfg.get("observation_mode") and not count_enabled:
             release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:
@@ -2565,7 +2606,7 @@ def train_task(
         monitor.close()
         logger.close()
     summary = summary_from_disk(run_dir)
-    if not afr_runtime.direct() and not cfg.get("observation_mode"):
+    if not afr_runtime.direct() and not cfg.get("observation_mode") and not count_enabled:
         merge_summary(output_root, [summary])
     print(
         f"[MSTT] done {run.task.name} {run.rate} best_epoch={best_epoch} "

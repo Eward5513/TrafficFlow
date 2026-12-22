@@ -145,6 +145,9 @@ directories were removed from the data disk after the five-seed metrics were cop
 
 ## 局部观测修正
 
+[TimeE 四状态约束与冻结校准](../analysis/mstt_observation_correction/counts/README.md)
+由独立入口 `MSTT.run_count_projection` 调度，固定 B、C、D 各四频。
+
 [GPU4 逐点校准的 144 个训练任务](../analysis/mstt_observation_correction/local_calibration/README.md)
 由 `MSTT.run_local_observation_calibration` 独立调度。冻结 A、C 与 Temporal Mix E，
 每个目标槽只读当前道路的离线量，按五采样验证封存后再生成测试包。

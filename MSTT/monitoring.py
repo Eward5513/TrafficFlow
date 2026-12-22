@@ -2332,7 +2332,7 @@ class RunMonitor:
                 joint_projection={"applicable": False, "field": "joint_obs_lower_bound", "reason": "flow_stock_parallel does not combine with joint_obs_lower_bound"},
             )
         if return_arrays:
-            final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
+            final = self.run.criterion.final_counts(outputs).detach()
             raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
             observed = moved["x_raw"][:, -1].detach()
             gate_mean = None
@@ -2457,7 +2457,7 @@ class RunMonitor:
                 detail["joint_projection"] = {"applicable": False, "field": "joint_obs_lower_bound", "reason": repr(exc)}
                 self.anomalies.append(f"joint_projection probe: {exc!r}")
         if return_arrays:
-            final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
+            final = self.run.criterion.final_counts(outputs).detach()
             raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
             observed = moved["x_raw"][:, -1].detach()
             gate_mean = None
@@ -2500,7 +2500,7 @@ class RunMonitor:
         detail["projection"] = self._projection_report(moved, outputs)
         detail["output"] = _tensor_summary(outputs["final_pred"])
         if return_arrays:
-            final = self.run.criterion.denormalize(outputs["final_pred"])
+            final = self.run.criterion.final_counts(outputs)
             raw = self.run.criterion.denormalize(outputs["raw_pred"])
             x = moved["x_raw"][0, -1]
             detail["_arrays"] = dict(pred=final[0].cpu().numpy(), true=moved["y_raw"][:, -1].cpu().numpy(),
@@ -2663,7 +2663,7 @@ class RunMonitor:
         count = raw[..., 5]
         speed = raw[..., 4]
         observed = count > 0
-        final = self.run.criterion.denormalize(outputs["final_pred"])
+        final = self.run.criterion.final_counts(outputs)
         truth = batch["y_raw"][:, -1].float()
         error = (final - truth).abs()
         return {
@@ -2697,7 +2697,7 @@ class RunMonitor:
                 "output_channels": list(self.run.channel_names),
             }
         raw = self.run.criterion.denormalize(outputs["raw_pred"])
-        final = self.run.criterion.denormalize(outputs["final_pred"])
+        final = self.run.criterion.final_counts(outputs)
         truth = batch["y_raw"][:, -1].float()
         raw_error = (raw - truth).abs()
         final_error = (final - truth).abs()
@@ -2842,7 +2842,7 @@ class RunMonitor:
                     moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
                     fixed_route_ids=moved.get("fixed_route_ids"),
                 )
-                final = self.run.criterion.denormalize(outputs["final_pred"])
+                final = self.run.criterion.final_counts(outputs)
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
                 losses = []
@@ -3026,7 +3026,7 @@ class RunMonitor:
                     moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
                     fixed_route_ids=moved.get("fixed_route_ids"),
                 )
-                final = self.run.criterion.denormalize(outputs["final_pred"])
+                final = self.run.criterion.final_counts(outputs)
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
                 grads = []

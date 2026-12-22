@@ -45,6 +45,11 @@ DISK_MARGIN = 20 * (1024 ** 3)
 def cache_root() -> Path:
     from task_runtime import scheduler_dir
 
+    if os.getenv("MSTT_COUNT_WINDOWS"):
+        from MSTT.afr_runtime import check_mount
+        root = Path(os.environ["MSTT_COUNT_WINDOWS"])
+        check_mount(root)
+        return root
     return scheduler_dir("mstt_time_decomposition") / "window_cache"
 
 

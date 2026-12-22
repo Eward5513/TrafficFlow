@@ -96,6 +96,7 @@ class MSTTConfig:
     tsf_mode: str = "shared"
     functional_routing: str = "none"
     observation_mode: str = "none"
+    count_projection: str = "E"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -229,6 +230,7 @@ class MSTT(nn.Module):
             self.projection = ConservationProjection(
                 config.d_model, config.projection_mlp_hidden_dim, target_mean, target_std,
                 joint_obs_lower_bound=bool(config.joint_obs_lower_bound),
+                count_projection=config.count_projection,
             )
         # After every baseline module so its initialization does not consume
         # random numbers that belong to the shared D-group weights.

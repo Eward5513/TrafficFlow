@@ -165,6 +165,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "tsf_io_gate_hidden_dim": 32,
     "tsf_io_gate_init": "zero_last_sigmoid_half",
     "joint_obs_lower_bound": False,
+    "count_projection": "E",
     "road_class_routing_enabled": False,
     "road_class_count": 4,
     "road_class_definition": "",
@@ -199,6 +200,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "tsf_io_gate_hidden_dim": 32,
     "tsf_io_gate_init": "zero_last_sigmoid_half",
     "joint_obs_lower_bound": False,
+    "count_projection": "E",
     "road_class_routing_enabled": False,
     "road_class_count": 4,
     "road_class_definition": "",
@@ -402,6 +404,7 @@ _CHOICES = {
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
+    "count_projection": ("E", "N", "J2", "J4"),
     "spatial_attention": ("sparse", "global"),
     "spatial_direction": ("forward", "backward", "bidirectional"),
     "head_type": ("flatten",),
@@ -825,6 +828,14 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_zero_tail(config)
     _validate_time_layout(config)
     mode = config.get("observation_mode", "none")
+    if config.get("count_projection", "E") != "E":
+        required = dict(conservation_mode="projected", joint_obs_lower_bound=False, loss="mae_raw",
+                        projection_supervision="all", channel_balance="none", chunked_eval=True,
+                        projection_raw_loss_weight=0.5, projection_consistency_weight=0.0,
+                        functional_routing="none", tsf_mode="shared", road_class_routing_enabled=False,
+                        amp="none", time_layout="tod_jointhour", input_normalization_mode="zscore")
+        if mode != "none" or any(config.get(k) != v for k, v in required.items()):
+            raise ValueError("count projections require the shared four-state physical MAE protocol")
     if mode != "none":
         required = dict(time_layout="tod_jointhour", value_embedding_mode="state_aux_gate",
                         conservation_mode="projected", joint_obs_lower_bound=False,
@@ -1191,7 +1202,7 @@ def conservation_settings(config: Mapping[str, Any]) -> dict[str, Any]:
     return {key: config.get(key, default_config()[key]) for key in (
         "conservation_mode", "conservation_lambda", "projection_raw_loss_weight",
         "projection_consistency_weight", "projection_supervision", "projection_mlp_hidden_dim",
-        "joint_obs_lower_bound",
+        "joint_obs_lower_bound", "count_projection",
     )}
 
 

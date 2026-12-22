@@ -23,7 +23,7 @@ def collect_conservation_predictions(loader, predict_fn, *, criterion, device):
         final = outputs["final_pred"].float()
         if final.shape != batch["y"].shape:
             raise ValueError(f"prediction {final.shape} != target {batch['y'].shape}")
-        physical = criterion.denormalize(final)
+        physical = outputs["final_physical"] if "final_physical" in outputs else criterion.denormalize(final)
         payload = {
             "y_pred_normalized": final, "y_true_normalized": batch["y"],
             "pred_raw": physical, "y_raw": batch["y_raw"],
@@ -186,12 +186,12 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         final = outputs["final_pred"].float()
         if final.shape != batch["y"].shape:
             raise ValueError(f"prediction {tuple(final.shape)} != target {tuple(batch['y'].shape)}")
-        physical = criterion.denormalize(final)
+        physical = outputs["final_physical"] if "final_physical" in outputs else criterion.denormalize(final)
         target = batch["y_raw"].float()
-        element = criterion.elementwise(final, target)
+        element = (physical - target).abs() if "final_physical" in outputs else criterion.elementwise(final, target)
         loss_sum += float(element.double().sum())
         elements += int(element.numel())
-        total, parts = conservation_objective(criterion, {"final_pred": final, "raw_pred": outputs.get("raw_pred", final)}, target, config)
+        total, parts = conservation_objective(criterion, outputs, target, config)
         objective_sum += float(total.double()) * int(element.numel())
         supervised_key, raw_key = _objective_keys(criterion)
         final_sum += float(parts[supervised_key].double()) * int(element.numel())
