@@ -1,6 +1,14 @@
 # 审计报告与原件索引
 
-本页对应 `exp/mstt-observation-correction` 的旧提交 `e4a797375212aec457d72a0188bf60e5e2b883b6`。报告中的训练、验证和未完成状态均以该快照为准。
+## 补充报告
+
+[信号周期、停车位置与冻结流入预测 · 20261221T145745_afb5bdfd](mstt_observation_correction/report/cpu2/timee_signal_bounds_cpu2_v1/20261221T145745_afb5bdfd/REPORT.md)
+
+本批的原件位置与核验记录见报告末尾。下方历史索引仅覆盖此前的远端快照。
+
+## 历史快照
+
+下方目录对应 `exp/mstt-observation-correction` 的旧提交 `e4a797375212aec457d72a0188bf60e5e2b883b6`。报告中的训练、验证和未完成状态均以该快照为准。
 
 ## 找回原件
 
