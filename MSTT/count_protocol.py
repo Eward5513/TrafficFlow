@@ -57,6 +57,12 @@ def input_data(f, cfg):
     m, sched = [read(ds/name) for name in ("dataset_manifest.json", "penetration_schedule.json")]
     shared = ds.parent.parent/"shared"
     definition = read(shared/"physical_definition.json")
+    # GPU4's prepared input mirror omits release audit metadata.
+    original = ar.safe(ar.cpu_root(), ds.relative_to(dr.data_root()))
+    for file in ("dataset_manifest.json", "all_sp_c_ready.json", "all_sp_c_normalization.json",
+                 "penetration_schedule.json", "shared/state_normalization.json"):
+        require(ar.sha(original/file) == ar.sha(ds/file), (f,file))
+    release = read(original/"audit/release.json")
 
     def canonical(obj):
         return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -68,7 +74,8 @@ def input_data(f, cfg):
             and m["physical_definition_version"] == cfg["physical_definition_version"] == "independent_fcd_v1"
             and m["schedule_sha256"] == sched["schedule_sha256"] == cfg["schedule_sha256"]
             == canonical({k:v for k,v in sched.items() if k != "schedule_sha256"})
-            and read(ds/"all_sp_c_ready.json")["status"] == "ready" and not read(ds/"audit/release.json")["failures"], ds)
+            and read(ds/"all_sp_c_ready.json")["status"] == "ready" and release["dataset_id"] == cfg["dataset_id"]
+            and not release["failures"] and release["counts"]["window_npz"] == 725, ds)
     with (root/"node_mapping.csv").open() as stream:
         edges = [r["edge_id"] for r in csv.DictReader(stream)]
     require(len(set(edges)) == len(edges) == 1406 and all(edges), "node order")
@@ -91,7 +98,7 @@ def input_data(f, cfg):
                     files[str(path)] = [info.st_size, info.st_mtime_ns]
     scales = [v.tolist() for v in (*input_scaler(root, RATE, task_spec(TASK)), *target_scaler(root,task_spec(TASK)))]
     require(list(map(len, scales)) == [6,6,4,4], f)
-    return dict(**data, edges=edges, scales=scales, files=files, schedule_seed=42, calendar=calendar,
+    return dict(**data, edges=edges, scales=scales, files=files, schedule_seed=42, calendar=calendar, release=release,
                 calendar_sha256=calendar_sha256(), schedule=ar.sha(ds/"penetration_schedule.json"),
                 manifest=ar.sha(ds/"dataset_manifest.json"), auxiliary=ar.sha(ds/"all_sp_c_normalization.json"),
                 target=ar.sha(shared/"target_normalization.json"), physical=ar.sha(shared/"physical_definition.json"))

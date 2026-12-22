@@ -305,7 +305,17 @@ def main():
         require(hardware(None), "no visible GPUs")
         if STOP.exists() and args.resume:
             STOP.rename(OPS/f"STOP.{time.time_ns()}")
-        batch = plan()
+        log = OPS/"controller.log"
+        if log.exists() and not BFILE.exists():
+            for line in log.read_text().splitlines():
+                if line.startswith("FileNotFoundError:") and "audit/release.json" in line:
+                    delivery.audit_failure(NAME, RuntimeError(line), batch=BATCH, key="preflight-release")
+                    break
+        try:
+            batch = plan()
+        except Exception as exc:
+            delivery.audit_failure(NAME, exc, batch=BATCH, key="preflight-"+idx.head())
+            raise
         record = dict(head=idx.head(), command=sys.argv, python=sys.executable, machine=socket.gethostname(),
                       started=time.time(), roots=[str(x) for x in (ROOT, ar.dr.data_root(), OUT, ar.dr.tmp_root())],
                       mount=check_mount(), versions=versions(), resources=resources())
