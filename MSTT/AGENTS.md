@@ -107,14 +107,38 @@ This does not authorize a smoke run.
 
 ## Execution and artifacts
 
-Follow the root `AGENTS.md`. Check this machine's `~/.bashrc` and
-`data_root.py` before using a path. Implementing a runner is not permission
-to start it. Do not add tests or run tests, `--help`, training, or audits
-unless the user explicitly authorizes that execution. After an authorized
-training run is published, copy the complete official result to CPU2 on the
-same relative path. Keep all original audit evidence on verified CPU2 storage.
-Commit implementation and generated audit results separately. Commit locally.
-Do not push.
+Follow the [root execution rules](../AGENTS.md#agent-execution-and-experiment-artifacts)
+and [delivery guide](../analysis/EXPERIMENT_DELIVERY.md). Confirm the task
+worktree and branch, set `TRAFFICFLOW_CODE_ROOT` anew from
+`git rev-parse --show-toplevel` and check `data_root.py` before using paths.
+Pass this root to the controller and every child. Use the machine's
+`~/.bashrc` for the data, output and temporary roots and verify all four
+Git identity variables before committing. Leave Git configuration intact.
+
+For review only, implementation only or an explicit no-launch request, keep
+checks static. Tests and `--help` need a specific request. For execution,
+follow each requested frequency and seed from resource waits through real
+computation, evaluation, any requested audits and final acceptance. Continue
+after background launch unless the user sets an earlier stop. Diagnose and
+fix failures autonomously. Resume or rerun only invalid work and its affected
+dependents under the same protocol. Recheck each stage. Reuse verified runs
+for audit-only work and add no scientific audit to training alone.
+
+For the [observation model](../analysis/mstt_observation_model/README.md),
+verify both History2X and History2U archives for a frequency before paired
+replay. Trace invalid pairs through the four-frequency summary. The
+controller's `accepted` status leaves local commit verification to Codex.
+
+At publication, archive and verify the full run at the same path relative
+to CPU2's output root.
+Archive and verify each audit generation as it finishes, including the common
+comparison once. Update `analysis/EXPERIMENT_INDEX.md` in this worktree at
+each stage, even for reuse, partial results, failures or disabled commits.
+Keep implementation and fixes separate from local delivery of reviewed
+Markdown reports and this batch's index rows. Supply missing commits unless
+the user forbids commits. Audit originals require separate, one-time export
+authorization. Never push automatically. Apply the
+[root exit checks](../AGENTS.md#completion-and-handoff) before handoff.
 
 ## Where to find details
 
@@ -128,5 +152,3 @@ reading and they are not the current experiment spec.
 - [README.md](README.md) — entry points. Its "default" is `configs/default.json`.
 - Parent config `configs/time_decomposition/tod_jointhour.json`, plus
   `MSTT/time_tables.py`, `MSTT/model/embedding.py`, and `MSTT/trainer.py`.
-
-Follow [experiment delivery](../analysis/EXPERIMENT_DELIVERY.md). Archive each training run and audit generation independently. Update the executing checkout’s experiment index on every outcome. Local delivery is restricted to Markdown reports and this batch’s index rows. A one-time original audit export requires separate explicit authorization. Never automatically push.

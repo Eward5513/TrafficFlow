@@ -41,17 +41,21 @@ their constants as authoritative when documentation and code disagree.
 
 Keep the git checkout and the data disks separate. `data_root.py` reads four
 absolute directories from the environment when a path is used. They are not
-filled in at import.
+filled in at import. All four variables remain required.
 
-- `TRAFFICFLOW_CODE_ROOT` — this checkout. It must be the directory that
-  contains `data_root.py`.
-- `TRAFFICFLOW_DATA_ROOT` — input root. Windows, scalers, graphs, and manifests
-  live under `xuancheng26/training_data_3s/`.
-- `TRAFFICFLOW_OUTPUT_ROOT` — official results. Published runs live under
-  `xuancheng26/training_results_3s/`. The same prefix may also be the input
-  root; the input and result subtrees stay distinct.
-- `TRAFFICFLOW_TMP_ROOT` — local task directories
-  (`trafficflow/tasks/<task-id>/`) and scheduler control
+- `TRAFFICFLOW_CODE_ROOT` — the Git worktree for the current task. It must be
+  the directory that contains `data_root.py` and the code that will run.
+  Machines no longer pin it in `~/.bashrc`. Set it from that worktree before
+  the task starts. The procedure is under Machine environment and paths.
+- `TRAFFICFLOW_DATA_ROOT` — input root, set in each machine's `~/.bashrc`.
+  Windows, scalers, graphs, and manifests live under
+  `xuancheng26/training_data_3s/`.
+- `TRAFFICFLOW_OUTPUT_ROOT` — official results, set in each machine's
+  `~/.bashrc`. Published runs live under `xuancheng26/training_results_3s/`.
+  The same prefix may also be the input root. The input and result subtrees
+  stay distinct.
+- `TRAFFICFLOW_TMP_ROOT` — local task directories, set in each machine's
+  `~/.bashrc`. These include `trafficflow/tasks/<task-id>/` and scheduler control
   (`trafficflow/control/`, including the shared `gpu_uuid_locks`).
   On GPU4, bulk task artifacts do not use that machine's local temporary or
   data directories. They use the mounted CPU2 location in the GPU4 storage
@@ -122,14 +126,52 @@ plots, logs, and `state_*.xml.gz` files are usually data or generated artifacts.
 
 ### Machine environment and paths
 
-- Inspect the current machine's `~/.bashrc` for the TrafficFlow paths, the
-  Python or Conda environment, and other runtime configuration that belongs to
-  this project. Use that machine's configured environment. Do not assume another
-  machine's paths or interpreter are valid here. Do not expose unrelated
-  secrets or credentials from the shell configuration.
-- Respect `TRAFFICFLOW_CODE_ROOT`, `TRAFFICFLOW_DATA_ROOT`,
-  `TRAFFICFLOW_OUTPUT_ROOT`, `TRAFFICFLOW_TMP_ROOT`, `data_root.py`, and the
-  existing repository layout. Resolve paths through those mechanisms.
+Worktrees follow the research task. A machine is not bound to one fixed
+worktree. `TRAFFICFLOW_CODE_ROOT` is still required, and `data_root.py` still
+reads it when a path is used. It is no longer assigned by a machine
+`~/.bashrc`. Treat fixed paths in older README examples as historical.
+
+Before task work, enter the Git worktree for that task and confirm the current
+branch. Then set the code root from that worktree, including when the variable
+is already present.
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+```
+
+Confirm that this directory contains `data_root.py` and is the worktree whose
+code will run. Check and set the variable again even if the environment
+already has a value, so a path inherited from another worktree is not reused.
+
+`TRAFFICFLOW_DATA_ROOT`, `TRAFFICFLOW_OUTPUT_ROOT`, and `TRAFFICFLOW_TMP_ROOT`
+remain in each machine's `~/.bashrc`. Use that machine's values. Keep the
+existing data layout, the CPU2 archive rules, and the GPU4 storage policy.
+Do not move or replace the shared GPU lock directory.
+
+A machine may activate its Conda environment on an interactive login. Do not
+assume a non-interactive shell has already activated it. When executing a
+task, check the interpreter and the runtime environment that the task will
+use.
+
+Git author and committer identity comes from the four variables in that
+machine's `~/.bashrc`. Verify `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
+`GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` before committing.
+Do not change Git configuration to set an author or committer.
+Do not commit as Codex or Grok by default.
+
+When a formal task starts, the controller and every child process must inherit
+the `TRAFFICFLOW_CODE_ROOT` chosen for that task. After a background task has
+started, another shell changing its directory, worktree, or
+`TRAFFICFLOW_CODE_ROOT` must not change that running task's code root.
+
+- Inspect the current machine's `~/.bashrc` for `TRAFFICFLOW_DATA_ROOT`,
+  `TRAFFICFLOW_OUTPUT_ROOT`, `TRAFFICFLOW_TMP_ROOT`, the Python or Conda
+  setup, the four Git identity variables, and other runtime configuration
+  that belongs to this project. Use that machine's configured environment.
+  Do not assume another machine's paths or interpreter are valid here. Do not
+  expose unrelated secrets or credentials from the shell configuration.
+- Respect the four roots, `data_root.py`, and the existing repository layout.
+  Resolve paths through those mechanisms.
 - Keep machine-specific absolute paths out of shared model and audit code.
   Confirm that the current Git checkout, branch, and configured code root match
   the assigned task. Do not switch branches or overwrite unrelated user changes
@@ -153,13 +195,14 @@ implementation-only work.
   machine-local scheduler control, lock, and status files may remain local
   when required for coordination. Do not move or break the existing shared GPU
   lock mechanism.
-- Inspect GPU4's `~/.bashrc`, the configured TrafficFlow roots, the actual
-  mount, and the repository's existing path conventions before planning or
-  running an authorized task. Resolve the mounted CPU2 output and scratch
-  locations from the real configuration. Do not guess mount paths, hard-code
-  them into shared code, or silently fall back to GPU4's local disk. If the
-  required mount is unavailable or cannot be verified, report the blocker and
-  stop the affected execution.
+- Inspect GPU4's `~/.bashrc` for its data, output, and temp roots, confirm the
+  actual mount, and follow the repository's existing path conventions before
+  planning or running an authorized task. Set `TRAFFICFLOW_CODE_ROOT` from the
+  task worktree. Resolve the mounted CPU2 output and scratch locations from
+  the real configuration. Do not guess mount paths, hard-code them into shared
+  code, or silently fall back to GPU4's local disk. If the required mount is
+  unavailable or cannot be verified, report the blocker and stop the affected
+  execution.
 - Place large staging and scratch artifacts in the appropriate CPU2-backed
   temporary area, separate from the canonical result directory. Publish
   training runs with the existing `task_runtime.py` completion and publication
@@ -191,27 +234,73 @@ implementation-only work.
 
 ### Default execution scope
 
-Unless the user explicitly requests otherwise for the current task:
+Treat the current request as the boundary of the task. Assume the user is
+offline. Codex makes technical decisions within that boundary, records the
+evidence and rationale, and continues after progress updates without waiting
+for a reply.
 
-- Read and inspect the repository, then implement the requested changes.
-- Do not write new tests or modify existing tests merely to validate the task.
-- Do not execute tests, smoke runs, `--help` entry points, Python validation
-  scripts, synthetic fixtures, training, inference, evaluation, audits,
-  simulations, data generation, schedulers, or other project programs. Do not
-  launch a background job. Do not install dependencies as an incidental action.
-- Read-only source inspection, ordinary Git inspection, `git diff --check`, and
-  Git staging and local committing are allowed. These are not permission to
-  execute project code. Do not claim that runtime validation was performed.
-- Make the requested local commit and stop. Report the branch, commit SHA,
-  changed files, and what was deliberately not run. Do not `git push`; the user
-  pushes the commit to GitHub.
-- Authorization to implement a training or audit runner is not authorization to
-  start it. Authorization to execute one particular task does not authorize
-  unrelated tests or other tasks.
+- For review only, implementation only (including a runner), or an explicit
+  no-launch request, keep verification static. Read the relevant sources and
+  Git metadata and use `git diff --check`. Do not start project programs,
+  background jobs or data transfers. For implementation only, review the
+  changes, make the requested local commit and stop. Report the branch, SHA,
+  changed paths and remaining edits. State that no tests, training or
+  audits ran.
+- A request to run an experiment, training, audit, rerun or extraction includes
+  resource waits, monitoring, repairs and corrective reruns of that task,
+  applicable acceptance checks, archiving and local delivery. Proceed without
+  asking again. Audit alone cannot start training. Training alone includes its
+  prescribed evaluation and index entry but adds no scientific audit.
+- Background and unattended execution carry the same duty to follow through.
+  Hand off early only at a stopping point the user specifies, such as launch
+  or queue submission. Report what is still pending and how to resume.
+- Without a specific request, do not add, modify or run tests, run smoke
+  checks or validation scripts, invoke `--help` or create synthetic fixtures.
+  Do not install dependencies incidentally. Keep inference, evaluation,
+  simulation, data generation and scheduling within the requested work.
+  Never take over unrelated jobs or expand the task to new experiments or
+  remote writes beyond the authorized storage operations.
 
-The data-handling rules below apply when training or auditing has been
-explicitly authorized. They do not authorize starting training, an audit, or a
-data transfer during implementation-only work.
+### Monitor and recover authorized work
+
+1. Before launch, verify the worktree, code and configuration revisions,
+   resources, inputs and mounts. List every expected task, dependency, reuse
+   source and the evidence required at each stage. Reconcile existing batch
+   and run IDs with durable control records. Track the code and configuration
+   actually used by each job, including jobs that predate a fix.
+2. Check that the scheduler accounts for the entire list. Confirm the first
+   real computation, automatic refill of free slots and each stage transition.
+   If no GPU is free, verify resource contention and keep polling until work
+   starts. Follow CPU jobs too. At intervals suited to the stage duration,
+   compare scheduler state, job IDs, heartbeats, logs, progress, exit codes,
+   outputs and receipts. Distinguish a slow step from a stall before acting.
+   Queue admission, a PID, initial progress, an empty queue, scheduler exit
+   and a zero exit code are each insufficient evidence of completion.
+3. Preserve failure evidence and diagnose the cause. Trace affected versions,
+   inputs and dependents, including completed jobs whose results are invalid.
+   Protect healthy jobs and valid results. After disconnection or scheduler
+   failure, reconcile persistent state, process ownership, surviving workers
+   and locks before restoring control and dispatching only missing work.
+4. Prefer the smallest verifiable, recoverable fix that preserves the design.
+   Repair defects, adjust concurrency or scheduling without scientific impact,
+   and resume transfers as needed. Never change the model design, data split,
+   seeds, effective batch size, metrics, controls, thresholds or acceptance
+   criteria to get through a run. Never omit failures, fabricate success or
+   resample because results are poor.
+5. Review all changes and their impact, then follow the commit rules below.
+   Resume only with a compatible checkpoint, configuration, code and inputs.
+   Otherwise restart at the earliest invalid stage. Recompute invalid work and
+   its affected downstream products within scope. Preserve old evidence and
+   other runs. Refresh affected generations, reports, index rows and commits.
+   Monitor and repeat acceptance. Diagnose recurring failures again and try
+   other feasible remedies. A retry count alone never ends recoverable work.
+6. Wait out transient faults and recheck conditions before continuing. If an
+   external dependency, unresolved source conflict or required design change
+   prevents progress within authority, isolate that part, try safe alternatives
+   and finish all independent work. Save evidence, progress, the exact resume
+   point and prerequisites. Report the blocker and unfinished items explicitly.
+   Routine decisions, resource availability, elapsed time and individual
+   failures never justify an early handoff.
 
 ### Training results on CPU2
 
@@ -247,10 +336,11 @@ data transfer during implementation-only work.
   the existing completion and integrity checks and file comparisons as
   appropriate. Report any collision or missing artifact. Do not mark the backup
   complete merely because the copy command was started.
-- Record training completion and CPU2 backup completion separately. If the
-  backup fails, preserve the local result, report the actual error and paths,
-  and retry the copy when authorized. Do not repeat the training run to recover
-  a failed copy.
+- Record training completion and CPU2 backup completion separately. On
+  failure, preserve the source and transfer state and record the error and
+  paths. Suspend affected writes if the mount is missing or uncertain. Once
+  its identity and safety are verified, resume and verify the same backup
+  under the original authorization. Never retrain to repair a copy.
 - CPU2 is the central archive for original training results. GitHub is not.
   This rule covers the original training outputs. It does not require copying
   unchanged shared input datasets again for every run. On GPU4, bulk scratch
@@ -260,21 +350,23 @@ data transfer during implementation-only work.
 
 ### Experiment delivery and recovery
 
-- Use [the delivery guide](analysis/EXPERIMENT_DELIVERY.md). Keep the dataset,
-  physical version, model, task, observation key and experiment unchanged.
-  New runs use `training/seed_<model_seed>/<run_id>` inside the experiment.
-  Resume locked legacy paths in place. Independently archive each complete
-  published run and each audit generation on verified CPU2 storage.
-- All original evidence, including arrays, tables, figures, manifests, logs
-  and QC, must stay outside Git from creation. Retain all files and verify
-  relative names, byte counts and SHA-256 before cleanup. Keep scientific QC,
-  publication, CPU2 verification, index and commit status separate.
-- Always update `analysis/EXPERIMENT_INDEX.md` in the executing checkout at
-  each stage, including reuse, failure, partial and no-commit runs. Preserve
-  prior batches, generations, manual edits and `analysis/AUDIT_REPORTS.md`.
-  Only deliver reviewed Markdown narratives and this batch's index rows.
-  Honor existing local commit permissions. Never automatically push, create
-  fallback branches or retry an old pending push. Limit commits to 2 GB.
+- Follow [the delivery guide](analysis/EXPERIMENT_DELIVERY.md). Preserve
+  dataset, physical version, model, task, observation key and experiment.
+  Within that directory use `training/seed_<model_seed>/<run_id>/` for new
+  runs and `audit/<name>/<batch_id>/<generation_id>/` for single-experiment
+  audits. Resume locked legacy paths in place. Archive each complete training
+  run immediately on publication, without waiting for an audit. Archive each
+  audit generation on completion, shared comparisons once per generation.
+- Keep original evidence (including arrays, tables, figures, logs, manifests
+  and QC) outside Git from creation. Verify every relative path, byte count
+  and SHA-256 on CPU2. Keep manifests and receipts. Confirm the official copy
+  and verification before any cleanup. Track scientific QC, publication,
+  archive verification, reports, indexing and commits separately. Recover a
+  failed delivery stage from verified evidence without repeating valid science.
+- Update `analysis/EXPERIMENT_INDEX.md` in the executing worktree at every
+  stage, including reuse, failure, partial completion and no-commit cases.
+  Point to the final valid runs and generations while preserving prior batches,
+  generations, manual edits and `analysis/AUDIT_REPORTS.md`.
 - A future explicit request naming the experiment, batch and scope may
   authorize a one-time isolated audit data delivery under the guide. Use a
   separate data commit. Never include training originals or credentials.
@@ -282,34 +374,52 @@ data transfer during implementation-only work.
 
 ### Separate code commits from audit results
 
-- Code, configs, and documentation changes belong in a dedicated implementation
-  commit. Reports and index changes belong in a separate commit.
-  Do not mix implementation changes and generated audit deliverables in one
-  commit, even when one task includes both implementation and execution.
-- For an explicitly authorized implementation-plus-execution task, commit the
-  implementation first, then execute the task, then commit only authorized Markdown reports
-  and index rows separately. Fixes to the implementation during execution stay
-  in implementation commits. Do not create an empty or fabricated artifact
-  commit for an audit that has not run.
-- Stage only files relevant to the requested task. Preserve other modifications.
-  Do not merge, reset, amend previous commits, force-push, or rewrite history
-  without explicit authorization. The user handles all pushes.
-- At handoff, report the current branch, the implementation commit SHA or SHAs,
-  the audit artifact commit SHA or SHAs when present, remaining worktree
-  changes, and any execution or backup failures. For implementation-only work,
-  state that no tests, training, or audit programs were run. Do not report
-  generated results or a CPU2 backup that has not actually been produced and
-  checked.
+- Unless the current user instruction forbids commits, commit implementation,
+  required configuration and documentation before launching a combined task.
+  Make separate implementation commits for fixes during execution.
+- Deliver reviewed Markdown audit reports and only this batch's index rows in
+  separate local delivery commits. Training alone still needs its index rows.
+  A script's `commit=False` controls automation only. Check existing commits,
+  reuse correct ones, supply missing local commits and correct superseded
+  results in new commits. Honor an explicit no-commit instruction throughout,
+  including in launchers, while still updating the index. Never invent a
+  report or create an empty commit.
+- Stage only the specified paths and changes. Preserve unrelated edits.
+  Before each commit check the staged contents and total staged file bytes.
+  Limit each commit to 2 GB (2,000,000,000 bytes). Split larger changes along
+  logical boundaries and verify each part. Do not merge, reset, amend or
+  rewrite history without explicit authorization. Never automatically push,
+  force-push, create fallback branches or retry an old pending push. The user
+  handles pushes by default.
+
+### Completion and handoff
+
+Before reporting success, reconcile the original checklist with actual
+artifacts and QC. Require all applicable conditions together.
+
+- Every requested job and downstream stage has finished and passed its
+  checks or has verified reusable results. Nothing is missing, queued,
+  running, partially failed or awaiting a rerun.
+- CPU2 verification covers all applicable training and audit originals.
+  Reports and the executing worktree's index match the final valid batch,
+  runs, generations and code versions.
+- Verify the SHAs, paths and contents of all required implementation and
+  delivery commits against the final worktree. Account for every outstanding
+  edit and any explicit no-commit instruction.
+
+Report planned, successful, reused and unfinished counts per stage, failures,
+repairs and rerun scope. Give the branch, paths and receipts for both kinds
+of originals where applicable, reports, index, all commit SHAs and remaining
+changes. Identify any execution or archive failure and the recovery point.
+Report partial progress as such, even at a user-specified stop.
 
 ## Validation
 
-By default, validation is limited to read-only review of the source changes and
-Git metadata, including `git diff --check`. Do not create or execute tests,
-parse changed files by running validation programs, call `--help`, or run
-project code unless that step was explicitly requested. When a particular
-execution or validation step is explicitly authorized, perform only that step
-and report the actual result. Completion and artifact integrity checks required
-to publish or archive an explicitly authorized run are part of that run. They
-are not permission to launch another training or audit. Do not report an
-end-to-end run as verified unless it actually ran and its completion evidence
-was checked.
+By default use read-only source and Git review, including `git diff --check`.
+Do not run project code or parse files with a validation program without
+authorization. For a specific validation request do only the requested check
+and report its actual result. For authorized execution, monitoring, diagnosis,
+corrective reruns within the same batch and the required QC, publication and
+integrity checks are part of the task. They grant no extra tests, scientific
+audits or new experiments. Claim end-to-end verification only for work that
+actually ran and whose completion evidence was checked.
