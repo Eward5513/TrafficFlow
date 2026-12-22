@@ -306,3 +306,33 @@ python -u -m analysis.mstt_timee_loo_decoupled.compact --batch "$batch" \
 复算使用 CPU2 上新的独立代次目录，暂存和输出均在封存原件树之外。原训练日表只作汇总，不要求训练点分片。
 原始结果与精简结果不可混放。只在片序、身份、数值闭合、解压回读均通过后发布新目录。
 输出索引见 输出目录的 manifest.json，原验证决策和事后诊断的口径见 输出目录的 README.md。
+
+## CPU2 三支候选与融合系数复核
+
+在本分支的 CPU2 工作树使用已有 TrafficFlow 环境和系统 g++。这个入口只读上面的主最佳逐点分片、训练身份与静态参考，以及已经验收的历史观测和联合冻结清单。它不调用训练、模型、旧控制器或旧全量审计。资源充足时可在独立 tmux 会话执行。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python -B -u -m analysis.mstt_timee_loo_decoupled.fusion.run --workers 24
+```
+
+首行给出独占新代目录。联合原件保存在输出根下
+`xuancheng26/training_results_3s/audits/timee_loo_fusion/20261221T193721_67f2d743/products/report/all/<代次>/`。
+看该目录的 `progress.log`。入口先保存身份和方案，再按全日同步留出重估，
+最后回读四频冻结摘要才读测试。每块原始成员只解压一次，派生缓存和本地编译库在
+`experiment_archive.scratch`。24 个并行任务建议预留 300 GiB 可用内存。
+中断时在同一实现 SHA 给命令追加 `--resume <代次>`，核验既有断点后补齐，
+有科学验收记录则只补归档。已有回执的代次不再计算。新报告经人工审阅后使用
+`--resume <代次> --link` 复验回执并关联索引，程序不暂存和提交。
+
+`plan.json` 列出候选、诊断和统计轴。`coeff/` 保留全部切平面与证书，
+`freeze.json` 按频率、留出日或 full、目标 S/E/B 和方案名索引。
+权重列按每类 eligible 的三个全局编号排列。零联合系数时内部权重不可识别。
+`oof/full/test` 开头的 NPZ 每份对应一个频率和抽样种子。
+keys 是目标和方案，sums、road、cells、cross、direction、use、oracle 首两轴是日、方案。
+road 对应 identity.json 的字符串道路序。cells 从 1 起按 plan 的 order_from_one 排列，
+count 是同列分母，low 只含 C3 且 X<5。tails 按所有日期合并后取 90% 和 99% 分位。
+cases 按方案号、日号、点号、收益、系数、实际调整、三权重、三支、Y、X、速度计数、
+E、A、H、B、类、slot、日型记录。交叉和方向依次按正、零、负编码。
+`opening.json`、`qc.json` 和独立回执分别记录测试屏障、科学核验和原件验收。
