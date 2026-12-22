@@ -101,7 +101,14 @@ def discover(root, args):
         hint = snapshot.get(key, {})
         job["training_hint"] = {k: hint[k] for k in ("status", "run_id", "binding") if k in hint}
         good = {}
-        for path in sorted(parent.glob("*")):
+        from data_root import training_candidates
+        seen = set()
+        paths = [p for leaf in training_candidates(parent/"probe") for p in leaf.parent.glob("*")]
+        for path in sorted(paths):
+            if hint.get("result_rel") and hint.get("run_id") == path.name and str(path.relative_to(root)) != hint["result_rel"]:
+                continue
+            check(path.name not in seen, f"ambiguous result layouts for {key} {path.name}")
+            seen.add(path.name)
             if not path.is_dir() or path.name.startswith("."):
                 continue
             try:

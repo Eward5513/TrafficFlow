@@ -168,7 +168,8 @@ def select(args) -> Path:
     audit, roads = verified_report(args.report, args.audit_id)
     source, candidate = verified_candidate(args.report, audit, roads, args.preprocess, args.k)
     selection_id = safe_id(args.selection_id or f"{args.preprocess}-k{args.k}")
-    destination = args.report / "selected_classification" / selection_id
+    from experiment_archive import scratch
+    destination = scratch(OPS_NAME, args.audit_id)/"selected_classification"/selection_id
     hashes = {**candidate["files_sha256"], "node_mapping.csv": audit["node_mapping_sha256"]}
     lineage = {
         "audit_id": args.audit_id, "selection_id": selection_id, "preprocess": args.preprocess, "k": args.k,
@@ -197,7 +198,12 @@ def select(args) -> Path:
         atomic_json(staged / "selection_manifest.json", lineage)
         _verify_selection(staged, args.report, audit, roads, selection_id)
         _install(staged, destination, _inventory(staged))
-    return destination
+    from experiment_delivery import handoff
+    from experiment_archive import verify
+    ref = handoff(destination, REPO/"analysis"/OPS_NAME/"report"/args.audit_id/"selected_classification"/selection_id, batch=args.audit_id,
+                  generation="selection-"+selection_id, module=OPS_NAME+"_selection", reports=[],
+                  scope=f"明确选择 {args.preprocess} K={args.k}，选择锁与候选摘要已验收")
+    return verify(ref["archive"])
 
 
 def _verify_selection(path: Path, report: Path, audit: dict, roads: list[str], selection_id: str) -> None:
@@ -279,65 +285,54 @@ def archive(args) -> Path:
     files = _inventory(args.report, report_only=True)
     if not REPORT_FILES <= files.keys():
         raise ValueError(f"required report files missing: {sorted(REPORT_FILES - files.keys())}")
-    selected = {}
-    for path in sorted((args.report / "selected_classification").glob("*")):
-        if not path.is_dir() or path.name.startswith("."):
-            continue
-        if path.is_symlink():
-            raise ValueError(f"refusing to copy symlink {path}")
-        _verify_selection(path, args.report, audit, roads, path.name)
-        selected[path.name] = _inventory(path)
-    archive_id = safe_id(args.archive_id or args.audit_id)
-    destination = result_root / "audits" / OPS_NAME / archive_id
-    if destination.resolve() == args.report.resolve():
-        raise ValueError("source report and final archive must be different directories")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    archived = {
-        "status": "complete", "audit_id": args.audit_id, "archive_id": archive_id,
-        "archive_path": str(destination), "n_candidates": len(PREPROCESSES) * len(K_GRID),
-        "n_roads_per_candidate": N_NODES, "file_count": len(files), "files_sha256": files,
-    }
-    with TemporaryDirectory(prefix=".archive-", dir=destination.parent) as temporary:
-        staged = Path(temporary) / "payload"
-        staged.mkdir()
-        _copy_inventory(args.report, staged, files)
-        staged_audit, staged_roads = verified_report(staged, args.audit_id)
-        if staged_audit != audit or staged_roads != roads:
-            raise ValueError("source report changed during archival")
-        if _inventory(args.report, report_only=True) != files:
-            raise ValueError("source report changed during archival")
-        atomic_json(staged / "archive_manifest.json", archived)
-        if not destination.exists():
-            for selection_id, hashes in selected.items():
-                _copy_inventory(
-                    args.report / "selected_classification" / selection_id,
-                    staged / "selected_classification" / selection_id, hashes,
-                )
-                _verify_selection(staged / "selected_classification" / selection_id, staged, audit, roads, selection_id)
-        _install(staged, destination, files, report_only=True)
-    if read_json(destination / "archive_manifest.json", {}) != archived:
-        raise ValueError(f"{destination}: report archive completion manifest differs")
-    for selection_id, hashes in selected.items():
-        parent = destination / "selected_classification"
-        parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".archive-selection-", dir=parent) as temporary:
-            staged = Path(temporary) / "payload"
-            _copy_inventory(args.report / "selected_classification" / selection_id, staged, hashes)
-            _verify_selection(staged, destination, audit, roads, selection_id)
-            selection_archive = {
-                "status": "complete", "selection_id": selection_id, "archive_path": str(parent / selection_id),
-                "file_count": len(hashes), "files_sha256": hashes,
-            }
-            # The selection directory remains byte-identical to the portable input package.
-            _install(staged, parent / selection_id, hashes)
-            atomic_json(parent / f"{selection_id}.archive.json", selection_archive)
+    from experiment_archive import cpu_root, verify, require, scratch
+    require(root == cpu_root(), "archive root must match CPU2")
+    for parent in (args.report/"selected_classification", scratch(OPS_NAME, args.audit_id)/"selected_classification"):
+        for path in sorted(parent.glob("*")):
+            if path.name.startswith("."):
+                continue
+            require(path.is_dir() and not path.is_symlink(), path)
+            _verify_selection(path, args.report, audit, roads, path.name)
+    ref = publish(args, "complete", safe_id(args.archive_id) if args.archive_id else None)
+    destination = verify(ref["archive"])
+    require(_inventory(destination, report_only=True) == files, "report changed during archival")
     return destination
 
 
-def _copy_inventory(source: Path, staged: Path, files: dict[str, str]) -> None:
-    for name in files:
-        target = staged / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / name, target)
-    if _inventory(staged) != files:
-        raise ValueError(f"{source}: copied hashes or file count differ")
+def publish(args, status, generation=None):
+    from experiment_archive import RESULTS, archive as seal, identifier, record, snapshot
+    from experiment_delivery import handoff
+    from .common import report_root
+    cache = getattr(args, "cache", None)
+    if cache and cache.is_dir() and any(p.is_file() for p in cache.rglob("*")):
+        version = identifier(snapshot(cache))
+        ref = seal(cache, RESULTS/"audits"/OPS_NAME/args.audit_id/"products"/"cache"/version,
+                   dict(audit_id=args.audit_id, version=version))
+        record(args.report/"cache_receipt.json", ref)
+    qc = read_json(args.report/"QC.json", {})
+    return handoff(args.report, report_root(args.audit_id), batch=args.audit_id, generation=generation,
+                   scope=f"{args.stage} {status}，QC {qc.get('status', '未完成')}")
+
+
+def selection_source(args, logical):
+    """Use the exact registered generation, or restore only the requested historical candidate."""
+    from experiment_delivery import originals
+    from .common import audited_file
+    from experiment_archive import scratch, safe
+    try:
+        return originals(logical)
+    except FileNotFoundError:
+        if args.stage != "select":
+            raise
+    key = f"candidates/{safe_id(args.preprocess)}/k_{int(args.k)}"
+    folder = scratch(OPS_NAME, args.audit_id)/"historical"/key
+    for name in ("manifest.json", "QC.json", "node_mapping.csv",
+                 *(key+"/"+n for n in (*CANDIDATE_FILES, "manifest.json"))):
+        source = audited_file(logical, name)
+        path = safe(folder, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            shutil.copyfile(source, path)
+        if file_sha256(path) != file_sha256(source):
+            raise ValueError(f"historical member changed: {name}")
+    return folder

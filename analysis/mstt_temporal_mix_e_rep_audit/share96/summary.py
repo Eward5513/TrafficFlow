@@ -365,7 +365,7 @@ def markdown(coverage, summary, sources, aliases):
         "A56 的小时均值和四频共同有支持格的去均值残差分别计算跨频 ARI。"
         "五次采样的总体方差与平均预测偏差平方相加复核 MSE。"
         "缺失或失败见 jobs.json、acceptance.json 与 failed 目录，完成分片可复用。"
-        "按 delivery.json 列出的顺序拼接大文件并核对每片及整体字节数和 SHA-256。",
+        "在 CPU2 依据 delivery.json 逐文件核对字节数和 SHA-256。",
         "", "## 失败及未解锁任务", ""])
     lines.extend(f"- {key} {rec['status']} {rec.get('reason')}" for key, rec in coverage["errors"].items())
     return "\n".join(lines)+"\n"

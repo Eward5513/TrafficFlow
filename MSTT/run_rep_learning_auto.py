@@ -122,6 +122,8 @@ def controller(token, fd, requested, resume):
     except BaseException as exc:
         traceback.print_exc()
         phase, code = ("report_input_failure", 5) if reporting else ("blocked", 4)
+        from experiment_delivery import audit_failure
+        audit_failure(REPORT.parents[1].name, exc, batch=BATCH, key=phase)
         if queue is not None:
             queue.paused = str(exc)
             queue.status(phase, repr(exc), exit_code=code)
@@ -137,10 +139,14 @@ def start(handle, args):
         try:
             result = checked(ops/"accepted.json")
             if result["phase"] == "complete":
-                check(sha(REPORT/"delivery.json") == result["delivery_sha256"], "accepted delivery changed")
-                verify_delivery(REPORT)
-                coverage = read(REPORT/"coverage.json")
-                manifest = read(REPORT/"manifest.json")
+                from experiment_delivery import accepted
+                from experiment_archive import verify
+                check(accepted(result["delivery"]), "archive, report or index changed")
+                original = verify(result["delivery"]["archive"])
+                check(sha(original/"delivery.json") == result["delivery_sha256"], "accepted delivery changed")
+                verify_delivery(original)
+                coverage = read(original/"coverage.json")
+                manifest = read(original/"manifest.json")
                 check(coverage["complete"] and manifest["coverage"] == digest(coverage) and
                       manifest["settings"]["matrix"] == digest(matrix()) and manifest["state"] == result["state"],
                       "accepted coverage, matrix or state differs")

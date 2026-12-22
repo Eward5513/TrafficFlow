@@ -489,7 +489,8 @@ class Queue:
                 check(identity() == self.reg["identity"], "batch identity changed")
                 if not recovered:
                     if self.verify_only:
-                        check(REPORT.is_dir() and (self.root / "registration.json").is_file(),
+                        from experiment_delivery import originals
+                        check(originals(REPORT).is_dir() and (self.root / "registration.json").is_file(),
                               "accepted report or CPU2 registration missing")
                     else:
                         self.root.mkdir(parents=True, exist_ok=True)
@@ -509,7 +510,7 @@ class Queue:
                     if not self.report_only:
                         self.event("storage", mounts=info, affinity=sorted(os.sched_getaffinity(0)))
                     self.recover()
-                    if not self.report_only and not REPORT.exists() and any(
+                    if not self.report_only and not (self.ops/"accepted.json").exists() and any(
                             j["stage"] != "done" for j in self.jobs.values()):
                         self.event("capacity", plan=capacity(self.jobs))
                     recovered = True
@@ -530,11 +531,16 @@ class Queue:
                 pending_freeze = any("freeze" not in j["completed"] for j in self.jobs.values())
                 if failed and not self.children and all(j["failed"] or j["stage"] == "done" or
                         (pending_freeze and j["stage"] == "test_inputs") for j in self.jobs.values()):
+                    from experiment_delivery import audit_failure
+                    missing = {f: j.get("reason") for f,j in self.jobs.items() if j["stage"] != "done" or j["failed"]}
+                    audit_failure(REPORT.parents[1].name, ValueError(f"partial {missing}"), batch=BATCH, key="freeze")
                     self.record("partial", "failed frequencies or incomplete freeze barrier")
                     return 3
                 self.record("running" if self.children else "waiting", self.reason)
             except Exception as exc:
                 if not mount_error(exc):
+                    from experiment_delivery import audit_failure
+                    audit_failure(REPORT.parents[1].name, exc, batch=BATCH, key="controller")
                     raise
                 self.record("waiting_for_mount", repr(exc))
             time.sleep(POLL)

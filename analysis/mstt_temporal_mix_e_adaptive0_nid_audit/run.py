@@ -42,7 +42,22 @@ def main(argv: list[str] | None = None) -> int:
     args.audit_id = safe_id(args.audit_id or default_id)
     if not four and args.audit_id == FOUR_FREQUENCY_AUDIT_ID:
         raise SystemExit("the default GPU1 audit ID requires all four frequencies")
-    args.report = Path(args.resolved_report).resolve() if args.resolved_report else report_root(args.audit_id)
+    from experiment_archive import scratch, require
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import OPS_NAME
+    from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.delivery import selection_source
+    from experiment_delivery import audit_failure
+    if args.archive_status and Path(args.archive_status).resolve().is_relative_to(REPO):
+        raise ValueError("archive status belongs outside the checkout")
+    logical = report_root(args.audit_id)
+    work = scratch(OPS_NAME, args.audit_id)
+    args.report = Path(args.resolved_report).absolute() if args.resolved_report else work/"report"
+    require(args.report.resolve() == args.report, args.report)
+    if args.stage in {"select", "archive"}:
+        if not args.resolved_report or args.report == logical:
+            args.report = selection_source(args, logical)
+        require(not args.report.is_relative_to(REPO), args.report)
+    else:
+        require(args.report == work/"report", "use the CPU2 work directory for mutable stages")
     if args.stage in {"select", "archive"}:
         if not explicit_audit_id:
             raise SystemExit(f"--stage {args.stage} requires an explicit --audit-id")
@@ -51,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             path = select(args) if args.stage == "select" else archive(args)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            audit_failure(OPS_NAME, exc, batch=args.audit_id, key=args.stage)
             return _delivery_status(args, {"status": "failed", "reason": str(exc)})
         return _delivery_status(args, {"status": "complete", "path": str(path)})
 
@@ -83,9 +99,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stage == "cpu":
         args.report.mkdir(parents=True, exist_ok=True)
-    with (args.report / ".audit.lock").open("a+") as lock:
+    with (work / ".audit.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        code = _run_stage(args)
+        from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.delivery import publish
+        try:
+            code = _run_stage(args)
+            if (args.report/"REPORT.md").is_file():
+                publish(args, "partial" if code else "complete")
+            elif code:
+                audit_failure(OPS_NAME, ValueError(f"stage exited {code}"), batch=args.audit_id, key=args.stage)
+        except Exception as exc:
+            audit_failure(OPS_NAME, exc, batch=args.audit_id, key=args.stage)
+            raise
     if args.stage == "cpu" and code == 0 and args.gpu_replay:
         return _start_gpu(args)
     return code
@@ -155,7 +180,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--reference", action="append", default=[], help="e|nid_ffn96|nid_ffn64:frequency=/published/run/dir")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--resolved-cache", default="")
-    parser.add_argument("--report-dir", "--resolved-report", dest="resolved_report", type=Path)
+    parser.add_argument("--report-dir", "--resolved-report", dest="resolved_report", type=Path, help="CPU2 原件目录，计算阶段固定使用仓外工作区")
     parser.add_argument("--archive-root", type=Path, help="TrafficFlow root on CPU2, for discovery or archive output")
     parser.add_argument("--archive-id", help="version of a report snapshot on the archive root")
     parser.add_argument("--archive-status", type=Path, help="local JSON path for archive success or failure")

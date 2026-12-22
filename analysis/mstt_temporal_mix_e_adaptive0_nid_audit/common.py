@@ -61,22 +61,28 @@ def apply_thread_limit(threads: int) -> None:
 
 
 def cache_root(audit_id: str, override: Path | None = None, *, four: bool = True) -> Path:
-    from data_root import data_root, tmp_root
-
-    if override is not None:
-        path = Path(override).expanduser().resolve() / safe_id(audit_id)
-    elif four:
-        path = tmp_root() / "trafficflow" / "audits" / OPS_NAME / safe_id(audit_id)
-    else:
-        path = data_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME / safe_id(audit_id)
-    if path.resolve().is_relative_to(REPO):
-        raise ValueError("heavy audit cache must be outside the checkout")
+    from experiment_archive import scratch, require
+    base = scratch(OPS_NAME, safe_id(audit_id))
+    path = Path(override).expanduser().absolute()/safe_id(audit_id) if override else base/"cache"
+    require(path.resolve() == path and not path.is_relative_to(REPO), path)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def report_root(audit_id: str) -> Path:
     return REPO / "analysis" / OPS_NAME / "report" / safe_id(audit_id)
+
+
+def audited_file(report, name):
+    from experiment_archive import evidence, safe
+    from experiment_delivery import originals
+    report = Path(report).absolute()
+    if report.is_relative_to(REPO):
+        try:
+            report = originals(report)
+        except FileNotFoundError:
+            return evidence(report/name)
+    return safe(report, name)
 
 
 def safe_id(audit_id: str) -> str:

@@ -125,9 +125,12 @@ def execute(study, command, controller, mounts, locks):
         reason = f"report process exited with code {code}"
         if study.d80 and code == INPUT_FAILURE:
             reason = read(study.control/"report_failure.json")["reason"]
+        from experiment_delivery import audit_failure
+        audit_failure(study.report.parents[1].name, ValueError(reason), batch=study.name, key="report")
         update(study, "failed", exit_code=code, reason=reason)
         return code
-    summary = read(study.report/"coverage.json")
+    from experiment_delivery import originals
+    summary = read(originals(study.report)/"coverage.json")
     terminal = delivered[code]
     update(study, terminal, exit_code=code, completion=summary.get("completion"))
     return code
@@ -140,6 +143,7 @@ def main():
     command = parse()
     mounts, locks = paths()
     study = Study(D80_BATCH if command.d80 else BATCH)
+    os.environ["TRAFFICFLOW_BATCH_ID"] = study.name
     if study.d80 and command.command in ("all", "resume"):
         if command.command == "all":
             check(command.gpus or os.environ.get("CUDA_VISIBLE_DEVICES"), "specify authorized GPUs")

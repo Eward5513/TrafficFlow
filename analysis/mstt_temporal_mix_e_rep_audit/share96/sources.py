@@ -125,6 +125,8 @@ def package(study, out):
         return value
 
     for folder in (dest, study.run(job["key"])/ct.SNAPSHOT, study.input/ct.INPUT_REL/leaf, OLD/"classification"/leaf):
+        from analysis.mstt_temporal_mix_e_stage2_audit.common import label_package
+        folder = label_package(folder)
         if folder.is_dir():
             ct.install_package(folder, dest, validate)
             ct.install_package(dest, out/"classification", validate)
@@ -149,7 +151,8 @@ def history(study, arm, out):
     require(job["run_id"], SPEC["sources"][f][REFS.index(arm)], key)
     require(read(OLD/"manifest.json")["sources"][key], job, "old source binding")
     path = study.run(key)
-    require(path.resolve(), ct.canonical_parent(study.source, job)/job["run_id"], "canonical source")
+    from data_root import resolve_training
+    require(path.resolve(), resolve_training(ct.canonical_parent(study.source, job)/job["run_id"], path), "canonical source")
     files = read(OLD/"history"/(key+".json"))
     require(digest(files), job["inventory_sha256"], "old mapping digest")
     require(inventory(path), files, "CPU2 historical files")
@@ -206,7 +209,10 @@ def bind(study, arm, out):
                 owner = earlier["owner"]
                 break
     run_id = study.settings["runs"][f+"/"+owner]
-    binding = dict(key=f+"/"+arm, owner=owner, slots=slots, run_id=run_id, structure=structure,
+    from data_root import training_candidates
+    run = training_candidates(ct.canonical_parent(output_root(), cfg)/run_id)[0]
+    relative = str(run.relative_to(output_root())) if owner == arm else earlier.get("result_rel")
+    binding = dict(key=f+"/"+arm, owner=owner, slots=slots, run_id=run_id, structure=structure, result_rel=relative,
                    config_sha256=sha(out/"config.json"), input_identity=study.training()["identity"],
                    reason="identical canonical slots, initialization and training" if owner != arm else "fresh")
     write(out/"binding.json", binding)
@@ -221,7 +227,15 @@ def locations(study, arm):
     require(sha(config), binding["config_sha256"], "frozen configuration")
     cfg = read(config)
     run_id = binding["run_id"]
-    official = ct.canonical_parent(output_root(), cfg)/run_id
+    from data_root import resolve_training, training_candidates
+    proposed = ct.canonical_parent(output_root(), cfg)/run_id
+    locked = binding.get("result_rel")
+    if locked is None:
+        found = [p for p in training_candidates(proposed) if p.exists() or
+                 working_result(run_id, p.relative_to(output_root())).exists()]
+        check(len(found) <= 1, "ambiguous Share96 result")
+        locked = found[0] if found else proposed
+    official = resolve_training(proposed, locked)
     require(official.resolve(), official, "canonical path")
     relative = official.relative_to(output_root())
     return config, cfg, run_id, relative, working_result(run_id, relative), official
@@ -252,7 +266,7 @@ def committed(path, run_id):
 def train(study, arm, out):
     from MSTT.train import main
     from MSTT.trainer import finalize_run
-    config, cfg, run_id, _, temp, official = locations(study, arm)
+    config, cfg, run_id, rel, temp, official = locations(study, arm)
     path = official if official.exists() else temp
     verdict = assess_run(path, run_id=run_id, epochs=100)
     phase = verdict["phase"]
@@ -263,7 +277,7 @@ def train(study, arm, out):
             check(phase in ("absent", "fresh", "resume"), verdict)
             check("representation" not in verdict["missing"], verdict["missing"])
             args = ["--config", str(config), "--task", ct.TASK, "--penetration", ct.RATE,
-                    "--run-id", run_id, "--defer-publish"]
+                    "--run-id", run_id, "--result-rel", str(rel), "--defer-publish"]
             if phase == "resume":
                 args.extend(["--resume", str(temp/"last_checkpoint.pt")])
             main(args)
@@ -281,6 +295,7 @@ def train(study, arm, out):
 def publish(study, arm, out):
     _, cfg, run_id, rel, temp, official = locations(study, arm)
     validate_run(official if official.exists() else temp, cfg, run_id)
+    os.environ["TRAFFICFLOW_BATCH_ID"] = study.name
     path = publish_result(run_id, rel, contract=_mstt_contract)
     require(path, official, "official result")
     receipt = read_publish_status(run_id)
@@ -290,32 +305,15 @@ def publish(study, arm, out):
 
 
 def archive(study, arm, out):
-    from MSTT.run_temporal_mix_e_stage2 import lock
     _, cfg, run_id, rel, _, src = locations(study, arm)
     validate_run(src, cfg, run_id)
     files = inventory(src)
     dest = study.source/rel
     require(dest.resolve(), dest, "CPU2 path")
-    if dest != src:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        mount(dest.parent, writable=True)
-        with lock(dest.parent/f".{run_id}.share96.lock"):
-            if not dest.exists():
-                staging = study.source/".share96-transfer"/run_id
-                check(staging.resolve() == staging, staging)
-                for name, value in files.items():
-                    target = staging/name
-                    if target.exists():
-                        require(sha(target), value, name)
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = target.with_name(target.name+".partial")
-                    shutil.copyfile(src/name, tmp)
-                    require(sha(tmp), value, name)
-                    os.replace(tmp, target)
-                require(inventory(staging), files, "archive staging")
-                check(not dest.exists(), dest)
-                staging.rename(dest)
+    from experiment_archive import verify as verify_run
+    from experiment_delivery import register_training
+    item = register_training(src, batch=study.name)
+    require(verify_run(item["archive"]), dest, "CPU2 archived identity")
     require(mount(dest)["device"], mount(study.source, canonical=True)["device"], "CPU2 storage")
     require(inventory(dest), files, "complete archive")
     f = study.freq

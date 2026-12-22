@@ -1,4 +1,4 @@
-"""Reconstruct directly into the hash stream, including multi-part files."""
+"""Stream CPU2 originals and retain the reader for legacy split files."""
 import hashlib
 from analysis.mstt_temporal_mix_e_stage2_audit.common import check, read
 from ..delivery import LIMIT
@@ -6,7 +6,7 @@ from ..delivery import LIMIT
 
 def verify_delivery(directory):
     receipt = directory/"delivery.json"
-    check(not directory.is_symlink() and receipt.stat().st_size <= LIMIT, receipt)
+    check(not directory.is_symlink() and receipt.resolve() == receipt and receipt.is_file(), receipt)
     expected = {receipt}
     for name, entry in read(receipt)["files"].items():
         combined = hashlib.sha256()
@@ -18,7 +18,7 @@ def verify_delivery(directory):
             expected.add(path)
             state = hashlib.sha256()
             size = path.stat().st_size
-            check(size == part["bytes"] <= LIMIT, path)
+            check(size == part["bytes"] and ("parts" not in entry or size <= LIMIT), path)
             with path.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024**2), b""):
                     state.update(chunk)

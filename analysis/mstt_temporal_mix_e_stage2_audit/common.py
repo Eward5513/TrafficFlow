@@ -34,8 +34,46 @@ PROTOCOL = dict(atol=1e-4, rtol=1e-5, mae_atol=1e-4, sampling_seeds=SEEDS, probe
                 mask="all finite, reject nonfinite", aggregation="equal seeds, sample std ddof=1; pooled from sums")
 
 
+def source_file(path):
+    """Resolve a single logical evidence member without restoring a report tree."""
+    path = Path(path)
+    if not {"report", "mstt_id_pretrain_ffn96"}.intersection(path.parts):
+        return path
+    if not path.is_relative_to(code_root()/"analysis"):
+        return path
+    rel = path.relative_to(code_root())
+    if rel.parts[1] == "mstt_id_pretrain_ffn96":
+        from experiment_archive import evidence
+        return evidence(path)
+    if len(rel.parts) >= 5 and rel.parts[2] == "report" and path.suffix != ".md":
+        from analysis.mstt_temporal_mix_e_adaptive0_nid_audit.common import audited_file
+        return audited_file(code_root().joinpath(*rel.parts[:4]), Path(*rel.parts[4:]))
+    return path
+
+
+def label_package(path):
+    """Materialize only the requested small classification input under CPU2 scratch."""
+    import shutil
+    from MSTT.class_time_data import FILES
+    from experiment_archive import scratch, safe, identifier, locked, sha as checksum
+    if not path.is_relative_to(code_root()/"analysis"):
+        return path
+    members = {n: source_file(path/n) for n in (*FILES, "manifest.json")}
+    dest = scratch("class_time_inputs", identifier(str(path)), checksum(members["manifest.json"]))
+    with locked(dest.parent/"input.lock"):
+        for name, src in members.items():
+            dst = safe(dest, name)
+            if not dst.exists():
+                temp = safe(dest, name+".partial")
+                shutil.copyfile(src, temp)
+                check(checksum(temp) == checksum(src), src)
+                os.replace(temp, dst)
+            check(checksum(dst) == checksum(src), src)
+    return dest
+
+
 def read(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(source_file(path).read_text(encoding="utf-8"))
 
 
 def encode(value):
@@ -56,7 +94,7 @@ def write(path, value):
 
 
 def sha(path):
-    with path.open("rb") as stream:
+    with source_file(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
@@ -70,7 +108,7 @@ def check(test, reason):
 
 
 def rows(path):
-    with path.open(encoding="utf-8", newline="") as stream:
+    with source_file(path).open(encoding="utf-8", newline="") as stream:
         yield from csv.DictReader(stream)
 
 
@@ -85,8 +123,43 @@ def csv_table(path, records):
         for record in records:
             writer.writerow({k: encode(v) if isinstance(v, (list, tuple, dict)) or getattr(v, "ndim", 0) else v
                              for k, v in record.items()})
-    if not os.environ.get("MSTT_REP_CACHE"):
-        check(path.stat().st_size < 90 * 1024**2, f"oversize table {path}")
+
+
+def finish_report(study, out, scope, finalize=None):
+    """Keep per-run raw shards separate from the joint comparison and its receipt."""
+    from experiment_delivery import handoff
+    from experiment_archive import archive, verify, identifier, snapshot, RESULTS
+    from data_root import training_candidates, audit_generation_dir
+    sources = read(out/"sources.json")
+    runs = {key: Path(job["relative"]) for key, job in sources.items()
+            if job.get("bound") and job.get("relative")}
+    module = study.report.parents[1].name
+    receipts = {}
+    if not getattr(study, "share96", False):
+        for key, run in runs.items():
+            for stage in ("static", "prediction", "gpu"):
+                folder = study.shard(stage, key)
+                if not folder.is_dir() or not any(p.is_file() for p in folder.rglob("*")):
+                    continue
+                identity = dict(run=str(run), stage=stage, key=key, digest=identifier(snapshot(folder)))
+                experiment = training_candidates(run)[1].parents[1]
+                target = audit_generation_dir(experiment, module, study.name, identifier(identity))
+                receipts[stage+"/"+key] = archive(folder, target, identity)
+        for freq in sorted({job["frequency"] for job in sources.values() if "frequency" in job}):
+            folder = study.prep(freq)
+            if folder.is_dir() and any(p.is_file() for p in folder.rglob("*")):
+                token = identifier(snapshot(folder))
+                target = RESULTS/"audits"/module/study.name/"products"/"prepare"/freq/token
+                receipts["prepare/"+freq] = archive(folder, target, dict(frequency=freq, digest=token))
+        write(out/"originals.json", receipts)
+    for ref in receipts.values():
+        verify(ref)
+    if finalize:
+        finalize()
+    item = handoff(out, study.report, batch=study.name, generation=out.name, runs=runs.values(),
+                   reports=["REPORT.md"], scope=scope)
+    write(study.control/"deliveries"/(out.name+".json"), item)
+    return item
 
 
 def package_key(job):

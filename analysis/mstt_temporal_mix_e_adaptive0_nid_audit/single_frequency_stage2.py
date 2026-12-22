@@ -19,12 +19,13 @@ def audit_anchor(report):
     from MSTT.class_time_data import AUDIT_ID, require
     from .common import file_sha256, read_json
 
-    path = report / "manifest.json"
+    from .common import audited_file
+    path = audited_file(report, "manifest.json")
     audit = read_json(path)
     require(audit["audit_id"], AUDIT_ID, "source audit ID")
     require(audit["publication_complete"], True, "source audit publication")
-    require(read_json(report / "QC.json")["status"], "pass", "source audit QC")
-    return audit, file_sha256(path), read_json(report / "coverage.json")
+    require(read_json(audited_file(report, "QC.json"))["status"], "pass", "source audit QC")
+    return audit, file_sha256(path), read_json(audited_file(report, "coverage.json"))
 
 
 def source_binding(frequency, anchor_data):
@@ -58,7 +59,8 @@ def audited_source(frequency, archive_root, anchor_data):
     proof = source_binding(frequency, anchor_data)
     job = {key: proof[key] for key in ("dataset_id", "experiment_id")}
     run_id = proof["run_id"]
-    run = canonical_parent(archive_root, job) / run_id
+    from data_root import resolve_training
+    run = resolve_training(canonical_parent(archive_root, job) / run_id)
     config = read_json(run / "resolved_config.json", {})
     meta = read_json(run / "run_metadata.json", {})
     for field, value in {**job, "run_id": run_id, "model_seed": 42, "train_sampling_seed": 42}.items():

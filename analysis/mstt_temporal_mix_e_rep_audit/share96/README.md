@@ -201,10 +201,10 @@ E 换表 OOM 时先减小并行条件数，单条件仍不足时再将独立窗�
 控制根或挂载身份错误会阻断批次。控制器终态码为 complete 0、stopped 2、partial 3、blocked 4、report_input_failure 5。
 启动返回 0 仅表示登记成功或已找到队列。
 
-交付目录为 `analysis/mstt_temporal_mix_e_rep_audit/report/mstt-rep-share96-v1/`。
-REPORT.md、summary.json、coverage.json、QC.json、manifest.json、sources.json、mappings.json、
+工作树仅更新实验索引和报告，报告目录为 `analysis/mstt_temporal_mix_e_rep_audit/report/mstt-rep-share96-v1/`。
+CPU2 的 REPORT.md、summary.json、coverage.json、QC.json、manifest.json、sources.json、mappings.json、
 aliases.json、plan.json、jobs.json、acceptance.json、资源与租约清单以及 tables/index.json 对应逐项证据。
 tables/details 按频率、来源、阶段组织，tables/roads 按频率组织。tables/interventions 按频率、来源、
 角色、切分、条件给出误差矩和变化。失败回执和已验收子分片保存在 failed。原始训练权重、数据和临时构图向量留在 CPU2。
-交付盘空间不足或 SHA 不符会失败。超过 90,000,000 字节的文件按 delivery.json 顺序拼接，逐片及重组后复核字节数和 SHA-256。
-程序不执行 Git 写操作。实际审计交付应在运行完成后另行提交。
+交付盘空间不足或 SHA 不符会失败。delivery.json 直接列出所有文件的字节数和 SHA-256，历史分片按清单读取。
+程序不自动提交或推送。仅另行明确授权的批次可按仓库规范交付原件。

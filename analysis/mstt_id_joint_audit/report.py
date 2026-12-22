@@ -435,6 +435,8 @@ def main() -> int:
                      "ops_dir": args.ops.as_posix(), "tables": {name: len(rows) for name, rows in sorted(tables.items())}, "figures": figure_names})
     common.atomic_json(REPORT_DIR / "manifest.json", manifest)
     write_reports(tables, joint, figure_names, quality, inventory, tasks)
+    from experiment_delivery import deliver_package
+    deliver_package(REPORT_DIR, "mstt_id_joint_audit")
     print(f"[joint-audit] report written to {REPORT_DIR} ({len(tables)} tables, {len(figure_names)} figures)", flush=True)
     return 0
 

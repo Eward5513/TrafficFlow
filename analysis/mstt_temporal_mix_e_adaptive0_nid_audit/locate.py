@@ -263,6 +263,9 @@ def _queue_files(queue: str, names: tuple[str, ...]) -> list[Path]:
     return found
 
 
+from data_root import training_glob
+
+
 def _search_roots(frequency: str, experiment: str, *, roots: tuple[Path, ...] | None = None) -> list[Path]:
     from data_root import data_root, output_root
 
@@ -274,7 +277,7 @@ def _search_roots(frequency: str, experiment: str, *, roots: tuple[Path, ...] | 
         base = root / "xuancheng26" / "training_results_3s" / "datasets" / dataset
         if not base.is_dir():
             continue
-        for path in base.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*"):
+        for path in training_glob(base, f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*"):
             if not path.is_dir() or "_smoke" in path.parts:
                 continue
             resolved = path.resolve()

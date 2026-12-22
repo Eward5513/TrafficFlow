@@ -65,8 +65,6 @@ def group_tables(audit, key, split, base, controls, out, *, package=None, role=M
                                                group=i, delta=delta, support=record["seeds_supported"],
                                                road_id=record.get("road_id"), class_id=record.get("class_id"),
                                                hour=record.get("hour"))
-        if not getattr(audit, "dual", False):
-            check(dest.stat().st_size < 90*1024**2, dest)
     return list(worst.values())
 
 
@@ -239,7 +237,8 @@ def main():
     done = read(audit.control / "verified.json")
     coverage = coverage_for(audit, done)
     report = audit.report
-    out = report.with_name(f".{audit.name}.{time.time_ns()}")
+    from experiment_archive import scratch
+    out = scratch(report.parents[1].name, audit.name)/str(time.time_ns())
     out.mkdir(parents=True)
     write(out / "sources.json", audit.sources)
     write(out / "resource_plan.json", audit.config["resources"])
@@ -253,13 +252,8 @@ def main():
                                 preparation={f: read(audit.status("prepare", f)) for f in audit.config["datasets"]
                                              if audit.status("prepare", f).exists()}))
     describe(audit, out, tables, coverage)
-    if report.exists():
-        check((report / "manifest.json").is_file() and read(report / "manifest.json")["args"]["audit_id"] == audit.name,
-              "will not replace an unrelated directory")
-        backup = audit.root / "previous_reports" / str(time.time_ns())
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(report, backup)
-    out.rename(report)
+    from .common import finish_report
+    finish_report(audit, out, "Stage2 完整" if coverage["complete"] else "Stage2 部分结果，缺项见 QC")
     print(report / "REPORT.md")
     return int(not coverage["complete"])
 

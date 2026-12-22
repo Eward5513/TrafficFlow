@@ -55,6 +55,7 @@ def _locate_run(run_dir: Path) -> Path:
 
 def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     """Return the structured outcome. Raises SystemExit when the run cannot be completed."""
+    from experiment_delivery import register_training
     from task_runtime import publish_result, validate_task_id
 
     run_dir = _locate_run(Path(run_dir))
@@ -71,6 +72,7 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     in_temp = temp_tasks.exists() and temp_tasks.resolve() in run_dir.resolve().parents
     if phase == "complete":
         if not in_temp:
+            register_training(run_dir)
             return {"run_dir": run_dir.as_posix(), "status": "already_complete", "stages": verdict["stages"]}
         task_id = validate_task_id(run_dir.resolve().relative_to(temp_tasks.resolve()).parts[0])
         rel = run_dir.resolve().relative_to((temp_tasks / task_id).resolve())
@@ -91,6 +93,8 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
         published = publish_result(task_id, rel, contract=_mstt_contract)
         finished["run_dir"] = published.as_posix()
         finished["status"] = "published"
+    else:
+        register_training(run_dir)
     return finished
 
 

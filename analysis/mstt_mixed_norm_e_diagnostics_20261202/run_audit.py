@@ -18,7 +18,10 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
 EXTRACT = PROJECT / "analysis" / "mstt_level4_diagnostics_20261202" / "extract_level4.py"
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_mixed_norm_e_diagnostics_20261202")
 EXPERIMENT = "state_aux_gate_d128_projected_all_train_sampling43_mixed_norm_e_monitor"
 RUNS = (
     ("30min", "20261202T145218_8da6eb22"),

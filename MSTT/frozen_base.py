@@ -32,7 +32,8 @@ def load_parent(manifest, train_sha=None):
     from task_runtime import validate_task_id
 
     source = manifest["source"]
-    root = canonical_parent(output_root(), source) / validate_task_id(source["run_id"])
+    from data_root import resolve_training
+    root = resolve_training(canonical_parent(output_root(), source) / validate_task_id(source["run_id"]))
     path = root / "best_checkpoint.pt"
     require(root.resolve(), root, "parent directory")
     require(path.resolve(), path, "parent checkpoint")

@@ -246,8 +246,11 @@ class Scheduler:
                 entry.update(progress=checked(progress))
             if self.tasks[key]["stage"] == "train" and not self.paused:
                 run = self.settings["runs"]["/".join(key.split("/")[:2])]
-                for p in tasks_root().joinpath(run).glob("xuancheng26/training_results_3s/datasets/*/*/MSTT/*/*/*/seed_42/*/training_history.json"):
-                    entry["epochs"] = len(read(p))
+                from data_root import training_glob
+                root = tasks_root()/run/"xuancheng26/training_results_3s/datasets"
+                for leaf in training_glob(root, "*/*/MSTT/*/*/*/seed_42/"+run):
+                    if (leaf/"training_history.json").is_file():
+                        entry["epochs"] = len(read(leaf/"training_history.json"))
             workers[key] = entry
         failures = {k: dict(reason=j.get("reason"), log=j.get("last", {}).get("log"),
                             failure_kind=j.get("failure_kind"), recoverable=j.get("recoverable", False),

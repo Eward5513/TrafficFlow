@@ -2,8 +2,7 @@
 
 Everything here is CPU only. ``cap_threads`` must run before numpy or torch is imported by the
 caller; every entry point of this package calls it first. Run directories, checkpoints and the
-datasets are read only. Heavy outputs go to the data disk (``AUDIT_DATA``); the git tree keeps
-only code and the light report tables.
+datasets are read only. Keep full evidence on CPU2 and deliver Markdown locally.
 """
 
 from __future__ import annotations
@@ -37,7 +36,10 @@ if str(CODE) not in sys.path:
 
 from data_root import data_root  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_p5_p35_day_dow_audit")
 EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 FREQS = ("30min", "1h", "2h", "day")
 BANDS = ("p5_p15", "p5_p35")
@@ -62,7 +64,7 @@ NARROW_RUN = {
 WIDE_RUN = {f: HISTORICAL[f]["run"] for f in FREQS}
 RESULTS = data_root() / "xuancheng26/training_results_3s/datasets"
 DATASETS = data_root() / "xuancheng26/training_data_3s/datasets"
-AUDIT_DATA = data_root() / "xuancheng26/training_results_3s/audits/mstt_ad32_p5_p35_day_dow_audit"
+AUDIT_DATA = OUT / "products"
 
 
 def dataset_id(freq: str, band: str) -> str:
@@ -73,9 +75,12 @@ def run_id(freq: str, band: str) -> str:
     return (NARROW_RUN if band == "p5_p15" else WIDE_RUN)[freq]
 
 
+from data_root import training_glob
+
+
 def run_dir(freq: str, band: str) -> Path:
     root = RESULTS / dataset_id(freq, band)
-    found = [p for p in root.glob(f"physical_*/MSTT/in_all_sp_c__out_all/{band}/{EXPERIMENT}/seed_42/{run_id(freq, band)}")
+    found = [p for p in training_glob(root, f"physical_*/MSTT/in_all_sp_c__out_all/{band}/{EXPERIMENT}/seed_42/{run_id(freq, band)}")
              if p.is_dir()]
     if len(found) != 1:
         raise RuntimeError(f"{freq} {band}: {len(found)} run directories")

@@ -16,7 +16,10 @@ from typing import Any
 import numpy as np
 
 CODE = Path(__file__).resolve().parents[2]
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_nid_deep_audit")
 
 PRIMARY_EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 PRIMARY_RUNS = {
@@ -99,11 +102,14 @@ def read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+from data_root import training_glob
+
+
 def run_directory(dataset_id: str, experiment_id: str, run_id: str) -> Path | None:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / dataset_id
     matches = [
         path
-        for path in root.glob(f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
+        for path in training_glob(root, f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
         if path.is_dir() and "_smoke" not in path.parts
     ]
     return matches[0] if len(matches) == 1 else None
@@ -148,7 +154,8 @@ def _row(group: str, role: str, frequency: str, dataset_id: str, experiment_id: 
 
 def inventory() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    manifest = read_json(CODE / "analysis/mstt_adaptive_capacity_heterogeneity_audit/manifest.json") or {}
+    from experiment_archive import evidence
+    manifest = read_json(evidence("analysis/mstt_adaptive_capacity_heterogeneity_audit/manifest.json")) or {}
     for item in manifest.get("runs") or []:
         source = Path(item["source"])
         parts = source.parts

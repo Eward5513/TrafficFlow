@@ -1,5 +1,8 @@
 # MSTT
 
+
+> 新正式任务沿用完整实验目录，训练写入 `training/seed_<model_seed>/<run_id>/`，单实验审计写入 `audit/<审计名>/<批次ID>/<代次ID>/`。下文旧布局及统计为历史记录，恢复按锁定的原路径。原件分别验收到 CPU2，每次结束更新本工作树索引。常规交付只含 Markdown 报告与索引，另行授权的审计原件例外见[归档与恢复说明](../analysis/EXPERIMENT_DELIVERY.md)。不自动推送。
+
 For the four-frequency C0–C3, A48, A56, ST and Full study, see the
 [Share96 controller, environment and evidence protocol](../analysis/mstt_temporal_mix_e_rep_audit/share96/README.md).
 From the configured repository root, `bash MSTT/run_rep_learning_auto.sh all`
@@ -105,7 +108,7 @@ accumulation_end.
 Windows live under
 `training_data_3s/datasets/<dataset_id>/sampling_seeds/seed_<id>/flow/`.
 The graph is `training_data_3s/graph/r_graph.npz`. Results go to
-`training_results_3s/datasets/<dataset_id>/physical_<version>/MSTT/in_<input>__out_<target>/<observation_key>/<experiment_id>/seed_<model_seed>/<run_id>/`.
+`training_results_3s/datasets/<dataset_id>/physical_<version>/MSTT/in_<input>__out_<target>/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`.
 A new run gets its own `run_id`.
 
 ```bash

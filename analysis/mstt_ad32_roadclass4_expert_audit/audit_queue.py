@@ -25,7 +25,10 @@ from data_root import data_root, sampling_root_from_window, sampling_window_root
 from MSTT.data.road_flow_classes import CLASS_NAMES, default_class_path, load_road_classes  # noqa: E402
 
 OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_ad32_roadclass4_experts"
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_roadclass4_expert_audit")
 D_EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 D_RUNS = {
     "variable_30min_p5_p15": "20261203T051221_6051f452",
@@ -72,9 +75,12 @@ def _read_json(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+from data_root import training_glob
+
+
 def _run_dir(dataset_id: str, experiment_id: str, run_id: str) -> Path | None:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / dataset_id
-    matches = [path for path in root.glob(f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}") if path.is_dir()]
+    matches = [path for path in training_glob(root, f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}") if path.is_dir()]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -641,6 +647,8 @@ def _write_report(
         "",
     ]
     (OUT / "CONCLUSION.md").write_text("\n".join(conclusion), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_ad32_roadclass4_expert_audit")
 
 
 def _figures(summary_rows: list[dict[str, Any]]) -> None:

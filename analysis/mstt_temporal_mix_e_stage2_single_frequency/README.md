@@ -95,7 +95,7 @@ batch_id=gpu1-stage2-single-v1
 python -m "$report_module" --batch-id "$batch_id" --history-root "$cpu2_read"
 ```
 
-汇总发布在本目录的 `report/$batch_id/`。未完成任务仍显示，部分汇总返回非零。历史 E 和 Adaptive0 只读取审计记录中同频且身份匹配的 CPU2 结果。验证用于比较和选择，测试只汇报。CSV 包含各 seed 和协议均值，另有同频历史对照的绝对及相对差。归档可使用 `--archive-status` 和 `--class-archive-status` 纳入报告。
+完整表、QC 与清单按批次和代次在 CPU2 验收，仓库只更新实验索引和本目录的 `report/$batch_id/`。未完成任务仍显示，部分汇总返回非零。历史 E 和 Adaptive0 只读取审计记录中同频且身份匹配的 CPU2 结果。验证用于比较和选择，测试只汇报。CSV 包含各 seed 和协议均值，另有同频历史对照的绝对及相对差。归档可使用 `--archive-status` 和 `--class-archive-status` 纳入报告。
 
 ## CPU2 分类与 canonical run 归档
 

@@ -25,7 +25,10 @@ from data_root import data_root  # noqa: E402
 from MSTT.adaptive_capacity import GROUPS, REFERENCE_EXPERIMENT, REFERENCE_RUNS  # noqa: E402
 from MSTT.model.adaptive_spectrum import summarize_adaptive_table  # noqa: E402
 
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_adaptive_capacity_heterogeneity_audit")
 RESULTS = data_root() / "xuancheng26" / "training_results_3s" / "datasets"
 OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_adaptive_capacity_heterogeneity"
 STATS = data_root() / "xuancheng26/training_data_3s/shared/inflow_statistics/daily_hourly_inflow_stats_v1.npz"
@@ -98,7 +101,8 @@ def _read_json(path: Path):
 def run_directory(group: str, frequency: str, run_id: str) -> Path:
     dataset = f"variable_{frequency}_p5_p15"
     experiment = REFERENCE_EXPERIMENT if group == "reference64" else GROUPS[group]["experiment_id"]
-    return (
+    from data_root import resolve_training
+    return resolve_training(
         RESULTS / dataset / "physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15"
         / experiment / "seed_42" / run_id
     )
@@ -1055,6 +1059,8 @@ def write_report(summaries, pairs, curves, spectra, probes, deciles, deviations,
     lines.append("64 维参考保留了 best_checkpoint.pt，没有 best_by_loss_checkpoint.pt，也没有本轮监控目录。")
     lines.append("冻结干预文件 `heterogeneity_intervention_results.csv` 仍是 pending，没有填入估计值。")
     (OUT / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_adaptive_capacity_heterogeneity_audit")
 
 
 def main() -> None:

@@ -7,8 +7,14 @@ from pathlib import Path
 
 import numpy as np
 
-CODE = Path("/home/tzhang174/TrafficFlow/analysis/mstt_adaptive_embedding_deep_audit")
-CACHE = Path("/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/audits/mstt_adaptive_embedding_deep_audit")
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+CODE = scratch("mstt_adaptive_embedding_deep_audit")
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+CACHE = scratch("mstt_adaptive_embedding_deep_audit") / "cache"
 PERIODS = ("30min", "1h", "2h", "day")
 
 

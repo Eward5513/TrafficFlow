@@ -38,7 +38,9 @@ def pinned(study, specs, old):
             if stage:
                 require(original["run_id"], spec["paired_run_id"], key)
             parent = canonical_parent(study.source, original)
-            require(study.source / original["relative"], parent / original["run_id"], key)
+            from data_root import resolve_training
+            locked = study.source / original["relative"]
+            require(locked, resolve_training(parent / original["run_id"], locked), key)
             result[key] = dict(original, key=key, source_id=key, kind=kind, bound=False,
                                d_model=64 if kind == "adaptive0" else 96, gpu_audit=False,
                                roles=[MAIN, LOSS] if stage else [MAIN], package_key=leaf if stage else None,
@@ -190,6 +192,8 @@ def bind(study, job, sources, archive_root):
     reasons = []
     for source in candidates:
         try:
+            from analysis.mstt_temporal_mix_e_stage2_audit.common import label_package
+            source = label_package(source)
             value = verify(source)
             if target != source:
                 install_package(source, target, verify)
@@ -236,7 +240,9 @@ def stage(study, archive_root):
             packages[job["package_key"]] = bind(study, job, sources, archive_root)
             published = queue.canonical_result(job, output_root(), job["run_id"])
             if published:
-                job.update(official_run=str(published), status="completed", reason="verified existing publication")
+                from experiment_delivery import register_training
+                register_training(published, batch=study.name)
+                job.update(result_rel=str(published.relative_to(output_root())), official_run=str(published), status="completed", reason="verified existing publication")
             else:
                 check(not job.get("official_run"), "accepted publication disappeared")
                 job.update(status="queued", failure_count=0, reason="verified package and data")
@@ -280,9 +286,12 @@ def freeze(study, args, jobs, sources, packages, old, identity, resources, *, pr
             check(job["status"] == "completed", item["reason"])
             if getattr(study, "d80", False):
                 check(item.get("inventory_sha256"), "missing verified CPU2 archive receipt")
-            path = canonical_parent(output_root(), job) / job["run_id"]
+            from data_root import resolve_training
+            path = resolve_training(canonical_parent(output_root(), job) / job["run_id"], job["official_run"])
             require(str(path), job["official_run"], job["key"])
             queue.require_run(job, path)
+            from experiment_delivery import register_training
+            register_training(path, batch=study.name)
             entry = inspect_run(path, item, None)
             require(entry["contract"]["phase"], "complete", job["key"])
             require(entry["package_sha256"], item["package_sha256"], job["key"])

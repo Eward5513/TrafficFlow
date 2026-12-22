@@ -302,6 +302,8 @@ def main():
             failure = dict(batch=study.name, staging=str(out), overall_complete=False, reason=str(exc))
             write(out/"report_failure.json", failure)
             write(study.control/"report_failure.json", failure)
+            from experiment_delivery import audit_failure
+            audit_failure(study.report.parents[1].name, exc, batch=study.name, key="report_inputs")
             print(f"D80 report input verification failed: {exc}", file=sys.stderr)
             return INPUT_FAILURE
     for name in ("matrix.json", "settings.json", "transfer_manifest.json", "capacity.json", "resource_plan.json",

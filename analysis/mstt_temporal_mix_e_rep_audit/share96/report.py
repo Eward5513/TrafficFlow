@@ -1,4 +1,4 @@
-"""Read-only acceptance against immutable registrations before delivery to the checkout."""
+"""Read-only acceptance against immutable registrations before CPU2 archival and local report delivery."""
 from collections import Counter
 from pathlib import Path
 import shutil
@@ -160,7 +160,7 @@ def collect(settings, tasks, state, out):
                 check(read(path/"request.json")["signature"] == job["signature"], key)
                 # Preserve completed subunits and both passes of unsuccessful replay as failed evidence.
                 for p in path.rglob("*"):
-                    if p.is_file() and p.name != "vectors.npz" and not p.name.endswith(".tmp"):
+                    if p.is_file() and not p.name.endswith(".tmp"):
                         dest = out/"failed"/key/p.relative_to(path)
                         # Interrupted gzip files may lack a trailer. Retain their exact bytes
                         # without asking the delivery table indexer to parse an incomplete CSV.
@@ -190,8 +190,6 @@ def collect(settings, tasks, state, out):
                             peak_bytes=result.get("peak_allocated"), archive_bytes=result.get("bytes"),
                             failures=job["failures"], log=job["last"]["log"]))
         for name, value in done["files"].items():
-            if stage == "directions" and name.endswith("/vectors.npz"):
-                continue  # Transient graph inputs. Edge arrays, masks, supports and closure are delivered.
             copy_file(path/name, dest/name, value)
         copy_file(path/"done.json", dest/"done.json", sha(path/"done.json"))
         evidence[key] = dest
@@ -279,25 +277,60 @@ def build(settings, tasks, state):
     check(identity() == settings["identity"], "implementation drift during report")
     check(read(out/"manifest.json")["coverage"] == digest(read(out/"coverage.json")), "report consistency")
     from .verify_delivery import verify_delivery
-    if REPORT.exists() and read(REPORT/"coverage.json")["complete"]:
-        # A complete report is immutable, including when a crash preceded the controller acknowledgement.
-        verify_delivery(REPORT)
-        check(read(REPORT/"manifest.json") == read(out/"manifest.json") and
-              read(REPORT/"summary.json") == read(out/"summary.json"), "different accepted report")
+    from experiment_delivery import for_report
+    from experiment_archive import verify as verify_archive
+    try:
+        item = for_report(REPORT)
+    except FileNotFoundError:
+        item = None
+    if item and read(verify_archive(item["archive"])/"coverage.json")["complete"]:
+        original = verify_archive(item["archive"])
+        check(read(original/"manifest.json") == read(out/"manifest.json") and
+              read(original/"summary.json") == read(out/"summary.json"), "different accepted report")
     else:
-        deliver(studies[FREQ[0]], out)
-        verify_delivery(REPORT)
-    return dict(batch=BATCH, phase=phase, report=str(REPORT), cpu2=str(out), exit_code=code,
-                delivery_sha256=sha(REPORT/"delivery.json"), state=digest(state))
+        item = deliver(studies[FREQ[0]], out)
+        original = verify_archive(item["archive"])
+    verify_delivery(original)
+    return dict(batch=BATCH, phase=phase, report=str(REPORT), cpu2=str(original), delivery=item, exit_code=code,
+                delivery_sha256=sha(original/"delivery.json"), state=digest(state))
 
 
 def query(args):
-    accepted = checked(control()/"accepted.json")
-    check(sha(REPORT/"delivery.json") == accepted["delivery_sha256"], "delivery changed")
-    files = read(REPORT/"delivery.json")["files"]
+    from experiment_archive import verify as verify_archive, safe, scratch, identifier, locked
+    from experiment_delivery import accepted as delivered
+    from analysis.mstt_temporal_mix_e_stage2_audit.common import source_file
+    accepted = checked(control()/"accepted.json") if (control()/"accepted.json").exists() else {}
+    original = REPORT
+    if accepted.get("delivery"):
+        check(delivered(accepted["delivery"]), "report or index changed")
+        original = verify_archive(accepted["delivery"]["archive"])
+    receipt = source_file(original/"delivery.json")
+    if accepted:
+        check(sha(receipt) == accepted["delivery_sha256"], "delivery changed")
+    files = read(receipt)["files"]
+
     def item(name):
-        p = REPORT/name
-        check(name in files and sha(p) == files[name]["sha256"], name)
+        check(name in files, name)
+        entry = files[name]
+        logical = safe(original, name)
+        if "parts" not in entry:
+            p = source_file(logical)
+        else:
+            import shutil
+            folder = scratch("share96_query", BATCH, identifier(entry))
+            p = safe(folder, logical.name)
+            with locked(folder/"rebuild.lock"):
+                if not p.exists():
+                    temp = safe(folder, "rebuild.tmp")
+                    with temp.open("wb") as stream:
+                        for part in entry["parts"]:
+                            source = source_file(safe(logical.parent, part["name"]))
+                            check(source.stat().st_size == part["bytes"] and sha(source) == part["sha256"], source)
+                            with source.open("rb") as data:
+                                shutil.copyfileobj(data, stream)
+                    check(sha(temp) == entry["sha256"], name)
+                    temp.replace(p)
+        check(p.stat().st_size == entry["bytes"] and sha(p) == entry["sha256"], name)
         return p
     bindings = read(item("mappings.json"))
     sources = read(item("sources.json"))

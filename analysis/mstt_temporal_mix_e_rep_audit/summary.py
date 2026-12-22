@@ -100,7 +100,7 @@ def describe(study, coverage, tables, out):
               "能量和诊断梯度无法单独证明功能替代。冻结参数无训练梯度，诊断副本的局部导数仍可非零。"
               "比较联合和单表干预可评估依赖变化，现有证据不足以单独确认补偿机制或支持直接降维。",
               "", "逐条件四状态、输出偏移、日期与类别、逐窗口诊断梯度及冲突见 tables/functional。"
-              "原始分片、哈希和覆盖见 manifest.json，文件索引与重建说明见 tables/index.json、delivery.json。"]
+              "原始分片、哈希和覆盖见 manifest.json，CPU2 文件索引与核验信息见 tables/index.json、delivery.json。"]
     if performance:
         import matplotlib
         matplotlib.use("Agg")

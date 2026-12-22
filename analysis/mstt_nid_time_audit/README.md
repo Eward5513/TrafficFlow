@@ -27,7 +27,7 @@ python -m analysis.mstt_nid_time_audit report
 - `report` 在空闲队列上同步校验并交付。已有交付仅复核，单独返回核验回执，保留原交付和状态。
   阶段不全时返回缺失阶段、进度和失败原因，保留旧状态，不派发计算。
   `complete` 要求四频全部成功及交付复读通过。`partial` 表示频率失败或冻结不全，`blocked` 表示控制或汇总受阻。
-  失败时保留完整块和 CPU2 暂存证据。程序不执行 Git 写操作。验收后的结果另做本地提交。
+  失败时保留完整块和 CPU2 暂存证据。程序只更新工作树报告和实验索引，不自动提交或推送。
 
 控制器核对批次、HEAD 和登记摘要，按 token 合并本地尝试回执与 CPU2 启停事件。单独写出的启动请求
 还需启动事件、worker 心跳或结果佐证。status 和交付的 jobs.json 按频率记录 stage_launches 各阶段累计启动数、
@@ -80,7 +80,7 @@ CPU 进程屏蔽 CUDA。回放重新竞争锁。常规提取遇到 CUDA OOM 时�
 GPU worker 至多 4，限制各进程 BLAS 和 OpenMP。可用内存取主机和各级 cgroup 剩余量的最小值，
 保留 16 GiB，按每进程 20 GiB 峰值限制并发，I/O full avg10 超过 10 时不再叠加任务。
 窗口按日载入，日内复用所有条件，统计按信号依次处理，单个完整向量张量约 0.46 GiB。
-CPU2 和 checkout 各预留四频 × 18 GiB 加 5 GiB 及 60000 inode。每频预算覆盖原量和修正约 3.6 GiB、
+CPU2 为计算证据与验收副本预留两份四频容量及 5 GiB 余量，工作树只预留报告和索引空间。每频预算覆盖原量和修正约 3.6 GiB、
 各路各格统计约 5.7 GiB、相似度与模板约 1.2 GiB 及索引、表格和临时空间。恢复时在 CPU2 端扣除
 已复核完整阶段的数组占用。交付前按实物和待复制缺口复查。
 GPU 进程记录显存峰值、批量和重试，CPU 记录 RSS。所有阈值、种子和四个 run 的 SHA 见 [protocol.json](protocol.json)。
@@ -183,10 +183,10 @@ K 取 1、2、3、4、6、8、12、24。每 K 初始化种子 42–46，最多 2
 
 ## 文件与查询
 
-正式交付在 `analysis/mstt_nid_time_audit/report/gpu4-nid16-time-v1/`。CPU2 保留 evidence 原件。
+报告正文在 `analysis/mstt_nid_time_audit/report/gpu4-nid16-time-v1/`。CPU2 保留 evidence 原件。
 每块写入独立暂存目录，带内容清单和 SHA-256 后原子改名。逐阶段 complete.json 绑定登记、上游回执和完整块列表。
 交付前后全量复读，manifest.json 的 payload.files 记录文件字节数、形状、类型、顺序与哈希，
-tensors.json 记录按日期拼接顺序及去掉 NPY 文件头的连续 C 序字节哈希。单文件严格小于 90,000,000 字节。
+tensors.json 记录按日期拼接顺序及去掉 NPY 文件头的连续 C 序字节哈希。日期分块保留随机读取能力。
 每个完整 FP32 向量张量为 `[20,277,1406,16]` 共 498,511,360 数据字节。按日期和信号无损分片。
 不交付原训练窗口、模型 checkpoint 或优化器。
 

@@ -280,8 +280,15 @@ def execute(audit, args, controller):
     write(audit.control / "verified.json", {f"{stage}/{key}": state for (stage, key), state in completed.items()})
     env = runtime_env(task_id="audit-report-" + digest(audit.name)[:20])
     env.update(threads(args.report_threads), CUDA_VISIBLE_DEVICES="", MPLCONFIGDIR=env["TMPDIR"])
-    return subprocess.call([sys.executable, "-m", MODULE + ".report", audit.name], env=env, cwd=code_root(),
-                           pass_fds=(controller.fileno(),))
+    result = subprocess.call([sys.executable, "-m", MODULE + ".report", audit.name], env=env, cwd=code_root(),
+                             pass_fds=(controller.fileno(),))
+    if result not in (0, 1) or not (audit.report/"REPORT.md").is_file():
+        from experiment_delivery import audit_failure
+        audit_failure(audit.report.parents[1].name, ValueError(f"report exited {result}"), batch=audit.name, key="report")
+    if result == 0:
+        from experiment_delivery import originals
+        check(read(originals(audit.report)/"coverage.json")["complete"], "unverified terminal status")
+    return result
 
 
 def main():

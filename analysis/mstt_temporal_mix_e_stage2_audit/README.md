@@ -52,7 +52,7 @@ python -m "$module" report --audit-id "$id"
 - 控制目录为 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_temporal_mix_e_stage2_full_audit/$id`。STOP 停止新派发，在跑的 worker 完成后退出。resume 清除 STOP，按原参数重新发现和校验来源，可附加新的来源或资源参数。首次完整计划尚未形成时请重新用 all。代码、协议、来源或输入变化会使整个批次缓存失效。相同身份仅重做缺失或失效的分片。独立 gpu 要求原计划、固定采样、CPU 静态分解和归档核对均可用。report 只读取当前计划的已验证分片。任何未通过项目都会保留在覆盖表，整批非零退出。
 - 原料在 `$TRAFFICFLOW_TMP_ROOT/trafficflow/audits/$id/{source/TrafficFlow,input/TrafficFlow,cache,workers}`。每次任务日志独立，子进程使用 runtime_env 分配的临时目录。全机 TMP 根始终不变。共享锁沿用现有 UUID 文件名。两卡只在 GPU 阶段选取并锁后复查，物理编号和 UUID 均与外层 CUDA_VISIBLE_DEVICES 取交集。每个 worker 继承控制锁和自己卡上的锁描述符，仅看到本卡 cuda:0。同卡动态补位，不重抢锁。没有空卡或显存不足时记录失败，修复后可降低 `--gpu-slots-per-card` 再 resume。
 - 复制最多 2 路，公共准备 1×8，静态先 8 个历史对照再 20 个候选，最多 20×5，预测 12×8，GPU 2×4×8，报告 1×4。以上为默认上限。affinity 不足时显式降低并发或线程，准备和报告使用 `--prepare-threads`、`--report-threads`。算子变量在启动进程前设置，PyTorch inter-op 为 1，按索引读取无 DataLoader 子进程。
-- 报告在本目录 `report/$id/REPORT.md`，同 ID 再汇总将上次报告留在临时目录 `previous_reports/`。manifest、sources、transfer_manifest、coverage、QC、resource_plan 记录身份、校验、运行资源与缺口。表位于 `tables/`，详细曲线及监控在 `details/<key>/`，逐组数据为 `groups/<key>/<split>/*_error.csv.gz`。class 只在本 key 内解释，hour_class 和 day_class 先时间后类。状态行的 sampling_seed 为数字、mean、std 或 pooled。相对差按差值除以对照绝对值，分母零留空。std 行的差表示两个样本标准差之差。
+- 报告在本目录 `report/$id/REPORT.md`，同 ID 再汇总保留 CPU2 各代原件。工作树只更新报告与实验索引，不自动提交。以下明细均在 CPU2。manifest、sources、transfer_manifest、coverage、QC、resource_plan 记录身份、校验、运行资源与缺口。表位于 `tables/`，详细曲线及监控在 `details/<key>/`，逐组数据为 `groups/<key>/<split>/*_error.csv.gz`。class 只在本 key 内解释，hour_class 和 day_class 先时间后类。状态行的 sampling_seed 为数字、mean、std 或 pooled。相对差按差值除以对照绝对值，分母零留空。std 行的差表示两个样本标准差之差。
 
 ## 审计口径
 

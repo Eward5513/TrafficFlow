@@ -1,4 +1,4 @@
-"""Reconcile the full evidence graph before making a checkout delivery visible."""
+"""Reconcile the full evidence graph against CPU2 originals before publishing the report."""
 
 from collections import defaultdict
 import hashlib
@@ -349,6 +349,9 @@ def build(root, out, reg, jobs, history):
 
 
 def verify_delivery(path, reg):
+    if path == REPORT:
+        from experiment_delivery import originals
+        path = originals(REPORT)
     check(path.resolve() == path, path)
     manifest = unseal(path / "manifest.json")
     check(reg == manifest["registration"], path)
@@ -360,7 +363,7 @@ def verify_delivery(path, reg):
     tensors = read(path / "tensors.json")
     for freq in FREQUENCIES:
         tensor_index(path, freq, tensors[freq])
-    return dict(path=str(REPORT), sha256=sha(path / "manifest.json"), files=len(actual), status="verified")
+    return dict(path=str(path), sha256=sha(path / "manifest.json"), files=len(actual), status="verified")
 
 
 def deliver(root, reg, jobs, history):
@@ -370,8 +373,14 @@ def deliver(root, reg, jobs, history):
     for freq in FREQUENCIES:
         check(chain(root / "evidence", reg, freq) == jobs[freq]["completed"], freq)
         verify_sources(root / "evidence" / freq)
-    if REPORT.exists():
-        result = verify_delivery(REPORT, reg)
+    from experiment_delivery import handoff, originals
+    from experiment_archive import verify, RESULTS, cpu_root, safe
+    try:
+        prior = originals(REPORT)
+    except FileNotFoundError:
+        prior = None
+    if prior:
+        result = verify_delivery(prior, reg)
     else:
         check(not (control() / "accepted.json").exists(), "lost accepted report")
         summary = root / "pending" / uuid.uuid4().hex
@@ -383,30 +392,22 @@ def deliver(root, reg, jobs, history):
         seal(summary / "manifest.json", data)
         files["manifest.json"] = summary / "manifest.json"
         record(files["manifest.json"])
-        pending = REPORT.parent / ("."+BATCH+".pending")
-        check(pending.resolve() == pending, pending)
-        owner = control() / "delivery.json"
-        check(not pending.exists() or owner.exists(), f"unowned staging directory {pending}")
-        bind(owner, dict(registration=reg, destination=str(REPORT)))
-        needed = {}
-        for key, src in files.items():
-            target = pending / key
-            check(target.resolve() == target, target)
-            expected = data["files"][key]["sha256"] if key != "manifest.json" else sha(src)
-            if not target.exists() or sha(target) != expected:
-                needed[target] = src
-        stats = os.statvfs(HERE)
-        check(stats.f_bavail*stats.f_frsize > sum(p.stat().st_size for p in needed.values()) + 2*GIB
-              and stats.f_favail > len(needed)*2, "insufficient checkout space or inodes")
-        for target, src in needed.items():
+        generation = summary.name
+        location = RESULTS/"audits"/HERE.name/BATCH/"products"/"report"/"all"/generation
+        pending = safe(cpu_root(), location)
+        pending.mkdir(parents=True)
+        for name, src in files.items():
+            target = safe(pending, name)
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(target.suffix+".tmp")
-            check(tmp.resolve() == tmp, tmp)
-            shutil.copyfile(src, tmp)
-            os.replace(tmp, target)
-        result = verify_delivery(pending, reg)
+            mounts()
+            shutil.copyfile(src, target)
+        verify_delivery(pending, reg)
         mounts()
-        check(identity() == reg["identity"] and not REPORT.exists(), "delivery identity or destination changed")
-        os.rename(pending, REPORT)
+        check(identity() == reg["identity"], "delivery identity changed")
+        runs = [read(pending/f/"bind/train_source/source.json")["run"] for f in FREQUENCIES]
+        item = handoff(pending, REPORT, batch=BATCH, generation=generation, runs=runs,
+                       reports=["REPORT.md"], scope="四频冻结与逐路张量复核通过")
+        result = verify_delivery(verify(item["archive"]), reg)
+        bind(control()/"delivery.json", dict(registration=reg, delivery=item))
     bind(control() / "accepted.json", result)
     return result

@@ -85,7 +85,8 @@ def stage_run(study, key, job, archive, out):
     for field in ("experiment_id", "run_id"):
         value = job[field]
         check(value and Path(value).name == value and value != "..", f"invalid {field}: {value}")
-    canonical = canonical_parent(study.source, job) / job["run_id"]
+    from data_root import resolve_training
+    canonical = resolve_training(canonical_parent(study.source, job) / job["run_id"], study.source/job["relative"])
     require(job["relative"], canonical.relative_to(study.source).as_posix(), "canonical run")
     run = checked_path(study.source, job["relative"])
     files = frozen_inventory(study, key, job, archive=archive, out=out)

@@ -15,7 +15,10 @@ from pathlib import Path
 import numpy as np
 
 RESULTS = Path("/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s")
-OUTPUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUTPUT = scratch("mstt_mixed_norm_e_20261202")
 PERIODS = ("30min", "1h", "2h", "day")
 CONTROL = "state_aux_gate_d128_projected_all_train_sampling43_monitor"
 EXPERIMENT = "state_aux_gate_d128_projected_all_train_sampling43_mixed_norm_e_monitor"
@@ -365,7 +368,8 @@ def input_rows(period: str, label: str, run: Path) -> list[dict]:
 
 
 def control_input_rows(period: str) -> list[dict]:
-    audit = Path(__file__).resolve().parents[1] / "mstt_level4_diagnostics_20261202" / "input_scale_audit.csv"
+    from experiment_archive import evidence
+    audit = evidence("analysis/mstt_level4_diagnostics_20261202/input_scale_audit.csv")
     rows = []
     with audit.open(newline="", encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
@@ -479,6 +483,8 @@ def main() -> None:
         write_csv(OUTPUT / f"{name}.csv", rows)
     text = report(runs, tables)
     (OUTPUT / "COMPARISON_REPORT.md").write_text(text + "\n", encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUTPUT, "mstt_mixed_norm_e_20261202")
     print(f"wrote {OUTPUT}", flush=True)
 
 

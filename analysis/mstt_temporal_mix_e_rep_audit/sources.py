@@ -32,7 +32,8 @@ def archive_one(control, job):
     key, run = job["key"], job["run_id"]
     status = control / "archive.json"
     try:
-        path = canonical_parent(output_root(), job) / run
+        from data_root import resolve_training
+        path = resolve_training(canonical_parent(output_root(), job) / run, job["official_run"])
         require(path.resolve(), path, "canonical run path")
         require(str(path), job["official_run"], "published run")
         mount(output_root(), canonical=True)
@@ -56,6 +57,8 @@ def archive_one(control, job):
         immutable(receipt, dict(relative_path=rel, key=key, run_id=run, files_sha256=files,
                                 identity=archive.identity(path, job, run), mount_source=device["source"]))
         require(archive.inventory(path), read(receipt)["files_sha256"], "archive verification")
+        from experiment_delivery import register_training
+        register_training(path, batch=job.get("batch_id") or os.environ.get("TRAFFICFLOW_BATCH_ID"))
         job["inventory_sha256"] = sha(receipt)
         archive.update_status(status, key, dict(status="archived_on_cpu2", publication=publication,
                               run_id=run, receipt_sha256=sha(receipt), files=len(files), relative_path=rel))
@@ -161,7 +164,8 @@ def package(study, job, sources):
 
     def verify(directory):
         check(directory.resolve() == directory and not any(p.is_symlink() for p in directory.iterdir()), directory)
-        if not directory.is_relative_to(study.prior.report):
+        from experiment_archive import cpu_root, RESULTS
+        if not directory.is_relative_to(cpu_root()/RESULTS/".audit-work"):
             root = study.root if directory.is_relative_to(study.root) else study.input
             require(directory.stat().st_dev, root.stat().st_dev, "classification storage")
         manifest, _, _, value = load_package(directory, frequency=freq, preprocess=job["preprocess"],
@@ -176,7 +180,8 @@ def package(study, job, sources):
                  study.prior.report/"classification"/leaf):
         try:
             if path != target:
-                install_package(path, target, verify)
+                from analysis.mstt_temporal_mix_e_stage2_audit.common import label_package
+                install_package(label_package(path), target, verify)
             return dict(manifest_sha256=verify(target), source=str(target))
         except Exception as exc:
             reasons.append(str(exc))
@@ -232,6 +237,7 @@ def stage(study, mounts):
             check(job["status"] not in queue.ACTIVE, "worker still active")
         try:
             check(not errors.get(freq), errors.get(freq))
+            from data_root import training_candidates
             parent = canonical_parent(output_root(), job)
             check(parent.resolve() == parent, parent)
             existing_parent = next(p for p in (parent, *parent.parents) if p.is_dir())
@@ -253,11 +259,12 @@ def stage(study, mounts):
             job.update(binding=binding, ready=True)
             existing = queue.canonical_result(job, output_root(), job["run_id"] if study.d80 or matrix.exists() else None)
             if existing:
-                job.update(run_id=existing.name, official_run=str(existing), status="completed", reason="accepted")
+                job.update(run_id=existing.name, result_rel=str(existing.relative_to(output_root())), official_run=str(existing), status="completed", reason="accepted")
                 archive_one(ops, job)
             else:
                 check(not job.get("official_run"), "published run disappeared")
-                check(not any(p.is_dir() and not p.name.startswith(".") for p in parent.glob("*")),
+                check(not any(p.is_dir() and not p.name.startswith(".") for leaf in training_candidates(parent/"probe")
+                              for p in leaf.parent.glob("*")),
                       f"unverified existing result in {parent}")
                 job.update(status="queued", failure_count=0, reason="verified")
             immutable(ops/"bindings"/(key+".json"), dict(run_id=job["run_id"], binding=binding))

@@ -113,8 +113,8 @@ all、resume 和独立 report 汇总前均按已绑定来源复核。D80 校验 
 汇总输入核验失败时返回 5，原因见 `control/report_failure.json` 和本轮暂存记录，控制器不读取旧 coverage。
 resume 也会在恢复前检查原清单，并在保存配对前拒绝已绑定来源丢失或变更。
 
-交付在 `report/gpu4-rep-d80-st16-nojh-v1/`。核对 REPORT.md、coverage.json、QC.json、
-manifest.json、sources.json、tables/index.json 与 delivery.json。沿用下文 90,000,000 字节分片和重组校验。
+报告在 `report/gpu4-rep-d80-st16-nojh-v1/`。核对 REPORT.md，随后在 CPU2 核对 coverage.json、QC.json、
+manifest.json、sources.json、tables/index.json 与 delivery.json。依据原始大小与 SHA-256 校验。
 完整原件保留 CPU2。仅全链路验收成功并交付才报 complete。其余检查失败或被阻塞均须检查
 partial/blocked 状态与失败原因。入口不提交、不推送。
 
@@ -227,10 +227,7 @@ interop 1，训练使用原数据加载方式。训练、收尾与发布达到�
   冻结减少可训练参数，保持推理宽度。五个抽样 seed 无法估计独立训练方差。
   不凭交互能量或局部梯度单独推断补偿、可压缩性或因果效应。
 
-最终目录为本 README 旁的 `report/gpu4-rep-w112-frozen96-v1/`。先保存明细再生成 REPORT.md、
+报告目录为本 README 旁的 `report/gpu4-rep-w112-frozen96-v1/`。在 CPU2 保存明细与 REPORT.md、
 summary.json、coverage.json、QC.json、manifest.json、sources.json、probes、classification、tables 和
 delivery.json。tables/index.json 列出字段与行数。训练、发布、归档、历史覆盖、十二项冻结证明及各审计
-状态分别统计。任何必需检查失败或被阻塞均不得报完整。大文件按 delivery.json 的 parts 顺序在 CPU2
-逐字节拼接，校验各片及整文件大小与 SHA-256。每片不超过 90,000,000 字节。仅交付审计结果，
-不提交训练 checkpoint、完整预测或缓存。执行授权后另行核对文件与新增 blob 大小，单独提交本批结果。
-入口不自动提交或推送。
+状态分别统计。任何必需检查失败或被阻塞均不得报完整。CPU2 以 delivery.json 验收完整原件，保留旧版分片读取。工作树只写分析报告与实验索引。入口不自动提交或推送。

@@ -82,7 +82,7 @@ def describe_d80(study, coverage, tables, out):
               "历史模型未做本批干预，不报告未经配对的历史差值。D80 的 JointHour 与 Adaptive 均不存在。",
               "", "训练在线 MAE 包含参数更新和 dropout，不能与 eval MAE 直接相减解释泛化。"
               "cost 记录原训练与正式评价耗时，含数据读取和归档采集。replay_cost 另含回放核验，同轮只计一次。"
-              "逐种子与功能明细见 tables/functional，表格索引、分片和重组见 tables/index.json 与 delivery.json。"]
+              "逐种子与功能明细见 tables/functional，CPU2 表格索引与文件清单见 tables/index.json 与 delivery.json。"]
     if coverage["failures"]:
         lines += ["", "## 失败和缺失", ""]
         for key, stage, reason in sorted({(r["key"], r["stage"], str(r.get("reason") or "缺少已验证分片"))

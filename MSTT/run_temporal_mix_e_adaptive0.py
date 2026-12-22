@@ -307,10 +307,14 @@ def visible_dir(job: dict) -> Path | None:
         config["train_sampling_seed"] = int(job["train_sampling_seed"])
         config["model_seed"] = int(job["model_seed"])
         official = resolve_output_root(config, explicit_conservation=False)
-        visible = Path(mstt_locations(config, job["task"], job["penetration"], official)["visible"])
+        if job.get("result_rel"):
+            config["result_rel"] = job["result_rel"]
+        places = mstt_locations(config, job["task"], job["penetration"], official)
+        job["result_rel"] = str(places["result_rel"])
+        visible = Path(places["visible"])
     except (OSError, ValueError, SystemExit) as exc:
         log_line(f"run directory lookup failed {job['job_key']}: {exc}")
-        return None
+        raise
     return visible if visible.exists() else None
 
 
@@ -318,16 +322,17 @@ def published_complete(job: dict) -> Path | None:
     """A published run of this experiment and dataset. This id is not an older Adaptive0 or E run."""
     from MSTT.trainer import run_is_complete
 
-    root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
-    pattern = f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_{int(job['model_seed'])}/*"
-    matches = [
-        path for path in root.glob(pattern)
-        if "_smoke" not in path.parts and path.is_dir() and run_is_complete(path)
-    ]
-    for path in matches:
-        if path.name == str(job["run_id"]):
+    from experiment_delivery import register_training
+    visible_dir(job)
+    if not job.get("result_rel"):
+        raise ValueError(f"missing locked path for {job['job_key']}")
+    path = output_root()/job["result_rel"]
+    if path.name == str(job["run_id"]) and path.is_dir() and run_is_complete(path):
+        from MSTT.run_contract import assess_run
+        if assess_run(path, run_id=path.name, epochs=100)["phase"] == "complete":
+            register_training(path, batch=os.environ.get("TRAFFICFLOW_BATCH_ID", "mstt_temporal_mix_e_adaptive0"))
             return path
-    return matches[0] if matches else None
+    return None
 
 
 def completion(job: dict) -> tuple[bool, str]:
@@ -343,7 +348,7 @@ def completion(job: dict) -> tuple[bool, str]:
     job["run_directory"] = directory.as_posix()
     verdict = assess_run(directory, run_id=str(job["run_id"]), epochs=100)
     if verdict["phase"] == "complete":
-        return True, "run contract complete"
+        return False, "formal publication and archival pending"
     return False, str(verdict.get("reason") or verdict["phase"])
 
 
@@ -352,7 +357,7 @@ def prepare(job: dict) -> str:
     from MSTT.run_contract import assess_run
 
     published = published_complete(job)
-    if published is not None and published.name != str(job["run_id"]):
+    if published is not None:
         job["run_directory"] = published.as_posix()
         job["status"] = "completed"
         job["failure_reason"] = None
@@ -363,9 +368,7 @@ def prepare(job: dict) -> str:
     if directory is not None:
         job["run_directory"] = directory.as_posix()
     if phase == "complete":
-        job["status"] = "completed"
-        job["failure_reason"] = None
-        return "completed"
+        phase = "finish"
     if phase == "resume":
         job["mode"] = "train"
         job["resume"] = True
@@ -377,7 +380,9 @@ def prepare(job: dict) -> str:
         job["status"] = "pending"
         return "pending"
     if phase == "fresh":
+        job.pop("result_rel", None)
         job["run_id"] = new_run_id("MSTT", job["dataset_id"])
+        visible_dir(job)
         job["run_directory"] = None
         job["mode"] = "train"
         job["resume"] = False
@@ -413,7 +418,7 @@ def launch(job: dict, gpu: int) -> subprocess.Popen:
             "--model-seed", str(job["model_seed"]),
             "--experiment-id", job["experiment_id"],
             "--monitor-enabled", "true",
-            "--run-id", job["run_id"],
+            "--run-id", job["run_id"], "--result-rel", job["result_rel"],
             "--device", "cuda:0",
         ]
         if job.get("resume"):
@@ -423,6 +428,7 @@ def launch(job: dict, gpu: int) -> subprocess.Popen:
                 raise RuntimeError(f"{job['job_key']} was marked resume without last_checkpoint.pt")
             command.extend(["--resume", str(checkpoint)])
     env = dict(os.environ)
+    env.setdefault("TRAFFICFLOW_BATCH_ID", "mstt_temporal_mix_e_adaptive0")
     env["CUDA_VISIBLE_DEVICES"] = str(gpu)
     env["PYTHONUNBUFFERED"] = "1"
     for name in ("MSTT_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):

@@ -152,7 +152,10 @@ def execute(study, command, controller):
     env.update(threads(args.report_threads), CUDA_VISIBLE_DEVICES="", MPLCONFIGDIR=env["TMPDIR"])
     code = subprocess.call([sys.executable, "-m", AUDIT+".report", study.name], env=env,
                            cwd=code_root(), pass_fds=(controller.fileno(),))
-    summary = read(study.report / "coverage.json") if code in (0, 3) else {}
+    from experiment_delivery import originals, audit_failure
+    if code not in (0, 3):
+        audit_failure(study.report.parents[1].name, ValueError(f"report exited {code}"), batch=study.name, key="report")
+    summary = read(originals(study.report) / "coverage.json") if code in (0, 3) else {}
     update(study, "complete" if not code else "incomplete", exit_code=code, completion=summary.get("completion"))
     return code
 
@@ -163,6 +166,7 @@ def main():
     os.environ.update(threads(1))
     command = arguments()
     study = Study(command.batch_id)
+    os.environ["TRAFFICFLOW_BATCH_ID"] = study.name
     if command.command == "query":
         from analysis.mstt_temporal_mix_e_stage2_audit.query import query
         return query(study, command)

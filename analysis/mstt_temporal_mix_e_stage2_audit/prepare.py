@@ -267,7 +267,8 @@ def prepare(audit, freq, out):
                 require(sha(prior / name), old["files"][name], name)
                 require(sha(out / name), old["files"][name], f"regenerated order {name}")
             for name in ("windows.csv", "gradient_windows.csv", "permutations.json"):
-                shutil.copyfile(prior / name, out / name)
+                from .common import source_file
+                shutil.copyfile(source_file(prior / name), out / name)
             reused = dict(prior_probes=True)
         except (OSError, KeyError, ValueError) as exc:
             reused = dict(prior_probes=False, pairing_error=str(exc))

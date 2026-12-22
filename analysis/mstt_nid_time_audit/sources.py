@@ -201,7 +201,8 @@ def classes(freq, run, ids):
            embedding_sha256=m["embedding_sha256"])
     check(m["run_dir"].endswith("/" + run.relative_to(output_root()).as_posix()), directory)
     table = list(rows(directory / "assignments.csv"))
-    labels = np.load(directory / "assignments.npy", allow_pickle=False)
+    from analysis.mstt_temporal_mix_e_stage2_audit.common import source_file
+    labels = np.load(source_file(directory / "assignments.npy"), allow_pickle=False)
     check(array_sha256(labels) == m["assignment_sha256"] and
           [int(r["row"]) for r in table] == list(range(N)) and [r["edge_id"] for r in table] == ids
           and [int(r["class_id"]) for r in table] == labels.tolist()

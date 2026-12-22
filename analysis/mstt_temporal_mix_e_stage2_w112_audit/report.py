@@ -120,7 +120,6 @@ def table_index(out):
     for file in sorted(out.rglob("*")):
         if not file.is_file():
             continue
-        check(file.stat().st_size < 90*1024**2, file)
         if file.name.endswith((".csv", ".csv.gz")):
             opener = gzip.open if file.suffix == ".gz" else open
             with opener(file, "rt", encoding="utf-8", newline="") as stream:
@@ -137,7 +136,8 @@ def main():
     study = Study(sys.argv[1]).load()
     done = read(study.control / "verified.json")
     report = study.report
-    out = report.with_name(f".{study.name}.{time.time_ns()}")
+    from experiment_archive import scratch
+    out = scratch(report.parents[1].name, study.name)/str(time.time_ns())
     out.mkdir(parents=True)
     write(out / "sources.json", study.sources)
     write(out / "resource_plan.json", study.config["resources"])
@@ -166,12 +166,8 @@ def main():
                                 staging_errors=read(out / "transfer_manifest.json")["errors"]))
     describe(study, out, tables, coverage)
     table_index(out)
-    if report.exists():
-        require(read(report / "manifest.json")["args"]["batch_id"], study.name, "unrelated report")
-        backup = study.root / "previous_reports" / str(time.time_ns())
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(report, backup)
-    out.rename(report)
+    from analysis.mstt_temporal_mix_e_stage2_audit.common import finish_report
+    finish_report(study, out, "W112 完整" if flags["overall_complete"] else "W112 部分结果，缺项见 QC")
     print(flags, report / "REPORT.md", flush=True)
     return 0 if flags["overall_complete"] else 3
 

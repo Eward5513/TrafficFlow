@@ -25,6 +25,8 @@ def publish(runs: list[dict[str, Any]], summaries: list[dict[str, Any]], failure
     report = _report(tables, headline, qc, runs, summaries)
     (OUT / "REPORT.md").write_text(report, encoding="utf-8")
     (OUT / "CONCLUSION.md").write_text(_conclusion(tables, headline, qc), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_ad32_error_structure_audit")
     (OUT / "README.md").write_text(_readme(), encoding="utf-8")
     evidence = _evidence()
     write_csv(OUT / "evidence_index.csv", evidence)

@@ -54,7 +54,7 @@ bash MSTT/run_temporal_mix_e_stage2_w112.sh query --source-id 30min/width112 --s
 ```
 
 - stop 写 STOP，停止派新任务，等待活跃进程结束。待控制器退出再 resume。恢复沿用 settings.json、原 run_id 和资源参数，校验代码、路径和旧清单身份。按已有产物决定续训、收尾或仅发布，已通过身份与文件摘要检查的审计分片可复用。
-- report 只复核已有分片和重新汇总。query 读取报告的固定道路表与全量窗口索引。相同频率的 `30min/width112` 和 `30min/stage2_96` 共用标签，分开绑定 checkpoint。可用 `--road-id '道路原始字符串'` 替换 --node。train 限 42，validation / test 可用 42–46。窗口与节点下标从 0 开始，追加 `--end-window 10 --end-node 50` 按左闭右开范围分片导出到临时审计目录的 exports/。每步 q=24×官方休息标记+slot//12，联合类为 48×空间类+q。
+- report 只复核已有分片和重新汇总。query 按清单读取 CPU2 的固定道路表与全量窗口索引。工作树只更新报告与实验索引，不自动提交。相同频率的 `30min/width112` 和 `30min/stage2_96` 共用标签，分开绑定 checkpoint。可用 `--road-id '道路原始字符串'` 替换 --node。train 限 42，validation / test 可用 42–46。窗口与节点下标从 0 开始，追加 `--end-window 10 --end-node 50` 按左闭右开范围分片导出到临时审计目录的 exports/。每步 q=24×官方休息标记+slot//12，联合类为 48×空间类+q。
 - 控制目录为 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/mstt_temporal_mix_e_stage2_w112/gpu3-stage2-nid32-st24-pe8-d112/`。查看 controller-*.log、pipeline.json、status.json、state.json、archive.json、pairs/ 和分片状态。重型缓存及审计日志位于同根 `trafficflow/audits/mstt_temporal_mix_e_stage2_w112/<batch-id>/`。
 - 报告位于 `analysis/mstt_temporal_mix_e_stage2_w112_audit/report/gpu3-stage2-nid32-st24-pe8-d112/REPORT.md`。coverage.json 区分训练、最终评估与发布、新审计、历史比较、报告和总体完成。QC.json、sources.json、resource_plan.json、manifest.json 与 tables/index.json 用于查缺和追溯。
 - 完整目标为 4 个新训练、12 个历史来源、24 个 CPU 权重角色、240 份逻辑归档、4 个新 GPU 模型、20 次完整验证遍历、160 项数值核对、124 个新条件和 80 条梯度窗口。历史 GPU 复用另计。按流入选择主权重，按损失选择辅助权重。每模型 128 条固定验证 probe，20 条梯度窗口来自其中。历史协议不匹配时保留 NA。

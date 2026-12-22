@@ -51,7 +51,7 @@ def record(path):
     import numpy as np
 
     size = path.stat().st_size
-    check(not path.is_symlink() and 0 < size < SPEC["file_limit"], (path, size))
+    check(not path.is_symlink() and 0 < size, (path, size))
     info = dict(bytes=size, sha256=sha(path))
     if path.suffix == ".npy":
         arr = np.load(path, mmap_mode="r", allow_pickle=False)

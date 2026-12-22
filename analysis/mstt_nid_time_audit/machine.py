@@ -110,14 +110,15 @@ def capacity(jobs):
         retained += min(per_freq, used)
     records = {}
     for name, parent in (("bulk", root_dir()), ("delivery", HERE)):
-        request = peak - (retained if name == "bulk" else 0)
-        inodes = max(1000, 60000 - (count if name == "bulk" else 0))
+        request = 2*peak-retained if name == "bulk" else 12_000_000
+        inodes = max(1000, 120000-count) if name == "bulk" else 128
+        margin = 5*GIB if name == "bulk" else 0
         stats = os.statvfs(parent)
         free = stats.f_bavail*stats.f_frsize
-        check(free >= request + 5*GIB and stats.f_favail >= inodes,
-              f"{parent}: need {request+5*GIB} bytes and {inodes} inodes, have {free}, {stats.f_favail}")
+        check(free >= request+margin and stats.f_favail >= inodes,
+              f"{parent}: need {request+margin} bytes and {inodes} inodes, have {free}, {stats.f_favail}")
         records[name] = dict(free=free, inodes=stats.f_favail, peak=peak, needed=request,
-                             needed_inodes=inodes, margin=5*GIB)
+                             needed_inodes=inodes, margin=margin)
     return records
 
 

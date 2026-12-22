@@ -73,6 +73,9 @@ def roots():
             raise
         raise MountWait("CPU2 disappeared while verifying the mount") from exc
     check(archive["source"] == bulk_mount["source"], "bulk NFS export differs from CPU2")
+    os.environ["TRAFFICFLOW_CPU2_OUTPUT_ROOT"] = str(cpu2)
+    os.environ["TRAFFICFLOW_CPU2_MOUNT_SOURCE"] = archive["source"]
+    os.environ["TRAFFICFLOW_BATCH_ID"] = BATCH
     if gpu4:
         os.environ["TRAFFICFLOW_DATA_ROOT"] = str(cpu2)
     check(not data_root().is_relative_to(code_root()), "data root in checkout")
@@ -123,6 +126,7 @@ def identity():
 
 def plan(cpu2, root):
     old = code_root()/"analysis/mstt_temporal_mix_e_stage2_audit/report"/PRIOR/"transfer_manifest.json"
+    check(sha(old) == read(OLD/"manifest.json")["prior_transfer_sha256"], "transfer manifest mismatch")
     mapped = read(old)["mapped_bytes_estimate"]
     # Dual captures, evaluation, four large joint tables and five full witnesses, staging during publication.
     runs = 28*8 + 4*18
