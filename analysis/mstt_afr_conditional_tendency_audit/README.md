@@ -1,5 +1,7 @@
 # CPU2 冻结 AFR 条件胜率与路由收益审计
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 批次 `timee_afr_conditional_tendency_cpu2`，协议 `afr_conditional_tendency_v2`。只允许另行授权后在 CPU2 正式执行。这里没有实测结果。代码独立于旧 AFR 实现扫描目录，读旧批次、写新批次。不需要先完成 expert_function，不运行旧 worker、神经网络前向、训练或 GPU 调度。
 
 ## 在 CPU2 准备会话
@@ -102,7 +104,7 @@ git status --short --branch
 - affinity 和 cgroup 配额取小，至少为控制器留一核，算子总量还受 120 和 --cpus（默认 120）约束。worker CPU 集互斥，禁止嵌套并行，BLAS、NumExpr、Torch inter-op 各 1。默认控制器 1 线程。进程数取阶段、用户、待办、CPU、内存、磁盘准入最小值，CPU 紧张可再降线程。
 - 读取共享 resources 的底层可用字节、总量与 CPU 数，本审计独立计算。MemAvailable 与各级 cgroup 剩余额取小，保留 max(128 GiB, 有效总量 15%) 和控制器 8 GiB。阶段初始 worker 合计上限为余额与 960 GiB 的较小者。每次派发再从实时余额扣活动任务尚未使用的预留与新任务预留，RSS 不可读按零占用。余量减少时等待，空闲仍不足则 blocked。进度点检查峰值，超限留现场。无内核硬隔离，上限不表示实际峰值、耗时或满载保证。
 - 已保留的缓存与明细体现在当前剩余空间。scratch 另留 6 GiB 和表中各在途任务预算，输出、归档各留 1 GiB，按设备合并。报告再留非 prepare 文件总量的 1.2 倍，交付另留原件的两倍。查 operations 会话的 plan、阶段 JSON、events.jsonl、status 与 worker 进度，核对实际进程峰值、线程分配、RSS、CPU 秒、墙钟、读写字节、限流和失败原因。execution.json 记录报告前阶段，resources.csv 包含各收据的原执行配置。报告与交付耗用看最终 status。
-- O/operations 记录每次计划、事件与来源，O/barriers 封存全局锁。T 按阶段、对象、评分侧（仅 score）、签名和代次保存请求、进度、worker.log、缓存与原子收据。签名绑定方案、源码、版本、根、来源和上游收据。恢复逐文件检查 SHA，失败代次保留，新代次重做该阶段及失效下游。保留 T 至交付及授权提交完成。完整原件交付失败时复用已验收报告。O 上的未拆分原件不删除。Git 交付复用 delivery，单片至多 89,999,999 字节。按 artifact_manifest.json 中每条记录的 parts 顺序在 Git 外二进制串接，先验各片 bytes、sha256，再验重组原件同两字段。无 parts 的文件直接核验。禁止加入 T、旧候选、训练数据或权重。本批次无正式训练。日后若另行授权训练，完整原始发布目录按相同相对路径归档至 CPU2，已在 CPU2 则核验原位归档。
+完整原件保留在 CPU2，按代次核验和检索。
 
 ## 估计与读表
 

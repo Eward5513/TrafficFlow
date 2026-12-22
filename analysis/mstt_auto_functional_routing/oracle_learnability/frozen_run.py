@@ -389,8 +389,7 @@ class Batch:
             destination = self.archive/name/result["generation"]
             require(destination.resolve() == destination, "archive symlink")
             self.heartbeat("archiving "+name)
-            deliver(folder, destination)
-            status["archive"] = str(destination)
+            status["archive"] = str(deliver(folder, destination))
             self.unchanged()
         else:
             self.errors[stage] = str(folder/"BLOCKERS.md")

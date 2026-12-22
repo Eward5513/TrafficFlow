@@ -98,6 +98,13 @@ def verified(stage,key,sig):
             return False
     if stage=='inventory':
         return inventory_unchanged(folder)
+    if stage in ("delivery", "commit"):
+        from experiment_delivery import accepted
+        info = read(folder/(stage+".json"))
+        if not accepted(info.get("delivery"), committed=stage == "commit"):
+            return False
+        if stage == "commit" and (not (OPS/"commit.json").exists() or read(OPS/"commit.json") != info):
+            return False
     if stage=='delivery':
         from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import verify_archive
         dest = Path(read(folder/'delivery.json')['path'])
@@ -147,7 +154,9 @@ def worker(attempt):
         require(files and read(OPS/'plan.json')['code']==fingerprints(),'empty or changed work')
         write(OPS/'receipts'/stage/(key+'.json'),dict(**req,folder=str(folder),files=files,finished=now()))
         note(phase='complete',task=req['task'])
-    except BaseException:
+    except BaseException as exc:
+        from experiment_delivery import audit_failure
+        audit_failure(AREA.name, exc, batch=BATCH, key=stage+'/'+key)
         write(attempt/'failure.json',dict(task=req['task'],folder=str(folder),time=now(),error=traceback.format_exc()))
         raise
 
@@ -202,7 +211,7 @@ def controller(fd,resume):
                 tasks=graph,limits=LIMITS,memory_per_task_gib=MEM,policy=POLICY)
     require(list(plan['counts'].values())==[80,80,100],plan['counts'])
     require(res['free_gib'][str(dr.tmp_root())]>160 and res['free_gib'][str(dr.output_root())]>100
-            and res['free_gib'][str(ROOT)]>64,'insufficient disk space')
+            and shutil.disk_usage(ROOT).free>12_000_000,'insufficient disk space')
     write(OPS/'plan.json',plan)
     write(OPS/'plans'/(uuid4().hex+'.json'),plan)
     print(now(),'plan',plan['head'],plan['counts'],res,flush=True)
@@ -274,7 +283,11 @@ def controller(fd,resume):
             status('failed',stage)
             return 2
     require(len(completed)==total and (OPS/'commit.json').is_file(),'missing final receipt')
-    status('complete','commit',commit=read(OPS/'commit.json'))
+    from experiment_delivery import accepted
+    final = read(OPS/"commit.json")
+    require(final == read(product("commit")/"commit.json") and accepted(final["delivery"], committed=True)
+            and final["commit"] == final["delivery"]["commit"], "invalid final receipt")
+    status("complete", "commit", commit=final)
     return 0
 
 def main():

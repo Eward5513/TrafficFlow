@@ -3,7 +3,7 @@
     python -m analysis.mstt_tod_hourly_cpu_audit.run_all --max-cpus 90 --resume --publish
 
 The process moves into one user scope with TasksMax=90, then binds itself and every child to at most 90
-logical CPUs. A second launcher exits while the lock is held. ``--publish`` commits and pushes this
+
 directory only, after the report exists and every shard succeeded.
 """
 
@@ -198,21 +198,18 @@ def run_pool(jobs: list[Job], cap: int, cg: Path, state: dict) -> None:
     state["failures"] = failures
 
 
-def publish() -> str:
-    env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "pack.threads", "GIT_CONFIG_VALUE_0": "1"}
-    subprocess.run(["git", "add", "--", PKG.replace(".", "/")], cwd=CODE, check=True, env=env)
-    message = "MSTT TOD hourly CPU audit: frozen 5-minute versus clock-hour sharing on eight Adaptive32 runs"
-    subprocess.run(["git", "commit", "-q", "-m", message], cwd=CODE, check=True, env=env)
-    subprocess.run(["git", "push"], cwd=CODE, check=True, env=env)
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=CODE, capture_output=True, text=True, check=True, env=env).stdout.strip()
+def publish(commit: bool, scope: str):
+    from experiment_delivery import deliver
+    return deliver(C.OUT, CODE / PKG.replace(".", "/"), commit=commit, scope=scope)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-cpus", type=int, default=C.TASKS_MAX)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", action="store_true", help="Commit verified Markdown and index locally")
     args = parser.parse_args()
+    os.environ["TRAFFICFLOW_AUDIT_CONTROLLER"] = PKG
     cap = min(args.max_cpus, C.TASKS_MAX)
     reexec(cap)
     chosen = bind_cpus(cap)
@@ -235,17 +232,23 @@ def main() -> None:
     state["complete"] = sum(1 for job in jobs if job.done())
     state["expected"] = len(jobs)
     C.write_json(C.OUT / "tables" / "resource.json", state)
-    subprocess.run([sys.executable, "-m", f"{PKG}.analyze"], cwd=CODE, check=False,
+    subprocess.run([sys.executable, "-m", f"{PKG}.analyze"], cwd=CODE, check=True,
                    env={**os.environ, "PYTHONPATH": CODE.as_posix()})
-    subprocess.run([sys.executable, "-m", f"{PKG}.report"], cwd=CODE, check=False,
+    subprocess.run([sys.executable, "-m", f"{PKG}.report"], cwd=CODE, check=True,
                    env={**os.environ, "PYTHONPATH": CODE.as_posix()})
     print(f"[audit] done wall={wall:.0f}s peak={state['peak']} failures={state['failures']}", flush=True)
     if state["failures"]:
+        publish(False, f"部分失败 {state['failures']}")
         raise SystemExit(f"failed jobs: {state['failures']}")
-    if args.publish:
-        sha = publish()
-        print(f"[audit] published {sha}", flush=True)
+    receipt = publish(args.publish, "科学检查与覆盖见报告")
+    print(f"[audit] index={receipt['index']} local commit={receipt['commit']}", flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (Exception, SystemExit) as exc:
+        if not isinstance(exc, SystemExit) or exc.code:
+            from experiment_delivery import audit_failure
+            audit_failure("mstt_tod_hourly_cpu_audit", exc)
+        raise

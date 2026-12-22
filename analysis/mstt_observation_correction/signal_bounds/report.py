@@ -1,18 +1,15 @@
-"""Build one self-contained generation on CPU2, then verify a lossless Git delivery."""
+"""Build one self-contained generation on CPU2, then deliver the verified narrative and index."""
 import shutil
 import time
-from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import PART,deliver,verify_archive
+from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import verify_archive
 from .common import *
 from .summary import summarize,matches
 
 def attach(source,dest):
     dest.parent.mkdir(parents=True,exist_ok=True)
     require(source.is_file() and not dest.exists(),source)
-    if source.stat().st_dev==dest.parent.stat().st_dev and source.is_relative_to(OUT):
-        os.link(source,dest)
-    else:
-        shutil.copyfile(source,dest)
-        require(sha(source)==sha(dest),source)
+    shutil.copyfile(source,dest)
+    require(sha(source)==sha(dest),source)
 
 def overview(result,info,params,matched):
     s = info['summary']
@@ -81,7 +78,7 @@ def overview(result,info,params,matched):
             lines.append(f"| {r['freq']} | {r['kind']} | {r['supported']}/{r['groups']} | {r['val_median_diff']} | {r['test_median_diff']} | {r['median_same_direction']} |")
     lines.extend(['','每个日块含零值与负预测。相同日期五采样共享物理真值，重叠窗和不同抽样均不能视作独立日期。'
                   '验证曾用于上游选轮，测试日已用于科研探索。区间只按训练日校准，测试不改规则。'
-                  '不同 Oracle 的机会集合不同，不能直接相除。详见 [字段与重建](FIELDS.md) 和各 split 表。'])
+                  '不同 Oracle 的机会集合不同，不能直接相除。字段说明与各 split 表见 CPU2 归档。'])
     return '\n'.join(lines)
 
 def report(folder):
@@ -151,64 +148,39 @@ def report(folder):
     write(folder/'artifact_manifest.json',dict(batch=BATCH,generation=folder.name,files=files))
 
 def delivery(folder):
-    src = product('report')
+    from experiment_archive import verify
+    from experiment_delivery import handoff
+    src = product("report")
     dst = DEST/src.name
-    manifest = read(src/'artifact_manifest.json')
-    size = sum(v['bytes'] for v in manifest['files'])
-    require(shutil.disk_usage(ROOT).free>size*3+2**30 and os.statvfs(ROOT).f_favail>len(manifest['files'])*3,'checkout space')
-    if not dst.exists():
-        stage = dst.with_name('.'+dst.name+'-'+folder.name)
-        note(phase='delivery',bytes=size,path=str(dst))
-        deliver(src,stage)
-        qc = read(stage/'QC.json')
-        require(qc['eligible'] and not qc['blockers'],qc)
-        write(stage/'QC.json',dict(qc,passed=True,delivery_verified=True))
-        final = read(stage/'artifact_manifest.json')
-        record = next(v for v in final['files'] if v['path']=='QC.json')
-        record.update(bytes=(stage/'QC.json').stat().st_size,sha256=sha(stage/'QC.json'))
-        write(stage/'artifact_manifest.json',final)
-        verify_archive(stage,final['files'])
-        stage.rename(dst)
-    final = read(dst/'artifact_manifest.json')
-    verify_archive(dst,final['files'])
-    require({r['path']:r['sha256'] for r in final['files'] if r['path']!='QC.json'}==
-            {r['path']:r['sha256'] for r in manifest['files'] if r['path']!='QC.json'} and
-            read(dst/'QC.json')==dict(read(src/'QC.json'),passed=True,delivery_verified=True),dst)
-    write(folder/'delivery.json',dict(path=str(dst),sha256=sha(dst/'artifact_manifest.json'),bytes=size))
+    manifest = read(src/"artifact_manifest.json")
+    qc = read(src/"QC.json")
+    require(qc["eligible"] and not qc["blockers"] and qc["generation"] == src.name, qc)
+    verify_archive(src, manifest["files"])
+    size = sum(v["bytes"] for v in manifest["files"])
+    note(phase="delivery", bytes=size, path=str(dst))
+    sources = read(product("inventory")/"inputs.json")["sources"]
+    runs = [row["path"] for freq in FREQ for row in sources[freq].values()]
+    item = handoff(src, dst, batch=BATCH, generation=src.name, runs=runs,
+                   reports=["REPORT.md", "BLOCKERS.md"], scope="四频上下界审计，已通过科学检查")
+    original = verify(item["archive"])
+    verify_archive(original, manifest["files"])
+    require(read(original/"artifact_manifest.json") == manifest and read(original/"QC.json") == qc, original)
+    write(folder/"delivery.json", dict(path=str(original), report=str(dst), delivery=item,
+          sha256=sha(original/"artifact_manifest.json"), bytes=size, delivery_verified=True))
+
 
 def commit(folder):
-    evidence = read(product('delivery')/'delivery.json')
-    dst = Path(evidence['path'])
-    require(dst==DEST/product('report').name and sha(dst/'artifact_manifest.json')==evidence['sha256']
-            and read(dst/'QC.json')['passed'] and git('branch','--show-current')==BRANCH,dst)
-    verify_archive(dst,read(dst/'artifact_manifest.json')['files'])
-    rel = str(dst.relative_to(ROOT))
-    names = sorted(str(p.relative_to(ROOT)) for p in dst.rglob('*') if p.is_file())
-    require(all((ROOT/name).stat().st_size<=PART for name in names),'oversize')
-    # Compress the verified files before taking the shared worktree's index lock.
-    note(phase='writing verified blobs',files=len(names))
-    expected = git('hash-object','-w','--no-filters','--stdin-paths',stdin='\n'.join(names)+'\n').splitlines()
-    index_lock = ROOT/git('rev-parse','--git-path','index.lock')
-    def wait_index(action):
-        while index_lock.exists():
-            note(phase='waiting for Git index',action=action,files=len(names))
-            time.sleep(5)
-        require(git('branch','--show-current')==BRANCH,BRANCH)
-        note(phase=action,files=len(names))
-    wait_index('staging verified delivery')
-    git('add','-f','--',rel)
-    index = git('ls-files','--stage','--',rel).splitlines()
-    require([v.split('\t')[1] for v in index]==names,'staging scope')
-    blobs = [i.split()[1] for i in index]
-    require(blobs==expected
-            and all(int(k)<=PART for k in git('cat-file','--batch-check=%(objectsize)',
-                stdin='\n'.join(blobs)+'\n').splitlines()),'blob mismatch')
-    if git('diff','--cached','--name-only','--',rel):
-        wait_index('committing verified delivery')
-        git('commit','--only','-m','Archive verified CPU2 signal bounds '+dst.name,'--',rel)
-    head = git('log','-1','--format=%H','--',rel)
-    require(head and not git('diff','HEAD','--',rel) and
-            sorted(git('diff-tree','--no-commit-id','--name-only','-r',head).splitlines())==names,rel)
-    receipt = dict(path=rel,commit=head,manifest=evidence['sha256'],files=len(names),at=now())
-    write(OPS/'commit.json',receipt)
-    write(folder/'commit.json',receipt)
+    from experiment_delivery import accepted, retry
+    evidence = read(product("delivery")/"delivery.json")
+    src = Path(evidence["path"])
+    qc = read(src/"QC.json")
+    require(Path(evidence["report"]) == DEST/product("report").name and qc["generation"] == src.name
+            and sha(src/"artifact_manifest.json") == evidence["sha256"] and qc["eligible"] and not qc["blockers"]
+            and git("branch","--show-current") == BRANCH and accepted(evidence["delivery"]), src)
+    verify_archive(src, read(src/"artifact_manifest.json")["files"])
+    item = retry(evidence["delivery"]["key"], commit=True)
+    require(accepted(item, committed=True), item["key"])
+    receipt = dict(path=item["destination"], commit=item["commit"], delivery=item,
+                   manifest=evidence["sha256"], files=len(item["reports"]), at=now())
+    write(OPS/"commit.json", receipt)
+    write(folder/"commit.json", receipt)

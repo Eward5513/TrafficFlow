@@ -20,6 +20,10 @@ from ..protocol import digest, paths, read, require, sha, write
 from ..run import GIB, THREADS, resources, usage
 from .design import BASE, BATCH, BRANCH, HERE, PLAN, STAGES, git, inventory
 
+# Same implementation after history cleanup. Keep the original evidence pin in design.py.
+CLEAN_BASE = "b3dc80efbb6ada280fac6982ba82b8da6ff64cfc"
+
+
 MEMORY = 40*GIB
 
 
@@ -239,9 +243,9 @@ class Batch:
             publish(raw, signature, self, barrier)
             seal(index, dict(signature=signature, manifest=ref(raw/"artifact_manifest.json")))
         dest = self.archive/raw.name
-        deliver(raw, dest)
-        passed = read(dest/"QC.json")["passed"]
-        result = dict(archive=str(dest), manifest=ref(dest/"artifact_manifest.json"))
+        original = deliver(raw, dest)
+        passed = read(original/"QC.json")["passed"]
+        result = dict(archive=str(original), review=str(dest), manifest=ref(original/"artifact_manifest.json"))
         if passed and self.args.commit_results:
             result["commit"] = commit(dest)
         self.status("complete" if passed else "partial", **result)
@@ -250,27 +254,11 @@ class Batch:
 
 
 def commit(dest):
-    manifest = read(dest/"artifact_manifest.json")
-    verify_archive(dest, manifest["files"])
-    rel = str(dest.relative_to(code_root()))
-    def guard():
-        staged = git("diff", "--cached", "--name-only", "--no-renames").splitlines()
-        require(git("branch", "--show-current") == BRANCH and all(p.startswith(rel+"/") for p in staged),
-                "branch changed or unrelated staged paths")
-    guard()
-    git("add", "--", rel)
-    guard()
-    files = sorted(p for p in dest.rglob("*") if p.is_file())
-    names = {str(p.relative_to(code_root())) for p in files}
-    require(set(git("ls-files", "--", rel).splitlines()) == names, "artifact index")
-    for path in names:
-        require(int(git("cat-file", "-s", ":"+path)) <= PART
-                and git("rev-parse", ":"+path) == git("hash-object", "--no-filters", path), path)
-    if git("diff", "--cached", "--name-only", "--", rel):
-        guard()
-        git("commit", "--only", "-m", "docs(audit): archive CPU2 AFR expert function "+dest.name, "--", rel)
-    require(not git("diff", "HEAD", "--", rel), "uncommitted archive")
-    return git("log", "-1", "--format=%H", "--", rel)
+    from experiment_delivery import commit_report, originals
+    folder = originals(dest)
+    manifest = read(folder/"artifact_manifest.json")
+    verify_archive(folder, manifest["files"])
+    return commit_report(dest, BRANCH)
 
 
 def main():
@@ -279,14 +267,14 @@ def main():
     parser.add_argument("--until", choices=(*STAGES, "report"), default="report")
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=8)
     parser.add_argument("--cpus", type=int, default=120)
-    parser.add_argument("--commit-results", action="store_true")
+    parser.add_argument("--commit-results", action="store_true", help="Commit verified reports and index locally only")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(socket.gethostname().split(".")[0].lower() == "cpu2" and Path.cwd() == code_root()
             and HERE.is_relative_to(code_root()) and args.cpus > 0, "CPU2 worktree / CPU budget")
     if args.worker:
         return worker(args.worker)
-    require(git("branch", "--show-current") == BRANCH and git("merge-base", "HEAD", BASE) == BASE, BRANCH)
+    require(git("branch", "--show-current") == BRANCH and git("merge-base", "HEAD", CLEAN_BASE) == CLEAN_BASE, BRANCH)
     os.environ.update({k: "1" for k in THREADS}, CUDA_VISIBLE_DEVICES="")
     root, scratch, _ = paths(BATCH)
     for path in (root, scratch):

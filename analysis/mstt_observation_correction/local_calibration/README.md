@@ -43,8 +43,8 @@ tail -n 25 "$OPS/controller.log"
 
 单独重试还可使用 prepare、cache_q、fit、selection_lock、test_data、test_q、finish、publish、
 replay、baseline。已有匹配收据跳过。缺先决条件返回非零。软停返回 3，有阻断返回 2。
-`--commit-results` 仅对完整通过 QC 的本代审计目录单独本地提交，回执写入 OPS/commit.json。
-不带该选项也交付完整审计，不自动推送。提交代码和审计时都需保留其他工作树改动。
+`--commit-results` 仅在本代通过 QC 后本地提交报告和实验索引，回执写入 OPS/commit.json。
+不带该选项仍验收 CPU2 原件并更新报告和索引，不自动推送。提交代码和审计时都需保留其他工作树改动。
 
 ## 数据、训练与屏障
 
@@ -85,11 +85,10 @@ CPU2 挂载失效阻断派发和写入，本机仅保留调度控制与锁。
   receipts 与 controller_failure.json 用于追溯。训练签名独立于报告。恢复沿用批次和原 run ID。
 - 暂存在 `$TRAFFICFLOW_OUTPUT_ROOT/.trafficflow-scratch/$B/trafficflow/tasks/`。
   发布走 task_runtime.publish_result，正式目录为
-  `$R/datasets/<dataset>/physical_independent_fcd_v1/MSTT/in_local_calibration_<f1或f2>__out_inflow/p5_p15/<experiment>/seed_42/<run>/`。
+  `$R/datasets/<dataset>/physical_independent_fcd_v1/MSTT/in_local_calibration_<f1或f2>__out_inflow/p5_p15/<experiment>/training/seed_42/<run>/`。
   CPU2 原位逐文件核对大小与 SHA，保留暂存与完整训练原件。
 - `$R/audits/mstt_observation_correction/$B/` 下保留离线包、锁、掩码与审计原件。
   replay 逐模型从正式主权重重放，核对每个归档点。baseline 提供一次性共用源与 Q 分档，
   audit 计算动作、方向、净收益、组内及全网恒等式。报告与部分阻断清单交付到
   `analysis/mstt_observation_correction/report/gpu4/<批次>/<代次>/`。
-  artifact_manifest.json 按序记录可重建分片，每片最多 89,999,999 字节。
-  仅工作树交付校验后 QC 才能通过。训练原件、输入和权重不进入 Git。
+  CPU2 原件按 artifact_manifest.json 逐文件验证，生成版 QC 与交付回执分开保留。训练原件、输入和权重不进入 Git。

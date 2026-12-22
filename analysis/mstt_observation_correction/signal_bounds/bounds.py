@@ -159,7 +159,7 @@ def apply(folder,date,split):
             z = read_arrays(product('features',date)/(key+'.npz'))
             limits = estimate(z,tier,dayside()[date],tables)
             p = block(f,seed,date,split)
-            require(old[str(p.relative_to(OLD))]==[p.stat().st_size,sha(p)],p)
+            require(old[f'{f}/{split}_{date}_{seed}.npz']==[p.stat().st_size,sha(p)],p)
             with np.load(p) as frozen:
                 T,A = frozen['E'],frozen['A']
             require(T.shape==A.shape==(W,N) and np.isfinite(T).all() and np.isfinite(A).all(),p)

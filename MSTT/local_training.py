@@ -390,7 +390,9 @@ def publication(job, stage, folder):
     accept(job, dst)
     files = inventory(dst)
     require(files == inventory(src), "CPU2 file inventory")
+    from experiment_delivery import register_training
+    registration = register_training(dst, batch=job["batch"])
     path = folder/(stage+".json")
-    write(path, dict(stage=stage, mount=check_mount(dst), run=job["run_id"], files=files, path=job["result_rel"],
+    write(path, dict(stage=stage, delivery=registration["key"], mount=check_mount(dst), run=job["run_id"], files=files, path=job["result_rel"],
                      completion=sha(dst/"completion.json"), cpu2_verified=stage == "archive"))
     return path

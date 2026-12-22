@@ -20,7 +20,10 @@ if str(CODE) not in sys.path:
 from data_root import data_root  # noqa: E402
 
 OPS = data_root() / "xuancheng26" / "training_results_3s" / "operations" / "mstt_ad32_io_gate_joint_projection"
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_io_gate_joint_projection_audit")
 D_EXPERIMENT = "state_aux_gate_adaptive32_projected_all_monitor"
 D_RUNS = {
     "variable_30min_p5_p15": "20261203T051221_6051f452",
@@ -45,10 +48,13 @@ def _read_json(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+from data_root import training_glob
+
+
 def _run_dir(dataset_id: str, experiment_id: str, run_id: str) -> Path | None:
     root = data_root() / "xuancheng26/training_results_3s/datasets" / dataset_id
     matches = [
-        path for path in root.glob(f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
+        path for path in training_glob(root, f"physical_*/MSTT/*/*/{experiment_id}/seed_42/{run_id}")
         if path.is_dir()
     ]
     return matches[0] if len(matches) == 1 else None
@@ -532,6 +538,8 @@ def main() -> int:
     _csv(OUT / "gate_bins.csv", gate_bins)
     _csv(OUT / "joint_stages.csv", joint_rows)
     (OUT / "REPORT.md").write_text(_markdown(jobs, summaries, gate_rows, joint_rows), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, "mstt_ad32_io_gate_joint_projection_audit")
     (OUT / "audit_status.json").write_text(
         json.dumps(
             {

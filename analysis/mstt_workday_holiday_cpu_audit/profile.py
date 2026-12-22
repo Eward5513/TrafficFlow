@@ -22,7 +22,8 @@ KMEANS_INITS = 16
 
 
 def load_curves() -> dict[str, np.ndarray]:
-    payload = np.load(C.OLD_TABLES / "full_flow_curves.npz", allow_pickle=False)
+    from experiment_archive import evidence
+    payload = np.load(evidence(C.CODE / "analysis/mstt_ad32_p5_p35_day_dow_audit/tables/full_flow_curves.npz"), allow_pickle=False)
     dates = [str(d) for d in payload["dates"]]
     curves = np.asarray(payload["curves"], dtype=np.float64)
     if curves.shape != (len(dates), 288) or len(set(dates)) != len(dates):

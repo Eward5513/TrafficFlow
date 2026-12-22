@@ -49,4 +49,4 @@ git log -1 -- "analysis/mstt_observation_correction/report/cpu2/$B"
 - CPU2 原件位于 `$A/products/<阶段>/<任务>/<代次>`，最新有效代次以
   `$OPS/receipts/<阶段>/<任务>.json` 为准。清单与可恢复来源见 inventory 的 inputs.json。
   报告整代校验后交付 `analysis/mstt_observation_correction/report/cpu2/<批次>/<代次>`，
-  仅本代实物进入本地独立提交，commit.json 写回控制目录。禁止推送。
+  本地仅提交本代报告正文与实验索引。生成版 QC 与清单保持原样。delivery.json 指向 CPU2，commit.json 须与本代提交和索引相符。禁止自动推送。

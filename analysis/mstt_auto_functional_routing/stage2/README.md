@@ -1,5 +1,7 @@
 # GPU4 双专家预测特征与独立流入回归
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 研究问题是已有竞争专家的两路预测作为衍生输入时，普通时空回归器能取得怎样的结果。批次固定为
 `timee_afr_expert_feature_regression_stage2_gpu4`，协议为 `afr_stack_inflow_12_last_v1`。
 只在 `exp/mstt-functional-routing` 的 GPU4 工作树、得到正式执行授权后启动。实现提交没有运行结果。
@@ -174,8 +176,8 @@ finish 保留训练 manifest、覆盖计数、耗时和资源记录。只在封�
 - 每 20 秒枚举全部设备，优先派发就绪的 fit 和 finish。仅选择计算模式可用、无计算进程、空闲至少 12,000 MiB 的卡。在全机共享 UUID 锁内复查同卡，子进程只暴露一个 UUID 并持锁到退出。实际并发由可用空卡、就绪任务和硬件资源共同决定，空卡释放后下一轮自动补位。
 - 仅 CPU 的 prepare、test_data、publish、archive 和 report 共用默认两路重 I/O 配额。GPU 预加载、训练和评分均不占该配额。算子线程按 affinity 和 cgroup 可用 CPU 预留一个系统 CPU 后取上限 120。按可见卡、未完成对象及 CPU 阶段需求为后续 worker 留份额，每项 1–15 线程，启动前分配互不重叠的 CPU。
 - 依据当前可用内存和 cgroup 取一半可用量、扣除系统保留量后的余额、768 GiB 三者的最小值。新 worker 预算 32 GiB，活动 worker 仅预留 32 GiB 与当前 RSS 的正差，另留 2 GiB。首次 CPU2 可用空间须超过 48 GiB，恢复须超过 8 GiB，派发随并发再检查，checkout 预留 2 GiB。日序列驻留内存，监控 JSONL 按大小、时间和 epoch 刷写，派生 CSV 每轮和封存时重建。
-- 控制与日志在 `$OPS`。CPU2 上的 `$R/audits/mstt_auto_functional_routing/$B/<stage>/<key>/<generation>/` 保存衍生包、归档验收清单与汇总原件。子进程的 task_runtime 暂存根为 `$TRAFFICFLOW_OUTPUT_ROOT/.trafficflow-scratch/$B`。训练目录继续按 `$R/datasets/<dataset>/physical_independent_fcd_v1/MSTT/in_afr_stack_inflow__out_inflow/p5_p15/<experiment>/seed_42/<run_id>/` 发布。检查点、监控、预测和训练原件留在 CPU2。
-- `report/combined/<generation>` 的审查副本交付到本工作树 `analysis/mstt_auto_functional_routing/report/gpu4/<批次>/<代次>/`。含 REPORT、QC、BLOCKERS、实验/来源/数据/模型/scaler/阶段清单、选轮锁、训练历史、汇总和逐采样及逐日配对 CSV。沿用 SHA 和分片重组清单，每片至多 89,999,999 字节。默认不提交，绝不 push。
+完整原件保留在 CPU2，按代次核验和检索。
+完整原件保留在 CPU2，按代次核验和检索。
 
 ## 指标与结论边界
 

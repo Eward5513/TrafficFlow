@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import data_root as dr
+from experiment_archive import evidence as archived
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import (
     digest, read, records, require, sha, table, write,
 )
@@ -67,7 +68,7 @@ def paths(f, seed, date, split):
             base/'flow/window_data'/RATE/split/date)
 
 def block(f, seed, date, split):
-    return OLD/f/f'{split}_{date}_{seed}.npz'
+    return archived(OLD/f/f'{split}_{date}_{seed}.npz')
 
 def fcd(date):
     root = SIM/'fcd_data_3s'/date

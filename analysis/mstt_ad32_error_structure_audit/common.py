@@ -16,7 +16,10 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 
 CODE = Path(__file__).resolve().parents[2]
-OUT = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_ad32_error_structure_audit")
 CHANNELS = ("inflow", "outflow", "accumulation_start", "accumulation_end")
 CHANNEL_INDEX = {name: index for index, name in enumerate(CHANNELS)}
 FREQUENCIES = ("30min", "1h", "2h", "day")

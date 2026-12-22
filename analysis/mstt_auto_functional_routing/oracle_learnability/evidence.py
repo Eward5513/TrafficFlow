@@ -1,4 +1,5 @@
 """Read the GPU4 manifest unchanged. Only the location of files is resolved on CPU2."""
+from data_root import parse_canonical_run
 import subprocess
 from pathlib import Path
 
@@ -155,7 +156,7 @@ def verify(item, info):
     cfg = read(run / "resolved_config.json")
     for name, value in dict(run_id=rid, dataset_id=job["dataset"], task="AllSpC2All", model_seed=42,
                             train_sampling_seed=42, evaluation_sampling_seeds=list(SEEDS),
-                            experiment_id=run.parents[1].name, physical_definition_version="independent_fcd_v1",
+                            experiment_id=parse_canonical_run(run)["experiment_id"], physical_definition_version="independent_fcd_v1",
                             projection_raw_loss_weight=.5, time_layout="tod_jointhour").items():
         require(cfg[name] == value, f"{run} {name}")
     missing = []

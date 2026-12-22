@@ -352,7 +352,7 @@ def main():
         if args.resume and (ops/"STOP").exists():
             (ops/"STOP").rename(ops/("STOP."+uuid4().hex))
         try:
-            require(shutil.disk_usage(code_root()).free > 2*GIB, "checkout capacity")
+            require(shutil.disk_usage(code_root()).free > 12_000_000, "checkout capacity")
             require(shutil.disk_usage(output_root()).free > (8 if args.resume else 48)*GIB, "CPU2 capacity")
             proof = evidence.inventory()
             spec = dict(plan=plan(), versions=versions(), evidence=proof)

@@ -19,6 +19,10 @@ from .design import BASE, BATCH, EXTRA, FIT, LIGHT, VERSION, inventory, methods,
 from .scheduler import Queue, verify_files, verify_slot, worker
 
 
+# Same implementation after history cleanup. Keep the original evidence pin in design.py.
+CLEAN_BASE = "d6f66120a8c7dd2b7b18ad771b0d9ca8f38f0a76"
+
+
 def deliver_package(queue, package, upstream, provenance):
     request = dict(upstream=upstream, errors=queue.blocked.copy(), resident=queue.lifecycle, **provenance)
     queue.need("report", package, request, True)
@@ -31,20 +35,21 @@ def deliver_package(queue, package, upstream, provenance):
     dest = paths()[2]/r["generation"]
     verify_files("report", r["files"])
     check_mount(source)
-    deliver(source, dest)
-    verify_archive(dest, read(dest/"artifact_manifest.json")["files"])
+    original = deliver(source, dest)
+    verify_archive(original, read(original/"artifact_manifest.json")["files"])
     status = dict(generation=r["generation"], status=r["status"], raw=str(source), cpu2_original_verified=True,
-                  archive=str(dest), manifest=ref(dest/"artifact_manifest.json"))
+                  archive=str(original), review=str(dest), manifest=ref(original/"artifact_manifest.json"))
     write(queue.ops/("status_"+package+".json"), status)
     queue.packages[package] = status
 
 
 def commit_results(queue):
-    """Stage exactly the verified artifacts. Never clear someone else's index."""
+    """Commit verified Markdown and this generation’s index rows only."""
     record = queue.ops/"commits"/(list(queue.packages.values())[-1]["generation"]+".json")
     try:
         require(git("branch", "--show-current") == BRANCH, "branch changed")
-        names = []
+        from experiment_delivery import commit_report
+        reviews = []
         for package, r in queue.packages.items():
             manifest = checked(r["manifest"])
             folder = manifest.parent
@@ -54,24 +59,9 @@ def commit_results(queue):
                     doc["status"] == qc["status"] == r["status"] and qc["package"] == package
                     and qc["passed"] == (r["status"] == "complete"), "result QC mismatch")
             verify_archive(folder, doc["files"])
-            names.append(str(manifest.relative_to(code_root())))
-            for f in doc["files"]:
-                names.extend(str((folder/p["path"]).relative_to(code_root())) for p in f.get("parts", [f]))
-        staged = set(git("diff", "--cached", "--name-only", "--no-renames").splitlines())
-        require(not staged.difference(names), f"unrelated staged paths {staged.difference(names)}")
-        require(all((code_root()/p).stat().st_size <= PART for p in names), "artifact size")
-        git("var", "GIT_AUTHOR_IDENT")
-        git("var", "GIT_COMMITTER_IDENT")
-        status = "partial" if any(v["status"] == "partial" for v in queue.packages.values()) else "complete"
-        git("add", "--", *names)
-        changed = set(git("diff", "--cached", "--name-only", "--no-renames").splitlines())
-        require(changed <= set(names) and git("branch", "--show-current") == BRANCH, "index or branch changed")
-        for p in names:
-            require(git("rev-parse", ":"+p) == git("hash-object", "--no-filters", p), "index differs "+p)
-        if changed:
-            git("commit", "--only", "-m", f"docs(audit): archive {status} GPU4 AFR v5 {record.stem}", "--", *names)
-        commit = git("log", "-1", "--format=%H", "--", *names)
-        require(commit and not git("diff", "HEAD", "--", *names), "uncommitted artifacts")
+            reviews.append(Path(r["review"]))
+        commits = [commit_report(review, BRANCH) for review in reviews]
+        commit = commits[-1]
         result = dict(status="committed", commit=commit)
     except Exception as exc:
         reason = exc.output if isinstance(exc, subprocess.CalledProcessError) else repr(exc)
@@ -209,7 +199,7 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--detach", action="store_true")
     parser.add_argument("--stop", action="store_true")
-    parser.add_argument("--commit-results", action="store_true")
+    parser.add_argument("--commit-results", action="store_true", help="Commit verified reports and index locally only")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     guard_writes()
@@ -217,7 +207,7 @@ def main():
         return worker(args.worker)
     require(not args.commit_results or args.stage in ("all", "report"), "no package for this stage")
     ops, audit, archive = paths()
-    require(git("branch", "--show-current") == BRANCH and git("merge-base", BASE, "HEAD") == BASE,
+    require(git("branch", "--show-current") == BRANCH and git("merge-base", "HEAD", CLEAN_BASE) == CLEAN_BASE,
             "wrong worktree or baseline")
     for path in (ops, audit):
         check_mount(path)
@@ -252,7 +242,7 @@ def main():
         if args.resume and (ops/"STOP").exists():
             os.rename(ops/"STOP", ops/("STOP."+uuid4().hex))
         need_gib = 320 if args.stage in ("all", "cache") else 100
-        require(shutil.disk_usage(ops).free >= need_gib*GIB and shutil.disk_usage(archive.parent).free >= 4*GIB,
+        require(shutil.disk_usage(ops).free >= need_gib*GIB and shutil.disk_usage(code_root()).free >= 12_000_000,
                 "insufficient CPU2 or checkout space")
         session = ops/"sessions"/uuid4().hex
         write(session/"plan.json", plan())

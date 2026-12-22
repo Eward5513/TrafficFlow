@@ -1168,6 +1168,9 @@ def finalize(args, output, plan, periods, scanned, fitted, serial, parameter_ids
         checksum_rows.append({"path": str(path.relative_to(output)), "bytes": path.stat().st_size, "sha256": core.sha256_file(path)})
     write_table(output / "checksums.csv", checksum_rows)
     failed = [row for row in qc if row.get("status") == "fail"]
+    from experiment_delivery import deliver_package
+    deliver_package(output, "mstt_input_normalization_audit_20261202", independent=True,
+                    scope=f"QC 不通过项 {len(failed)}", reports=["NORMALIZATION_AUDIT_REPORT.md"])
     ex.log(f"wrote {output} qc_failures={len(failed)}")
     if failed:
         for row in failed:

@@ -1,5 +1,7 @@
 # CPU2 冻结专家代价敏感硬路由
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 独立协议 `afr_cost_sensitive_v3`。本目录只有实现和运行说明。以下命令供审查后获准执行时使用。旧 v2 主 QC 仍是 partial，本协议不派发 LODO、线性模型、树或 MSTT 训练。
 
 ## 运行环境
@@ -57,7 +59,7 @@ launch_cost_router --stage all --resume
 - all 先尝试 C_1h。仅 all 和 repair_c1h 可以调用 CPU 冻结前向，且只针对 C_1h 缺损块。其余七个模型始终只读。main 和 fit 只接受已有的有效补缺收据。没有补缺时其余对象继续，C_1h 四个槽列 blocked。main 到主报告交付为止，fit 到选择锁为止。
 - evaluate 使用已有选择锁，完成硬评分及主报告。threshold 只消费已保存的评估数据，在缺少匹配主包时先汇总主包。report 只核验和汇总已有结果，附录收据缺失时综合包为 partial。all 在主报告落盘和交付之后运行阈值诊断。部分主报告也可交付。主包与带阈值附录的综合包分别用新 UUID，不覆盖之前的目录。
 - 0 表示所选阶段完成，2 表示存在阻塞或缺口，3 表示 STOP 排空，环境、协议与锁冲突另行非零退出。先检查 status 的 session、reason、blocked、packages 和对应 QC。状态文件可跨尝试保留，PID 消失不能证明成功。若只缺 C_1h，可先单独 repair_c1h，再 all --resume。若仅附录失败，单独 threshold --resume。旧 LODO 的入口仍见上级 README，本批不执行它。
-- 程序不自动提交。独立结果包在 `$G/<generation>/`，CPU2 原件在 `$O/reports/<generation>/`。只有获得单独授权后才提交审核包。单文件超过 89,999,999 字节即无损拆分，按 artifact_manifest.json 的 parts 顺序在 Git 外二进制串接，核对原始 bytes 与 SHA256。交付函数会逐片及重组校验。模型、特征、原始决策和训练状态始终留在数据盘。
+完整原件保留在 CPU2，按代次核验和检索。
 
 ### 监控与停止
 

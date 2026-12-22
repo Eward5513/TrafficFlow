@@ -124,6 +124,7 @@ def worker(path):
             lock = runtime.gpu_lock_dir()/(uid+".lock")
             require(os.path.samestat(os.fstat(req["fd"]), lock.stat())
                     and read(lock)["lease"] == req["lease"] and os.environ["CUDA_VISIBLE_DEVICES"] == uid, uid)
+        os.environ["TRAFFICFLOW_BATCH_ID"] = BATCH
         os.environ["TRAFFICFLOW_TMP_ROOT"] = str(SCRATCH)
         if stage not in FINAL:
             import torch
@@ -152,6 +153,8 @@ def worker(path):
                                           request=ref(attempt/"request.json"), completed=time.time()))
         return 0
     except BaseException as exc:
+        from experiment_delivery import audit_failure
+        audit_failure("mstt_observation_correction", exc, batch=BATCH, key=stage+"/"+key)
         traceback.print_exc()
         error = traceback.format_exc()
         kind = ("oom" if "out of memory" in error.lower() else
@@ -247,6 +250,16 @@ class Queue:
                 return False
             checked(r["request"])
             path = checked(r["product"])
+            if stage in {"deliver", "commit"}:
+                from experiment_delivery import accepted
+                info = read(path)
+                if not accepted(info.get("delivery"), committed=stage == "commit"):
+                    return False
+                if stage == "commit" and (not (OPS/"commit.json").is_file() or read(OPS/"commit.json") != info):
+                    return False
+            if stage == "archive":
+                from experiment_delivery import register_training
+                register_training(OUT/read(path)["path"], batch=BATCH)
             if stage in MASK | {"prepare", "test_data"}:
                 doc = read(path)
                 files = list(doc["masks"].values()) if stage in MASK else [
@@ -498,7 +511,8 @@ def main():
     parser.add_argument("--slots-per-gpu", type=int, choices=(1, 2), default=2)
     parser.add_argument("--gpu-uuids", nargs="+")
     for key in ("detach", "resume", "status", "stop", "commit-results"):
-        parser.add_argument("--"+key, action="store_true")
+        parser.add_argument("--"+key, action="store_true",
+                            help="本地仅提交已验收报告和实验索引" if key == "commit-results" else None)
     args = parser.parse_args()
     require(socket.gethostname() == "gpu4" and Path.cwd() == ROOT and not os.getenv("MSTT_AFR_DIRECT"), ROOT)
     if args.status:
@@ -532,10 +546,10 @@ def main():
             require(args.resume == exists, "use --resume for an existing batch only")
             room(OPS, 16 if exists else 192, 100000)
             if not exists:
-                room(ROOT, 128, 50000)
+                room(ROOT, 0.02, 128)
             require(os.access(runtime.gpu_lock_dir(), os.W_OK), "machine locks")
             SCRATCH.mkdir(parents=True, exist_ok=True)
-            batch = plan()
+            batch = plan(unseal(BATCH_FILE, {})["jobs"] if exists else None)
             if exists:
                 require(unseal(BATCH_FILE, {}) == batch, "changed training identity")
                 if STOP.exists() and args.stage != "preflight":

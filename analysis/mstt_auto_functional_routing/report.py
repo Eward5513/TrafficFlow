@@ -286,3 +286,5 @@ def report(manifest, ops, audit):
     write_marker(audit/"artifact_manifest.json", "report", source, root="audit unless location=output",
                  files=artifacts, task_manifest_sha=sha(audit/"task_manifest.json"), report_key=inputs_key,
                  report_seconds=time.monotonic()-start)
+    from experiment_delivery import deliver_package
+    deliver_package(audit, "mstt_auto_functional_routing", "report/"+audit.name, batch=audit.name)

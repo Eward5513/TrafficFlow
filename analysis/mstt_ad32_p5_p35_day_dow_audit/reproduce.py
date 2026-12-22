@@ -130,7 +130,8 @@ def main() -> None:
     C.write_csv(TABLES / "selection_checkpoints.csv", sel)
 
     # old frozen DOW interventions on the 5%-15% models (validation split, five sampling seeds)
-    src = C.CODE / "analysis/mstt_spatiotemporal_representation_audit/frozen_intervention_results.csv"
+    from experiment_archive import evidence
+    src = evidence("analysis/mstt_spatiotemporal_representation_audit/frozen_intervention_results.csv")
     table = C.read_csv(src)
     out = []
     for iv in sorted({r["intervention_id"] for r in table if r["intervention_id"].startswith("dow_") or r["intervention_id"] == "identity"}):

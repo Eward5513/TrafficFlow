@@ -21,7 +21,8 @@ def main() -> None:
     parser.add_argument("--audit", type=Path, required=True)
     args = parser.parse_args()
     ops = Path(args.ops)
-    audit = Path(args.audit)
+    from experiment_archive import scratch
+    audit = scratch("mstt_id_pretrain")
     audit.mkdir(parents=True, exist_ok=True)
     state = json.loads((ops / "state.json").read_text(encoding="utf-8")) if (ops / "state.json").is_file() else {"jobs": []}
     jobs = state.get("jobs") or []
@@ -32,6 +33,8 @@ def main() -> None:
     baselines = _baseline_rows(rows)
     _write_csv(audit / "baseline_reference.csv", baselines)
     (audit / "REPORT.md").write_text(_report(rows, pairs, baselines, ops), encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(audit, "mstt_id_pretrain")
     print(f"[id-report] {audit / 'REPORT.md'}", flush=True)
 
 
@@ -135,6 +138,9 @@ def _cross_frequency_ari(ops: Path, jobs: list[dict]) -> list[dict]:
     return rows
 
 
+from data_root import training_glob
+
+
 def _baseline_rows(rows: list[dict]) -> list[dict]:
     from data_root import data_root
 
@@ -144,7 +150,7 @@ def _baseline_rows(rows: list[dict]) -> list[dict]:
     for frequency in FREQUENCIES:
         dataset = f"variable_{frequency}_p5_p15"
         matches = [
-            path for path in root.glob(f"{dataset}/physical_*/MSTT/*/*/{D_EXPERIMENT}/seed_42/*/test_sampling_metrics.json")
+            path for path in (leaf / "test_sampling_metrics.json" for leaf in training_glob(root, f"{dataset}/physical_*/MSTT/*/*/{D_EXPERIMENT}/seed_42/*") if (leaf / "test_sampling_metrics.json").is_file())
             if "_smoke" not in path.parts and (path.parent / "run_metadata.json").is_file()
             and json.loads((path.parent / "run_metadata.json").read_text(encoding="utf-8")).get("status") == "completed"
         ]

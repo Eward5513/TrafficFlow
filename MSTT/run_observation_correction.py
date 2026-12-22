@@ -79,17 +79,22 @@ def configuration(freq, arm):
     return cfg
 
 
-def plan():
+def plan(saved=None):
     from MSTT.train import resolve_output_root
     from MSTT.trainer import run_directory
     from MSTT.data.dataset import validate_state_package, input_scaler, target_scaler
     from MSTT.config import task_spec
-    evidence = read(ROOT / "analysis/mstt_time_decomposition/report/raw/metadata/run_evidence.json")
+    from experiment_archive import evidence as archived
+    evidence = read(archived("analysis/mstt_time_decomposition/report/raw/metadata/run_evidence.json"))
     jobs, data, controls = {}, {}, {}
     for f in FREQ:
         for a in "EABC":
             cfg = configuration(f, a)
+            if saved:
+                previous = saved["controls"][f] if a == "E" else saved["jobs"][f"{a}_{f}"]
+                cfg["result_rel"] = previous["relative_path"]
             path = run_directory(resolve_output_root(cfg), RATE, TASK, 42, cfg)
+            cfg.pop("result_rel", None)
             job = dict(key=f"{a}_{f}", run_id=cfg["run_id"], relative_path=str(path.relative_to(OUT)),
                        parent=f"A_{f}" if a == "C" else None, config=cfg)
             if a != "E":
@@ -136,6 +141,7 @@ def train(job, stage):
     from MSTT.train import mstt_locations, resolve_output_root, _mstt_contract
     from MSTT.trainer import train_task, finalize_run
     cfg = job["config"].copy()
+    cfg["result_rel"] = job["relative_path"]
     if job["parent"]:
         cfg["prior_binding"] = read(receipt(job["parent"], "archive"))["binding"]
     places = mstt_locations(cfg, TASK, RATE, resolve_output_root(cfg))
@@ -164,7 +170,10 @@ def train(job, stage):
         require(ck["config"]["run_id"] == rid and "last_checkpoint.pt" in manifest, rid)
         binding = dict(relative_path=job["relative_path"], run_id=rid, epoch=ck["epoch"],
                        sha256=manifest["best_checkpoint.pt"][1], state_sha256=digest(ck["model_state_dict"].items()))
-        return dict(cpu2_verified=True, mount=check_mount(dest), files=manifest, binding=binding)
+        from experiment_delivery import register_training
+        delivery = register_training(dest, batch=BATCH)
+        return dict(cpu2_verified=True, mount=check_mount(dest), files=manifest, binding=binding,
+                    delivery=delivery["key"])
     require(not dest.exists(), f"collision {dest}")
     runtime.begin_task(rid)
     verdict = assess_run(temp, run_id=rid, epochs=100)
@@ -210,7 +219,9 @@ def worker(request):
         record = dict(request=req, pid=os.getpid(), finished=time.time(), **result)
         write(folder / "result.json", record)
         write(receipt(key, "train" if stage == "finish" else stage), record)
-    except BaseException:
+    except BaseException as exc:
+        from experiment_delivery import audit_failure
+        audit_failure("mstt_observation_correction", exc, batch=BATCH, key=stage+"/"+key)
         write(folder / "failure.json", dict(error=traceback.format_exc(), request=req))
         raise
 
@@ -272,6 +283,8 @@ def pending(batch, stage):
     if stage in ("all", "train", "archive", "finish"):
         for key, job in sorted(batch["jobs"].items()):
             if receipt(key, "archive").exists():
+                if not read(receipt(key, "archive")).get("delivery"):
+                    work.append((key, "archive"))
                 continue
             if receipt(key, "train").exists():
                 work.append((key, "archive"))
@@ -290,7 +303,9 @@ def pending(batch, stage):
             if stage != "report" and all(receipt(a+"_"+f, "archive").exists() for a in "ABC"):
                 work.append((f, "audit"))
         if not work and all(receipt(f, "audit").exists() for f in FREQ):
-            if not receipt("combined", "report").exists() or any(
+            from experiment_delivery import accepted
+            report = receipt("combined", "report")
+            if not report.exists() or not accepted(read(report).get("delivery")) or any(
                     receipt(f, "audit").stat().st_mtime_ns > receipt("combined", "report").stat().st_mtime_ns
                     for f in FREQ):
                 work.append(("combined", "report"))
@@ -354,6 +369,7 @@ def main():
     args = parser.parse_args()
     require(socket.gethostname() == "gpu4" and ROOT == Path.cwd() and not os.getenv("MSTT_AFR_DIRECT"), ROOT)
     guard_writes()
+    os.environ["TRAFFICFLOW_BATCH_ID"] = BATCH
     if args.worker:
         worker(args.worker)
         return 0
@@ -370,7 +386,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(os.access(runtime.gpu_lock_dir(), os.W_OK) and os.statvfs(OPS).f_favail > 100000, OPS)
         p = OPS / "batch.json"
-        batch = json.loads(json.dumps(plan(), default=str))
+        batch = json.loads(json.dumps(plan(read(p) if p.exists() else None), default=str))
         if p.exists():
             require(args.resume, "existing batch requires --resume")
             old = read(p)

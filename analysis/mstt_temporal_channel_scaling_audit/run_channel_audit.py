@@ -73,7 +73,10 @@ from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
 from reimplementation.common.utils.checkpoint import load_checkpoint
 from reimplementation.common.utils.hashing import sha256_file
 
-AUDIT_DIR = Path(__file__).resolve().parent
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+AUDIT_DIR = scratch("mstt_temporal_channel_scaling_audit")
 PERIODS = ("30min", "1h", "2h", "day")
 RUNS = {
     "30min": {

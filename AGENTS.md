@@ -64,8 +64,8 @@ task, or the control directory. Retry a failed publish with the same run id;
 do not start a second training run to copy an already finished result.
 
 Do not copy scripts onto the data disk. Do not write checkpoints, NPZ windows,
-or training logs into the git tree. Final audit deliverables are committed in
-the checkout, as specified under audit results below. SUMO `sumocfg` paths stay
+or training logs into the git tree. Only Markdown reports and index rows enter
+the checkout under the delivery rules below. SUMO `sumocfg` paths stay
 relative to each config file.
 
 ## Repository-wide working rules
@@ -84,7 +84,7 @@ relative to each config file.
   Train on sampling seed 42. Validation and test score seeds 42–46 and select
   checkpoints by the mean raw MAE. `sampling_seed`, `schedule_seed`, and
   `model_seed` are different. Results go to
-  `training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/seed_<model_seed>/<run_id>/`.
+  `training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`.
   The non-3s `xuancheng26/training_data` and `training_results` trees are gone.
   Do not recreate them. Historical runs that lack a recorded physical version
   live under `dataset_id=legacy_unknown` and `physical_legacy_unknown`.
@@ -186,12 +186,8 @@ implementation-only work.
   existing monitoring, resume, checkpoint, and completion semantics. Do not
   defer the only copy of an essential artifact until the entire task ends, and
   do not sacrifice result completeness to reduce I/O.
-- Final audit deliverables still go in the executing Git checkout, under the
-  established audit directory, and are committed separately from code, with
-  the existing large-file splitting rules. Keep bulk audit scratch data and
-  oversized unsplit originals on CPU2-backed storage, not in local scratch or
-  the Git tree. Check available checkout space before authorized final
-  delivery. Report a blocker rather than silently omitting required results.
+- Keep all audit originals and bulk scratch on verified CPU2 storage.
+  Only Markdown reports and the experiment index go to the checkout.
 
 ### Default execution scope
 
@@ -262,49 +258,37 @@ data transfer during implementation-only work.
   result on CPU2 through the mount, verify it and do not make a second copy.
   The relative output path and the completion check stay the same.
 
-### Audit results in the Git checkout
+### Experiment delivery and recovery
 
-- Read the required training artifacts from their canonical location or the
-  CPU2 archive. If a local working copy is necessary, use the configured
-  temporary or data root, not the Git checkout. On GPU4, that working copy and
-  other bulk audit scratch use the mounted CPU2 temporary area, not GPU4's
-  local disk. Final deliverables still go into the Git checkout.
-- Write final audit deliverables in the executing machine's actual Git checkout,
-  following that audit's existing directory structure. That is normally
-  `analysis/<audit_name>/` and its established report, table, and artifact
-  subpaths. Keep existing names and locations. Do not invent a parallel results
-  layout.
-- Commit the actual audit deliverables required for review and reproducibility,
-  including the report, tables, manifests, QC records, and necessary detailed
-  audit arrays or other result files. Do not substitute a summary for required
-  detailed results. Training checkpoints and training input datasets remain
-  outside the repository. Temporary scratch data may remain outside the Git
-  tree.
-- Before committing audit results, check the size of each file to be committed.
-  Split any file that cannot meet GitHub's single-file limit into parts
-  strictly smaller than 100 MB. Prefer a conservative maximum part size of
-  90,000,000 bytes (90 MB decimal). Use the audit's existing shard format where
-  possible. Otherwise use lossless numbered parts with a small manifest or
-  README recording the original filename, part order, original size, SHA-256,
-  and reconstruction instructions. Verify that the parts are complete and
-  reconstructable as part of authorized artifact delivery. Do not stage the
-  oversized unsplit original. Preserve that original outside Git if needed. Do
-  not silently omit required data, downsample it, or replace it with a pointer
-  or a Git LFS object unless the user explicitly authorizes that alternative.
-- Check that the new local commits the user is expected to push do not
-  introduce oversized blobs. Splitting a file in a later commit does not remove
-  an oversized blob from an earlier commit. If an existing commit already
-  contains such a blob, report it. Do not rewrite history without approval.
+- Use [the delivery guide](analysis/EXPERIMENT_DELIVERY.md). Keep the dataset,
+  physical version, model, task, observation key and experiment unchanged.
+  New runs use `training/seed_<model_seed>/<run_id>` inside the experiment.
+  Resume locked legacy paths in place. Independently archive each complete
+  published run and each audit generation on verified CPU2 storage.
+- All original evidence, including arrays, tables, figures, manifests, logs
+  and QC, must stay outside Git from creation. Retain all files and verify
+  relative names, byte counts and SHA-256 before cleanup. Keep scientific QC,
+  publication, CPU2 verification, index and commit status separate.
+- Always update `analysis/EXPERIMENT_INDEX.md` in the executing checkout at
+  each stage, including reuse, failure, partial and no-commit runs. Preserve
+  prior batches, generations, manual edits and `analysis/AUDIT_REPORTS.md`.
+  Only deliver reviewed Markdown narratives and this batch's index rows.
+  Honor existing local commit permissions. Never automatically push, create
+  fallback branches or retry an old pending push. Limit commits to 2 GB.
+- A future explicit request naming the experiment, batch and scope may
+  authorize a one-time isolated audit data delivery under the guide. Use a
+  separate data commit. Never include training originals or credentials.
+  This exception is off by default and does not grant push permission.
 
 ### Separate code commits from audit results
 
 - Code, configs, and documentation changes belong in a dedicated implementation
-  commit. Actual generated audit results belong in a separate artifact commit.
+  commit. Reports and index changes belong in a separate commit.
   Do not mix implementation changes and generated audit deliverables in one
   commit, even when one task includes both implementation and execution.
 - For an explicitly authorized implementation-plus-execution task, commit the
-  implementation first, then execute the task, then commit the actual generated
-  audit artifacts separately. Fixes to the implementation during execution stay
+  implementation first, then execute the task, then commit only authorized Markdown reports
+  and index rows separately. Fixes to the implementation during execution stay
   in implementation commits. Do not create an empty or fabricated artifact
   commit for an audit that has not run.
 - Stage only files relevant to the requested task. Preserve other modifications.

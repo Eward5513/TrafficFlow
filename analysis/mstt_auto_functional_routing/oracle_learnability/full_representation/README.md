@@ -1,5 +1,7 @@
 # GPU4 AFR v4 独立完整表征分类
 
+> 常规交付只在现有报告路径写 Markdown，并更新本工作树的实验索引。原件、清单和 QC 在 CPU2 逐文件核验。原有本地提交选项只覆盖本批报告和索引，不推送。另行明确授权的单批审计数据例外见根目录 AGENTS.md。
+
 **新分类器全参数从头训练，固定的只有原专家与监督。**
 协议 `afr_independent_full_representation_v4`。入口是本包的 `__main__.py`。
 [本次机器只读盘点](MACHINE_CONTEXT_GPU4.md)记录工作树、挂载和实际资源。下列命令仅供审查并授权后使用。
@@ -198,7 +200,7 @@ gain_over_same_mix 为按本方法专家比例加权的 force0/1 MAE 减实际 M
 完整性为准。原件已在 CPU2 正式存储，核验即可。GPU4 本地仅保留既有调度锁。
 
 主包和综合包分别交付到 G/代次。partial 包保留有效结果、全矩阵状态和缺口，QC.passed 为 false。
-权重、恢复点、原始输入和逐行决策留在 Git 外。单文件上限 89,999,999 字节。
+完整原件保留在 CPU2，按代次核验和检索。
 按 artifact_manifest.json 的 parts 顺序在 Git 外二进制串接，核对原始 bytes 和 SHA256。
 交付时自动逐片及重组核验。--commit-results 仅按交付清单暂存并独立本地提交，
 不混入其他路径。分支改变、其他暂存项、Git 身份或权限问题记为 commit_blocked，

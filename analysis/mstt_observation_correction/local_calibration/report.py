@@ -5,12 +5,11 @@ import os
 from pathlib import Path
 import shutil
 import statistics
-import subprocess
 
 from MSTT.local_protocol import (
     BATCH, BRANCH, FREQ, OPS, OUT, POINTS, REVIEW, ROOT, SEEDS, SIDES, SPEC,
     checked, inventory, product_of, read, receipt, ref, require, sha, unseal, write)
-from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import PART, deliver, verify_archive
+from analysis.mstt_auto_functional_routing.oracle_learnability.delivery import verify_archive
 from analysis.mstt_auto_functional_routing.oracle_learnability.protocol import records, table
 
 FIXED = ["A", "T", "C", "H", "nominal", "expected", "constant"]
@@ -112,7 +111,7 @@ def reference_report(summary, chosen, overall, risk, counts, blockers, macro):
              "本批次按验证集锁定每个频率的 36 个模型和常数。预先关注 I4/F1/R2。下表流入 MAE 的单位为辆/5 分钟。"
              "改善为 T 的 MAE 减方法 MAE，正数更好。五次采样等权，± 为样本标准差。",
              "", "工程检查存在阻断，保留可用结果，见 [缺项](BLOCKERS.md)。" if blockers else
-             "计算检查通过。最终交付验收见 [QC](QC.json)。",
+             "计算检查通过。生成版 QC 与交付回执分别保留在 CPU2。",
              "", " | ".join(f"{k} {v}" for k, v in counts.items()),
              "", "## 固定对照、预登记组合与验证入选", "",
              "|频率|方法|验证 MAE|测试 MAE|测试改善|", "|---|---|---:|---:|---:|"]
@@ -171,7 +170,7 @@ def reference_report(summary, chosen, overall, risk, counts, blockers, macro):
             lines.append(f"|{row['left']}|{row['right']}|{row['delta_mae']:+.6f}|{row['wins']}|"
                          f"{row['counterexamples'] or '无'}|")
     lines += ["", "## 复查", "",
-              "[字段与重建](FIELDS.md) · [矩阵](matrix.json) · [阶段清单](stages.json) · [验收](QC.json) · [阻断](BLOCKERS.md)"]
+              "字段、矩阵、阶段清单和 QC 见 CPU2 原件。另见[阻断](BLOCKERS.md)。"]
     return "\n".join(lines)
 
 
@@ -197,7 +196,7 @@ risk 中 bias 为预测减真值，residual 为真值减预测。训练口径只
 T 与 X 按 1、2、3、5、10、20 左闭分档，gap 和 innovation 按 0.1、0.5、1、2、5 左闭分档。
 hour 为日内小时，rest 为官方日型，post_Y_ge20 仅供事后分析。output0/1 与 action 同序。
 训练记录按 1–100 轮编号，初始化另计。每任务 34700 次更新。run 路径相对 OUTPUT_ROOT。
-artifact_manifest.json 按 parts 列表顺序拼接二进制，逐片检查 bytes 和 sha256 后核对整文件。
+按 artifact_manifest.json 检查全部原件的字节数和 SHA-256。
 """
 
 
@@ -245,13 +244,13 @@ def report(batch, folder, req, tick):
                 file = path.parent/(kind+".csv")
                 if file.exists():
                     pooled[kind].extend(records(file))
-        # Hard links on CPU2 keep the canonical evidence and the review input byte-identical.
         for src in path.parent.rglob("*"):
             if not src.is_file():
                 continue
             dst = dest/src.relative_to(path.parent)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.link(src, dst)
+            shutil.copyfile(src, dst)
+            require(sha(src) == sha(dst), src)
     write(folder/"stages.json", results)
     for key, job in jobs.items():
         f = job["frequency"]
@@ -314,63 +313,42 @@ def inventory_without_index(path):
 
 
 def delivery(folder, tick):
+    from experiment_archive import verify
+    from experiment_delivery import handoff
     source = product_of("report", "combined").parent
     qc = read(source/"QC.json")
     dest = REVIEW/qc["generation"]
     manifest = read(source/"artifact_manifest.json")
-    require(shutil.disk_usage(ROOT).free > 3*sum(r["bytes"] for r in manifest["files"])+2**30
-            and os.statvfs(ROOT).f_favail > 3*len(manifest["files"]), "checkout space or inodes")
-    if not dest.exists():
-        stage = dest.with_name("."+dest.name+"."+folder.name)
-        tick("lossless checkout")
-        deliver(source, stage)
-        final = read(stage/"artifact_manifest.json")
-        qc.update(delivery_verified=True, passed=qc["eligible"])
-        write(stage/"QC.json", qc)
-        item = next(e for e in final["files"] if e["path"] == "QC.json")
-        item.update(bytes=(stage/"QC.json").stat().st_size, sha256=sha(stage/"QC.json"))
-        write(stage/"artifact_manifest.json", final)
-        verify_archive(stage, final["files"])
-        stage.rename(dest)
-    final = read(dest/"artifact_manifest.json")
-    verify_archive(dest, final["files"])
-    require({e["path"]:e["sha256"] for e in final["files"] if e["path"] != "QC.json"} ==
-            {e["path"]:e["sha256"] for e in manifest["files"] if e["path"] != "QC.json"}, dest)
-    require(read(dest/"QC.json") == dict(qc, passed=qc["eligible"], delivery_verified=True), dest)
+    require(manifest["generation"] == qc["generation"] == source.name and qc["batch"] == BATCH, source)
+    verify_archive(source, manifest["files"])
+    jobs = unseal(OPS/"batch.json", {"batch": BATCH})["jobs"]
+    runs = [j["result_rel"] for key, j in jobs.items() if receipt("archive", key).is_file()]
+    tick("CPU2 originals and local report")
+    item = handoff(source, dest, batch=BATCH, generation=qc["generation"], runs=runs,
+                   reports=["REPORT.md", "BLOCKERS.md"],
+                   scope=f"Local144 归档运行 {len(runs)}/144，阻断项 {len(qc['blockers'])}")
+    original = verify(item["archive"])
+    verify_archive(original, manifest["files"])
+    require(read(original/"QC.json") == qc and read(original/"artifact_manifest.json") == manifest, original)
     path = folder/"delivery.json"
-    write(path, dict(path=str(dest), manifest=ref(dest/"artifact_manifest.json"), passed=qc["eligible"]))
+    write(path, dict(path=str(original), report=str(dest), delivery=item, delivery_verified=True,
+                     manifest=ref(original/"artifact_manifest.json"), passed=qc["eligible"]))
     return path
 
 
-def git(*args, stdin=None):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True, input=stdin).strip()
-
-
 def commit(folder, tick):
+    from experiment_delivery import accepted, retry
+    import experiment_index as idx
     result = read(product_of("deliver", "combined"))
-    require(result["passed"], "partial review, no artifact commit")
-    dest = Path(result["path"])
     manifest = read(checked(result["manifest"]))
-    require(dest == REVIEW/manifest["generation"] and read(dest/"QC.json")["passed"], dest)
-    verify_archive(dest, manifest["files"])
-    tick("staging verified review")
-    rel = str(dest.relative_to(ROOT))
-    names = sorted(str(p.relative_to(ROOT)) for p in dest.rglob("*") if p.is_file())
-    require(git("branch", "--show-current") == BRANCH and
-            set(git("diff", "--cached", "--name-only", "--no-renames").splitlines()) <= set(names), "unrelated index")
-    git("add", "--", rel)
-    staged = set(git("diff", "--cached", "--name-only", "--no-renames").splitlines())
-    require(staged <= set(names) and git("ls-files", "--", rel).splitlines() == names, "staging scope")
-    hashes = git("hash-object", "--no-filters", "--stdin-paths", stdin="\n".join(names)+"\n").splitlines()
-    blobs = [line.split()[1] for line in git("ls-files", "--stage", "--", rel).splitlines()]
-    require(blobs == hashes and all(int(v) <= PART for v in git("cat-file", "--batch-check=%(objectsize)",
-            stdin="\n".join(blobs)+"\n").splitlines()), "blob mismatch or too large")
-    if staged:
-        git("commit", "--only", "-m", "Archive GPU4 local observation calibration "+dest.name, "--", rel)
-    require(not git("diff", "HEAD", "--", rel), "review changed")
-    info = dict(path=rel, commit=git("log", "-1", "--format=%H", "--", rel),
-                files=len(names), manifest=result["manifest"])
-    require(info["commit"], "missing review commit")
+    qc = read(Path(result["path"])/"QC.json")
+    require(result["passed"] and qc["eligible"] and not qc["blockers"] and idx.ref() == BRANCH, qc)
+    require(REVIEW/manifest["generation"] == Path(result["report"]) and accepted(result["delivery"]), result)
+    tick("local reports and index")
+    item = retry(result["delivery"]["key"], commit=True)
+    require(accepted(item, committed=True), item["key"])
+    info = dict(path=result["report"], commit=item["commit"], files=len(item["reports"]),
+                manifest=result["manifest"], delivery=item)
     write(OPS/"commit.json", info)
     write(folder/"commit.json", info)
     return folder/"commit.json"

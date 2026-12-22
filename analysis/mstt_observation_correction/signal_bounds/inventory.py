@@ -173,13 +173,15 @@ def inventory(folder):
             files[str(p)]['sha256'] = sha(p)
     old = read(OLD/'manifest.json')
     def bound(p):
+        key = str(p.relative_to(OLD))
+        p = archived(p)
         record(p,True)
-        require(old[str(p.relative_to(OLD))]==[p.stat().st_size,files[str(p)]['sha256']],p)
+        require(old[key]==[p.stat().st_size,files[str(p)]['sha256']],p)
         return read(p)
     batch = bound(OLD/'batch.json')
     qc = bound(OLD/'QC.json')
     require(not qc['blockers'] and qc['batch']==batch['batch']==OLD.name and qc['audited']==list(FREQ),qc)
-    for p in (OLD/'manifest.json',CAL,shared/'node_mapping.csv',shared/'split_manifest.json',
+    for p in (archived(OLD/'manifest.json'),CAL,shared/'node_mapping.csv',shared/'split_manifest.json',
               shared/'physical_definition.json',TRAIN/'graph/m_signal_connections.csv',TRAIN/'graph/m_signal_programs.json',
               SRC/'xuancheng_tls_rebuilt.net.xml',SRC/'night_peak.add.xml'):
         record(p,True)
@@ -218,6 +220,7 @@ def inventory(folder):
             run = item['run_id']
             exp = EXPERIMENT if role=='E' else 'timee_history_prior_v1'
             rel = f'xuancheng26/training_results_3s/datasets/{dataset(f)}/physical_{VERSION}/MSTT/in_all_sp_c__out_all/{RATE}/{exp}/seed_42/{run}'
+            rel = str(dr.resolve_training(dr.output_root()/rel, item['relative_path']).relative_to(dr.output_root()))
             require(cfg['dataset_id']==dataset(f) and cfg['experiment_id']==exp and cfg['model_seed']==42
                     and cfg['train_sampling_seed']==42 and item['relative_path']==rel and weights[role]['run_id']==run
                     and (role!='E' or (run==RUNS[f] and weights[role]['sha256']==item['sha256']
@@ -300,8 +303,8 @@ def inventory(folder):
                     z = block(f,seed,date,split)
                     record(z)
                     if z.exists():
-                        require(z.stat().st_size==old[str(z.relative_to(OLD))][0],z)
-                        files[str(z)]['expected_sha256']=old[str(z.relative_to(OLD))][1]
+                        require(z.stat().st_size==old[f'{f}/{split}_{date}_{seed}.npz'][0],z)
+                        files[str(z)]['expected_sha256']=old[f'{f}/{split}_{date}_{seed}.npz'][1]
                 blocks.append(dict(key=key,freq=f,split=split,date=date,seed=seed,prediction=split!='train',vehicle_sha256=vehicle[key]))
     evidence = dict(days=days,physical=physical,blocks=blocks,sources=sources,files=files,missing=missing,optional=optional,
                     recovery='按清单相对后缀从同源归档恢复，XML 可用同日原始明文，旧预测用原批清单校验。独立 sumocfg 用 FCD 内嵌配置替代。')

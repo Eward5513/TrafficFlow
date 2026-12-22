@@ -71,8 +71,8 @@ def review4():
 def inventory():
     folder = review4()
     path = folder/"artifact_manifest.json"
-    require(v4.git("rev-parse", f"{BASE}:{path.relative_to(code_root())}") == v4.git("hash-object", str(path)),
-            "v4 review manifest differs from pinned blob")
+    from experiment_archive import evidence
+    path = evidence(path)
     items = {r["path"]: r for r in read(path)["files"]}
     for name in ("QC.json", "dataset_manifest.json", "selection_lock.json",
                  "classifier_metrics.csv", "metrics_by_day_seed.csv"):

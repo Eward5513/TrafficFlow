@@ -330,10 +330,13 @@ def public(items: list[dict]) -> list[dict]:
 
 
 # ------------------------------------------------------------------ run directories and verification
+from data_root import training_glob
+
+
 def locate_run(job: dict) -> Path | None:
     root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
-        path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
+        path for path in training_glob(root, f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
     ]
     return matches[0] if len(matches) == 1 else None
@@ -343,7 +346,7 @@ def finished_elsewhere(job: dict) -> Path | None:
     """Another completed run of this exact experiment recorded in an earlier scheduler pass."""
     root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     found = []
-    for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/*"):
+    for path in training_glob(root, f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/*"):
         if "_smoke" in path.parts or not path.is_dir():
             continue
         if verify_run(job, path)[0]:

@@ -1,8 +1,8 @@
 """Keep originals on CPU2. Stage a verified, lossless tree before the final rename."""
 import hashlib
 from pathlib import Path
-import shutil
-from uuid import uuid4
+from experiment_archive import safe, verify
+from experiment_delivery import handoff
 
 from .protocol import read, require, sha, write
 
@@ -15,45 +15,26 @@ def verify_archive(folder, entries):
         h = hashlib.sha256()
         total = 0
         for item in record.get("parts", [record]):
-            file = folder / item["path"]
+            file = safe(folder, item["path"])
+            require(item["path"] not in names, "duplicate archive member")
             names.add(item["path"])
-            require(file.stat().st_size == item["bytes"] <= PART and sha(file) == item["sha256"], file)
+            require(file.stat().st_size == item["bytes"] and sha(file) == item["sha256"], file)
             with file.open("rb") as stream:
                 for block in iter(lambda: stream.read(1 << 20), b""):
                     total += len(block)
                     h.update(block)
         require(total == record["bytes"] and h.hexdigest() == record["sha256"], record["path"])
-    require((folder/"artifact_manifest.json").stat().st_size <= PART and
+    require((folder/"artifact_manifest.json").is_file() and
             {str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()} == names, "archive inventory")
 
 
 def deliver(source, destination):
     manifest = read(source/"artifact_manifest.json")
-    if destination.exists():
-        previous = read(destination/"artifact_manifest.json")
-        originals = [{k: v for k, v in entry.items() if k != "parts"} for entry in previous["files"]]
-        require(dict(previous, files=originals) == manifest, f"archive occupied or changed {destination}")
-        verify_archive(destination, previous["files"])
-        return
-    total = sum(v["bytes"] for v in manifest["files"])
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    require(shutil.disk_usage(destination.parent).free > total*2+(1 << 30), "checkout space")
-    stage = destination.with_name("."+destination.name+"-"+uuid4().hex)
-    stage.mkdir()
-    for entry in manifest["files"]:
-        path = Path(entry["path"])
-        require(not path.is_absolute() and ".." not in path.parts, path)
-        dst = stage/path
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if entry["bytes"] <= PART:
-            shutil.copyfile(source/path, dst)
-            continue
-        parts = entry["parts"] = []
-        with (source/path).open("rb") as file:
-            while chunk := file.read(PART):
-                piece = dst.with_name(dst.name+f".part{len(parts):04d}")
-                piece.write_bytes(chunk)
-                parts.append(dict(path=str(piece.relative_to(stage)), bytes=len(chunk), sha256=sha(piece)))
-    write(stage/"artifact_manifest.json", manifest)
-    verify_archive(stage, manifest["files"])
-    stage.rename(destination)
+    verify_archive(source, manifest["files"])
+    generation = str(manifest.get("generation") or destination.name)
+    batch = str(manifest.get("batch") or next((p for p in destination.parts if p.startswith("timee_")), destination.parent.name))
+    item = handoff(source, destination, generation=generation, batch=batch,
+                   scope=str(manifest.get("status") or "科学验收见 QC"))
+    folder = verify(item["archive"])
+    verify_archive(folder, read(folder/"artifact_manifest.json")["files"])
+    return folder

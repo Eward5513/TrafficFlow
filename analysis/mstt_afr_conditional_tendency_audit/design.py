@@ -100,7 +100,8 @@ def inventory():
     files = {}
     for name in ("artifact_manifest.json", "QC.json", "paired_by_seed.csv"):
         path = stack()/name
-        require(old.git("hash-object", str(path)) == old.git("rev-parse", f"{ANCHOR}:{path.relative_to(code_root())}"), path)
+        from experiment_archive import evidence
+        path = evidence(path)
         files[name] = sha(path)
     qc = read(stack()/"QC.json")
     require(qc["generation"] == STACK and qc["passed"] and qc["verified"] == 8, "stage2 review")

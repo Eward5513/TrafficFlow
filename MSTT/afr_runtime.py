@@ -78,6 +78,8 @@ def guard_writes():
             if isinstance(name, (str, bytes)) and os.fsdecode(name).startswith(str(CPU2) + "/"):
                 check_mount(os.fsdecode(name))
 
+    os.environ.setdefault("TRAFFICFLOW_CPU2_OUTPUT_ROOT", str(TARGET))
+    os.environ.setdefault("TRAFFICFLOW_CPU2_MOUNT_SOURCE", SOURCE)
     sys.addaudithook(verify)
 
 

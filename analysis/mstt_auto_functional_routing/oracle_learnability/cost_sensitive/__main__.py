@@ -260,8 +260,8 @@ class Controller:
                       evaluations={k: v["product"] for k, v in self.ready["evaluate"].items()})
         self.packages[key] = status
         write(self.root/("status_"+key+".json"), status)
-        deliver(raw, dest)
-        status.update(archive=str(dest))
+        original = deliver(raw, dest)
+        status.update(archive=str(original), review=str(dest))
         write(self.root/("status_"+key+".json"), status)
         return True
 

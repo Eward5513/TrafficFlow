@@ -33,7 +33,7 @@ FEATURES = ["A", "T", "C", "X0", "q0", "e0", "C-A", "T-A"] + [
     f"{v}{j}" for j in range(1, 6) for v in ("X", "q", "e")] + ["speed_valid"]
 
 
-def matrix():
+def matrix(previous=None):
     t = SPEC["training"]
     parent = read(PARENT)
     require(all(parent[k] == v for k, v in t.items() if k in parent)
@@ -51,7 +51,8 @@ def matrix():
         run = f"{BATCH}_{key}_seed42"
         incoming = "local_calibration_" + x.lower()
         dest = roots.sampling_run_results_dir(BASE, incoming, "inflow", RATE, 42, model_name="MSTT",
-                physical_version=PHYSICAL, dataset_id=dataset, experiment_id=experiment, run_id=run)
+                physical_version=PHYSICAL, dataset_id=dataset, experiment_id=experiment, run_id=run,
+                result_rel=previous[key]["result_rel"] if previous is not None else None)
         width = SPEC["features"][x]
         jobs[key] = dict(**t, key=key, batch=BATCH, frequency=f, arm=arm, focus=arm == SPEC["focus"],
                          protocol=SPEC["protocol"], task="LocalCalibration2I", dataset_id=dataset,
@@ -87,7 +88,7 @@ def fingerprints():
                 audit=hashes([audit/"audit.py"]), report=hashes([audit/"report.py", afr/"delivery.py"]))
 
 
-def plan():
+def plan(previous=None):
     from importlib.metadata import version
     require(sha(OLD/"manifest.json") == SPEC["observation_manifest"], "observation manifest")
     manifest = read(OLD/"manifest.json")
@@ -96,7 +97,7 @@ def plan():
     qc = read(OLD/"QC.json")
     require(qc["batch"] == OLD.name and not qc["blockers"] and qc["windows"] == POINTS
             and set(qc["audited"]) == set(FREQ), "observation acceptance")
-    return dict(batch=BATCH, protocol=SPEC["protocol"], spec=SPEC, jobs=matrix(), code=str(ROOT),
+    return dict(batch=BATCH, protocol=SPEC["protocol"], spec=SPEC, jobs=matrix(previous), code=str(ROOT),
                 train_code=fingerprints()["training"], observation=manifest["batch.json"][1],
                 data=str(roots.data_root()), output=str(OUT), scratch=str(SCRATCH),
                 versions=dict(python=sys.version, numpy=version("numpy"), torch=version("torch")))
@@ -106,7 +107,8 @@ def evidence(name, manifest=None):
     if manifest is None:
         require(sha(OLD/"manifest.json") == SPEC["observation_manifest"], "upstream seal")
         manifest = read(OLD/"manifest.json")
-    path = OLD/name
+    from experiment_archive import evidence as archived
+    path = archived(OLD/name)
     require(manifest[name] == [path.stat().st_size, sha(path)], path)
     return path
 
