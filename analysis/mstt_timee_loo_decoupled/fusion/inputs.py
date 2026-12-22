@@ -49,7 +49,9 @@ class Readers(Inputs):
             return json.loads(checked(self.root/PRIOR, name, r["sha256"], r["bytes"]))
 
         self.old = prior("freeze.json")
-        need(prior("identity.json") == self.identity and self.old["sources"] == sha(encoded(self.identity))
+        # SQLite locations are tuples in memory and JSON arrays in the sealed identity.
+        identity = encoded(self.identity)
+        need(encoded(prior("identity.json")) == identity and self.old["sources"] == sha(identity)
              and self.old["supplied_parameters_sha256"] == PARAMETERS_SHA256
              and self.old["coef"] == {k: list(v) for k, v in PARAMETERS.items()}, "joint identity")
         frozen = json.loads(self.read("frozen.json"))
