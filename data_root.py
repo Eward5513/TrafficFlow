@@ -748,7 +748,7 @@ def sampling_run_results_dir(
     # Include any pre-existing official leaf when the writer uses a temporary mirror.
     if "training_results_3s" in candidate.parts and "xuancheng26" in candidate.parts:
         start = candidate.parts.index("training_results_3s") - 1
-        absolute = output_root() / Path(*candidate.parts[start:])
+        absolute = root_for_role("output") / Path(*candidate.parts[start:])
         if absolute != candidate and parse_canonical_run(absolute):
             choices = [(tmp, final) for tmp, final in zip(training_candidates(candidate), training_candidates(absolute))
                        if tmp.exists() or final.exists()]
