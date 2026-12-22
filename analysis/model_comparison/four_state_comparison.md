@@ -151,3 +151,5 @@ RMSE、MAPE 和 WAPE 的完整名次在 `tables/rankings.csv`。Single-to-single
 ## 这一节不能推出的结构结论
 
 TLAST 在低渗透率存量上的 MAE 更低，STID 在高渗透率存量上更低。这是结果差异，不是已经证明代理节点或身份嵌入是原因。STGCN 只用 50 个 epoch 和归一化 L2，S2S 的参数量和训练预算都不同。要比较结构，需要先把损失、epoch 和选择指标对齐。
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

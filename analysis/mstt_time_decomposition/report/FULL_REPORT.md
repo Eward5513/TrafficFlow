@@ -382,3 +382,5 @@ PCA-8 在八个深度任务的验证集压缩候选里都被选中。把它和�
 原始 JSON 在 `raw/light`、`raw/decompose`、`raw/deep`。完成标记在 `raw/markers`。运行元数据在 `raw/metadata`。
 汇总表在 `tables/`。`REPORT.md` 仍是审计当时生成的短报告，本文件没有改它。
 协调日志里有一次深度阶段的路径类型错误。那次没有留下深度产物。随后的正式运行写齐了现在这 8 份深度 JSON，`failure.json` 已不在输出目录。
+
+[查找本批原件和旧提交](../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

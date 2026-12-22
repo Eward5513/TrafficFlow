@@ -296,3 +296,5 @@ C 的 q 使用冻结 A 的特征和六通道标准化 MSE。Q 独立训练全部
 metrics、paired、innovation 依次为误差与分布、配对差、新息与平方分解。block、day、seed、pool 依次按日期×采样、日期、采样、全频内合并，summary 为采样均值和样本标准差。四频汇总只平均各频均值。分组 X=0、X>0 和七个 Y 档是两套切分。gain、harm 为逐点改善与恶化幅度的平均，contribution 为该档有符号误差差之和除以全样本数。bias 为预测减真值。零分母字段留空。
 
 batch.json 记录源与协议，runs.json、attempts.json 分列完成回执与恢复，各频 weights.json 保存训练证据与完整归档哈希，qc.json 保存隔离、置换和重载。QC.json 为逐点独立复算。manifest.json 给出除自身外的字节数和 SHA-256。
+
+[查找本批原件和旧提交](../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

@@ -96,12 +96,14 @@
 
 ## C_1h 阻塞证据
 
-原首个验证日通过。test / seed 45 / 2023_04_27 的 389,462 行有 1 次路由翻转，GPU 和 CPU 的翻转 margin 分别为 0 和 1.78814e−7。final、raw、loss、logits 在 5e−4 + 2e−5 × |历史值| 的逐值门槛下均无越界。沿用历史路由的流入 MAE 差为 +2.83510e−8，切换路由的 CPU 候选绝对代价为 19.37112，实际部署 MAE 差为 −4.97098e−5。按原指标 atol = rtol = 1e−5，部署 raw MAE、overall MAE、objective、inflow MAE、outflow MAE 均超限。详见 [原始记录](failures/C_1h/replay_failure.json) 和 [收据](failures/C_1h/receipt.json)。
+原首个验证日通过。test / seed 45 / 2023_04_27 的 389,462 行有 1 次路由翻转，GPU 和 CPU 的翻转 margin 分别为 0 和 1.78814e−7。final、raw、loss、logits 在 5e−4 + 2e−5 × |历史值| 的逐值门槛下均无越界。沿用历史路由的流入 MAE 差为 +2.83510e−8，切换路由的 CPU 候选绝对代价为 19.37112，实际部署 MAE 差为 −4.97098e−5。按原指标 atol = rtol = 1e−5，部署 raw MAE、overall MAE、objective、inflow MAE、outflow MAE 均超限。详见 原始记录（CPU2 归档 `failures/C_1h/replay_failure.json`） 和 收据（CPU2 归档 `failures/C_1h/receipt.json`）。
 
 ## 数据范围与读表
 
-- [完整曲线](classifier_history.csv) 含 423 个检查点的训练和验证共 846 行。每模型 20 个训练日仅用采样 42，4 个验证日和 5 个测试日各用采样 42–46。每块 277 × 1,406 行，三侧分别为 7,789,240 / 7,789,240 / 9,736,550 个道路窗口，保留零流量。五个采样共享日期与物理目标，模型种子只有 42。
-- [分类与误差](classifier_split_comparison.csv) 和 [错分代价](classifier_cost_diagnosis.csv) 各含原 273 个 pooled 记录和 28 个历史对照。Base 为 TimeE，随机组为 C 对 B、E 对 D。历史组无训练记录。差值为方法减对照。mean、blend 无硬路由，保留同一候选集的真实类别分布。oracle_task 选 exact，oracle_inflow 选 inflow。
+- 完整曲线（CPU2 归档 `classifier_history.csv`） 含 423 个检查点的训练和验证共 846 行。每模型 20 个训练日仅用采样 42，4 个验证日和 5 个测试日各用采样 42–46。每块 277 × 1,406 行，三侧分别为 7,789,240 / 7,789,240 / 9,736,550 个道路窗口，保留零流量。五个采样共享日期与物理目标，模型种子只有 42。
+- 分类与误差（CPU2 归档 `classifier_split_comparison.csv`） 和 错分代价（CPU2 归档 `classifier_cost_diagnosis.csv`） 各含原 273 个 pooled 记录和 28 个历史对照。Base 为 TimeE，随机组为 C 对 B、E 对 D。历史组无训练记录。差值为方法减对照。mean、blend 无硬路由，保留同一候选集的真实类别分布。oracle_task 选 exact，oracle_inflow 选 inflow。
 - all 包含平局。non_exact 排除精确平局，non_near 排除 near ties。production 和 exact 共用任务损失掩码，inflow 用流入误差掩码。混淆矩阵按真类行、预测列。task_correct_regret 和 task_incorrect_regret 均以全体道路窗口为分母。兑现率和门槛只对有定义的硬选择保留，负值未截断。
 - 空白表示未保存、不适用或分母无支持。单类 BA、AUC 不填。仅有 production 全量与日采样 AUC，未补算其他 AUC、阈值扫描、校准曲线或额外条件统计。原概率、候选、表征和训练状态留在 CPU2。结论限于本批 checkpoint、mean96、production 标签、三种方法及现有预算。
-- [归档清单](export_manifest.json) 记录公式、来源与校验范围。[源清单](source_evidence/artifact_manifest.json) 对应原始主报告。原 README 保留运行说明，本次未重跑。
+- 归档清单（CPU2 归档 `export_manifest.json`） 记录公式、来源与校验范围。源清单（CPU2 归档 `source_evidence/artifact_manifest.json`） 对应原始主报告。原 README 保留运行说明，本次未重跑。
+
+[查找本批原件和旧提交](../../../../../../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

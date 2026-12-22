@@ -109,21 +109,23 @@ D 的主干宽度和身份通道都与这次的单轴模型不同，差值只说
 
 ## 产物
 
-- 调度状态：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/state.json`
-- 汇总表：`/home/tzhang174/TrafficFlow/analysis/mstt_id_pretrain/summary.csv`
-- week 30min 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_9dc0e1c5`
-- week 30min 映射：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/30min/assignments.csv`
-- week 30min 代表：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/30min/representatives.npy`
-- road 30min 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T032815_7c857163`
-- week 1h 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_18805af1`
-- week 1h 映射：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/1h/assignments.csv`
-- week 1h 代表：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/1h/representatives.npy`
-- road 1h 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T032857_19c01824`
-- week 2h 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_4dc0e8c8`
-- week 2h 映射：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/2h/assignments.csv`
-- week 2h 代表：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/2h/representatives.npy`
-- road 2h 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T033407_8803e613`
-- week day 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_6673e83e`
-- week day 映射：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/day/assignments.csv`
-- week day 代表：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/day/representatives.npy`
-- road day 训练目录：`/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T055427_0a3d45a4`
+- 调度状态：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/state.json`
+- 汇总表：`$TRAFFICFLOW_CODE_ROOT/analysis/mstt_id_pretrain/summary.csv`
+- week 30min 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_9dc0e1c5`
+- week 30min 映射：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/30min/assignments.csv`
+- week 30min 代表：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/30min/representatives.npy`
+- road 30min 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_30min_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T032815_7c857163`
+- week 1h 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_18805af1`
+- week 1h 映射：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/1h/assignments.csv`
+- week 1h 代表：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/1h/representatives.npy`
+- road 1h 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_1h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T032857_19c01824`
+- week 2h 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_4dc0e8c8`
+- week 2h 映射：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/2h/assignments.csv`
+- week 2h 代表：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/2h/representatives.npy`
+- road 2h 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_2h_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T033407_8803e613`
+- week day 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_week16_value32_tsf48/seed_42/20261205T021805_6673e83e`
+- week day 映射：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/day/assignments.csv`
+- week day 代表：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/operations/mstt_id_pretrain/clusters/week/day/representatives.npy`
+- road day 训练目录：`$TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/datasets/variable_day_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/pretrain_road16_value32_tsf48/seed_42/20261205T055427_0a3d45a4`
+
+[查找本批原件和旧提交](../AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。

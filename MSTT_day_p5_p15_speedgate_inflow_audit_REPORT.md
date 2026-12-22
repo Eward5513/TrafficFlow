@@ -136,7 +136,9 @@
 ## 复现
 
 ```bash
-python3 /data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s/reports/mstt_day_p5_p15_speedgate_inflow_audit_20261121/audit_day_speedgate.py
+python3 $TRAFFICFLOW_OUTPUT_ROOT/xuancheng26/training_results_3s/reports/mstt_day_p5_p15_speedgate_inflow_audit_20261121/audit_day_speedgate.py
 ```
 
 同目录还有 `date_seed_detail.csv`（日期 × 种子）、`daily_contribution.csv`（等权逐日贡献，含去掉 4/28、4/29 的子集）、`observation_bins.csv`、`inflow_strata.csv` 和 `summary.json`。任务提到的参考版本是 `804f7ca`；本报告以磁盘上上述两个 run 的预测和配置为准。
+
+[查找本批原件和旧提交](analysis/AUDIT_REPORTS.md)。文中的表、清单与明细路径沿用旧版目录，恢复时请保持相同层级。
