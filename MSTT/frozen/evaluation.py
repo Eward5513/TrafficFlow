@@ -1,6 +1,7 @@
 """Independent strict reloads and paired replay. Test requires the joint opening receipt."""
 from collections import defaultdict
 import io
+import json
 import os
 from pathlib import Path
 
@@ -66,7 +67,35 @@ def benchmark(model, args):
                 branches=len(model.private), projections=2)
 
 
-def capture(model, alternate, d):
+def transfer(model, branch, s, z, groups):
+    """Evaluate one branch on every road, keeping each stratum's deployment GEMM sizes."""
+    features = torch.empty_like(s[:, -1], memory_format=torch.contiguous_format)
+    raw = s.new_empty((*features.shape[:2], 4))
+    for roads in groups:
+        last, pred = branch(s[:, :, roads], z[:, :, roads])
+        features.index_copy_(1, roads, last)
+        raw.index_copy_(1, roads, pred)
+    return model.project(features, raw), features, raw
+
+
+def width_evidence(model, branch, s, z, roads, compact, features, raw, offset, proof):
+    """Reproduce a rejected diagnostic on the very same prefix and parameters."""
+    last, head = branch(s, z)
+    wide, _ = model.project(last, head)
+    delta = (wide[:, roads]-compact[:, roads]).abs()
+    require(torch.isfinite(delta).all().item(), "nonfinite rejected replay")
+    proof["exceeded"] += int((delta > 2e-4).sum())
+    value = float(delta.max())
+    if value > proof["max"]:
+        b, j, role, c = map(int, np.unravel_index(int(delta.argmax()), delta.shape))
+        road = int(roads[j])
+        proof.update(max=value, at=[offset+b, road, role, c], width=len(roads), full_width=s.size(2),
+                     last_max=float((last[b, road]-features[b, road]).abs().max()),
+                     normalized_head=(head[b, road]-raw[b, road]).tolist(),
+                     rejected=wide[b, road].tolist(), deployed=compact[b, road].tolist())
+
+
+def capture(model, alternate, d, groups, rejected):
     rows = defaultdict(list)
     for sl in slices(len(d), 32):
         args = inputs(d, sl)
@@ -75,12 +104,14 @@ def capture(model, alternate, d):
         f, fc = model.assigned(s, z)
         w = model.weight(z)
         out = dict(E=e, Ec=ec, F=f, Fc=fc, w=w, GATE=blend(e, f, w))
-        # Extra, unsupervised roads are strictly diagnostic. Also audit the scatter
-        # by selecting each owner's roads independently from this dense replay.
-        dense = [model.project(*branch(s, z)) for branch in model.private]
-        for j, (pred, coef) in enumerate(dense):
+        # Independently gather by training classes and scatter with index_copy_.
+        # The deployed path instead concatenates and applies an inverse permutation.
+        for j, branch in enumerate(model.private):
+            (pred, coef), last, raw = transfer(model, branch, s, z, groups)
             out[f"transfer{j}"] = pred[:, :, 0, 0]
-            idx = getattr(model, f"roads_{j}")
+            idx = groups[j]
+            if rejected is not None:
+                width_evidence(model, branch, s, z, idx, f, last, raw, sl.start, rejected)
             if not j:
                 out["replay_F"] = torch.empty_like(f)
                 out["replay_Fc"] = torch.empty_like(fc)
@@ -97,12 +128,14 @@ def capture(model, alternate, d):
     return {k: torch.cat(v).numpy() for k, v in rows.items()}
 
 
-def evaluate_seed(model, alt, cfg, identity, job, split, seed, accepted):
+def evaluate_seed(model, alt, cfg, identity, job, split, seed, accepted, groups, rejected):
     root = work(job)
     d = windows(cfg, identity, split, seed)
     y = d.y_raw[:, 0].copy()
     x = d.x_raw[:, -1, :, 0].copy()
-    a = capture(model, alt, d)
+    a = capture(model, alt, d, groups, rejected)
+    if rejected is not None:
+        record(replay(job)/"rejected"/rejected["token"]/"width.json", rejected)
     check(x-y[..., 0], np.inf)
     require((x <= y[..., 0]).all() and (x >= 0).all(), "observation bound")
     qc = {}
@@ -205,6 +238,27 @@ def evaluate(state, job, split):
     else:
         require(split == "validation", split)
     model, cfg, table = build(job, identity)
+    groups = [torch.as_tensor(np.flatnonzero(np.asarray(table["road_class_id"])*job["experts"]//4 == i),
+                              device="cuda") for i in range(job["experts"])]
+    require(torch.equal(torch.cat(groups).sort().values, torch.arange(1406, device="cuda")), job["key"])
+    rejected = {}
+    for worker in state["workers"].values():
+        if worker["key"] != job["key"] or worker["status"] != "failed":
+            continue
+        log = Path(worker["log"]).read_text(encoding="utf-8")
+        if 'check(a.pop("replay_"+k)-a[k])' not in log:
+            continue
+        entries = [json.loads(r) for r in log.splitlines() if r.startswith('{"time":') and
+                   f'"stage": "replay_{split}"' in r]
+        if entries:
+            token = worker["token"]
+            seed = entries[-1]["seed"]
+            target = audit/"rejected"/token
+            if not (target/"width.json").exists():
+                for file in (audit/split).glob("*/*.npz"):
+                    ar.atomic(target/file.relative_to(audit), file.read_bytes())
+                rejected[seed] = dict(token=token, seed=seed, split=split, max=0., exceeded=0, tolerance=2e-4,
+                                      rejected_code=worker["code"], source=sha(Path(worker["log"])))
     reload(model, root/"expert")
     expert_sha = module_sha(model.private)
     model.attach_gate()
@@ -222,11 +276,12 @@ def evaluate(state, job, split):
         pack(audit/"network.npz", dict(road_id=table["road_ids"], cls=table["road_class_id"],
                                       decile=table["flow_decile"], owner=model.owner.cpu().numpy()))
         d = windows(cfg, identity, split, 42)
-        record(audit/"cost.json", benchmark(model, inputs(d, slice(0, 32))))
+        if not (audit/"cost.json").exists():
+            record(audit/"cost.json", benchmark(model, inputs(d, slice(0, 32))))
     rows = []
     for seed in SEEDS:
         heartbeat(job["key"], stage="replay_"+split, seed=seed)
-        rows.append(evaluate_seed(model, alt, cfg, identity, job, split, seed, accepted))
+        rows.append(evaluate_seed(model, alt, cfg, identity, job, split, seed, accepted, groups, rejected.get(seed)))
     require(sum(row["windows"] for row in rows) == 5*COUNTS[split], split)
     stats = {}
     for label in rows[0]["values"]:
@@ -234,7 +289,8 @@ def evaluate(state, job, split):
         stats[label] = dict(mean=values.mean(0).tolist(), std=values.std(0, ddof=1).tolist(), per_seed=values.tolist())
     record(root/f"{split}_sampling_metrics.json", stats)
     record(audit/f"{split}.json", dict(job=job, seeds=SEEDS, rows=rows, stats=stats, missing=0,
-                                       accepted=accepted, utc=index.timestamp(), code=os.environ["FROZEN_CODE"]))
+                                       accepted=accepted, utc=index.timestamp(), code=os.environ["FROZEN_CODE"],
+                                       diagnostic="full road coverage in native responsibility widths"))
     update(state, job["key"], f"{split} 复算、逐点核验通过，{5*COUNTS[split]}窗")
     if split == "test":
         stable(root/"checkpoint_comparison.json", dict(accepted=accepted, status="complete",
