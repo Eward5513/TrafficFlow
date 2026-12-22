@@ -146,17 +146,9 @@ def propagate_blocked(tasks: list[dict], jobs: list[dict]) -> list[dict]:
     return list(by_key.values())
 
 
-def publish_resume(pending: dict | None, commit_ok: bool, commit_message: str) -> str:
-    """After a commit exists, a retry pushes that SHA instead of committing again."""
-    if pending and pending.get("sha"):
-        return "reuse"
-    if not commit_ok and (
-        "nothing to commit" in commit_message or "no changes added to commit" in commit_message
-    ):
-        return "reuse"
-    if not commit_ok:
-        return "error"
-    return "new"
+def publish_resume(receipt: dict | None) -> str:
+    from experiment_delivery import accepted
+    return "reuse" if accepted(receipt, committed=True) else "deliver"
 
 
 def publish_evidence_ok(markers: dict[str, dict], selection: dict | None) -> tuple[bool, str]:

@@ -50,7 +50,10 @@ SHARED = DATA / "training_data_3s/shared"
 SEQ = SHARED / "sequence_targets_12step"
 RESULTS = DATA / "training_results_3s/datasets"
 CACHE = DATA / "training_results_3s/operations/mstt_road_pattern_nid_audit"
-OUT = CODE / "analysis/mstt_road_pattern_nid_audit"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+OUT = scratch("mstt_road_pattern_nid_audit")
 FIG = OUT / "figures"
 
 CHANNELS = ("inflow", "outflow", "accumulation_start", "accumulation_end")
@@ -500,7 +503,8 @@ def fit_predict_class(x_train, y_train, x_test, kind: str, seed: int):
 
 
 def run_dir(period: str, experiment: str, run_id: str, rate: str = "p5_p15") -> Path:
-    return RESULTS / f"variable_{period}_p5_p15".replace("p5_p15", rate) / "physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all" / rate / experiment / "seed_42" / run_id
+    from data_root import resolve_training
+    return resolve_training(RESULTS / f"variable_{period}_p5_p15".replace("p5_p15", rate) / "physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all" / rate / experiment / "seed_42" / run_id)
 
 
 def discover_run(period: str, experiment: str, rate: str) -> str | None:

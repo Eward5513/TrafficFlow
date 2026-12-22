@@ -1,5 +1,8 @@
 # TrafficFlow
 
+
+> 新正式任务沿用完整实验目录，训练写入 `training/seed_<model_seed>/<run_id>/`，单实验审计写入 `audit/<审计名>/<批次ID>/<代次ID>/`。下文旧布局及统计为历史记录，恢复按锁定的原路径。原件分别验收到 CPU2，每次结束更新本工作树索引。常规交付只含 Markdown 报告与索引，另行授权的审计原件例外见[归档与恢复说明](analysis/EXPERIMENT_DELIVERY.md)。不自动推送。
+
 TrafficFlow 的主要代码和数据位于 `analysis/`，STGCN 数据整理在 `reimplementation/stgcn/`。流水线按"阶段 + 数据形态"拆成 8 个模块：
 
 1. `analysis/road_network/` —— 路网（OSM / SUMO net）
@@ -381,7 +384,7 @@ Git 的 Author 和 Committer 使用该机器 `~/.bashrc` 中的 `GIT_AUTHOR_NAME
 当前输入和结果仍在各机器配置的数据根、输出根之下：
 
 - 输入：`xuancheng26/training_data_3s/`。固定渗透率在 `xuancheng26/training_data_3s/datasets/fixed_uniform/sampling_seeds/`，没有顶层 `sampling_seeds` 别名。共享划分、节点顺序和目标 scaler 在 `xuancheng26/training_data_3s/shared/`。
-- 正式结果：`xuancheng26/training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/seed_<model_seed>/<run_id>/`。
+- 正式结果：`xuancheng26/training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`。
 - `training_data/r-only/` 仍按 `data_root.py` 的既有映射保留。
 
 不要把脚本复制到数据盘，也不要把 checkpoint 或大型预处理文件写进 git 仓库。`run_simulations.py` 写出的 sumocfg 路径相对当天文件夹。

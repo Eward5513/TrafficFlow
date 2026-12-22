@@ -617,6 +617,8 @@ def main() -> None:
     FIGS.mkdir(exist_ok=True)
     text, figs = build()
     (C.OUT / "REPORT.md").write_text(text, encoding="utf-8")
+    from experiment_delivery import deliver_package
+    deliver_package(C.OUT, "mstt_ad32_p5_p35_day_dow_audit")
     C.write_json(C.OUT / "manifest.json", manifest(figs))
     print("[report] wrote REPORT.md and manifest.json", flush=True)
 

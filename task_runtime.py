@@ -114,9 +114,17 @@ def gpu_lock_dir() -> Path:
     return _contained(path, control_dir(), what="GPU lock directory")
 
 
+def tasks_root() -> Path:
+    import socket
+    if socket.gethostname().split(".")[0].lower() == "gpu4":
+        from experiment_archive import cpu_root
+        return cpu_root() / ".trafficflow-scratch" / "gpu4" / "tasks"
+    return tmp_root() / "trafficflow" / "tasks"
+
+
 def task_dir(task_id: str) -> Path:
-    work = tmp_root() / "trafficflow" / "tasks" / validate_task_id(task_id)
-    return _contained(work, tmp_root() / "trafficflow" / "tasks", what="task directory")
+    work = tasks_root() / validate_task_id(task_id)
+    return _contained(work, tasks_root(), what="task directory")
 
 
 def task_cache_dir(task_id: str) -> Path:
@@ -236,7 +244,7 @@ def cleanup_task(task_id: str) -> None:
     work = task_dir(task_id)
     if not work.exists():
         return
-    resolved = _contained(work, tmp_root() / "trafficflow" / "tasks", what="task cleanup")
+    resolved = _contained(work, tasks_root(), what="task cleanup")
     if resolved.name != validate_task_id(task_id):
         raise PathLayoutError(f"refusing to clean a directory that is not task {task_id}: {resolved}")
     control = (tmp_root() / "trafficflow" / "control").resolve()
@@ -261,6 +269,12 @@ def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, 
     if not source.exists():
         if final.exists():
             contract(final)
+            from experiment_delivery import register_training
+            delivery = register_training(final)
+            if delivery:
+                status.update(training_archive=delivery["archive"], experiment_index=delivery["index"],
+                              delivery_key=delivery["key"])
+                status.pop("delivery_error", None)
             if task_dir(task_id).exists() and status.get("cleanup") != "done":
                 try:
                     cleanup_task(task_id)
@@ -285,7 +299,10 @@ def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, 
         try:
             return _publish_locked(task_id, rel, source, final, contract, cleanup=cleanup)
         except Exception as exc:
-            if not isinstance(exc, PathLayoutError) or "cleanup" not in str(exc):
+            status = read_publish_status(task_id) or {}
+            if status.get("phase") == "published" and status.get("result_rel") == str(rel):
+                _write_status(task_id, {**status, "delivery_error": str(exc)})
+            elif not isinstance(exc, PathLayoutError) or "cleanup" not in str(exc):
                 _write_status(
                     task_id,
                     {
@@ -342,6 +359,12 @@ def _finish_cleanup(task_id: str, rel: Path, final: Path, *, cleanup: bool) -> N
         "cleanup": "pending",
     }
     _write_status(task_id, payload)
+    from experiment_delivery import register_training
+    delivery = register_training(final)
+    if delivery:
+        payload.update(training_archive=delivery["archive"], experiment_index=delivery["index"],
+                       delivery_key=delivery["key"])
+        _write_status(task_id, payload)
     if not cleanup:
         return
     try:
@@ -412,6 +435,9 @@ def publish_task_outputs(task_id: str, *, contract: Contract = metadata_complete
         if status and status.get("phase") == "published":
             official = official_result(status["result_rel"])
             if official.exists():
+                from experiment_delivery import register_training
+                contract(official)
+                register_training(official)
                 if status.get("cleanup") != "done":
                     cleanup_task(task_id)
                     _write_status(task_id, {**status, "cleanup": "done"})

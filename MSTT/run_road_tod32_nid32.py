@@ -47,7 +47,8 @@ J.OPS = OPS
 PYTHON = sys.executable
 AUDIT_PACKAGE = "analysis.mstt_road_tod32_nid32"
 AUDIT_DIR = PROJECT_ROOT / "analysis/mstt_road_tod32_nid32"
-AUDIT_DATA = LazyPath(lambda: output_root() / "xuancheng26" / "training_results_3s" / "audits" / OPS_NAME)
+from experiment_archive import scratch
+AUDIT_DATA = LazyPath(lambda: scratch(OPS_NAME) / "products")
 MASTER_CONFIG = PROJECT_ROOT / "MSTT/configs/adaptive_capacity_heterogeneity/adaptive32.json"
 GROUPS = (
     {"group": "A", "name": "RoadTOD32", "experiment_id": "state_aux_gate_road_tod32_projected_all_monitor",
@@ -458,10 +459,13 @@ def load_state(allowed: list[int]) -> dict:
     return {"gpus": allowed, "jobs": jobs, "tasks": stored.get("tasks", [])}
 
 
+from data_root import training_glob
+
+
 def locate_run(job: dict) -> Path | None:
     root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     matches = [
-        path for path in root.glob(f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
+        path for path in training_glob(root, f"physical_*/MSTT/*/*/{job['experiment_id']}/seed_42/{job['run_id']}")
         if "_smoke" not in path.parts and path.is_dir()
     ]
     return matches[0] if len(matches) == 1 else None
@@ -598,7 +602,7 @@ def reference_runs(job: dict) -> dict[str, Path | None]:
     root = output_root() / "xuancheng26/training_results_3s/datasets" / job["dataset_id"]
     found: dict[str, Path | None] = {}
     for experiment in spec["references"]:
-        matches = sorted(path for path in root.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
+        matches = sorted(path for path in training_glob(root, f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
                          if path.is_dir() and (path / "resolved_config.json").is_file() and "_smoke" not in path.parts)
         found[experiment] = matches[-1] if matches else None
     return found

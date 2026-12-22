@@ -48,9 +48,7 @@ if str(CODE) not in sys.path:
 
 from dataset.xuancheng26.baseline_archive import (  # noqa: E402
     archive_matches,
-    delete_large_files,
     metric_summary,
-    prepare_archive,
 )
 from data_root import (  # noqa: E402
     model_report_dir,
@@ -688,8 +686,11 @@ def _path_identity(run_dir: Path) -> dict[str, str]:
     if "datasets" not in parts:
         return {}
     tail = parts[parts.index("datasets") + 1 :]
-    if len(tail) < 8:
+    from data_root import parse_canonical_run
+    if not parse_canonical_run(run_dir):
         return {}
+    if len(tail) == 9:
+        tail = tail[:6] + tail[-2:]
     version = tail[1][len("physical_") :] if tail[1].startswith("physical_") else tail[1]
     task = tail[3]
     input_type = ""
@@ -877,7 +878,7 @@ def scan_results(results_root: Path, groups: list[dict]) -> tuple[str, list[dict
                         if key_dir.is_dir()
                         for experiment_dir in key_dir.iterdir()
                         if experiment_dir.is_dir()
-                        for seed_dir in experiment_dir.glob("seed_*")
+                        for layout in (experiment_dir, experiment_dir / "training") for seed_dir in layout.glob("seed_*")
                         if seed_dir.is_dir()
                         for run_dir in seed_dir.iterdir()
                         if run_dir.is_dir()
@@ -1338,6 +1339,8 @@ def rf_worker_path(run_id: str, observation_key: str, results_root: Path | None 
 def child_env(item: dict, gpu: dict | int | None, threads: int) -> dict[str, str]:
     """Bind a CUDA child to the rechecked UUID and record its physical index."""
     env = os.environ.copy()
+    if item.get("run_dir"):
+        env["TRAFFICFLOW_RESULT_REL"] = str(Path(*Path(item["run_dir"]).parts[Path(item["run_dir"]).parts.index("training_results_3s") - 1:]))
     env["PYTHONPATH"] = str(CODE)
     env["PYTHONUNBUFFERED"] = "1"
     text = str(threads)
@@ -1790,6 +1793,7 @@ def _launch_item(ops, groups, group, item, gpu, python, training_root, results_r
     item["run_id"] = new_attempt_id()
     item["attempt_token"] = str(item["run_id"])
     item["run_dir"] = str(output_dir_for(item, results_root))
+    item["result_rel"] = str(Path("xuancheng26/training_results_3s") / Path(item["run_dir"]).relative_to(results_root))
     item["command"] = command_for(item, python, training_root, results_root, threads)
     item["worker_config"] = str(rf_worker_path(item["run_id"], item["observation_key"], results_root)) if item.get("cpu") else None
     item["status"] = "starting"
@@ -2288,32 +2292,16 @@ def _compact_item(ops: Path, item: dict) -> None:
     if record.get("status") != "reusable" or str(record.get("run_id") or "") != str(item.get("run_id") or ""):
         log_line(ops, f"KEEP {item['item_id']} {record.get('reason') or 'run identity does not match'}")
         return
-    if not record.get("archived"):
-        try:
-            if isinstance(record.get("resolved"), dict):
-                record["node_ids"] = record["resolved"].get("node_ids")
-            item["metric_summary"] = prepare_archive(run_dir, record)
-        except (OSError, ValueError, KeyError) as exc:
-            log_line(ops, f"KEEP {item['item_id']} archive failed: {exc}")
-            return
-    try:
-        removed, total = delete_large_files(run_dir)
-    except OSError as exc:
-        log_line(ops, f"CLEANUP FAILED {item['item_id']} {exc}")
+    # A compressed historical baseline is not evidence of a full training backup.
+    if record.get("archived"):
+        _remember_summary(item)
         return
-    _remember_summary(item)
-    append_jsonl(
-        ops / "cleanup.jsonl",
-        {
-            "item_id": item["item_id"],
-            "run_id": item.get("run_id"),
-            "run_dir": str(run_dir),
-            "removed": removed,
-            "bytes": total,
-            "finished_at": stamp(),
-        },
-    )
-    log_line(ops, f"ARCHIVED {item['item_id']} removed={len(removed)} bytes={total}")
+    from experiment_delivery import register_training
+    receipt = register_training(run_dir, batch=ops.name)
+    if receipt:
+        item["training_archive"] = receipt["archive"]
+        _remember_summary(item)
+        log_line(ops, f"CPU2 verified {run_dir}")
 
 
 def _compact_completed(ops: Path, groups: list[dict]) -> None:
@@ -3242,6 +3230,9 @@ def _refresh_active(groups: list[dict], rows: list[dict], results_root: Path) ->
                 item["status"] = "reusable"
                 item["run_dir"] = found["run_dir"]
                 item["reused_run_dir"] = found["run_dir"]
+                if not found.get("archived"):
+                    from experiment_delivery import register_training
+                    register_training(Path(found["run_dir"]), batch=ops.name)
                 item["source_experiment_id"] = found.get("experiment_id")
                 item["evidence"] = found.get("reason")
                 item["reason"] = "external process ended; existing result is complete"
@@ -3270,7 +3261,7 @@ def _reusable_for_item(item: dict, results_root: Path) -> dict | None:
         int(item["model_seed"]),
     )
     try:
-        run_dirs = [path for experiment in base.iterdir() if experiment.is_dir() for seed_dir in experiment.glob("seed_*") if seed_dir.is_dir() for path in seed_dir.iterdir() if path.is_dir()]
+        run_dirs = [path for experiment in base.iterdir() if experiment.is_dir() for layout in (experiment, experiment / "training") for seed_dir in layout.glob("seed_*") if seed_dir.is_dir() for path in seed_dir.iterdir() if path.is_dir()]
     except OSError:
         return None
     for run_dir in sorted(run_dirs, key=lambda path: str(path)):

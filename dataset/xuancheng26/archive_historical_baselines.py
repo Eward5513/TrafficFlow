@@ -200,7 +200,8 @@ def path_identity(run: Path, results_root: Path) -> dict:
         "train_sampling_seed": "unknown",
         "evaluation_sampling_seeds": "unknown",
     }
-    if len(parts) >= 9 and parts[0] == "datasets":
+    from data_root import parse_canonical_run
+    if parse_canonical_run(run) and parts[0] == "datasets":
         info["dataset_id"] = parts[1]
         physical = parts[2]
         info["physical_definition_version"] = physical[len("physical_") :] if physical.startswith("physical_") else physical
@@ -210,10 +211,10 @@ def path_identity(run: Path, results_root: Path) -> dict:
             info["input_type"], info["target_type"] = task[len("in_") :].split("__out_", 1)
         info["observation_key"] = parts[5]
         info["experiment_id"] = parts[6]
-        seed_dir = parts[7]
+        seed_dir = parts[-2]
         if seed_dir.startswith("seed_") and seed_dir[len("seed_") :].isdigit():
             info["model_seed"] = seed_dir[len("seed_") :]
-        info["run_id"] = parts[8]
+        info["run_id"] = parts[-1]
     resolved = _read_json(run / "resolved_config.json") or {}
     manifest = _read_json(run / "run_manifest.json") or {}
     for key in ("dataset_id", "physical_definition_version", "model", "input_type", "target_type", "experiment_id", "run_id"):

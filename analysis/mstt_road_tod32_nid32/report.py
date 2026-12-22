@@ -714,10 +714,8 @@ def main() -> None:
     manifest["files"] = sorted(path.name for path in out_dir.iterdir())
     manifest["seconds"] = time.time() - started
     C.write_json(out_dir / "manifest.json", manifest)
-    mirror = Path(args.out_root) / "report"
-    if mirror.exists():
-        shutil.rmtree(mirror)
-    shutil.copytree(out_dir, mirror)
+    from experiment_delivery import deliver_package
+    deliver_package(out_dir, "mstt_road_tod32_nid32", "report")
     C.write_marker(args.out_root, "report", problems=len(PROBLEMS), missing=len(MISSING))
     print(f"[report] wrote {out_dir / 'REPORT.md'} problems={len(PROBLEMS)} missing={len(MISSING)}", flush=True)
 

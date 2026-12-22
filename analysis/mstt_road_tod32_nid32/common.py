@@ -1,7 +1,7 @@
 """Shared helpers for the RoadTOD32 / NID32 audit: run lookup, tables, road buckets, markers, thread caps.
 
-Audit outputs live on the data disk under ``training_results_3s/audits/mstt_road_tod32_nid32``; the git tree keeps only
-code, the lightweight CSVs and the Chinese report. Every worker caps BLAS threads before importing numpy or torch (the
+CPU2 holds all evidence. Only the Markdown report and experiment index enter Git.
+Every worker caps BLAS threads before importing numpy or torch (the
 scheduler sets ``AUDIT_BLAS_THREADS`` from the CPU lease; the process is already bound by ``sched_setaffinity``).
 """
 
@@ -44,9 +44,13 @@ SEEDS = (42, 43, 44, 45, 46)
 STATE_NAMES = ("inflow", "outflow", "accumulation_start", "accumulation_end")
 RESULTS = data_root() / "xuancheng26/training_results_3s/datasets"
 AUDIT_NAME = "mstt_road_tod32_nid32"
-AUDIT_DATA = data_root() / "xuancheng26/training_results_3s/audits" / AUDIT_NAME
+from experiment_archive import scratch
+AUDIT_DATA = scratch("mstt_road_tod32_nid32") / "products"
 OPS = data_root() / "xuancheng26/training_results_3s/operations" / AUDIT_NAME
-REPORT_DIR = PROJECT_ROOT / "analysis/mstt_road_tod32_nid32/report"
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from experiment_archive import scratch
+REPORT_DIR = scratch("mstt_road_tod32_nid32")
 TABLE_KEY = {"A": "adaptive.adaptive_embedding", "B": "embedding.node_embedding.weight",
              "RDT": "adaptive.adaptive_embedding", "NID16": "embedding.node_embedding.weight"}
 SLOTS, ROADS, WIDTH = 288, 1406, 32
@@ -141,12 +145,15 @@ def write_marker(out_root, key: str, **payload) -> None:
 
 
 # ------------------------------------------------------------------ runs
+from data_root import training_glob
+
+
 def finished_runs(freq: str, experiment: str) -> list[Path]:
     from MSTT.trainer import run_is_complete
 
     root = RESULTS / DATASET[freq]
     found = [
-        path for path in root.glob(f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
+        path for path in training_glob(root, f"physical_*/MSTT/in_all_sp_c__out_all/p5_p15/{experiment}/seed_42/*")
         if path.is_dir() and "_smoke" not in path.parts and run_is_complete(path)
     ]
     return sorted(found)

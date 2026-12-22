@@ -167,6 +167,9 @@ python3 dataset/xuancheng26/model_prep/generate_variable_penetration_datasets.py
 
 ## 宣城训练结果：`xuancheng26/training_results_3s/`（1.4T）
 
+> 新正式任务沿用完整实验目录，训练写入 `training/seed_<model_seed>/<run_id>/`，单实验审计写入 `audit/<审计名>/<批次ID>/<代次ID>/`。下文旧布局及统计为历史记录，恢复按锁定的原路径。原件分别验收到 CPU2，每次结束更新本工作树索引。常规交付只含 Markdown 报告与索引，另行授权的审计原件例外见[归档与恢复说明](analysis/EXPERIMENT_DELIVERY.md)。不自动推送。
+
+
 正式运行都在 `datasets/` 下面，一层一个身份字段。2026-11-25 的体积：
 
 ```text

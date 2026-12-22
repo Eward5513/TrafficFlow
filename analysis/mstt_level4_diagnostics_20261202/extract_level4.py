@@ -26,7 +26,8 @@ if str(_PROJECT) not in sys.path:
     sys.path.insert(0, str(_PROJECT))
 
 RESULTS = Path("/data5/tzhang174/TrafficFlow/xuancheng26/training_results_3s")
-OUT = Path("/home/tzhang174/TrafficFlow/analysis/mstt_level4_diagnostics_20261202")
+from experiment_archive import RESULTS, cpu_root, require, scratch
+OUT = scratch("mstt_level4_diagnostics_20261202")
 EXPERIMENT = "state_aux_gate_d128_projected_all_train_sampling43_monitor"
 RUNS = (
     ("30min", "20261123T211407_0dd96236"),
@@ -56,7 +57,9 @@ def active_experiment() -> str:
 
 
 def active_out() -> Path:
-    return Path(os.environ.get("MSTT_AUDIT_OUT", str(OUT)))
+    output = Path(os.environ.get("MSTT_AUDIT_OUT", str(OUT))).absolute()
+    require(output == output.resolve() and output.is_relative_to(cpu_root()/RESULTS/".audit-work"), output)
+    return output
 
 
 def audit_train_seed() -> int:
@@ -1646,6 +1649,8 @@ def main() -> int:
         checksum_rows.append({"file": path.name, "bytes": path.stat().st_size, "sha256": digest})
     write_csv(OUT / "checksums.csv", checksum_rows, ["file", "bytes", "sha256"])
     failed = [row for row in qc if row["status"] != "pass"]
+    from experiment_delivery import deliver_package
+    deliver_package(OUT, OUT.parents[1].name, reports=[], scope=f"诊断已生成，QC 不通过项 {len(failed)}，待分析")
     print(json.dumps({"qc_fail": len(failed), "qc_pass": len(qc) - len(failed), "output": str(OUT)}, ensure_ascii=False, indent=2))
     for row in failed[:30]:
         print("FAIL", row["check_id"], row["period"], row["detail"][:300])
