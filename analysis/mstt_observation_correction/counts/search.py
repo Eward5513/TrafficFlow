@@ -37,8 +37,14 @@ def exact(z, w, local, nearest, integer):
                 missed=upper>best+TIE, gap=upper-best, changed=not np.array_equal(x[:2],local[:2]))
 
 
-def sample(records, key, z, w, y, predictions, bands, edges):
+def selected(aux):
+    """Return the FP64 minimizer before the native FP32 output cast."""
+    return aux["candidates"].gather(-2,aux["choice"][...,None,None].expand(-1,1,4)).squeeze(-2)
+
+
+def sample(records, key, z, w, y, predictions, info, bands, edges):
     boundary = (predictions["N"]==0).any(-1)
+    local_solutions = [selected(info[p]) for p in ("J2","J4")]
     for band in range(4):
         for hit in (False,True):
             ids = ((bands==band) & (boundary==hit)).nonzero().flatten()
@@ -47,7 +53,7 @@ def sample(records, key, z, w, y, predictions, bands, edges):
             positions = np.linspace(0,len(ids)-1,min(16,len(ids)),dtype=int)
             chosen = ids[positions.tolist()]
             arrays = [v[chosen].double().cpu().numpy() for v in
-                      (z,w,y,predictions["R+"],predictions["J2"],predictions["J4"])]
+                      (z,w,y,predictions["R+"],*local_solutions)]
             for idx, (a,b,t,r,c,d) in zip(chosen.tolist(),zip(*arrays)):
                 for mode,local in (("J2",c),("J4",d)):
                     row = exact(a,b,local,r[:2],mode=="J4")

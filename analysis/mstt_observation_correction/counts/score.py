@@ -13,7 +13,7 @@ from MSTT.model.count_projection import project, TIE, WEIGHT_FLOOR
 from MSTT.model.conservation import conservation_residual
 from .calibrate import correct
 from .replay import COLS, SIZE, readouts, shard, tensors, jobs, joint, deliver_part
-from .search import sample
+from .search import sample, selected
 
 PAIRS = [
     ("A/E","A/N"), ("A/N","B/N"), ("A/E","B/E"), ("A/E","A/R0"), ("B/N","B/R+"),
@@ -70,7 +70,7 @@ def score_one(x, y, key, expected, edges, anomalies):
 
 def diagnostic(pred, info, y, z, w):
     c,d,r = (pred[k].double() for k in ("J2","J4","R+"))
-    q = c[:,2].round()
+    q = selected(info["J2"])[:,2].round()
     rounded = torch.stack((c[:,0],c[:,1],q,q+c[:,0]-c[:,1]),1)
     require(torch.equal(rounded[:,:2],c[:,:2]) and not conservation_residual(rounded).any(), "fixed J2 flow")
     diff = d[:,:2]-c[:,:2]
@@ -90,7 +90,8 @@ def diagnostic(pred, info, y, z, w):
                 and torch.equal(candidates[:,:,:2],candidates[:,:,:2].round())
                 and (mode!="J4" or torch.equal(candidates,candidates.round())), mode)
         e = (candidates-y[:,None,:]).abs()
-        x = pred[mode].double()
+        x = selected(aux)
+        require(torch.equal(x.float(),pred[mode]), "hard choice")
         values = dict(ties=(aux["ties"]>1).sum(), **{f"n{k}":(n==k).sum() for k in range(1,5)})
         for stat, matrix, actual in (("flow",e[...,0],(x[:,0]-y[:,0]).abs()),
                                      ("all",e.mean(-1),(x-y).abs().mean(-1))):
@@ -215,7 +216,7 @@ def block(source, arrays, lock, data, road, split, seed, day, dst, wide):
         choices[a],saved = diagnostic(pred,info,y,z,w)
         np.savez(dst/f"{a}_{split}_{seed}_{date}.npz",**saved,**{k:v.cpu().numpy() for k,v in pred.items()})
         if split=="validation":
-            sample(wide,dict(date=date,seed=seed,arm=a),z,w,y,pred,bands,data["edges"])
+            sample(wide,dict(date=date,seed=seed,arm=a),z,w,y,pred,info,bands,data["edges"])
         for k in COLS:
             name = a+"/"+k
             v = pred[k].double()
@@ -276,6 +277,10 @@ def summary(rows, days, lock, split):
         seed = [sum(r["scores"][name]["I"] for r in rows if r["seed"]==s)/(SIZE*len(days)) for s in SEEDS]
         result = main[name] = dict(mae=total["I"]/n, std=float(np.std(seed,ddof=1)), seed=seed,
                                    rmse=(total["sse"]/n)**.5, sums=total)
+        result["daily"] = [sum(r["scores"][name]["I"] for r in rows if r["date"]==d)/(SIZE*len(SEEDS))
+                           for d in days]
+        require(abs(np.mean(result["daily"])-result["mae"])<1e-10 and
+                abs(np.mean(seed)-result["mae"])<1e-10, name)
         if "O" in total:
             result["four"] = sum(total[k] for k in NAMES)/(4*n)
         if split=="validation" and name.startswith("V/"):
@@ -312,7 +317,19 @@ def summary(rows, days, lock, split):
     layers = {k:{field:np.sum([r["layers"][k][field] for r in rows],axis=0).tolist() for field in spec}
               for k,spec in rows[0]["layers"].items()}
     overlaps = {v:reduce_rows([r["overlaps"] for r in rows],v) for v in "FV"}
+    for v, cells in overlaps.items():
+        for cell, counts in cells.items():
+            parts = ("both","method","calibration","harmed","tied")
+            require(sum(counts[k] for k in parts)==n and
+                    abs(sum(counts[k+"_net"] for k in parts)/n -
+                        (main["U/A/E"]["mae"]-main[v+"/"+cell]["mae"]))<1e-10, cell)
+    examples = {}
+    for row in rows:
+        for k,v in row["anomalies"].items():
+            examples.setdefault(k,dict(v,date=row["date"],seed=row["seed"]))
+    identity = max(max(r["fixed_identity_max"].values()) for r in rows)
     return dict(main=main,n=n,days=days,pairs=comparisons,paths=decomposition,layers=layers,overlaps=overlaps,
+                fixed_identity_max=identity,anomalies=examples,
                 **{k:reduce_rows(rows,k) for k in ("extras","choices","order")})
 
 

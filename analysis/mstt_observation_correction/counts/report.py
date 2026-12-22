@@ -50,13 +50,14 @@ def details(f, rows, frozen, lock, qc):
                     if name in g:
                         gradients.append([a,probe["epoch"]+1,mask,g["roads"],name,
                                           *[g[name][k]["norm"] for k in ("mlp","head","tsf")],
-                                          g[name]["mlp"]["zero"],g.get("path_delta"),probe["actual_delta"]])
+                                          *[g[name][k]["zero"] for k in ("mlp","head","tsf")],
+                                          g.get("path_delta"),g.get("total_delta"),probe["actual_delta"]])
         stats = model["final_stats"]["train"]
         rt.append([a,stats["n"],stats["maxima"]["roundtrip"],sum(stats["sums"]["hit_gradient_changed"]),
                    sum(stats["sums"]["hits"]),stats["gap_conditional"],
                    stats["sums"].get("entropy",0)/stats["n"] if a!="B" else None])
     table(text,"组|末轮道路点|往返最大偏差|命中后梯度会改变的通道点|命中通道点|多候选平均代价差|平均熵",rt)
-    table(text,"组|轮|子集|点数|路径|投影 MLP|Head|TSF|MLP 零比例|分解 L2 误差|正式梯度差",gradients)
+    table(text,"组|轮|子集|点数|路径|投影 MLP|Head|TSF|MLP 零比例|Head 零比例|TSF 零比例|路径差|两项监督差|正式梯度差",gradients)
     text += ["## 验证锁",f"训练集 c = {lock['c']:.12g}，Y 与 X 总数为 {lock['train_totals_Y_X']}。"
              "F 固定 A/E，V 分格独立拟合。λ 为零时 K 不可识别。"]
     table(text,"格|K|λ|β|验证 MAE|最优性差上界|迭代",
@@ -75,17 +76,22 @@ def details(f, rows, frozen, lock, qc):
         matrix,checks = [],[]
         for k,r in body["main"].items():
             s = r["sums"]
-            matrix.append([k,r["mae"],r["std"],seq(r["seed"]),r["rmse"],s["bias"],
+            matrix.append([k,r["mae"],r["std"],seq(r["seed"]),seq(r["daily"]),r["rmse"],s["bias"],
                            *[s[v]/n if v in s else None for v in ("O","start","end")],r.get("four"),
                            r["vs_U"],r["vs_F"],r["vs_base"],r["interaction"]])
             checks.append([k,s["neg"]/n,s["max_negative"],s["flow_fractional"]/n,s["max_fractional_I"],
                            *[s[v]/n if v in s else None for v in ("fractional_pair","fractional_state","violations","residual")],
                            s.get("max_state"),s.get("max_residual")])
-        table(text,"格|I MAE|采样 SD|逐采样|I RMSE|累计偏差|O|起|止|四态|相对 U|相对 F|同口径相对 A/E|交互",matrix)
+        table(text,"格|I MAE|采样 SD|逐采样|逐日|I RMSE|累计偏差|O|起|止|四态|相对 U|相对 F|同口径相对 A/E|交互",matrix)
         table(text,"格|含负比例|最大负幅|I 非整数率|I 最大偏差|流量对非整数率|四态非整数率|守恒违规率|平均绝对残差|最大整数偏差|最大残差",checks)
+        text.append(f"以 A/E 为锚核对固定系数的预测差恒等式，最大偏差 {body['fixed_identity_max']:.3g}。"
+                    "任意两格的误差上界为该值的两倍。以下负值样例每格各取首例，负值允许与否取决于读出。")
+        table(text,"格或路径|采样|日期|目标槽|道路 ID|车辆数",
+              ([k,r["seed"],r["date"],r["slot"],r["road"],seq(r["x"])] for k,r in body["anomalies"].items()))
+        fields = ("I","O","start","end")
         table(text,"末轮或 Head|I|O|起|止|四态",
-              ([k,*[r[t]/n for t in ("I","O","start","end")],sum(r[t] for t in ("I","O","start","end"))/(4*n)]
-               for k,r in body["extras"].items()))
+              ([k,*[r[t]/n if t in r else None for t in fields],
+                sum(r[t] for t in fields)/(4*n) if "O" in r else None] for k,r in body["extras"].items()))
         text += ["### 配对方向与敏感性","区间为整日有放回穷举重采样 2.5%–97.5% 分位。仅描述当前日期，不把种子视为重复训练。"]
         table(text,"比较|改善|相对|采样 SD|逐采样|逐日|剔除当日|日期区间|获益率|受损率|正贡献|损害",
               ([k,r["gain"],r["relative"],r["std"],seq(r["per_seed"]),seq(r["daily"]),seq(r["leave_one"]),
@@ -104,9 +110,14 @@ def details(f, rows, frozen, lock, qc):
                                     stat["win"]/m if m else None,stat["far"],stat["gain"],stat["gain"]/n])
                 support.append([a,mode,d["flip"]/n,d["net"]/n,d["net_abs"]/n,d["fixed_mae"]/n,d["floor_hits"],
                                 d["boundary"]/n,d[mode+"_ties"],*[d[mode+"_"+k]/n for k in
-                                ("flow_oracle","flow_regret","flow_unsupported","flow_missed","all_oracle","all_regret")]])
+                                ("flow_oracle","flow_regret","flow_unsupported","flow_missed","all_oracle","all_regret",
+                                 "all_unsupported","all_missed")]])
         table(text,"组|读出|通道|p|益|平|损|a|非相邻|净减少|贡献",changes)
-        table(text,"组|读出|流量对翻转率|净流变化|平均绝对变化|固定流量舍入四态 MAE|极小权重数|边界率|并列数|流入候选下界|选择差|无法命中率|未择优率|四态候选下界|选择差",support)
+        table(text,"组|读出|流量对翻转率|净流变化|平均绝对变化|固定流量舍入四态 MAE|极小权重数|边界率|并列数|流入候选下界|选择差|无法命中率|未择优率|四态候选下界|选择差|无法命中率|未择优率",support)
+        text.append("流量翻转与净流变化由 J2 到 J4。下界以标签回看有效候选，选择差为硬解误差减候选下界，"
+                    "无法命中率与未择优率分别按下界和选择差超过 1e−5 的点数占比计算。")
+        table(text,"组|1 候选|2 候选|3 候选|4 候选|原残差近零",
+              ([a,*[r[f"J2_n{i}"]/n for i in range(1,5)],r["near"]/n] for a,r in body["choices"].items()))
         text += ["### 校准顺序","G 只以同频 F 替换 I。下划线按外到内读，G_E 为校准连续输出。"
                  "保留量是终值减起点在修正方向的投影。末次投影可能反向或放大。"]
         table(text,"路径|I MAE|平均净流变化|平均请求量|平均保留量|完全抵消率|非负率|I 整数率|四态整数率|守恒残差",
@@ -127,23 +138,154 @@ def details(f, rows, frozen, lock, qc):
     return "\n".join(text)
 
 
+def interpret(metrics, pins, locked, investigations):
+    """Answer the predeclared questions without optimizing over test results."""
+    tests = [metrics[f]["test"] for f in FREQ]
+
+    def mean(xs):
+        return float(np.mean(list(xs)))
+
+    def effect(pair, v="U"):
+        return mean(r["pairs"][v+"/"+pair]["gain"] for r in tests)
+
+    def mae(k, v="U"):
+        return mean(r["main"][v+"/"+k]["mae"] for r in tests)
+
+    def last(r,k):
+        return r["extras"][k[0]+"_100"+k[1:]]["I"]/r["n"]
+
+    def direction(x):
+        return "降低" if x>0 else "升高" if x<0 else "持平"
+
+    core = "C/J2 − D/J4"
+    net = effect(core)
+    label = "D/J4" if net>0 else "C/J2" if net<0 else "两者一致"
+    wins = sum(r["pairs"]["U/"+core]["gain"]>0 for r in tests)
+    dates = tests[0]["days"]
+    require(all(r["days"]==dates for r in tests), dates)
+    daily = np.mean([r["pairs"]["U/"+core]["daily"] for r in tests],axis=0)
+    loo = np.mean([r["pairs"]["U/"+core]["leave_one"] for r in tests],axis=0)
+    text = ["","## 如何选择", "",
+            f"按预设的原生主对照，四频等权测试流入 MAE 为 C/J2 {mae('C/J2'):.7f}、D/J4 {mae('D/J4'):.7f}。"
+            f"较低者为 {label}，C 减 D 为 {net:+.7f}，D 在 {wins}/4 个频率较低。"
+            "若两项存量也必须为整数，应使用以 J4 收尾的路径。只改流入的结果单列。",
+            "", "下文差值均取左减右，正值有利于右侧。逐日使用同一天的全部道路、时段、种子与四种频率。"]
+    table(text,"频率|主 C/J2|主 D/J4|主轮差|第 100 轮差|主 C/E − D/E|末 C/E − D/E|主 C/N − D/N|末 C/N − D/N",
+          ([f,*[r["main"]["U/"+k]["mae"] for k in ("C/J2","D/J4")],
+            r["pairs"]["U/"+core]["gain"],last(r,"C/J2")-last(r,"D/J4"),
+            *[g for col in ("E","N") for g in (r["pairs"][f"U/C/{col} − D/{col}"]["gain"],
+                                              last(r,"C/"+col)-last(r,"D/"+col))]]
+           for f,r in zip(FREQ,tests)))
+    table(text,"测试日|30min|1h|2h|day|当日等权 C 减 D|剔除该日",
+          ([date,*[r["pairs"]["U/"+core]["daily"][i] for r in tests],daily[i],loo[i]] for i,date in enumerate(dates)))
+    text += [f"剔除任一日后差值范围为 {min(loo):+.7f} 至 {max(loo):+.7f}。"
+             +("方向随日期改变。" if min(loo)<0<max(loo) else "剔除单日未见方向翻转。"),
+             "", "### 1. 非负约束与重训"]
+    instant, retrain = effect("A/E − A/N"),effect("A/N − B/N")
+    text += [f"给 A 加零下界使流入 MAE {direction(instant)} {abs(instant):.7f}，"
+             f"从 A/N 换成 B/N 又使它{direction(retrain)} {abs(retrain):.7f}。"
+             +("两项同向。" if instant*retrain>0 else "两项反向。" if instant*retrain<0 else "其中至少一项为零。")
+             +f"去掉零下界后 A/E 减 B/E 为 {effect('A/E − B/E'):+.7f}。",
+             "","### 2. 联合选择与独立取整",
+             f"A 只舍入流入的收益为 {effect('A/E − A/R0'):+.7f}，B 两流量独立取整的收益为 "
+             f"{effect('B/N − B/R+'):+.7f}。在未经 STE 训练的 B 上，把 R+ 换成 J2 使误差"
+             f"{direction(effect('B/R+ − B/J2'))} {abs(effect('B/R+ − B/J2')):.7f}。"
+             f"保持 J2 不变再换 C 权重，收益为 {effect('B/J2 − C/J2'):+.7f}。"]
+    changes = []
+    for a in "ABCD":
+        for p in ("J2","J4"):
+            n = sum(r["n"] for r in tests)
+            def count(name):
+                return sum(r["choices"][a][p+"_I_"+name] for r in tests)
+            k = count("change")
+            records = [investigations[f]["search"][a+"/"+p] for f in FREQ]
+            changes.append([a+"/"+p,effect(f"{a}/R+ − {a}/{p}"),k/n,count("win")/k if k else None,
+                            sum(v["n"] for v in records),sum(v["miss"] for v in records),
+                            max(v["max_gap"] for v in records)])
+    table(text,"格|测试 R+ 减该格|改判率|改判后赢率|验证宽搜索点|漏解|最大代价差",changes)
+    text += ["宽搜索只检查按真值及边界分层的验证子样本。各格分母见表。邻域内改判可以改善四态代价并损害流入。"
+             "漏解以受保护权重下代价下降超过 1e−10 为准。样本内未见漏解亦不能证明全局最优。",
+             "", "### 3. 先舍入共同存量对选择与学习的影响"]
+    for a in "CD":
+        flips = mean(r["choices"][a]["flip"]/r["n"] for r in tests)
+        text.append(f"- 在 {a} 权重下，J2 换 J4 改变 {flips:.4%} 的流量对。"
+                    f"流入 MAE 改善 {effect(f'{a}/J2 − {a}/J4'):+.7f}。")
+    tail = mean(last(r,"C/E")-last(r,"D/E") for r in tests)
+    text.extend(["",f"保持 E 连续读出时 C 减 D 为 {effect('C/E − D/E'):+.7f}，末轮为 {tail:+.7f}。"
+                 f"保持 N 时为 {effect('C/N − D/N'):+.7f}。固定 J2 选择后再舍入存量的流量变化为零。"
+                 "主轮差异合并训练和选轮效应，末轮固定了预算。两者都不能分离梯度估计器的独立因果作用。"])
+    table(text,"读出规则|经 C/J4 的读出项|训练项|经 D/J2 的训练项|读出项|交互|合计",
+          ([v,*[mean(r["paths"][v][path][i] for r in tests) for path in ("via_C4","via_D2") for i in (0,1)],
+            mean(r["paths"][v]["interaction"] for r in tests),effect(core,v)] for v in "UFV"))
+    text += ["### 4. 原始残差近零时的实际反传",
+             "下表汇总第 1、10、50、90、100 轮首批的裁剪前梯度。整批分母 89,984 个通道点，"
+             "近零阈值 0.001 辆。子集有样本才计入范数中位数。选择和固定选择后的存量分别反传。"]
+    grads = []
+    for a in "CD":
+        all_probes = [p for f in FREQ for p in pins[f]["models"][a]["probes"]]
+        for part in ("near_single","near_multi","away","all"):
+            nonempty = [p["groups"][part] for p in all_probes if p["groups"][part]["roads"]]
+            def norms(path):
+                return [g[path]["mlp"]["norm"] for g in nonempty]
+            grads.append([a,part,len(nonempty),sum(g["roads"] for g in nonempty),
+                          sum(v>0 for v in norms("selection")),
+                          *[np.median(norms(k)) if nonempty else None for k in ("selection","fixed","final")],
+                          max((p["actual_delta"] for p in all_probes))])
+    table(text,"组|子集|非空批次|道路点|选择梯度非零批次|MLP 选择|MLP 存量|MLP 最终项|整批正式梯度最大差",grads)
+    for row in (g for g in grads if g[1]=="near_multi"):
+        text.append(f"- {row[0]} 在近零且多候选时，{row[2]} 个非空探针中有 {row[4]} 个给投影 MLP 传回非零选择梯度。")
+    text += ["", "单候选的选择概率恒为一。多候选时，相邻整数与原始预测的差仍会进入加权代价，"
+             "即使原始守恒残差很小，代价也可随修正权重改变。有梯度只能说明这条路径传递了信号，精度需看配对误差。",
+             "", "### 5. 冻结校准、叠加与先后顺序",
+             "先封存每频原生主权重、选轮记录及校验摘要。c 只用训练采样 42 的全量缺失比例，H 取同频历史模型前 11 片。"
+             "验证五采样等权，以 FP64 在 0≤λ≤1、0≤λK≤8λ 的三角形上连续求解。"
+             "每次用 MAE 次梯度的仿射下界裁剪可行域，最优性差上界不超过 1e−9。对应测试在参数封存后重放。"]
+    table(text,"频率|c|A/E 的 K|λ|锁定时间 UTC|24 格最大最优性差上界",
+          ([f,l["c"],l["cells"]["A/E"]["K"],l["cells"]["A/E"]["alpha"],
+            time.strftime("%Y-%m-%d %H:%M:%S",time.gmtime(l["timestamp"])),max(i["gap"] for i in l["cells"].values())]
+           for f,l in locked.items()))
+    table(text,"格|U|F|V|U 减 F|F 减 V|相对 A/E 的 U 收益|F 收益|V 收益|F 交互",
+          ([k,*[mae(k,v) for v in "UFV"],mae(k)-mae(k,"F"),mae(k,"F")-mae(k,"V"),
+            *[mae("A/E",v)-mae(k,v) for v in "UFV"],mae("A/E","F")-mae(k,"F")-mae("A/E")+mae(k)]
+           for k in ("A/E","A/R0","B/N","C/J2","D/J4")))
+    for k in ("C/J2","D/J4"):
+        g = mae(k)-mae(k,"F")
+        diff = mae("A/E","F")-mae(k,"F")
+        text.append(f"- {k} 再加固定校准使误差{direction(g)} {abs(g):.7f}。相比已校准的 A/E，"
+                    f"该组合收益 {diff:+.7f}。固定系数交互为 {diff-mae('A/E')+mae(k):+.7f}。")
+    text += ["", "顺序表按四频等权。G 只作一次 F 流入修正，末次 J 使用原权重并以修改后的四态为新中心。"
+             "净流变化以流入减流出计。守恒容差为 1e−4，整数性按精确值检查。"]
+    def order(k):
+        for field in ("I","net_shift","flow_fractional","fractional_state","violations","residual"):
+            yield mean(r["order"][k][field]/r["n"] for r in tests) if field in tests[0]["order"][k] else None
+    table(text,"路径|流入 MAE|净流变化|流入非整数率|四态非整数率|守恒违规率|平均绝对残差",
+          ([k,*order(k)] for k in tests[0]["order"]))
+    text += [f"先对 A 的连续输出校准再取整为 {mean(r['order']['A/round_G_E']['I']/r['n'] for r in tests):.7f}，"
+             f"先取整再校准为 {mae('A/R0','F'):.7f}。两条简单路径只定义流入。"]
+    return text
+
+
 def generate(batch,req):
     folder = joint(req,"all")
     sources, metrics, audit, reports = {},{}, {}, ["REPORT.md"]
+    pins, locked, investigations = {},{},{}
     for f in FREQ:
         pin = product("score",f)["archive"]
         path = ar.verify(pin)
         audit[f] = pin
         rows = metrics[f] = {k:read(path/(k+".json")) for k in ("validation","test")}
         require(rows["validation"]["n"]==7789240 and rows["test"]["n"]==9736550, f)
-        lock = read(ar.verify(product("lock",f)["archive"])/"lock.json")
-        frozen = product("freeze",f)
+        lock = locked[f] = read(ar.verify(product("lock",f)["archive"])/"lock.json")
+        frozen = pins[f] = product("freeze",f)
+        investigations[f] = read(path/"qc.json")
         sources.update({m["path"]:m["archive"] for m in frozen["models"].values()})
         doc = folder/f/"FULL_REPORT.md"
         doc.parent.mkdir()
-        doc.write_text(details(f,rows,frozen,lock,read(path/"qc.json")),encoding="utf-8")
+        doc.write_text(details(f,rows,frozen,lock,investigations[f]),encoding="utf-8")
         reports.append(str(doc.relative_to(folder)))
     require(len(sources)==20 and len(batch["jobs"])==12, "sources")
+    require(len({pins[f]["models"][a]["initialization"] for f in FREQ for a in "BCD"})==1 and
+            len({pins[f]["models"][a]["shuffle"] for f in FREQ for a in "BCD"})==1, "paired protocol")
     text = ["# TimeE 四状态约束与冻结校准",f"批次 `{BATCH}`。训练种子与模型种子为 42。"
             "任务为 5 分钟全路网当前片四状态重建。每频验证 7,789,240 点、测试 9,736,550 点，均保留零标签。"
             "主表是五采样等权流入 MAE，单位为辆/5 分钟。历史 A 为 Temporal Mix E，H 仅取旧历史先验。", "",
@@ -152,6 +294,7 @@ def generate(batch,req):
             "J2 在邻域联合选择，J4 先对每个候选的共同存量取整再评分。训练仅 B/N、C/J2、D/J4，"
             "STE 是温度 1 的近似导数。验证拟合和顺序重投影均在冻结后进行。"]
     text += [f"- [{f} 的来源、逐采样、日期、分层、梯度、参数、宽搜索及顺序]({f}/FULL_REPORT.md)" for f in FREQ]
+    text += interpret(metrics,pins,locked,investigations)
     summaries = {}
     for split in ("validation","test"):
         def mean(k):
@@ -177,7 +320,26 @@ def generate(batch,req):
         row = read(p.parent/"request.json")
         failures.append(dict(stage=row["stage"],key=row["key"],attempt=row["attempt"],head=row["head"],
                              error=read(p)["error"]))
-    text += ["","## 执行与恢复",f"记录到 {len(failures)} 个失败尝试。"]
+    text += ["","## 执行与恢复",f"记录到 {len(failures)} 个工作进程失败尝试。"]
+    text += [f"分支 `{batch['branch']}`，汇总版本 `{req['head']}`，GPU4，物理定义 independent_fcd_v1，"
+             "任务 AllSpC2All，部分观测 p5_p15。训练 20 日，验证 4 日，测试 5 日。"
+             "每个日块含目标槽 11–287 和 1406 条道路。按清单保留字符串道路 ID，五采样为 42–46。",
+             "12 项运行的参数初值和 100 轮样本顺序摘要各自完全一致。按原生物理车辆数监督，"
+             "四态等权 MAE 加 0.5 倍原始 Head 四态 MAE。硬解保留物理零点，避免标准化往返改变命中梯度。"
+             "权重下限 1e−12，代价相差不超过 1e−10 时优先 R+ 后按流量字典序，最近整数半值取偶。",
+             "B、C、D 从相同初始化分别训练，未加载 A 的训练权重。历史 A 缺少配对训练探针，末轮可用性见分频表。"
+             "逐采样校验主权重、节点序、标签、原生输出与正式指标。H 用末片扰动重放检查隔离。"]
+    table(text,"频率|训练集日程 SHA-256|输入状态归一化 SHA-256|划分 SHA-256|评分原件回执",
+          ([f,batch["data"][f]["schedule"],batch["data"][f]["state_normalization_sha256"],
+            batch["data"][f]["split_manifest_sha256"],audit[f]["receipt"]] for f in FREQ))
+    table(text,"运行|代码|恢复阶段|尝试|核验文件|字节|回执 SHA-256",
+          ([k,read(receipt("train",k))["head"],product("train",k).get("recovery",{}).get("phase","已发布"),
+            read(receipt("train",k))["attempt"],obj["files"],obj["bytes"],obj["sha256"]]
+           for k,j in batch["jobs"].items() for obj in [sources[j["relative_path"]]]))
+    write(folder/"parent_diff.json",{k:{n:[batch["reuse"]["A_"+j["frequency"]]["config"].get(n),v]
+                                         for n,v in j["config"].items()
+                                         if v!=batch["reuse"]["A_"+j["frequency"]]["config"].get(n)}
+                                     for k,j in batch["jobs"].items()})
     text.extend(f"- {r['stage']} / {r['key']} / {r['attempt']} / {r['head']}，"
                 +delivery.public(r["error"].splitlines()[-1])[:190] for r in failures)
     (folder/"REPORT.md").write_text("\n".join(text)+"\n",encoding="utf-8")
@@ -189,6 +351,9 @@ def generate(batch,req):
                 if src.is_relative_to(Path(req["folder"])):
                     continue
                 ar.atomic(folder/"operations"/src.relative_to(OPS),src.read_bytes())
+    for p in (OPS/"controller.log", *OPS.glob("failure_*.json")):
+        if p.is_file():
+            ar.atomic(folder/"operations"/p.name,p.read_bytes())
     import matplotlib.pyplot as plt
     fig,ax = plt.subplots(figsize=(9,4))
     for v in "UFV":
