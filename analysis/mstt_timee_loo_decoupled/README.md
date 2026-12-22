@@ -284,3 +284,27 @@ for part in sorted((freq / "main/validation/42/2023_04_22").glob("points_*.npz")
             print(points["y"][i, n], (w[:, None, None] * pair).sum(0), points["S2"][i, n])
             break
 ```
+
+## CPU 离线精简
+
+仅对已逐件核验的归档执行。输入为输出根下保留原层级的报告批次，旁边
+`archive_meta/<批次>/` 含独立的 `receipt.json` 及 `receipts/<run_id>.json`。
+回执记录 `status=verified`、batch、base、files、bytes、shards_sha256、missing 和 conflicts。
+先在隔离工作树提交提取器。入口只读原件和身份文件，不载入模型，不调用训练控制器。
+由调用方提供批次、归档目录、输出目录与工作目录。示例在仓库根目录运行。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+batch=20261221T193721_67f2d743
+report=analysis/mstt_timee_loo_decoupled/report/$batch
+python -u -m analysis.mstt_timee_loo_decoupled.compact --batch "$batch" \
+  --source "$TRAFFICFLOW_OUTPUT_ROOT/$report" --output "$TRAFFICFLOW_CODE_ROOT/$report/compact" \
+  --work "$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/compact_loo_$batch" --workers 6
+```
+
+输入归档完成后保持只读。中间统计按清单与逐点代码摘要复用，每个评估日五个种子
+组成一个断点，完成标记含中间文件摘要。失败后在输出目录尚未生成时原命令可续接。
+复算使用尚无 compact 的独立工作树。原训练日表只作汇总，不要求训练点分片。
+原始结果与精简结果不可混放。只在片序、身份、数值闭合、解压回读均通过后发布新目录。
+输出索引见 compact/manifest.json，原验证决策和事后诊断的口径见 compact/README.md。
