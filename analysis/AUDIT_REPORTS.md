@@ -2,9 +2,9 @@
 
 ## 补充报告
 
-[四专家解耦审计 · 20261221T193721_67f2d743](mstt_timee_loo_decoupled/report/20261221T193721_67f2d743/REPORT.md)
+[四专家解耦审计 · 20261221T193721_67f2d743](mstt_timee_loo_decoupled/report/20261221T193721_67f2d743/REPORT.md) · [CPU2 深度复核与去留判断](mstt_timee_loo_decoupled/report/20261221T193721_67f2d743/DECISION_REVIEW.md)
 
-本批的原件位置与核验记录见报告末尾。下方历史索引仅覆盖此前的远端快照。
+本批 12 项训练原件已在 CPU2 验收。复核完成 36 个日单元，训练与审计原件位置、派生目录 `decision_review/v1` 和验收范围见深度复核第 8 节。下方历史索引仅覆盖此前的远端快照。
 
 ## 历史快照
 
