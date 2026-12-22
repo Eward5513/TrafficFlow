@@ -1,0 +1,42 @@
+# GPU1 冻结 TimeE 后的专属专家
+
+仅在已核实的 GPU1 工作树、项目 Python 环境、CPU2 NFS 输出根启动。
+使用本机配置的 DATA、TMP 和 OUTPUT 根。若 CPU2 导出用 IP 地址，
+先比对本机挂载配置和实际 findmnt 源，将确认过的完整导出源赋给
+`TRAFFICFLOW_CPU2_MOUNT_SOURCE`，`TRAFFICFLOW_CPU2_OUTPUT_ROOT` 与输出根同址。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(pwd -P)"
+unset MSTT_AFR_DIRECT TRAFFICFLOW_RESULT_REL
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+python -B -u -m MSTT.run_timee_frozen start
+```
+
+使用持久终端，查询用 `status`，控制器中断后用 `resume`。
+兼容修复须审查差异并提交，再给 resume 传 `--compatible-from <原执行SHA>`。
+核验计划、数据、分支、父权重和阶段依赖后才能接续。控制根为
+`$TRAFFICFLOW_TMP_ROOT/trafficflow/control/timee_frozen_specialists_v1`。
+state.json 锁定任务、SHA、进程和设备，logs、progress、inputs、receipts 分别保存尝试日志、
+实时进度、输入证明和回执。batch.lock 限制单控制器。四个进程继承槽锁和全机 UUID 锁，
+每个 GPU worker 只持一张空卡。CPU 工作隐藏 CUDA。内存准入为每个拟合进程 110 GiB，
+缓存只存本次进程一个频率的空间残差，门控阶段原位换为归一化特征，结束即释放。
+暂存预留 220 GiB，正式盘预留 180 GiB。发布后保留暂存用于独立复算。
+
+A 全路、B 两半、C 四类，训练日固定分组。每阶段 100 轮，训练 16、评估 32，
+FP32，优化器和调度沿用 E。每个主键只有一个正式 run，expert 和 gate 各存主副最佳、
+最后一轮、监控和预测。阶段内轮次从 1 开始。恢复检查点原子包含两条最优轨迹、模型、
+优化器、调度、历史和全部 RNG。监控矩阵三列为每步 J、裁剪前梯度范数和 I。
+每轮验证保留五抽样 I、J 及投影前后四通道。按 I、J 各取最早最小轮。
+同轮次主副预测复用 I 文件。预测 pair 的末两轴为 [final,raw] × 四通道，均为车辆数。
+gate 权重标量在两组物理预测上共享。重新评估由冻结实验入口严格重载，检查 E 的正式
+预测、分支回填、梯度与守恒。独立迁移矩阵和计时只在审计内使用。
+
+CPU 校准仅用验证，按日留一和完整验证分别解加权绝对误差。调用旧一维中位数内核，
+独立验证次梯度和端点。直接融合、原系数迁移、冻结卡尔曼后重新校准三组均保留未截断
+及同系数流入下界。历史先验仅在两个阶段选模完成后读取。freeze.json 封存全部身份和
+系数，opening.json 记录回读哈希及测试开放时刻。下界和卡尔曼不改动其他通道。
+日分片按 split、seed、date 查找，slot 与 network.npz 中的字符串道路轴构成完整键。
+按实验保存 assigned_replay，跨实验指标与历史分片保存在联合审计
+`audits/mstt_timee_frozen/<批次>/products/report/all/<代次>`。schema.json 说明数组和重建式。
+归档用 task_runtime 及 experiment_archive，执行中逐段登记 experiment_index。
+报告经复核后单独本地提交，只纳入本批 Markdown 与索引。无自动推送或旧队列入口。

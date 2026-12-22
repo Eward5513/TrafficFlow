@@ -14,6 +14,13 @@ Other layouts and schedulers are in
 [IMPLEMENTATION_REFERENCE.md](IMPLEMENTATION_REFERENCE.md), which is not the
 research baseline.
 
+## GPU1 冻结 TimeE 的单、双、四专家
+
+独立入口 `python -B -u -m MSTT.run_timee_frozen start` 读取
+[十二项配置](configs/road_class_experts/timee_frozen.json)。
+共享完整时空前缀，每路仅监督所属专家。每项先拟合 FFN 和完整头，再用主最佳冻结预测拟合标量门控。
+[启动、恢复、校准和验收](../analysis/mstt_timee_frozen/README.md)。
+
 ## GPU1 四专家独立监督和分类器复训
 
 [两阶段实验运行说明和字段字典](../analysis/mstt_timee_loo_decoupled/README.md)
