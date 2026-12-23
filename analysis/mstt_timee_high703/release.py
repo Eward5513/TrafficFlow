@@ -50,11 +50,17 @@ def inventory():
 
 
 def medians(records, fits):
-    r, d = [np.asarray(x).reshape(4, -1) for x in zip(*records)]
+    # Prediction archives are read seed-first. Build the folds by calendar key,
+    # so holding out a date always excludes all five draws from that date.
+    days = DAYS["validation"]
+    require(set(records) == {(day, seed) for day in days for seed in SEEDS}, "validation block keys")
+    r, d = (np.stack([[records[day, seed][field] for seed in SEEDS] for day in days])
+            for field in (0, 1))
+    require(r.shape == d.shape == (len(days), len(SEEDS), 277, 703), "validation block axes")
     answers = {}
-    for fold in ["full", *DAYS["validation"]]:
-        dates = [day for day in DAYS["validation"] if day != fold]
-        idx = [DAYS["validation"].index(day) for day in dates]
+    for fold in ["full", *days]:
+        dates = [day for day in days if day != fold]
+        idx = [days.index(day) for day in dates]
         y, v = r[idx].ravel(), d[idx].ravel()
         mask = v != 0
         t = 0.
@@ -67,10 +73,14 @@ def medians(records, fits):
         mae = float(abs(y-t*v).mean())
         require(abs(t-row["t"]) <= 1e-10 and abs(mae-row["mae"]) <= 1e-10 and row["dates"] == dates
                 and row["zero"] == (~mask).sum() and row["n"] == y.size, (fold, t, row))
+        answers[fold] = dict(alpha=t, mae=mae, n=y.size, dates=dates, seeds=SEEDS)
         if fold != "full":
-            i = DAYS["validation"].index(fold)
-            require(abs(abs(r[i]-t*d[i]).mean()-row["held"]) < 1e-10, fold)
-        answers[fold] = dict(alpha=t, mae=mae, n=y.size)
+            i = days.index(fold)
+            held = float(abs(r[i]-t*d[i]).mean())
+            held_base = float(abs(r[i]).mean())
+            require(row["held_day"] == fold and abs(held-row["held"]) < 1e-10
+                    and abs(held_base-row["held_base"]) < 1e-10, fold)
+            answers[fold].update(held=held, held_base=held_base, held_n=r[i].size)
     return answers
 
 
@@ -86,7 +96,7 @@ def recompute(job, root, sealed):
     chosen = freeze["checkpoints"][key]
     require(read(train/"selection.json") == chosen, key)
     fits = {k: freeze["fits"][k][key] for k in ("I", "K")}
-    records = {k: [] for k in fits}
+    records = {k: {} for k in fits}
     val = base/job["validation_rel"]
     require(sha(val/"network.npz") == freeze["networks"][key]
             and sha(val/"validation.json") == freeze["validation"][key], key)
@@ -138,9 +148,10 @@ def recompute(job, root, sealed):
                     # Retain the exact frozen baseline for ratio ties.
                     b = z["B_K"]
                 if split == "validation":
+                    require((day, seed) not in records["I"], (key, day, seed))
                     step = expert[:, high]-e[:, high]
-                    records["I"].append((y[:, high]-e[:, high], step))
-                    records["K"].append((y[:, high]-b[:, high], (1-lam)*step))
+                    records["I"][day, seed] = (y[:, high]-e[:, high], step)
+                    records["K"][day, seed] = (y[:, high]-b[:, high], (1-lam)*step)
                 for side in sides:
                     fold = day if side == "oof" else "full"
                     t, u = [fits[target][fold]["t"] for target in ("I", "K")]
@@ -178,6 +189,9 @@ def review():
     try:
         if not (folder/"checks.json").exists():
             results = pool(lambda key: recompute(state["jobs"][key], root, sealed), KEYS)
+            for log in control().glob("review_*.log"):
+                if log.stat().st_size:
+                    ar.atomic(folder/"logs"/log.name, log.read_bytes())
             stable(folder/"checks.json", dict(passed=True, jobs=dict(zip(KEYS, results)), test_blocks=100, fits=40))
         stable(folder/"state.json", state)
         for log in [*control().glob("controller_*.log"), *control().glob("logs/score-*.log")]:

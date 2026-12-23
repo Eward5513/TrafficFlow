@@ -67,7 +67,9 @@ python -B -u -m analysis.mstt_timee_high703.tables deliver
 python -B -u -m analysis.mstt_timee_high703.tables confirm
 ```
 
-先 review，再 draft。外部 narratives/draft 保存五份表格草稿。逐份审核原件后，
+先 review，再 draft。独立回读按抽样读取预测，按日期和抽样号定位 20 个验证块。
+每折排除同一天的五块，同时核对拟合日、留日误差和留日参照。复核失败记录可保存在控制目录的
+`review_<时间>.log`，复核通过后随复核代次归档。外部 narratives/draft 保存五份表格草稿。逐份审核原件后，
 在 narratives/reviewed 下写入对应 all.md、30min.md、1h.md、2h.md、day.md 的中文研判。
 deliver 逐份核对草稿后写入本批报告并合并索引。仅补交复用已核验原件，从草稿或交付步骤继续。
 人工逐路径核对差异和大小，单独提交五份报告及本批索引变更，最后执行 confirm 将实际提交绑定到 15 项验收记录。
