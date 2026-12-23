@@ -140,6 +140,30 @@ the user forbids commits. Audit originals require separate, one-time export
 authorization. Never push automatically. Apply the
 [root exit checks](../AGENTS.md#completion-and-handoff) before handoff.
 
+### GPU dispatch
+
+Follow this branch's [GPU scheduling rules](../AGENTS.md#gpu-scheduling-across-batches)
+for every MSTT GPU launch. Check the actual launcher and resume limits first.
+All controllers, groups, frequencies, seeds and later GPU audits in one
+submission on one host share one batch ID and phase. Start ready work on
+up to four physical UUIDs total, including reservations and launches. On the
+first confirmed exit and release after actual GPU use in this batch, even
+on failure, lift the default cap. Rescan all authorized cards that same
+cycle and fill every safe slot with ready work each cycle thereafter.
+Honor explicit full-run caps. Preserve the phase through retries, audits
+and restarts. Reconcile live workers and locks before resuming without
+duplicates.
+
+Across batches, training and audits contend on the same nonblocking
+exclusive lock per physical UUID. Recheck under lock and protect workers
+through last GPU exit. If busy, keep the task queued without spending a
+retry, try other cards and keep polling. Follow failures through repair,
+rerun and delivery under the root rules.
+
+For the observation model, retain the job lock alongside the UUID lock
+for training and paired GPU replay. If either lock is busy, keep the job
+queued.
+
 ## Where to find details
 
 Read these only when the current task needs them. They are not required
