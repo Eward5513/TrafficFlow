@@ -140,7 +140,8 @@ def worker(request):
         return 0
     except BaseException as exc:
         traceback.print_exc()
-        write(folder/"failure.json", dict(error=traceback.format_exc(), transient=isinstance(exc, OSError)))
+        write(folder/"failure.json", dict(error=traceback.format_exc(),
+                                          transient=isinstance(exc, OSError) and exc.errno is not None))
         return 2
 
 
@@ -382,12 +383,51 @@ def supervise(batch, stage):
         time.sleep(8+random.random()*3)
 
 
+def recover_epoch_zero(batch):
+    """Preserve a failed probe and its old plan. No epoch or published run may be replaced."""
+    old = read(PLAN)
+    previous = old["training"]
+    require(not list((OPS/"active").glob("*/*.json")) and not list((OPS/"receipts").glob("*/*.json")),
+            "uncommitted recovery requires no active workers or completed stages")
+    base = OPS/"repairs"/previous
+    base.mkdir(parents=True,exist_ok=True)
+    if not (base/"batch.json").exists():
+        shutil.copyfile(PLAN,base/"batch.json")
+    for file in (STATUS,OPS/"exit.json"):
+        if file.exists() and not (base/file.name).exists():
+            shutil.copyfile(file,base/file.name)
+    require(ar.sha(PLAN) == ar.sha(base/"batch.json"),"old plan snapshot")
+    old["training"] = batch["training"]
+    for job in old["jobs"].values():
+        for section in ("config","delta"):
+            require(job[section]["projection_aux"]["signature"] == previous,job["key"])
+            job[section]["projection_aux"]["signature"] = batch["training"]
+    require(old == batch and previous != batch["training"],"recovery may only change the implementation signature")
+    move = []
+    for key,job in batch["jobs"].items():
+        rel = job["relative_path"]
+        require(not (OUT/rel).exists(),rel)
+        temp = runtime.task_dir(job["run_id"])/rel
+        if temp.exists():
+            require(read(temp/"resolved_config.json")["run_id"] == job["run_id"] and
+                    not any(temp.glob("*checkpoint*.pt")) and not (temp/"training_history.json").exists()
+                    and not (temp/"training_finished.json").exists(),key)
+            move.append((temp,base/key))
+    for source,target in move:
+        require(not target.exists(),target)
+        source.rename(target)
+    write(base/"repair.json",dict(old=previous,new=batch["training"],head=idx.head(),time=time.time(),
+                                  reason="probe RNG tuple/list readback",archived=[p.name for _,p in move]))
+    write(PLAN,batch)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stage", choices=("all","preflight","train","archive","audit","deliver","status","stop"),
                         default="all")
     parser.add_argument("--worker",type=Path)
     parser.add_argument("--resume",action="store_true")
+    parser.add_argument("--repair-uncommitted",action="store_true")
     parser.add_argument("--detach",action="store_true")
     args = parser.parse_args()
     require(socket.gethostname() == "gpu4" and ROOT == Path.cwd() and idx.ref() == BRANCH and
@@ -426,6 +466,8 @@ def main():
             write(OPS/"controllers"/f"{time.time_ns()}.json",record)
             batch = plan()
             if PLAN.exists():
+                if args.resume and args.repair_uncommitted and batch != read(PLAN):
+                    recover_epoch_zero(batch)
                 require(args.resume and batch == read(PLAN),"resume requires identical matrix, signature and inputs")
             else:
                 for j in batch["jobs"].values():

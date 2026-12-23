@@ -153,6 +153,8 @@ def index_training(job, scope, archive=None):
     info.pop("results_root")
     info.update(frequency=job["frequency"], train_sampling_seed=42, eval_sampling_seeds=SEEDS)
     item.update(scope=scope, conditions=delivery.conditions(info), time=idx.timestamp())
+    if not item.get("archive"):
+        item["code"] = idx.head()
     if archive:
         item.update(archive=archive)
         item.pop("failure", None)

@@ -98,7 +98,7 @@ class Supervision:
             days = self.run.package["days"]["train"]
             samples = [[i, days[i // 277], i % 277 + 11] for i in indices]
             self.record = dict(epoch=self.epoch, step=step, samples=samples, main=float(main.detach()),
-                               aux=float(self.aux_loss), valid=int(n), rng=before[0], parameters=before[1],
+                               aux=float(self.aux_loss), valid=int(n), rng=list(before[0]), parameters=before[1],
                                optimizer_step=before[2][0], mlp=self.names)
             if self.epoch == 0:
                 check((w == .25).all(), "initial softmax")
