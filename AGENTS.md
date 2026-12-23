@@ -130,6 +130,12 @@ plots, logs, and `state_*.xml.gz` files are usually data or generated artifacts.
 - Respect `TRAFFICFLOW_CODE_ROOT`, `TRAFFICFLOW_DATA_ROOT`,
   `TRAFFICFLOW_OUTPUT_ROOT`, `TRAFFICFLOW_TMP_ROOT`, `data_root.py`, and the
   existing repository layout. Resolve paths through those mechanisms.
+- In the confirmed task worktree, set
+  `export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"` anew.
+  Verify `data_root.py` there and pass that root unchanged to the controller
+  and all children. Keep the machine's shared lock directory independent
+  of the checkout and bulk scratch. Check the four Git author and committer
+  variables in `~/.bashrc` before committing. Leave Git configuration intact.
 - Keep machine-specific absolute paths out of shared model and audit code.
   Confirm that the current Git checkout, branch, and configured code root match
   the assigned task. Do not switch branches or overwrite unrelated user changes
@@ -213,6 +219,122 @@ The data-handling rules below apply when training or auditing has been
 explicitly authorized. They do not authorize starting training, an audit, or a
 data transfer during implementation-only work.
 
+### Monitor and recover authorized work
+
+Assume the user is offline. For authorized execution, follow the entire
+submission through acceptance, including resource waits and background
+work, unless the user sets an earlier stop. Audit-only work reuses verified
+training. Training alone adds no scientific audit.
+
+- Verify the worktree, versions, inputs, mounts and capacity. Track every
+  requested job, dependency, reuse source and expected result. Check actual
+  progress against heartbeats, logs, process identities, exits and receipts.
+  Follow CPU stages too. An empty queue or zero exit code cannot establish
+  completion.
+- Preserve failure evidence. Diagnose and repair within scope, review fixes
+  and commit them separately. Keep the research protocol unchanged. Resume
+  compatible checkpoints or rerun only affected tasks and invalid downstream
+  stages. Recheck each result. Investigate repeated failures and continue
+  through recoverable faults without waiting for instructions. Protect valid
+  results and unrelated jobs. Retry failed publication, archiving or delivery
+  from the last verified step without repeating valid computation.
+- Before normal handoff, verify that all requested training runs and audits
+  passed their checks. Confirm complete CPU2 archives against manifests
+  and receipts. Verify updated Markdown reports, index rows and required
+  local commits. Account for every job, failure, repair and outstanding
+  edit. If a blocker exceeds the task's authority, finish independent work
+  and report the evidence, missing items and exact recovery point.
+
+### GPU scheduling across batches
+
+Apply these checks to every GPU entry point, including direct launches,
+training, inference, evaluation and audits. Documentation or implementation
+alone grants no execution permission. Before a new experiment, trace the
+actual launcher, workers and recovery path. Check for fixed slots, lists
+truncated to four devices, concurrency flags, visibility masks such as
+`CUDA_VISIBLE_DEVICES`, phase resets, resume checks and peak assertions.
+Adapt only entry points the current task allows you to change. Preserve
+device grants and explicit limits on historical batches. The user's current
+instructions take precedence. “At most four GPUs” applies throughout.
+“Four GPUs initially” limits startup only.
+
+#### One startup limit per batch
+
+1. Give each independent submission on one machine a stable
+   `TRAFFICFLOW_BATCH_ID`. All groups, frequencies, seeds, training and
+   subsequent GPU audits submitted together share one durable record across
+   controllers. Independent submissions get separate counts and start phases
+   even on the same branch.
+2. Start with at most **four distinct physical GPUs** per batch. Use one
+   single-GPU job per card by default. Count the union of reserved, launching
+   and running UUIDs. Use one dispatcher or reserve the task and UUID
+   atomically against the shared phase and count. Dispatch ready work
+   immediately on as many available cards as the cap allows. Start with two
+   if only two are free and refill up to four before the first exit.
+   CPU-only work uses no GPU slot.
+3. Lift the default cap once, on the **first exit of any task in this batch
+   that actually ran on a GPU**. Confirm its GPU processes have ended and
+   released the card, even if fewer than four tasks started. Record the
+   transition atomically for all controllers. A crash after real GPU use
+   counts. Mark it failed, isolate work exposed to the fault before refill,
+   then repair, review and rerun affected work. Polls, conflicts, probe errors,
+   failures before GPU work starts, CPU completions and other batches'
+   exits never trigger the change.
+4. In that **same dispatch cycle**, rescan all authorized GPUs and fill as
+   many safely obtainable idle cards as there are ready tasks. Repeat every
+   cycle, including on cards outside the initial set. Concurrency may exceed
+   four immediately, even if other initial jobs are still running. Respect
+   dependencies, resource headroom and explicit full-run caps throughout.
+   Never reserve a card without ready work. With twelve ready jobs, eight
+   idle cards and no other limit, start four. If three jobs remain running
+   at the first exit and three cards are now free and lockable, start three
+   more that cycle. Six run and five wait.
+5. Persist batch and task identities, reservations, actual starts, phase and
+   the first qualifying exit. Keep the cap lifted through final delivery,
+   including group and stage changes, empty queues, audits, retries and
+   disconnects. On restart, reconcile records with live workers, process
+   start times, locks and exit evidence before dispatch. Recover any missed
+   transition, track surviving workers and dispatch only missing work.
+   Never duplicate a task or restart the startup phase on recovery.
+
+#### Physical GPU locks
+
+- Before launch, verify all worktrees, branches, batches and controllers
+  on the host use `task_runtime.gpu_lock_dir()` outside the checkout.
+  Training and GPU audits must contend on the same file even under different
+  logical indices. Resolve the full physical UUID and check the real directory,
+  mount and existing lock files across entry points. Confirm the same device
+  number and inode for each card's file and mutual lock visibility at
+  `<TRAFFICFLOW_TMP_ROOT>/trafficflow/control/gpu_uuid_locks/<full-physical-GPU-UUID>.lock`.
+  Never partition locks by branch, batch, working directory or logical index.
+  Batch, task and slot locks cannot replace the UUID lock. Never serialize
+  independent batches behind a machine-wide compute lock.
+- Probe only to find candidates. For each candidate acquire
+  `fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)` before loading a model or
+  allocating GPU memory. Under lock recheck physical identity, authorization,
+  idleness, external processes, batch capacity and task readiness. Bind the
+  worker to that UUID and verify its actual device mapping.
+- On contention or a busy recheck, release this attempt's temporary resources
+  and reservations safely. Keep the task queued without failure or retry
+  charge. Try the remaining cards. If none are available, keep every scheduler
+  running and poll with short backoff and jitter. Hold no lock that impedes
+  other dispatch while waiting. Diagnose and fix permission, lock directory,
+  probe and actual launch errors separately. Never bypass a lock or mask a
+  fault as lack of capacity.
+- Protect every GPU process until the last exits, even if the controller
+  dies. Pass the locked descriptor through wrappers to workers or provide
+  equivalent lifetime protection. With `pass_fds`, close the parent's copy
+  after handoff without `LOCK_UN` on the shared open file description.
+  On launch failure confirm no GPU process survives before releasing.
+  Release promptly on last exit, before CPU aggregation or archiving.
+  Never delete or recreate lock files, clear others' locks or stop their jobs.
+
+Monitor queueing, dispatch, actual GPU use, the first exit, subsequent
+concurrency and delivery. Record timestamps, batch and task IDs, phase
+changes, process identities, UUIDs, resolved lock paths and contention waits.
+If no contention occurred, say so. Claim observed cross-queue exclusion only
+when the evidence demonstrates it.
+
 ### Training results on CPU2
 
 - The executing machine keeps its complete official training result directory
@@ -249,8 +371,8 @@ data transfer during implementation-only work.
   complete merely because the copy command was started.
 - Record training completion and CPU2 backup completion separately. If the
   backup fails, preserve the local result, report the actual error and paths,
-  and retry the copy when authorized. Do not repeat the training run to recover
-  a failed copy.
+  and resume that copy under the original authorization once the destination
+  and mount are verified. Never retrain to recover a failed copy.
 - CPU2 is the central archive for original training results. GitHub is not.
   This rule covers the original training outputs. It does not require copying
   unchanged shared input datasets again for every run. On GPU4, bulk scratch
@@ -263,12 +385,16 @@ data transfer during implementation-only work.
 - Use [the delivery guide](analysis/EXPERIMENT_DELIVERY.md). Keep the dataset,
   physical version, model, task, observation key and experiment unchanged.
   New runs use `training/seed_<model_seed>/<run_id>` inside the experiment.
-  Resume locked legacy paths in place. Independently archive each complete
-  published run and each audit generation on verified CPU2 storage.
+  Keep single-experiment audits there under
+  `audit/<name>/<batch_id>/<generation_id>/` and joint audits at their
+  established shared location. Resume locked legacy paths in place. Archive
+  each complete run on publication and each audit generation on completion
+  independently on verified CPU2 storage.
 - All original evidence, including arrays, tables, figures, manifests, logs
   and QC, must stay outside Git from creation. Retain all files and verify
-  relative names, byte counts and SHA-256 before cleanup. Keep scientific QC,
-  publication, CPU2 verification, index and commit status separate.
+  each manifest entry's relative path, byte count and SHA-256 against CPU2
+  before cleanup. Track scientific QC, publication, CPU2 verification,
+  reports, indexing and commits separately.
 - Always update `analysis/EXPERIMENT_INDEX.md` in the executing checkout at
   each stage, including reuse, failure, partial and no-commit runs. Preserve
   prior batches, generations, manual edits and `analysis/AUDIT_REPORTS.md`.
@@ -308,8 +434,7 @@ Git metadata, including `git diff --check`. Do not create or execute tests,
 parse changed files by running validation programs, call `--help`, or run
 project code unless that step was explicitly requested. When a particular
 execution or validation step is explicitly authorized, perform only that step
-and report the actual result. Completion and artifact integrity checks required
-to publish or archive an explicitly authorized run are part of that run. They
-are not permission to launch another training or audit. Do not report an
-end-to-end run as verified unless it actually ran and its completion evidence
-was checked.
+and report the actual result. Authorized execution includes monitoring,
+corrective reruns within scope and the completion and integrity checks for
+publication and archiving. Never add unrelated training or audits. Report
+end-to-end verification only after the run and its completion checks.
