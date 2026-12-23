@@ -367,6 +367,9 @@ def main():
                 return
             require(s["signature"] == signature and s["plan"] == read_plan() and
                     s["jobs"] == jobs(s["batch"], s["generation"], s["plan"]), "changed execution identity")
+            if s.get("controller"):
+                s.setdefault("previous_controllers", []).append(
+                    {k: s.get(k) for k in ("controller", "code", "stage", "heartbeat", "error")})
             if index.head() != s["code"]:
                 require(args.compatible_from == s["code"], "review revision and supply --compatible-from")
                 index.git("merge-base", "--is-ancestor", s["code"], index.head())

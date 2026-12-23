@@ -107,7 +107,7 @@ class Report:
             for t, j in (("I", 3), ("K", 8)):
                 fits = self.freeze["fits"][t]["High703-"+f]
                 fit = fits["full"]
-                self.row(f, t, *[f"{fit[k]:.15g}" for k in ("E", "F")], vec(fit["interval"], 12),
+                self.row(f, t, *[f"{fit[k]:.17g}" for k in ("E", "F")], vec(fit["interval"], 15),
                          "是" if fit["endpoint"] else "否", fit["zero"], fit["ties"], fit["left"], fit["equal"],
                          fit["right"], fit["mae"], np.mean([fits[d]["held"] for d in DAYS["validation"]]),
                          self.array(f, "error")[..., j, 0, 2].mean()*2/N)
@@ -124,7 +124,8 @@ class Report:
         for f in self.freqs:
             for i, day in enumerate(DAYS["validation"]):
                 m = self.array(f, "error", "oof")[0, i, :, :, 0, 2].mean(0)*2/N
-                self.row(f, day[-2:], *(self.freeze["fits"][t]["High703-"+f][day]["t"] for t in ("I", "K")),
+                self.row(f, day[-2:], *(format(self.freeze["fits"][t]["High703-"+f][day]["t"], ".17g")
+                                        for t in ("I", "K")),
                          *m[[0, 3, 4, 7, 8]])
         self.write("", "完整验证误差曲线，共用高半 F 权重横轴。")
         self.table("频率 目标 "+" ".join(f"{x/10:.1f}" for x in range(11)))
@@ -215,6 +216,20 @@ class Report:
         self.table("频率 口径 组 MAE P90绝对误差 P99绝对误差")
         for row in tails:
             self.row(*row)
+        self.write("", "固定完整验证系数，比较验证与测试的组内收益。每个数对依次为完整验证、测试。"
+                   "端点差为参照 MAE 减完全替换 MAE。精度项加抵消项等于融合收益。"
+                   "四频按组内点数合并各频贡献，保留各自系数。")
+        self.table("频率 口径 组 端点差 精度项 抵消项 融合收益")
+        for f in self.order:
+            full, test = (self.array(f, "geometry", side).sum((0, 1, 2)) for side in ("full", "test"))
+            for j, rule in enumerate(PRIMARY):
+                for g, name in enumerate(DETAIL):
+                    pair = np.stack([full[j, g], test[j, g]])
+                    u = dict(zip(GEOMETRY, (pair / pair[:, :1]).T))
+                    gain = u["error_E"] - u["error_P"]
+                    require(abs(gain-u["expert"]-u["cancellation"]).max() < 1e-10, (f, rule, name))
+                    self.row(f, RULES[rule], name, vec(u["error_E"]-u["error_F"]),
+                             vec(u["expert"]), vec(u["cancellation"]), vec(gain))
         self.section("修正与专家调整的相互作用")
         self.write("q=(1−λ)α(F−E)，低半为零。缩放差为同 q 对 E 的收益减直接收益，交互差为净收益减同 q 对 E 的收益。"
                    "回吐指修正先改善、专家再损害，补回指修正先损害、专家再改善，不要求跨回原 E。两列贡献均以全网为分母。")
@@ -335,7 +350,8 @@ class Report:
         for row in cost:
             self.row(*row)
         self.write("", "真实更新第一批，最大差为物理量两项损失和合计的独立复算误差。输出梯度取绝对最大值。"
-                   "允许低半表征通过注意力回传。位移含 AdamW 衰减，不能代替梯度。完整逐参数证据见训练目录 monitoring/high703。")
+                   "允许低半表征通过注意力回传。位移含 AdamW 衰减，不能代替梯度。完整逐参数证据见训练目录 monitoring/high703。"
+                   "通用监控的固定样本探针在全网做诊断，不参与优化、选模或系数拟合。")
         self.table("频率 轮 损失 分母 最大差 裁剪前范数 低final 低raw 高final 高raw")
         for f, probe in probes:
             self.row(f, probe["epoch"], probe["loss"], probe["n"], f'{max(probe["delta"]):.3g}', probe["pre_clip"],

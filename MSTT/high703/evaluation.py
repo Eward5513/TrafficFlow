@@ -221,7 +221,9 @@ def finish(run, job, model, selection, token, elapsed):
             monitor.finish_stack(model, sealed)
         finally:
             monitor.close()
-    meta.update(opening=token, test_code=os.environ["HIGH703_CODE"], final_seconds=elapsed,
+    meta.update(checkpoint_selection=run.config["checkpoint_selection"],
+                secondary_selection=run.config["secondary_selection"], metric_scope=run.config["metric_scope"],
+                opening=token, test_code=os.environ["HIGH703_CODE"], final_seconds=elapsed,
                 selection=selection, scoring_peak_bytes=torch.cuda.max_memory_allocated())
     record(root/"run_metadata.json", meta)
     cfg = read(root/"resolved_config.json")
@@ -241,7 +243,10 @@ def evaluate(state, job, split):
     require(split in ("validation", "test"), split)
     token = opening(state, job) if split == "test" else None
     cfg, base = locations(state, job)
-    run = TaskRun(cfg, task=TASK, rate=RATE, output_root=base, splits=("validation",))
+    # The sealed level-4 best-checkpoint probes index the original train windows.
+    # Only the post-opening worker needs them. The test loader stays behind test_guard.
+    splits = ("train", "validation") if split == "test" else ("validation",)
+    run = TaskRun(cfg, task=TASK, rate=RATE, output_root=base, splits=splits)
     require(run.run_dir == root and cfg["high703"] == read(root/"resolved_config.json")["high703"], root)
     identity = state["inputs"][job["freq"]]
     e = teacher(cfg, run.graph, run.mean_y, run.std_y, identity).to(run.device)

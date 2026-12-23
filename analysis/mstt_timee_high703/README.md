@@ -37,6 +37,7 @@ python -B -u -m MSTT.run_timee_high703 resume --audit-only
 兼容恢复仅限复审后确认对已产出部分无影响的后继提交，传入 state.json 中此前的 code。
 同一任务从 last_checkpoint.pt 恢复优化器、调度、RNG 与监控进度。
 已有 selection.json 的任务只恢复回放及下游。发布或归档失败仍续接原 run。
+兼容接管时 state.json 的 previous_controllers 保存上次控制器命令、PID、心跳、版本和退出原因。
 仅补联合评分需四项发布均已登记。身份或校准改变时应隔离旧证据，重新审定最早失效的步骤和测试暴露范围，
 不得用兼容标志跳过重封存。
 
@@ -47,6 +48,9 @@ python -B -u -m MSTT.run_timee_high703 resume --audit-only
 每次仅用验证高半，完整四日或同步留出一日，按方向绝对值取较低加权中位数。
 freeze.json 回读与 opening.json 构成全批测试屏障。测试主结果为 FIX 与 FIX-transfer。
 低半保持 E 或修正基准。主副重载和原生终评通过后逐项执行 task_runtime 发布和 CPU2 原位校验。
+终评在开放后重新映射训练窗，供四级监控按原清单读取固定训练样本。此时没有训练更新。
+真实更新的梯度取自 monitoring/high703，通用监控中的全网探针单独用于诊断。
+报告按完整验证系数分别列出验证和测试的端点差、精度项及误差抵消项。
 
 每个实验的 training/seed_42 下保留唯一正式运行。audit 下按 high703_validation 与 high703_replay 独立分代。
 跨频原件在 training_results_3s/audits/mstt_timee_high703 下按批次存放，
