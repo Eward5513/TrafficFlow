@@ -116,6 +116,33 @@ same relative path. Keep all original audit evidence on verified CPU2 storage.
 Commit implementation and generated audit results separately. Commit locally.
 Do not push.
 
+### GPU dispatch
+
+Follow this branch's [GPU scheduling rules](../AGENTS.md#gpu-scheduling-across-batches)
+for every MSTT GPU launch. Check the actual launcher and resume limits first.
+All controllers, groups, frequencies, seeds and later GPU audits in one
+submission on one host share one batch ID and phase. Start ready work on
+up to four physical UUIDs total, including reservations and launches. On the
+first confirmed exit and release after actual GPU use in this batch, even
+on failure, lift the default cap. Rescan all authorized cards that same
+cycle and fill every safe slot with ready work each cycle thereafter.
+Honor explicit full-run caps. Preserve the phase through retries, audits
+and restarts. Reconcile live workers and locks before resuming without
+duplicates.
+
+Across batches, training and audits contend on the same nonblocking
+exclusive lock per physical UUID. Recheck under lock and protect workers
+through last GPU exit. If busy, keep the task queued without spending a
+retry, try other cards and keep polling. Follow failures through repair,
+rerun and delivery under the root rules.
+
+Keep the four physical slots and peak checks for the original
+[High703](../analysis/mstt_timee_high703/README.md) and
+[frozen TimeE](../analysis/mstt_timee_frozen/README.md) plans.
+For [decoupled experts](../analysis/mstt_timee_loo_decoupled/README.md),
+verify each S2 source against its same-frequency S1 winner. Revisit
+dependent replay after an S1 repair and preserve valid independent R runs.
+
 ## Where to find details
 
 Read these only when the current task needs them. They are not required
