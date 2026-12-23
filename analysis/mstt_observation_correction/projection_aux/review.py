@@ -1,5 +1,6 @@
 """Seal the reviewed interpretation alongside the accepted frequency tables."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +17,77 @@ from MSTT.projection_aux_protocol import (AUDIT, BATCH, BRANCH, DOCS, FREQ, NAME
 from .report import acceptance
 
 
+def dispatch_evidence(evidence):
+    """Reconstruct simultaneous reservations independently of the controller's peak field."""
+    pending, locks, failures = {}, {}, {}
+    peak = used = launched = 0
+    first = None
+    repairs = {ar.sha(p.parent/"batch.json"):read(p) for p in (OPS/"repairs").glob("*/repair.json")}
+    for line in (OPS/"dispatch.jsonl").read_text().splitlines():
+        event = json.loads(line)
+        kind, token = event["event"], event.get("attempt")
+        uid = event.get("uuid")
+        if kind == "reserve":
+            require(token not in pending and (not uid or uid not in pending.values()), event)
+            pending[token] = uid
+            if uid:
+                path = runtime.gpu_lock_dir()/(uid+".lock")
+                info = path.stat()
+                locks[uid] = dict(path=str(path.resolve()),dev=info.st_dev,inode=info.st_ino)
+                require(event["lock"] == locks[uid], event)
+        elif kind == "launch":
+            require(pending[token] == uid, event)
+            launched += 1
+        elif kind == "exit":
+            require(pending.pop(token) == uid, event)
+            stage,key = event["node"]
+            folder = OPS/"attempts"/stage/key/token
+            start, end = read(folder/"started.json"), read(folder/"exit.json")
+            require(start["uuid"] == uid and start["attempt"] == token and end["exit_code"] == event["rc"]
+                    and event["used_gpu"] == end["used_gpu"], folder)
+            if end["used_gpu"]:
+                gpu = read(folder/"gpu.json")
+                require(gpu["pid"] == start["pid"] and gpu["uuid"] == uid and start["lock"] == locks[uid]
+                        and gpu["mapped"].removeprefix("GPU-").lower() == uid[4:].lower(), folder)
+                if not first:
+                    first = start["pid"],uid,event["node"]
+                used += 1
+            if (folder/"failure.json").exists():
+                replacement = evidence["records"][stage+"/"+key]
+                require(replacement["attempt"] != token and replacement["end"] > end["ended"], folder)
+                repair = repairs.get(start["batch_sha"])
+                if repair:
+                    require(key in repair["archived"], key)
+                failures[token] = dict(stage=stage,key=key,head=start["head"],repair=repair,
+                                       successful=replacement["attempt"],result=replacement["sha256"])
+        occupied = sorted(u for u in pending.values() if u)
+        peak = max(peak,len(occupied))
+        if "occupied" in event:
+            require(occupied == sorted(event["occupied"]), event)
+    transition = evidence["first_exit"]
+    require(not pending and peak == evidence["peak"] <= 4 and
+            first == (transition["pid"],transition["uuid"],transition["node"]), transition)
+    return dict(peak=peak,locks=locks,launched=launched,used=used,recovered=failures)
+
+
+def link_recoveries(item, evidence, batch):
+    for attempt, record in evidence["dispatch"]["recovered"].items():
+        stage, key = record["stage"], record["key"]
+        ref = "/".join((stage,key,attempt))
+        entry = idx.event("failure",[NAME,ref],BATCH)
+        require(entry.get("failure") and entry["code"] == record["head"],ref)
+        if key in batch["jobs"]:
+            training = delivery.training_event(batch["jobs"][key]["relative_path"],BATCH)
+            entry.update(conditions=training["conditions"],runs=training["archive"]["path"])
+        repair = record["repair"]
+        cause = repair["reason"] if repair else "详见失败日志"
+        version = repair["head"] if repair else evidence["records"][stage+"/"+key]["head"]
+        entry.update(identity=f"{NAME} / 失败现场 {ref}",archive=item["archive"],reports=item["reports"],
+                     scope=f"本次尝试失败。{cause}。已修复 {version}，通过的尝试 {record['successful']}。"
+                           "回执指向终稿中的故障证据。")
+        idx.update(entry)
+
+
 def review(body):
     batch,status = read(PLAN),read(STATUS)
     require(status["batch"] == batch["batch"] == BATCH and status["finished"] and
@@ -24,6 +96,7 @@ def review(body):
             and not list((OPS/"active").glob("*/*.json")) and read(OPS/"exit.json")["exit_code"]==0, status["pid"])
     evidence = acceptance()
     require({k:r["sha256"] for k,r in evidence["records"].items()} == status["done"],"receipt mismatch")
+    evidence["dispatch"] = dispatch_evidence(evidence)
     summary = product("summary","all")["archive"]
     source = ar.verify(summary)
     require(read(source/"summary.json")["pins"] == {f:product("score",f)["archive"] for f in FREQ},source)
@@ -39,26 +112,32 @@ def review(body):
         shutil.copyfile(source/file,target/file)
     (target/"REPORT.md").write_text(body,encoding="utf-8")
     write(target/"acceptance.json",evidence)
-    for file in ("status.json","exit.json","dispatch.jsonl","controller.log"):
-        if (OPS/file).exists():
-            shutil.copyfile(OPS/file,target/file)
+    for file in ("batch.json","physical.json","first_exit.json","status.json","exit.json","dispatch.jsonl","controller.log"):
+        shutil.copyfile(OPS/file,target/file)
     for file in OPS.glob("attempts/*/*/*/*"):
         if file.suffix in (".json",".log"):
             dest = target/file.relative_to(OPS)
             dest.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(file,dest)
-    shutil.copytree(OPS/"controllers",target/"controllers",dirs_exist_ok=True)
+    for directory in ("controllers","repairs","receipts"):
+        if (OPS/directory).exists():
+            shutil.copytree(OPS/directory,target/directory,dirs_exist_ok=True)
     jobs = [*batch["jobs"].values(),*batch["reuse"].values()]
     item = delivery.deliver(target,DOCS/generation,batch=BATCH,module=NAME,generation=generation,
                             runs=[j["relative_path"] for j in jobs],reports=reports,
                             scope="八项训练、四频 E0/H 复用、12 组验证系数及原件逐文件回读通过")
     require(item["index"]=="written" and ar.verify(item["archive"]) == target,target)
+    require(len(item["reports"]) == 5 and len(jobs) == 16, generation)
     for j in jobs:
         entry = delivery.training_event(j["relative_path"],BATCH)
         require(entry["archive"]["path"] in evidence["objects"],j["key"])
         entry["reports"] = item["reports"]
         entry["linked_audit"] = f"{generation} · {item['archive']['receipt']}"
+        model = product("freeze",j["frequency"])["models"][j["arm"]]
+        entry["scope"] = (("只读复用" if j["arm"] in ("E0","H") else "正式训练 100 轮") +
+                          f" {j['arm']} · 主轮 {model['epoch']+1} · 主权重 SHA-256 {model['sha']}")
         idx.update(entry)
+    link_recoveries(item,evidence,batch)
     for path in idx.control().glob("*.json"):
         entry = read(path)
         if (entry.get("batch")==BATCH and entry["kind"]=="audit" and "archive" in entry
