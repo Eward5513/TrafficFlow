@@ -29,7 +29,7 @@ def prior(name):
     return ar.historical(OLD, OLD/name)
 
 
-def prepare(study, out):
+def prepare_inputs(study, out):
     f = study.freq
     split = read(study.input/DATA/"shared/split_manifest.json")
     check([len(split[k]) for k in ("train", "validation", "test")] == [20, 4, 5], "official split")
@@ -90,13 +90,18 @@ def prepare(study, out):
     evidence["permutation"] = dict(fixed=int((np.asarray(permutation) == np.arange(1406)).sum()), index=permutation)
     write(out/"history_check.json", evidence)
     write(out/"groups.json", dict(roads=ids, decile=decile, level=level, band=band, means=means))
+    return dict(schedule_seed=ds["schedule_seed"], c0=evidence["C0"], input_hash=digest(inputs),
+                data=digest(details["identity"]), probe_hashes=details["files"])
+
+
+def prepare(study, out):
+    result = prepare_inputs(study, out)
     for a in ARMS:
-        config = nid_config(f, a)
+        config = nid_config(study.freq, a)
         file = out/(a+".json")
         write(file, config)
         validate_config(load_config(file))
-    return dict(schedule_seed=ds["schedule_seed"], c0=evidence["C0"], input_hash=digest(inputs),
-                data=digest(details["identity"]), probe_hashes=details["files"])
+    return result
 
 
 def job_for(study):

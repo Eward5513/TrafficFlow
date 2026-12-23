@@ -162,7 +162,7 @@ def _write_adaptive_initial_spectrum(model: MSTT, path: Path) -> None:
         }
     elif model.config.representation:
         from MSTT.rep_evidence import spectrum
-        payload = spectrum(model.adaptive, model.embedding.node_embedding)
+        payload = spectrum(model.adaptive, model.embedding.node_embedding, model.embedding.time_tables)
     elif model.adaptive.index_mode in ("road_dow_tod", "road_tod"):
         payload = {
             "status": "not_applicable",
@@ -1775,6 +1775,9 @@ def train_task(
     if cfg.get("representation"):
         from MSTT.rep_evidence import Evidence, GeneratorEvidence
         witness = GeneratorEvidence if cfg["representation"]["layout"] == "nid_generated" else Evidence
+        if cfg["representation"]["layout"] in ("rank_slots", "position_generated"):
+            from MSTT.position_evidence import PositionEvidence
+            witness = PositionEvidence
         run.rep_evidence = witness(run)
     model = run.build_model()
     if cfg.get("representation"):
@@ -1844,10 +1847,12 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
-    if (cfg.get("representation") or {}).get("layout") == "nid_generated":
+    if (cfg.get("representation") or {}).get("layout") in ("nid_generated", "rank_slots", "position_generated"):
         grouped = [id(p) for group in optimizer.param_groups for p in group["params"]]
         if len(grouped) != len(set(grouped)) or set(grouped) != {id(p) for p in model.parameters()}:
             raise ValueError("each trainable parameter must have exactly one optimizer owner")
+        if sum(p.numel() for group in optimizer.param_groups for p in group["params"]) != cfg["representation"]["parameters"]:
+            raise ValueError("optimizer parameter count")
     scheduler = build_scheduler(optimizer, cfg)
     amp = str(cfg["amp"])
     grad_scaler = torch.amp.GradScaler("cuda", enabled=amp == "fp16" and run.device.type == "cuda")

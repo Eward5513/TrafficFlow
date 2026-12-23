@@ -5,10 +5,14 @@ import torch
 from torch import nn
 
 
-def slot_check(ids):
+def slot_check(ids, singletons=422):
+    if singletons not in (422, 750, 1078):
+        raise ValueError("invalid singleton count")
+    size = singletons + (1406-singletons)//328
     if (not isinstance(ids, list) or len(ids) != 1406 or any(type(i) is not int for i in ids)
-            or Counter(ids) != Counter({i: 1 if i < 422 else 328 for i in range(425)})):
-        raise ValueError("expected exactly 422 singletons and three shared slots of 328")
+            or Counter(ids) != Counter({i: 1 if i < singletons else 328 for i in range(size)})):
+        raise ValueError(f"expected {singletons} singletons and {size-singletons} shared slots of 328")
+    return size
 
 
 def layout_fields(layout):
@@ -16,7 +20,8 @@ def layout_fields(layout):
         return dict(use_class_time_embedding=True, use_adaptive_embedding=False, adaptive_embedding_dim=None,
                     use_node_embedding=True, node_embedding_dim=16, base_embedding_dim=64,
                     adaptive_embedding_index_mode="relative_position", time_layout="tod_jointhour")
-    width = {"slots": 32, "absorb_node": 48, "position_node_hour": 56, "nid_generated": 32}[layout]
+    width = {"slots": 32, "absorb_node": 48, "position_node_hour": 56, "nid_generated": 32,
+             "rank_slots": 32, "position_generated": 32}[layout]
     return dict(use_class_time_embedding=False, use_adaptive_embedding=True, adaptive_embedding_dim=width,
                 use_node_embedding=width == 32, node_embedding_dim=16 if width == 32 else 0,
                 base_embedding_dim=96-width, time_layout="tod_only" if width == 56 else "tod_jointhour",
@@ -26,7 +31,8 @@ def layout_fields(layout):
 def validate(config):
     rep = config.get("representation")
     if rep is None:
-        if config.get("adaptive_embedding_index_mode") in ("slots", "absorb_node", "position_node_hour", "nid_generated"):
+        if config.get("adaptive_embedding_index_mode") in ("slots", "absorb_node", "position_node_hour",
+                                                         "nid_generated", "rank_slots", "position_generated"):
             raise ValueError("missing versioned representation")
         return
     required = dict(num_nodes=1406, input_window=12, steps_per_day=288, d_model=96,
@@ -39,13 +45,65 @@ def validate(config):
         raise ValueError(f"invalid representation geometry for {rep['layout']}")
     if rep["layout"] == "slots":
         slot_check(rep["slots"])
+    elif rep["layout"] == "rank_slots":
+        if rep["singletons"] not in (750, 1078):
+            raise ValueError("unsupported rank partition")
+        slot_check(rep["slots"], rep["singletons"])
     elif "slots" in rep:
         raise ValueError("unexpected slot mapping")
+    if rep["layout"] == "position_generated" and (
+        type(rep["condition_tod"]) is not bool or config["window_position_init_seed"] != 43
+    ):
+        raise ValueError("invalid per-position generator")
     if rep["layout"] == "nid_generated" and (
         rep["hidden"] not in (0, 64) or rep["activation"] != ("gelu" if rep["hidden"] else None)
         or rep["bias"] is not True or type(rep["independent_mean"]) is not bool
     ):
         raise ValueError("unsupported position generator")
+
+
+class PerPosition(nn.Module):
+    """A shared 32-output function of raw embedding rows and relative position."""
+    index_mode = "position_generated"
+    d_model = 32
+
+    def __init__(self, config):
+        super().__init__()
+        from MSTT.model.adaptive_embedding import relative_xavier_bound
+        nn.init.xavier_uniform_(torch.empty(12, 1406, 32))
+        self.condition_tod = config.representation["condition_tod"]
+        bound = relative_xavier_bound(12, 1406, 32)
+        rng = torch.Generator(device="cpu").manual_seed(config.window_position_init_seed)
+        self.pe_table = nn.Parameter(torch.empty(12, 8).uniform_(-bound, bound, generator=rng))
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(42)
+            self.generator = nn.Sequential(nn.Linear(32 if self.condition_tod else 24, 64),
+                                           nn.GELU(), nn.Linear(64, 32))
+        self.init_info = dict(PE_seed=config.window_position_init_seed, bound=bound, mlp_cpu_seed=42)
+
+    def generate(self, z, tod, slots):
+        # For NR this builds just one table. NTR uses the actual [batch, step] indices.
+        batch = slots.size(0) if self.condition_tod else 1
+        shape = (batch, 12, 1406, -1)
+        parts = [z[None, None].expand(shape)]
+        if self.condition_tod:
+            hits = nn.functional.embedding(slots.long(), tod)
+            if hasattr(self, "observe_tod"):
+                self.observe_tod(hits, slots)
+            parts.append(hits[:, :, None].expand(shape))
+        parts.append(self.pe_table[None, :, None].expand(shape))
+        return self.generator(torch.cat(parts, -1))
+
+    def forward(self, hidden, z, tod, slots):
+        branch = z.view_as(z)
+        tail = self.generate(branch, tod, slots).expand(hidden.size(0), -1, -1, -1)
+        observe(self, branch, tail)
+        return torch.cat((hidden, tail), -1)
+
+    def summary(self):
+        return dict(condition_tod=self.condition_tod, persistent_table=False, position_shape=[12, 8],
+                    generator={n: list(p.shape) for n, p in self.generator.named_parameters()},
+                    generated_shape=["batch" if self.condition_tod else 1, 12, 1406, 32])
 
 
 class GeneratedPositions(nn.Module):
@@ -115,9 +173,10 @@ class PositionTable(nn.Module):
         self.d_model = config.adaptive_embedding_dim
         original = nn.init.xavier_uniform_(torch.empty(12, 1406, 32))
         self.init_info = dict(source="fresh E", shape=[12, 1406, 32], layout=self.index_mode)
-        if self.index_mode == "slots":
+        if self.index_mode in ("slots", "rank_slots"):
             self.register_buffer("slot_ids", torch.tensor(config.representation["slots"], dtype=torch.long))
-            weight = original[:, :425].clone()
+            size = slot_check(config.representation["slots"], config.representation.get("singletons", 422))
+            weight = original[:, :size].clone()
         else:
             nodes = embedding.node_embedding.weight.detach().expand(12, -1, -1)
             embedding.node_embedding = None
@@ -146,7 +205,7 @@ class PositionTable(nn.Module):
     def forward(self, hidden, time_of_day, day_type, dropout):
         table = self.adaptive_embedding
         b = hidden.size(0)
-        if self.index_mode == "slots":
+        if self.index_mode in ("slots", "rank_slots"):
             used = table.index_select(1, self.slot_ids).unsqueeze(0).expand(b, -1, -1, -1)
             observe(self, used, table)
             return torch.cat((hidden, used), -1)

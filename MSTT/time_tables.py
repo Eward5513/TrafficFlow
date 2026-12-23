@@ -59,7 +59,10 @@ class TimeTables(nn.Module):
         if getattr(self, "center", False):
             from MSTT.model.representation import effective
             weight = effective(name, weight, "center_all")
-        return F.embedding(index, weight)
+        values = F.embedding(index, weight)
+        if name == "tod" and hasattr(self, "observe_tod"):
+            self.observe_tod(values, index)
+        return values
 
     def forward(self, time_of_day: torch.Tensor, day_type: torch.Tensor) -> torch.Tensor:
         """``time_of_day`` and ``day_type`` are ``[B, T]`` long. Returns ``[B, T, time_width(layout)]``."""

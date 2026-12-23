@@ -6,6 +6,25 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import digest, read
 
 SPEC = read(CODE / "MSTT/configs/temporal_mix_e_rep/share96.json")
 NID = read(CODE / "MSTT/configs/temporal_mix_e_rep/nidgen96.json")
+POS = read(CODE / "MSTT/configs/temporal_mix_e_rep/posgen96.json")
+
+
+def position_config(freq, arm, slots=None):
+    layout, tod, singletons, count = POS["arms"][arm]
+    rep = dict(version=POS["version"], arm=arm, protocol=digest(POS), layout=layout, parameters=count)
+    if singletons:
+        from MSTT.model.representation import slot_check
+        slot_check(slots, singletons)
+        rep.update(singletons=singletons, slots=slots, mapping_sha256=digest(slots))
+    else:
+        require(slots, None, "unexpected map")
+        rep.update(condition_tod=tod)
+    return {**reference_values(), **layout_fields(layout), "representation": rep,
+            "experiment_id": "state_aux_gate_posgen96_v1_" + arm.lower(),
+            "save_validation_predictions": True, "dataset_id": DATASETS[freq],
+            "reference_config_path": CONFIG_PATH, "device": "cuda:0",
+            "sampling_root": f"xuancheng26/training_data_3s/datasets/{DATASETS[freq]}/sampling_seeds",
+            "output_root": "xuancheng26/training_results_3s/MSTT"}
 
 
 def nid_config(freq, arm):
@@ -35,9 +54,11 @@ def experiment(arm):
 def check_profile(config):
     rep = config["representation"]
     freq = next(f for f, ds in DATASETS.items() if ds == config["dataset_id"])
-    if rep["layout"] == "nid_generated":
+    if rep["layout"] in ("nid_generated", "position_generated", "rank_slots"):
         require(config.get("class_time_parent"), None, "fresh training")
-        for key, value in nid_config(freq, rep["arm"]).items():
+        expected = (nid_config(freq, rep["arm"]) if rep["layout"] == "nid_generated" else
+                    position_config(freq, rep["arm"], rep.get("slots")))
+        for key, value in expected.items():
             if key == "reference_config_path":
                 require((CODE/config[key]).resolve(), CODE/value, key)
             elif key not in ("output_root", "sampling_root", "device"):

@@ -1,5 +1,9 @@
 # MSTT
 
+[GPU1 PosGen96 四频训练和配对审计](../analysis/mstt_temporal_mix_e_rep_audit/posgen96/README.md)
+使用独立入口 `bash MSTT/run_posgen96.sh all`。NR、NTR 逐位置生成 Adaptive32，
+C750、C1078 按训练目标均流恢复独立槽。默认模型配置不变。
+
 GPU1 的 [NID16 生成 Adaptive32 四频训练及审计](../analysis/mstt_temporal_mix_e_rep_audit/nidgen96/README.md)
 使用独立入口 `bash MSTT/run_nidgen96.sh all`。模型默认关闭生成模式。
 

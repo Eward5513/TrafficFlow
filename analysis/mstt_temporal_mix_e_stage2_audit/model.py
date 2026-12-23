@@ -94,7 +94,7 @@ def restore(audit, key, role, device):
     for name, table in tables.items():
         require(tuple(table.shape), shapes[name], name)
         check(bool(torch.isfinite(table).all()), name)
-    if job.get("share96") or job["kind"] == "nidgen":
+    if job.get("share96") or job["kind"] in ("nidgen", "posgen"):
         require(raw["representation"], job["representation"], "versioned identity")
     elif not stage and role == MAIN:
         require(array_sha256(tables["nid"].detach().cpu().numpy()), job["anchor"]["nid_sha256"], "NID")
@@ -113,6 +113,11 @@ def restore(audit, key, role, device):
         counts["frozen"] = counts["total"] - counts["trainable"]
         require(counts["frozen"], 25184 if job.get("policy") else 0, "restored frozen count")
     expected = 539904 if job["kind"] == "e" else 0
+    if job["kind"] == "posgen":
+        from MSTT.rep_config import check_profile
+        check_profile(raw)
+        require(counts["total"], raw["representation"]["parameters"], "restored position structure")
+        expected = counts["total"] - 159560
     if job["kind"] == "nidgen":
         rep = job["representation"]
         expected = (26048 if rep["hidden"] else 6528) + (44992 if rep["independent_mean"] else 0)

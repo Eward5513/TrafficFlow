@@ -23,7 +23,13 @@ def fingerprint(tensor):
 
 
 @torch.no_grad()
-def spectrum(module, nodes=None):
+def spectrum(module, nodes=None, calendar=None):
+    if module.index_mode == "position_generated":
+        slots = torch.arange(12, device=nodes.weight.device)[None]
+        table = module.generate(nodes.weight, calendar.tod, slots)[0]
+        result = summarize_adaptive_table(table.cpu().numpy())
+        return dict(result, reference_slots=list(range(12)), **module.summary(),
+                    parameter_count=sum(p.numel() for p in module.parameters()))
     if module.index_mode == "nid_generated":
         _, table = module.tables(nodes.weight)
         result = summarize_adaptive_table(table.transpose(0, 1).cpu().numpy())
@@ -61,6 +67,12 @@ def verify(directory, config, count):
     require(identity["representation"], config["representation"], "snapshot layout")
     require(identity["run_id"], config["run_id"], "snapshot owner")
     require(sha(root / "initial.pt"), identity["initial_sha"], "initial weights")
+    position = config["representation"]["layout"] in ("position_generated", "rank_slots")
+    if position:
+        from MSTT.rep_config import check_profile
+        check_profile(config)
+        require(identity["parameters"], config["representation"]["parameters"], "parameter count")
+        check(identity["matched_fresh_E"], "unpaired initialization")
     if config["representation"]["layout"] == "nid_generated":
         require(sha(root / "pair.pt"), identity["pair_sha"], "initial predictions")
         require(identity["parameters"], config["representation"]["parameters"], "parameter count")
@@ -75,7 +87,7 @@ def verify(directory, config, count):
             continue
         rec = read(root / f"epoch_{n}.json")
         require((rec["epoch"], rec["identity"]), (n, digest(identity)), "epoch receipt")
-        require(set(rec["files"]), {"step"} | ({"weights"} if n in SNAPS else set()), "epoch evidence")
+        require(set(rec["files"]), {"step"} | ({"weights"} if n in SNAPS or position else set()), "epoch evidence")
         for name, expected in rec["files"].items():
             require(sha(root / f"{name}_{n}.pt"), expected, f"epoch {n} {name}")
 
@@ -214,7 +226,7 @@ class Evidence:
         require(samples, len(data), "sample count")
         self.seen.clear()
         files = {"step": self.step}
-        if n in SNAPS:
+        if n in SNAPS or self.rep["layout"] in ("rank_slots", "position_generated"):
             files["weights"] = save(self.root / f"weights_{n}.pt", self.model.state_dict())
         q = (data.window_start_slot[:, None] + np.arange(12)) // 12 + data.day_type[:, None]*24
         hits = np.stack([np.bincount(x, minlength=48) for x in q.T])
@@ -226,7 +238,8 @@ class Evidence:
                     target_hits=hits[-1], uncovered=float((hits == 0).mean()),
                     peak_bytes=torch.cuda.max_memory_allocated(self.run.device))
         if self.model.adaptive is not None:
-            info["spectrum"] = spectrum(self.model.adaptive, self.model.embedding.node_embedding)
+            info["spectrum"] = spectrum(self.model.adaptive, self.model.embedding.node_embedding,
+                                        self.model.embedding.time_tables)
         write(self.root / f"epoch_{n}.json", info)
         verify(self.run.run_dir, self.run.config, n)
 
