@@ -1,5 +1,11 @@
 # MSTT
 
+## GPU1 分流量完整专家与全参数微调
+
+独立入口 `MSTT.run_timee_flow_specialists12` 统一调度四频 Low703、四频 High703-FT
+和仅 30min 的四个完整分组专家。沿用原生 TimeE，十二项联合封存后开放测试。
+见[批次规范、启动和交付](../analysis/mstt_timee_flow_specialists12/README.md)。
+
 
 > 新正式任务沿用完整实验目录，训练写入 `training/seed_<model_seed>/<run_id>/`，单实验审计写入 `audit/<审计名>/<批次ID>/<代次ID>/`。下文旧布局及统计为历史记录，恢复按锁定的原路径。原件分别验收到 CPU2，每次结束更新本工作树索引。常规交付只含 Markdown 报告与索引，另行授权的审计原件例外见[归档与恢复说明](../analysis/EXPERIMENT_DELIVERY.md)。不自动推送。
 

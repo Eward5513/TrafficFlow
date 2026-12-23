@@ -299,9 +299,11 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     if correction_count:
         metrics["projection_correction_mae"] = correction_abs / correction_count
     if road_index is not None:
-        if elements != samples*703*4 or raw_moments.count != elements:
-            raise ValueError("high-half denominator")
-        metrics.update(selection="I_H", effective_count=samples*703, objective_elements=elements)
+        tag = config.get("flow_specialist")
+        width = tag["job"]["roads"] if tag else 703
+        if road_index.numel() != width or elements != samples*width*4 or raw_moments.count != elements:
+            raise ValueError("responsibility denominator")
+        metrics.update(selection="I_G" if tag else "I_H", effective_count=samples*width, objective_elements=elements)
     if loo_ffn is not None:
         metrics.update(prediction="fused", selection="val_inflow_mae", effective_count=samples*1406)
     if candidate_sums is not None:

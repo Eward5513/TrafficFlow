@@ -1,0 +1,103 @@
+{
+  "queue": "timee_flow_specialists12_v1",
+  "parent_config": "time_decomposition/tod_jointhour.json",
+  "identity_config": "road_class_experts/timee_frozen.json",
+  "initial_devices": 4,
+  "task": "AllSpC2All",
+  "observation_key": "p5_p15",
+  "model_seed": 42,
+  "train_sampling_seed": 42,
+  "schedule_seed": 42,
+  "evaluation_sampling_seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "supervision": "road_inflow_decile4_v1",
+  "tasks": [
+    "Low703-30min",
+    "Low703-1h",
+    "Low703-2h",
+    "Low703-day",
+    "High703-FT-30min",
+    "High703-FT-1h",
+    "High703-FT-2h",
+    "High703-FT-day",
+    "Expert4-C0-30min",
+    "Expert4-C1-30min",
+    "Expert4-C2-30min",
+    "Expert4-C3-30min"
+  ],
+  "selection": [
+    "I_G",
+    "J_G",
+    "first minimum over epochs 1..100"
+  ],
+  "direct": [
+    "E",
+    "endpoint",
+    "EQ",
+    "FIX"
+  ],
+  "corrected": [
+    "B_K",
+    "endpoint-K",
+    "EQ-K",
+    "FIX-transfer",
+    "FIX-recal"
+  ],
+  "primary": [
+    "FIX",
+    "FIX-transfer"
+  ],
+  "folds": "four synchronous leave-one-validation-date-out and full",
+  "lower_bound": "paired max(X,inflow), unchanged coefficients",
+  "tolerance": {
+    "prediction": 0.0002,
+    "metric": 0.00002,
+    "conservation": 0.001,
+    "identity": 1e-10,
+    "tie": 1e-10
+  },
+  "sources": {
+    "S": "20261223T193422_d60fcbb4",
+    "frozen": "20261223T022723_bf4b21a1"
+  },
+  "receipt_sha256": {
+    "S": {
+      "High703-1h_replay": "9af5516634acd7d3a1c7f641e01207891ce160c94efaec081629f0fde884716a",
+      "High703-1h_training": "a93744cd2131d7edf53636628b7e8cd8afb9e6cdab4bd8d9acda1e320029c1af",
+      "High703-1h_validation": "510f1cf619df3ab8f0d1ab2400ee736006663aa9f533d3e0a87fb130f941711f",
+      "High703-2h_replay": "9c52fa4ed4abd00115b828b93184f18b026f36ab9644e3c32884222f104ca85c",
+      "High703-2h_training": "d1f02cc50f1fe4aed70ecdfda6154b074eff902161c6351f88b3230544ae18b2",
+      "High703-2h_validation": "7223e526e9766eb2a48925fc927eab03f74e18b62968a6ec8740f2dab087061e",
+      "High703-30min_replay": "ce272d658c64066e45e864468ca87420a6b26272b44d55aaad4cd19f676db377",
+      "High703-30min_training": "f1e18d8a05ebd7b8525e6b6e6ae2cae18837d421429bf781c185d5f4dd1d1cef",
+      "High703-30min_validation": "cbe07e79d1fd7405cad9b5cffaf419a36b16620b4519e64e95074c7c980b00d5",
+      "High703-day_replay": "536e05fcbb79d4fbeba5802078e1e272ce97b8f1a9130e4e468bf5beed44230f",
+      "High703-day_training": "dfd9d8e3fdf349eea9b1a5917168fd77be0d466d7a3e9639b5fb080c3e14a1f6",
+      "High703-day_validation": "0f4683470705ab9a51448d71c405b194cf39fb362a33fd2b221aa602158ddbd6",
+      "acceptance": "0bfce7a556a6c95c8f2ac6dcff15756efa66444ba02ff0a9e37b02b7597bd8d6",
+      "joint": "f6632d655353d2a45e779b371b8b0f59e6d953cb02e06f4acfcdcee51b97676f",
+      "seal": "5616378c6f539218b9411f55ae02114b0c0cf9b25cc7a123f653733fc1f63b74"
+    },
+    "frozen": {
+      "A-1h_replay": "2d0ff23e7acdefe5c22c01acdca8985f2a27815012fbab11ab0e5f62292e490c",
+      "A-1h_training": "a4778cbe44aa14cf0f131bbb11b86de5c2ffaef130786d3f194e0694d1ffd79f",
+      "A-2h_replay": "6880770e461990a5fcad44f8155a98f390f9d6214319b1dedd957d8c97fc948a",
+      "A-2h_training": "1f00d1a14fc4993107a03459955650d70bc69426e88dc2a8e5921af93e5e74a7",
+      "A-30min_replay": "406f233f2b5790bc4510c2062276d85804c6a6c269bd3ee5ccb14c8ee775cbbe",
+      "A-30min_training": "60e18f42c027dda956c8751fc672b13d4ec56820358f736b8d7cbd8b0e4f98c5",
+      "A-day_replay": "6c36e03370180a7b65fcae7671e748ae4c9b26302f9e39b8a70dd19d2af6dca6",
+      "A-day_training": "6993956c7f2616d266bd603dad556444e00e66ccf768d9e05ac3603c261ac8ba",
+      "B-30min_replay": "5dc2bab8869516981d4365f5f739025a9f72e2f8bbf4a95f463e3dd6f232d7b1",
+      "B-30min_training": "6142a082772c4ec4ae1df1c94153670e4bf84266c1cdd6457f2dcec79c19aba7",
+      "C-30min_replay": "4e4a61a0af90b0851ea4cd755ecb7eb996935796d0f86cde11396feef3e44c11",
+      "C-30min_training": "7c6fc5e45efb42e12462790c65fa68c1213fc51e9febd83bd790a18b8ba0fdc8",
+      "acceptance": "ed5a8840fd3ae1d38ce93b28f6789f39157c3fbfe2e89ce49e8b26130dd0c968",
+      "joint": "9b4185c35dc31655252ca9642b78bc6899a38ebbc451f9aefd61345291dd2ba2"
+    }
+  }
+}

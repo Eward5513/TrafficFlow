@@ -104,14 +104,14 @@ def benchmark(e, f, args, high):
                 scope="device inputs, full forward and physical pair, E+F includes high EQ, excludes prior and I/O")
 
 
-def capture(run, job, split, selected):
+def capture(run, job, split, selected, *, validate=check_checkpoint):
     nets = {}
     same = selected["epochs"]["I"] == selected["epochs"]["J"]
     run.capture_predictions = True
     run.capture_root = rt.task_cache_dir(job["run_id"])/"capture"
     for role, name in BEST.items():
         ck = load_checkpoint(run.run_dir/name, map_location="cpu")
-        check_checkpoint(ck, run.config)
+        validate(ck, run.config)
         assert_model_checkpoint_matches(ck, run.model_config.to_dict())
         net = run.build_model()
         net.load_state_dict(ck["model_state_dict"], strict=True)
@@ -124,7 +124,7 @@ def capture(run, job, split, selected):
         run.capture_sha = selected["winners"][role]
         run.capture_role = "inflow" if role == "I" else "by_loss"
         metrics, payload = run.evaluate(net, split)
-        require(metrics["sample_count"] == COUNTS[split] and metrics["effective_count"] == COUNTS[split]*703, role)
+        require(metrics["sample_count"] == COUNTS[split] and metrics["effective_count"] == COUNTS[split]*run.high_index.numel(), role)
         _save_split(run, split, metrics, payload, True, output_dir=run.run_dir if role == "I" else run.run_dir/"by_loss")
     return nets
 
@@ -144,7 +144,7 @@ def archived(root, identity, role, d, split, seed):
 def paired(run, state, job, split, seed, nets, selected):
     identity = state["inputs"][job["freq"]]
     d = windows(run.config, identity, split, seed)
-    high = run.high_table["flow_decile"] >= 6
+    high = run.high_index.cpu().numpy()
     x, y = d.x_raw[:, -1, :, 0], d.y_raw[:, 0]
     require(np.isfinite(y).all() and np.all((x >= 0) & (x <= y[..., 0])) and np.equal(x, np.floor(x)).all(), "X")
     qc, data, files, stats = {}, {}, {}, {}
@@ -188,7 +188,7 @@ def paired(run, state, job, split, seed, nets, selected):
             prefix = f"validation_seed_{seed}_"
             qc[label+"_selection"] = check(values-[r[prefix+"inflow_mae"], r[prefix+"objective_loss"]], 2e-5)
         if label != "J":
-            key = "E" if baseline else "F"
+            key = "E" if baseline else job.get("arm", "F")
             data[key], data[key+"c"] = pair, coef
     points = {}
     for i, day in enumerate(DAYS[split]):
@@ -200,7 +200,7 @@ def paired(run, state, job, split, seed, nets, selected):
     return dict(seed=seed, windows=len(d), qc=qc, values=stats, files=files, points=points)
 
 
-def finish(run, job, model, selection, token, elapsed):
+def finish(run, job, model, selection, token, elapsed, *, code_env="HIGH703_CODE"):
     root = run.run_dir
     history = contract.history_rows(root)
     val, test, packed = [], [], []
@@ -223,7 +223,7 @@ def finish(run, job, model, selection, token, elapsed):
             monitor.close()
     meta.update(checkpoint_selection=run.config["checkpoint_selection"],
                 secondary_selection=run.config["secondary_selection"], metric_scope=run.config["metric_scope"],
-                opening=token, test_code=os.environ["HIGH703_CODE"], final_seconds=elapsed,
+                opening=token, test_code=os.environ[code_env], final_seconds=elapsed,
                 selection=selection, scoring_peak_bytes=torch.cuda.max_memory_allocated())
     record(root/"run_metadata.json", meta)
     cfg = read(root/"resolved_config.json")

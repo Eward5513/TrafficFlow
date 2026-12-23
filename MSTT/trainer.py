@@ -259,6 +259,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         return
     raw = json.loads(path.read_text(encoding="utf-8"))
     stored = with_legacy_defaults(raw)
+    if raw.get("flow_specialist") != config.get("flow_specialist"):
+        raise ReimplementationError("different specialist run, parent or responsibility")
     if raw.get("high703") != config.get("high703"):
         raise ReimplementationError("different supervision or High703 run identity")
     if config.get("road_class_ffn_fusion", "none") != "none":
@@ -728,6 +730,11 @@ class TaskRun:
             self.config.update(checkpoint_selection="I_H", secondary_selection="J_H", metric_scope="high703")
             from MSTT.high703.training import supervision
             self.high_index = supervision(self)
+        elif self.config.get("flow_specialist"):
+            from MSTT.flow_specialists.training import supervision
+            self.config.update(checkpoint_selection="I_G", secondary_selection="J_G",
+                               metric_scope=self.config["flow_specialist"]["scope"])
+            self.high_index = supervision(self)
 
     @property
     def channel_names(self) -> tuple[str, ...]:
@@ -739,6 +746,9 @@ class TaskRun:
         return self.mean_y, self.std_y
 
     def _open_splits(self, splits: tuple[str, ...]):
+        if self.config.get("flow_specialist") and "test" in splits:
+            from MSTT.flow_specialists.protocol import test_guard
+            test_guard(self.config)
         if self.config.get("high703") and "test" in splits:
             from MSTT.high703.protocol import test_guard
             test_guard(self.config)
@@ -1138,7 +1148,8 @@ def _check_reloaded_metric(name: str, observed: float, expected: float) -> None:
 
 def release_resume_files(run_dir: Path) -> None:
     """A finished format-2 directory keeps the two winners and drops the resume file."""
-    if _read_json_object(run_dir / "resolved_config.json").get("high703"):
+    saved = _read_json_object(run_dir / "resolved_config.json")
+    if saved.get("high703") or saved.get("flow_specialist"):
         return
     for name in ("last_checkpoint.pt", PENDING_INFLOW_FILE, PENDING_LOSS_FILE):
         path = Path(run_dir) / name
@@ -1715,6 +1726,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    from MSTT.flow_specialists.protocol import reserved
+    if reserved(config):
+        raise ReimplementationError("specialist final evaluation requires the batch opening receipt and controller")
     if config.get("high703"):
         raise ReimplementationError("High703 final evaluation requires the batch opening receipt and controller")
     if config.get("road_class_ffn_fusion", "none") != "none":
@@ -2005,6 +2019,10 @@ def train_task(
     validate_tsf_mode(config, task_spec(task))
     output_root = conservation_output_root(config, output_root)
     planned_dir = run_directory(output_root, rate, task_spec(task).name, int(config["seed"]), config)
+    from MSTT.flow_specialists.protocol import reserved
+    if reserved(config):
+        from MSTT.flow_specialists.training import guard_fit
+        guard_fit(config, planned_dir, overwrite, resume)
     if config.get("experiment_id") == "timee_high703_full_v1" and not config.get("high703"):
         raise ReimplementationError("missing High703 supervision identity")
     if config.get("high703"):
@@ -2060,6 +2078,9 @@ def train_task(
     if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
     model = run.build_model(s1_parent=cfg.get("loo_role")=="S2" and resume_path is None)
+    if cfg.get("flow_specialist"):
+        from MSTT.flow_specialists.training import initialize
+        initialize(run, model, resume_path)
     if cfg.get("loo_role"):
         from MSTT.loo_training import initialize
         initialize(run, model, resume_path)
@@ -2121,8 +2142,11 @@ def train_task(
     }
     optimizer = build_optimizer(model, cfg)
     scheduler = build_scheduler(optimizer, cfg)
-    if cfg.get("high703"):
-        from MSTT.high703.training import Evidence
+    if cfg.get("high703") or cfg.get("flow_specialist"):
+        if cfg.get("flow_specialist"):
+            from MSTT.flow_specialists.training import Evidence
+        else:
+            from MSTT.high703.training import Evidence
         run.high_evidence = Evidence(run, model, optimizer)
     if stack:
         from MSTT.data.afr_stack import check_resume, check_winner, initialization
@@ -2138,7 +2162,7 @@ def train_task(
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
-        if cfg.get("high703"):
+        if cfg.get("high703") or cfg.get("flow_specialist"):
             run.high_evidence.resume(payload)
         if stack:
             check_resume(run, payload, optimizer, scheduler)
@@ -2315,7 +2339,7 @@ def train_task(
         monitor.prepare(snapshot_init=start_epoch == 0)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
-            if cfg.get("high703"):
+            if cfg.get("high703") or cfg.get("flow_specialist"):
                 monitor.resume_stack_progress(payload["high703_monitor"])
             if stack:
                 monitor.resume_stack_progress(progress)
@@ -2437,7 +2461,7 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
-            if cfg.get("high703"):
+            if cfg.get("high703") or cfg.get("flow_specialist"):
                 run.high_evidence.epoch(row, train_samples, online_inflow_count)
             if cfg.get("loo_role"):
                 row.update(loo_identity=cfg["loo_identity"], selection_name=val_metrics["selection"],
@@ -2493,7 +2517,7 @@ def train_task(
                 fit_record = _stack_training_record(run, model, monitor, history, clock, previous_wall_seconds)
                 stack_sealed = True
             current_payload = checkpoint_payload(epoch)
-            if cfg.get("high703"):
+            if cfg.get("high703") or cfg.get("flow_specialist"):
                 current_payload["high703_monitor"] = monitor.stack_progress()
             if stack and epoch == epochs - 1:
                 current_payload["stack_training"] = fit_record
@@ -2509,7 +2533,7 @@ def train_task(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
             committed_epoch = int(epoch)
-            if cfg.get("high703"):
+            if cfg.get("high703") or cfg.get("flow_specialist"):
                 run.high_evidence.progress(row)
             if identity_active(model) and (inflow_body is not None or loss_body is not None):
                 from MSTT.identity_runtime import save_identity_selected_tables
@@ -2565,8 +2589,11 @@ def train_task(
             raise ReimplementationError(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
-        if cfg.get("high703"):
-            from MSTT.high703.training import selected
+        if cfg.get("high703") or cfg.get("flow_specialist"):
+            if cfg.get("flow_specialist"):
+                from MSTT.flow_specialists.training import selected
+            else:
+                from MSTT.high703.training import selected
             return selected(run, model, monitor, history, clock, previous_wall_seconds)
         if stack:
             for role, checkpoint, name in (("inflow", inflow_ckpt, BEST_BY_INFLOW_FILE),

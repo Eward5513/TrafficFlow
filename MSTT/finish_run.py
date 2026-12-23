@@ -59,6 +59,10 @@ def finish_run(run_dir: Path, *, device: str | None = None) -> dict:
     from task_runtime import publish_result, validate_task_id
 
     run_dir = _locate_run(Path(run_dir))
+    from MSTT.flow_specialists.protocol import reserved
+    from MSTT.run_contract import read_object
+    if reserved(read_object(run_dir / "resolved_config.json")):
+        raise SystemExit("use MSTT.run_timee_flow_specialists12 to resume publication")
     verdict = assess_run(run_dir)
     phase = verdict["phase"]
     temp_tasks = _temp_tasks()

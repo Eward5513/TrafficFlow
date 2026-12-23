@@ -58,6 +58,9 @@ def main(argv=None) -> dict:
         run_dir = run_directory(root, rate_tag(args.penetration), args.task, args.seed, load_config(None))
     run_dir = Path(run_dir).resolve()
     raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    from MSTT.flow_specialists.protocol import reserved
+    if reserved(raw):
+        raise SystemExit("use MSTT.run_timee_flow_specialists12 for the whole-batch test barrier")
     if raw.get("high703"):
         raise ReimplementationError("use MSTT.run_timee_high703 for sealed high-half evaluation")
     saved = with_legacy_defaults(raw)

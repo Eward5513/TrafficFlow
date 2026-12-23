@@ -47,6 +47,11 @@ def sources(state, split):
     root = joint(state) if split == "validation" else scores(state)
     if split == "test":
         opening(state)
+    return align_history(state, split, root, {f: state["jobs"]["High703-"+f] for f in FREQ})
+
+
+def align_history(state, split, root, references):
+    """Caller checks the batch-specific opening before supplying one E replay per frequency."""
     source = old.Inputs()
     prior = history_identity()
     receipt = json.loads(old.checked(source.root, RECEIPT["receipt"], RECEIPT["sha256"]))
@@ -79,7 +84,7 @@ def sources(state, split):
                 values = a[k]
                 require(values.shape == old.SHAPE and np.isfinite(values).all(), (name, k))
                 hist[k] = values[:, perm].astype(float)
-        job = state["jobs"]["High703-"+f]
+        job = references[f]
         base = read_day(job, split, day, seed, "E", "x", "y")
         with np.load(replay(job)/"network.npz") as net:
             require(np.array_equal(ids, net["road_id"]) and np.array_equal(cls, net["cls"])
