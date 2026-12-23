@@ -168,3 +168,8 @@ CPU2 输出根的 `xuancheng26/training_results_3s/operations/mstt_observation_c
 批次成功退出后，使用 `python -B -u -m analysis.mstt_observation_correction.projection_30min`
 从已封存的汇总和回执整理终稿。此命令只更新报告、索引与交付记录，在批次操作目录的
 `review.json` 中保留初稿和终稿摘要。补交初稿后可用同一命令恢复终稿，无需重新评分。
+
+## TimeE 动态守恒权重辅助监督
+
+[独立矩阵及操作说明](../analysis/mstt_observation_correction/projection_aux/README.md)
+给四频 TimeE 增加两种在线教师。仅新入口设置 `projection_aux`，原模型和验证选轮不变。

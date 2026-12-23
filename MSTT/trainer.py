@@ -293,6 +293,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_enabled = bool(config.get("monitor_enabled", False))
     if stored_enabled != requested_enabled:
         diff["monitor_enabled"] = (stored_enabled, requested_enabled)
+    if stored.get("projection_aux") != config.get("projection_aux"):
+        diff["projection_aux"] = (stored.get("projection_aux"), config.get("projection_aux"))
     stored_clip = float(stored.get("clip_grad_norm", 5.0) or 0.0)
     requested_clip = float(config.get("clip_grad_norm", 5.0) or 0.0)
     if stored_clip != requested_clip:
@@ -397,6 +399,8 @@ def predict_with_aux(model, batch, *, amp, device, details=None):
 
 
 def assert_conservation_checkpoint(payload, config, *, normalization_sha256=None):
+    if payload.get("config", {}).get("projection_aux") != config.get("projection_aux"):
+        raise ReimplementationError("checkpoint auxiliary projection signature differs")
     saved_mode = payload.get("conservation_mode", payload.get("config", {}).get("conservation_mode", "none"))
     mode = config.get("conservation_mode", "none")
     if saved_mode != mode:
@@ -600,7 +604,7 @@ class TaskRun:
         }
         self.validation_cache = None
         self.routing_monitor = None
-        if (self.config.get("count_projection", "E") != "E" or
+        if (self.config.get("projection_aux") or self.config.get("count_projection", "E") != "E" or
                 self.config.get("projection_weights", "dynamic") != "dynamic") and "validation" in self.datasets:
             from MSTT.afr_runtime import ValidationCache
             self.datasets["validation"].dates = self.package["days"]["validation"]
@@ -1274,6 +1278,9 @@ def train_step(
         run.count_train.observe(run, batch, outputs, details)
         if epoch in PROBES and step_index == 0:
             verify = probe(run, model, epoch, batch, outputs, details, parts)
+    aux = getattr(run, "projection_aux", None)
+    if aux is not None:
+        aux.prepare(step_index, batch, outputs, loss)
     grad_scaler.scale(backward).backward()
     if verify is not None:
         verify()
@@ -1325,6 +1332,8 @@ def train_step(
                 joint_identity.track_preclip(model)
             if observe:
                 identity_snap = capture_identity_preclip(model, optimizer)
+        if aux is not None:
+            aux.before_clip()
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
             if math.isfinite(norm) and norm > 0.0:
@@ -1334,6 +1343,8 @@ def train_step(
             scale = 1.0
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
+        if aux is not None:
+            aux.compose(norm, scale, skipped)
         if joint_tracking:
             joint_identity.track_postclip(model, scale, norm)
         if nzt_on and int(epoch) == 0 and int(step_index) == 0:
@@ -1365,6 +1376,8 @@ def train_step(
             print(f"count step {epoch=} {step_index=} {norm=}", flush=True)
     try:
         grad_scaler.step(optimizer)
+        if aux is not None:
+            aux.after_step()
         if routing:
             routing.after(model)
         if joint_tracking:
@@ -1926,7 +1939,8 @@ def train_task(
     from reimplementation.common.data.sampling_seeds import protect_historical_results
     protect_historical_results(planned_dir)
     stored_config = planned_dir / "resolved_config.json"
-    paired_projection = config.get("projection_weights", "dynamic") != "dynamic"
+    aux_enabled = bool(config.get("projection_aux"))
+    paired_projection = aux_enabled or config.get("projection_weights", "dynamic") != "dynamic"
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
@@ -2033,7 +2047,10 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
-    if paired_projection:
+    if aux_enabled:
+        from MSTT.projection_aux import Supervision
+        run.projection_aux = Supervision(run, model, optimizer)
+    elif paired_projection:
         _projection_initialization(run, model, optimizer)
     scheduler = build_scheduler(optimizer, cfg)
     if stack:
@@ -2089,7 +2106,7 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
-        if (cfg.get("observation_mode") or count_enabled) and (
+        if (cfg.get("observation_mode") or count_enabled or aux_enabled) and (
                 payload["config"]["run_id"] != cfg["run_id"]
                 or payload["config"].get("prior_binding") != cfg.get("prior_binding")
                 or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
@@ -2229,6 +2246,8 @@ def train_task(
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
+            if aux_enabled:
+                run.projection_aux.begin(epoch)
             if count_enabled:
                 run.count_train = count_monitor.Epoch()
             if afr_runtime.direct():
@@ -2353,6 +2372,13 @@ def train_task(
             if paired_projection:
                 row.update(train_samples=train_samples, sample_order_sha256=order.hexdigest(),
                            rng_start_sha256=stream, rng_end_sha256=_training_stream(train_loader, run.device))
+            if aux_enabled:
+                inflows = [validation_seeds[str(s)]["inflow_mae"] for s in cfg["evaluation_sampling_seeds"]]
+                if len(inflows) != 5 or abs(sum(inflows)/5 - value) > 1e-10:
+                    raise ReimplementationError("inflow selection and five native validation draws disagree")
+                for seed, result in validation_seeds.items():
+                    row[f"validation_seed_{seed}_inflow_mae"] = result["inflow_mae"]
+                run.projection_aux.finish(row)
             if run.routing_monitor:
                 for seed, values in online_validation.items():
                     fields = ("inflow_mae", "objective_loss", "sample_count")

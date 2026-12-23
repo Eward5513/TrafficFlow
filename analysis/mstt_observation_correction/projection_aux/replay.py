@@ -1,0 +1,175 @@
+"""Archive-first replay. Only a missing readout (including last epoch) reserves a GPU."""
+from pathlib import Path
+
+import numpy as np
+import torch
+
+import data_root as dr
+import experiment_archive as ar
+from MSTT.model.conservation import conservation_residual, project_conservation
+from MSTT.projection_aux_protocol import (BASE, BATCH, NAME, OUT, RATE, SEEDS, TASK, group, joint,
+                                           product, read, require, seal, write)
+from MSTT.trainer import TaskRun, move_batch
+from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
+from ..audit import validate_dataset
+from ..counts.replay import DAYS, SIZE, load, predict, reference
+
+
+def pack(root, key, seed):
+    return Path(root)/f"{key}_{seed}.npz"
+
+
+def task_for(jobs, split, device):
+    return TaskRun(dict(jobs["E0"]["config"],device=device),task=TASK,rate=RATE,output_root=BASE,
+                   splits=("train","validation") if split=="validation" and device=="cpu" else (split,))
+
+
+def validate_truth(y):
+    require(np.isfinite(y).all() and (y>=0).all() and np.array_equal(y,np.rint(y))
+            and not np.any(y[...,3]-y[...,2]-y[...,0]+y[...,1]),"physical target")
+
+
+def sources(batch, f, split, req, frozen):
+    jobs, data = group(batch,f), batch["data"][f]
+    path = joint(req)
+    run = task_for(jobs,split,"cpu")
+    require(list(run.graph_info["node_ids"]) == data["edges"],f)
+    qc, missing = {}, []
+    if split == "validation":
+        d = run.datasets["train"]
+        qc["train"] = validate_dataset(d,data,"train")
+        validate_truth(d.y_raw)
+        y, x = d.y_raw[:,0,:,0], d.x_raw[:,-1,:,0]
+        require(y.shape == x.shape == (20*277,1406) and ((0<=x)&(x<=y)).all(),f)
+        np.savez(path/"train42.npz",Y=y,X=x,slots=d.target_slot)
+    for seed, loader in iter_sampling_loaders(run.loaders[split]):
+        d = loader.dataset
+        qc[str(seed)] = validate_dataset(d,data,split)
+        require(qc[str(seed)]["truth"] == qc["42"]["truth"] and len(d) == DAYS[split]*277
+                and np.array_equal(d.window_start_slot+11,d.target_slot),seed)
+        validate_truth(d.y_raw)
+        np.savez(path/f"{seed}.npz",y=d.y_raw[:,0],x=d.x_raw[:,-1,:,0],slots=d.target_slot,
+                 weekday=d.day_index,rest=d.day_type,index=np.arange(len(d)))
+        for a, lock in frozen["models"].items():
+            root = OUT/lock["path"]
+            ref = reference(root,lock,split,seed,d)
+            if len(ref) != 3:
+                missing.append([a,seed])
+            if split == "test" and lock["last"] and lock["epoch"] != 99:
+                missing.append([a+"_100",seed])
+            qc[str(seed)][a] = sorted(ref)
+    require(set(qc)-{"train"} == set(map(str,SEEDS)),split)
+    write(path/"qc.json",qc)
+    write(path/"keys.json",dict(frequency=f, split=split, seeds=SEEDS, days=data["days"][split],edges=data["edges"],
+                                order="seed, day, target_slot 11..287, edge_id", missing=missing,
+                                request=req, frozen=frozen["archive"]))
+    return dict(shared=str(path), missing=missing, split=split, frequency=f,
+                archive=seal(path,jobs.values(),f"{f} {split} 五采样原始物理量、主键和预测身份核对"))
+
+
+@torch.inference_mode()
+def infer(batch, f, split, req, frozen, source):
+    if not source["missing"]:
+        return dict(missing=[], paths={})
+    jobs = group(batch,f)
+    run = task_for(jobs,split,"cuda:0")
+    paths, models = {}, {}
+    for key,seed in source["missing"]:
+        if key in models:
+            continue
+        a = key.split("_")[0]
+        models[key] = load(run,jobs[a],frozen["models"][a],frozen["train_sha"],key!=a)
+    for seed,loader in iter_sampling_loaders(run.loaders[split]):
+        for key,model in models.items():
+            if [key,seed] not in source["missing"]:
+                continue
+            chunks = [tuple(x.cpu().numpy() for x in predict(model,move_batch(b,run.device))) for b in loader]
+            z,w,native = [np.concatenate(p) for p in zip(*chunks)]
+            file = pack(req["folder"],key,seed)
+            np.savez(file,z=z,w=w,native=native,index=np.arange(len(z)),slots=loader.dataset.target_slot)
+            paths[file.name] = ar.sha(file)
+            print("frozen inference",key,split,seed,flush=True)
+    return dict(paths=paths,folder=req["folder"],missing=source["missing"])
+
+
+def checked(z,w,native,y,mean,std):
+    require(z.shape == w.shape == native.shape == y.shape and all(np.isfinite(x).all() for x in (z,w,native))
+            and (w >= 0).all() and np.abs(w.sum(-1)-1).max() < 1e-6, "nonfinite/shape/softmax")
+    z,w,native = map(torch.from_numpy,(z,w,native))
+    replay = ((project_conservation(z,w)-mean)/std)*std+mean
+    delta = float((replay-native).abs().max())
+    require(delta <= 1e-4, ("FP32 native replay",delta))
+    err = (native.double()-torch.from_numpy(y)).abs()
+    return dict(mae=err.mean((0,1)).tolist(), replay=delta, n=y.shape[0]*1406)
+
+
+def collect(batch, f, split, req, frozen, source):
+    jobs, data = group(batch,f), batch["data"][f]
+    inference = product(split+"_infer",f)
+    require(inference["missing"] == source["missing"], f)
+    shared = ar.verify(source["archive"])
+    run = task_for(jobs,split,"cpu")
+    mean,std = [torch.as_tensor(v,dtype=torch.float32) for v in data["scales"][2:]]
+    paths, qc, archives = {}, {}, []
+    for a,job in jobs.items():
+        exp = dr.training_candidates(OUT/job["relative_path"])[1].parents[1]
+        path = dr.audit_generation_dir(exp,NAME,BATCH,f"{split}_{a}_{f}_{req['attempt']}")
+        path.mkdir(parents=True)
+        paths[a],qc[a] = str(path),{}
+    for seed,loader in iter_sampling_loaders(run.loaders[split]):
+        d = loader.dataset
+        with np.load(shared/f"{seed}.npz") as keys:
+            y = keys["y"]
+            require(np.array_equal(y,d.y_raw[:,0]) and np.array_equal(keys["slots"],d.target_slot)
+                    and np.array_equal(keys["index"],np.arange(len(d))), seed)
+        for a,lock in frozen["models"].items():
+            root = OUT/lock["path"]
+            ref = reference(root,lock,split,seed,d)
+            keys = [a] + ([a+"_100"] if split=="test" and lock["last"] and lock["epoch"]!=99 else [])
+            for key in keys:
+                fields = ("raw_pred_physical","correction_weights","pred_raw")
+                if [key,seed] in inference["missing"]:
+                    file = pack(inference["folder"],key,seed)
+                    require(ar.sha(file) == inference["paths"][file.name], file)
+                    with np.load(file) as zf:
+                        require(np.array_equal(zf["index"],np.arange(len(d))) and np.array_equal(zf["slots"],d.target_slot),file)
+                        values = [zf[k] for k in ("z","w","native")]
+                    if key == a:
+                        for k,v in zip(fields,values):
+                            require(k not in ref or np.allclose(ref[k],v,atol=2e-5,rtol=1e-5),(key,k))
+                else:
+                    values = [ref[k] for k in fields]
+                z,w,native = values
+                stats = checked(z,w,native,y,mean,std)
+                if key == a:
+                    metrics = read(root/f"{split}_sampling_metrics.json")["per_seed"][str(seed)]
+                    for field,value in zip(("inflow_mae","outflow_mae","accumulation_start_mae","accumulation_end_mae","mae"),
+                                           [*stats["mae"],np.mean(stats["mae"])]):
+                        require(abs(metrics[field]-value) < 1e-5,(a,seed,field,value,metrics[field]))
+                stats["source"] = "strict inference" if [key,seed] in inference["missing"] else "primary archive"
+                qc[a][f"{key}_{seed}"] = stats
+                residual = conservation_residual(torch.from_numpy(z).double()).numpy()
+                np.savez(pack(paths[a],key,seed), z=z,w=w,native=native,r=residual)
+    for a,path in paths.items():
+        require(sum(qc[a][f"{a}_{s}"]["n"] for s in SEEDS) == 5*SIZE*DAYS[split],a)
+        write(Path(path)/"qc.json",dict(metrics=qc[a],lock=frozen["models"][a],keys=source["archive"],request=req))
+        archives.append(seal(Path(path),[jobs[a]],f"{f} {a} {split} 冻结读出与正式评分核对通过"))
+    return dict(split=split, frequency=f, shared=str(shared), dirs=paths, archives=archives, keys=source["archive"])
+
+
+def run(batch, f, req):
+    stage = req["stage"]
+    split = stage.split("_")[0]
+    frozen = product("freeze",f)
+    if split == "test":
+        fit = product("fit",f)
+        lock = ar.verify(fit["archive"])/"lock.json"
+        require(ar.sha(lock) == fit["sha"] and read(lock)["timestamp"] < req["started"]
+                and read(lock)["models"] == {a:v["sha"] for a,v in frozen["models"].items()},f)
+    if stage.endswith("_sources"):
+        return sources(batch,f,split,req,frozen)
+    source = product(split+"_sources",f)
+    require(source["frequency"] == f and source["split"] == split,f)
+    if stage.endswith("_infer"):
+        return infer(batch,f,split,req,frozen,source)
+    return collect(batch,f,split,req,frozen,source)

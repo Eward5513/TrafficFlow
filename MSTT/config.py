@@ -832,9 +832,16 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _validate_time_layout(config)
     mode = config.get("observation_mode", "none")
     simple_weights = config.get("projection_weights", "dynamic") != "dynamic"
+    aux = config.get("projection_aux")
+    if aux is not None:
+        if (aux.get("teacher") not in ("mse4", "mae4_inflow") or aux.get("lambda_aux") != 1.
+                or aux.get("epsilon") != 1e-4 or not aux.get("signature") or simple_weights
+                or config.get("count_projection") != "E" or config.get("clip_grad_norm") != 5.
+                or config.get("projection_mlp_hidden_dim") != 32 or config.get("allow_tf32")):
+            raise ValueError("invalid auxiliary projection protocol")
     if simple_weights and config.get("count_projection", "E") != "E":
         raise ValueError("simple projection weights require the continuous protocol")
-    if simple_weights or config.get("count_projection", "E") != "E":
+    if simple_weights or config.get("count_projection", "E") != "E" or aux is not None:
         required = dict(conservation_mode="projected", joint_obs_lower_bound=False, loss="mae_raw",
                         projection_supervision="all", channel_balance="none", chunked_eval=True,
                         projection_raw_loss_weight=0.5, projection_consistency_weight=0.0,
