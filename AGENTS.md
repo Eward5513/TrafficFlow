@@ -302,6 +302,96 @@ for a reply.
    Routine decisions, resource availability, elapsed time and individual
    failures never justify an early handoff.
 
+### GPU scheduling across batches
+
+Apply these checks to every GPU entry point, including direct launches,
+training, inference, evaluation and audits. Documentation or implementation
+alone grants no execution permission. Before a new experiment, trace the
+actual launcher, workers and recovery path. Check for fixed slots, lists
+truncated to four devices, concurrency flags, visibility masks such as
+`CUDA_VISIBLE_DEVICES`, phase resets, resume checks and peak assertions.
+Adapt only entry points the current task allows you to change. Preserve
+device grants and explicit limits on historical batches. The user's current
+instructions take precedence. “At most four GPUs” applies throughout.
+“Four GPUs initially” limits startup only.
+
+#### One startup limit per batch
+
+1. Give each independent submission on one machine a stable
+   `TRAFFICFLOW_BATCH_ID`. All groups, frequencies, seeds, training and
+   subsequent GPU audits submitted together share one durable record across
+   controllers. Independent submissions get separate counts and start phases
+   even on the same branch.
+2. Start with at most **four distinct physical GPUs** per batch. Use one
+   single-GPU job per card by default. Count the union of reserved, launching
+   and running UUIDs. Use one dispatcher or reserve the task and UUID
+   atomically against the shared phase and count. Dispatch ready work
+   immediately on as many available cards as the cap allows. Start with two
+   if only two are free and refill up to four before the first exit.
+   CPU-only work uses no GPU slot.
+3. Lift the default cap once, on the **first exit of any task in this batch
+   that actually ran on a GPU**. Confirm its GPU processes have ended and
+   released the card, even if fewer than four tasks started. Record the
+   transition atomically for all controllers. A crash after real GPU use
+   counts. Mark it failed, isolate work exposed to the fault before refill,
+   then repair, review and rerun affected work. Polls, conflicts, probe errors,
+   failures before GPU work starts, CPU completions and other batches'
+   exits never trigger the change.
+4. In that **same dispatch cycle**, rescan all authorized GPUs and fill as
+   many safely obtainable idle cards as there are ready tasks. Repeat every
+   cycle, including on cards outside the initial set. Concurrency may exceed
+   four immediately, even if other initial jobs are still running. Respect
+   dependencies, resource headroom and explicit full-run caps throughout.
+   Never reserve a card without ready work. With twelve ready jobs, eight
+   idle cards and no other limit, start four. If three jobs remain running
+   at the first exit and three cards are now free and lockable, start three
+   more that cycle. Six run and five wait.
+5. Persist batch and task identities, reservations, actual starts, phase and
+   the first qualifying exit. Keep the cap lifted through final delivery,
+   including group and stage changes, empty queues, audits, retries and
+   disconnects. On restart, reconcile records with live workers, process
+   start times, locks and exit evidence before dispatch. Recover any missed
+   transition, track surviving workers and dispatch only missing work.
+   Never duplicate a task or restart the startup phase on recovery.
+
+#### Physical GPU locks
+
+- Before launch, verify all worktrees, branches, batches and controllers
+  on the host use `task_runtime.gpu_lock_dir()` outside the checkout.
+  Training and GPU audits must contend on the same file even under different
+  logical indices. Resolve the full physical UUID and check the real directory,
+  mount and existing lock files across entry points. Confirm the same device
+  number and inode for each card's file and mutual lock visibility at
+  `<TRAFFICFLOW_TMP_ROOT>/trafficflow/control/gpu_uuid_locks/<full-physical-GPU-UUID>.lock`.
+  Never partition locks by branch, batch, working directory or logical index.
+  Batch, task and slot locks cannot replace the UUID lock. Never serialize
+  independent batches behind a machine-wide compute lock.
+- Probe only to find candidates. For each candidate acquire
+  `fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)` before loading a model or
+  allocating GPU memory. Under lock recheck physical identity, authorization,
+  idleness, external processes, batch capacity and task readiness. Bind the
+  worker to that UUID and verify its actual device mapping.
+- On contention or a busy recheck, release this attempt's temporary resources
+  and reservations safely. Keep the task queued without failure or retry
+  charge. Try the remaining cards. If none are available, keep every scheduler
+  running and poll with short backoff and jitter. Hold no lock that impedes
+  other dispatch while waiting. Diagnose and fix permission, lock directory,
+  probe and actual launch errors separately. Never bypass a lock or mask a
+  fault as lack of capacity.
+- Protect every GPU process until the last exits, even if the controller
+  dies. Pass the locked descriptor through wrappers to workers or provide
+  equivalent lifetime protection. With `pass_fds`, close the parent's copy
+  after handoff without `LOCK_UN` on the shared open file description.
+  On launch failure confirm no GPU process survives before releasing.
+  Release promptly on last exit, before CPU aggregation or archiving.
+  Never delete or recreate lock files, clear others' locks or stop their jobs.
+
+Monitor queueing, dispatch, actual GPU use, the first exit, subsequent
+concurrency and delivery. Record timestamps, batch and task IDs, phase
+changes, process identities, UUIDs, resolved lock paths and contention waits.
+If no contention occurred, say so. Claim observed cross-queue exclusion only
+when the evidence demonstrates it.
+
 ### Training results on CPU2
 
 - The executing machine keeps its complete official training result directory
