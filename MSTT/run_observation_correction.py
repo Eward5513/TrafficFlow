@@ -231,11 +231,11 @@ def idle(c):
             and c["compute_mode"].lower().replace(" ", "_") in ("default", "exclusive_process"))
 
 
-def lease(cards):
+def lease(cards, batch=BATCH):
     while cards:
         i, c = cards.pop(0)
         token = GpuLease(c["uuid"])
-        if not token.acquire(dict(batch=BATCH, pid=os.getpid(), time=time.time())):
+        if not token.acquire(dict(batch=batch, pid=os.getpid(), time=time.time())):
             continue
         try:
             fresh = query_gpus(check_compute_mode=True).get(i)

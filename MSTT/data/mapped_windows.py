@@ -131,6 +131,8 @@ def open_mapped_split(
             dataset = MappedStateWindows(ready, manifest)
             _spot_check(dataset, n_his, num_nodes, output_steps, expected_count)
             return dataset
+    if os.getenv("MSTT_READONLY_WINDOWS") == "1":
+        raise ReimplementationError(f"missing or stale read-only window cache: {ready}")
     cache_root().mkdir(parents=True, exist_ok=True)
     lock_path = cache_root() / "build.lock"
     lock_path.touch()

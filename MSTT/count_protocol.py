@@ -207,16 +207,16 @@ def train(job, folder):
     return dict(recovery=verdict, path=str(temp), sha=ar.sha(temp/"best_checkpoint.pt"))
 
 
-def publish(job):
+def publish(job, batch=BATCH):
     from MSTT.train import _mstt_contract
     rel, rid = job["relative_path"], job["run_id"]
     dest = OUT/rel
     if not dest.exists():
         runtime.publish_result(rid, Path(rel), contract=_mstt_contract, cleanup=False)
     _mstt_contract(dest)
-    item = delivery.training_event(rel, BATCH)
+    item = delivery.training_event(rel, batch)
     if not item.get("archive") or item["index"] != "written":
-        item = delivery.register_training(dest, BATCH)
+        item = delivery.register_training(dest, batch)
     ar.verify(item["archive"])
     scratch = runtime.task_dir(rid)/rel
     if scratch.exists():

@@ -184,7 +184,7 @@ def project_joint_lower_bound(
 
 class ConservationProjection(nn.Module):
     def __init__(self, d_model: int, hidden_dim: int, mean, std, *, joint_obs_lower_bound: bool = False,
-                 count_projection: str = "E") -> None:
+                 count_projection: str = "E", weight_mode: str = "dynamic") -> None:
         super().__init__()
         mean = torch.as_tensor(mean, dtype=torch.float32).clone()
         std = torch.as_tensor(std, dtype=torch.float32).clone()
@@ -198,9 +198,18 @@ class ConservationProjection(nn.Module):
             raise ValueError("invalid count projection or conflicting observation bound")
         self.register_buffer("target_mean", mean)
         self.register_buffer("target_std", std)
-        self.mlp = nn.Sequential(nn.Linear(d_model + 4, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, 4))
-        nn.init.zeros_(self.mlp[-1].weight)
-        nn.init.zeros_(self.mlp[-1].bias)
+        self.weight_mode = weight_mode
+        self.d_model = d_model
+        if weight_mode == "dynamic":
+            self.mlp = nn.Sequential(nn.Linear(d_model + 4, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, 4))
+            nn.init.zeros_(self.mlp[-1].weight)
+            nn.init.zeros_(self.mlp[-1].bias)
+        elif count_projection != "E" or joint_obs_lower_bound:
+            raise ValueError("simple weights only support continuous equality projection")
+        elif weight_mode == "global":
+            self.logits = nn.Parameter(torch.zeros(4))
+        elif weight_mode != "uniform":
+            raise ValueError(f"unknown projection weights: {weight_mode}")
         self.last_joint_info: dict[str, int | float] = {
             "weight_floor_candidate_hits": 0,
             "weight_floor_roads": 0,
@@ -215,7 +224,7 @@ class ConservationProjection(nn.Module):
         *,
         caller: str = "ConservationProjection.project_aligned",
     ) -> dict[str, torch.Tensor]:
-        """Project ``raw_normalized`` with weights from ``cat(features, raw)``.
+        """Project with shared weights or dynamic weights from ``cat(features, raw)``.
 
         Leading dimensions of ``features[..., D]`` and ``raw_normalized[..., 4]``
         must already match. The last-step caller slices time before this method.
@@ -223,11 +232,8 @@ class ConservationProjection(nn.Module):
         """
         if features.ndim < 1 or raw_normalized.ndim < 1:
             raise ValueError("projection features and raw predictions need a channel axis")
-        if int(features.shape[-1]) + 4 != int(self.mlp[0].in_features):
-            raise ValueError(
-                f"projection features width {features.shape[-1]} does not match "
-                f"MLP input {self.mlp[0].in_features}"
-            )
+        if int(features.shape[-1]) != self.d_model:
+            raise ValueError(f"projection features width {features.shape[-1]} does not match {self.d_model}")
         if int(raw_normalized.shape[-1]) != 4:
             raise ValueError(f"projection raw predictions must end in 4 channels, got {tuple(raw_normalized.shape)}")
         if features.shape[:-1] != raw_normalized.shape[:-1]:
@@ -237,7 +243,12 @@ class ConservationProjection(nn.Module):
         # FP32 even inside AMP: independent channel scales must not be rounded to bf16/fp16.
         with torch.autocast(device_type=raw_normalized.device.type, enabled=False):
             raw_fp32 = raw_normalized.float()
-            weights = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1)).softmax(dim=-1)
+            if self.weight_mode == "uniform":
+                weights = raw_fp32.new_full((4,), 0.25).expand_as(raw_fp32)
+            elif self.weight_mode == "global":
+                weights = self.logits.softmax(dim=-1).expand_as(raw_fp32)
+            else:
+                weights = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1)).softmax(dim=-1)
             raw_physical = raw_fp32 * self.target_std + self.target_mean
             extra = {}
             if self.count_projection != "E":

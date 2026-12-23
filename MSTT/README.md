@@ -151,3 +151,17 @@ directories were removed from the data disk after the five-seed metrics were cop
 [GPU4 逐点校准的 144 个训练任务](../analysis/mstt_observation_correction/local_calibration/README.md)
 由 `MSTT.run_local_observation_calibration` 独立调度。冻结 A、C 与 Temporal Mix E，
 每个目标槽只读当前道路的离线量，按五采样验证封存后再生成测试包。
+
+## TimeE 30min 守恒权重
+
+独立入口 `python -B -u -m MSTT.run_projection_30min --detach` 只在 GPU4 指定工作树运行。
+按本机 Bash 配置设置 `TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"` 并导出。
+[配置](configs/observation_correction/projection_30min.json) 只覆盖 Temporal Mix E 的投影权重与实验身份。
+A 使用 identity 并跳过整个投影层，B 均分，C 使用 4 个全局 logits。三组保留 projected
+双项监督和末轮。旧配置缺少 projection_weights 时为 dynamic。D 只读复用 matrix.controls 的 30min TimeE。
+
+CPU2 输出根的 `xuancheng26/training_results_3s/operations/mstt_observation_correction/timee_projection_30min_gpu4_v1/`
+内查看 controller.log、status.json、attempts、receipts 和 exit.json。原控制器退出后加 `--resume` 接管。
+调度器按 UUID 锁派发三项训练，各自完成后立即发布验收。共享窗口优先只读复用核对过源文件摘要的映射。
+主轮从原始四态重算，沿用 E 的 FP32 尺度往返。仅在第 100 轮没有测试读数时冻结该权重补评。
+联合原件和交付回执按[归档规范](../analysis/EXPERIMENT_DELIVERY.md)登记，报告由执行人复核后本地提交。

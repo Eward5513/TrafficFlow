@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import fcntl
+import hashlib
 import io
 import itertools
 import json
@@ -599,7 +600,8 @@ class TaskRun:
         }
         self.validation_cache = None
         self.routing_monitor = None
-        if self.config.get("count_projection", "E") != "E" and "validation" in self.datasets:
+        if (self.config.get("count_projection", "E") != "E" or
+                self.config.get("projection_weights", "dynamic") != "dynamic") and "validation" in self.datasets:
             from MSTT.afr_runtime import ValidationCache
             self.datasets["validation"].dates = self.package["days"]["validation"]
             self.validation_cache = ValidationCache(self, 24, time.monotonic() - load_start)
@@ -897,6 +899,38 @@ def _restore_rng(state: Mapping[str, Any], loader) -> None:
         loader.generator.set_state(state["loader"])
     if state.get("cuda") is not None and torch.cuda.is_available():
         torch.cuda.set_rng_state_all(state["cuda"])
+
+
+def _projection_initialization(run, model, optimizer):
+    """Record shared parameters before loading any resume state. No random draws."""
+    from MSTT.model.functional_routing import digest
+
+    mode = model.config.projection_weights
+    shared = digest((k, p) for k, p in model.named_parameters() if not k.startswith("projection."))
+    extra = {k: p for k, p in model.named_parameters() if k.startswith("projection.")}
+    if set(extra) != ({"projection.logits"} if mode == "global" else set()):
+        raise ReimplementationError("unexpected projection parameters")
+    if extra:
+        logits = extra["projection.logits"]
+        if (logits.shape != (4,) or logits.count_nonzero() or not logits.requires_grad or
+                sum(p is logits for group in optimizer.param_groups for p in group["params"]) != 1):
+            raise ReimplementationError("global logits must start at zero and belong to the optimizer")
+    record = dict(mode=mode, shared_sha256=shared, parameters=model.parameter_count(),
+                  logits=logits.detach().tolist() if extra else None, train_sha256=run.data_file_sha256,
+                  schedule_sha256=run.config["schedule_sha256"])
+    path = run.run_dir / "projection_init.json"
+    if path.exists() and _read_json_object(path) != record:
+        raise ReimplementationError("projection initialization changed on resume")
+    atomic_write_json(path, record)
+
+
+def _training_stream(loader, device):
+    from MSTT.model.functional_routing import digest
+
+    states = [("loader", loader.generator.get_state()), ("cpu", torch.get_rng_state())]
+    if device.type == "cuda":
+        states.append(("cuda", torch.cuda.get_rng_state(device)))
+    return digest(states)
 
 
 def gradient_report(model: torch.nn.Module) -> dict[str, Any]:
@@ -1202,6 +1236,17 @@ def train_step(
         details = {} if hasattr(run, "count_train") else None
         outputs = predict_with_aux(model, batch, amp=amp, device=run.device, details=details)
         loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
+        if epoch == step_index == 0 and run.config.get("projection_weights", "dynamic") != "dynamic":
+            from MSTT.model.functional_routing import digest
+
+            weights = outputs.get("correction_weights")
+            if weights is not None and not bool((weights == 0.25).all()):
+                raise ReimplementationError("initial residual weights must be uniform")
+            atomic_write_json(run.run_dir / "projection_first_batch.json", {
+                "raw": digest([("head", outputs["raw_pred"])]),
+                "final": digest([("head", outputs["final_pred"])]),
+                "loss": float(loss.detach()),
+            })
     if not torch.isfinite(loss):
         raise ReimplementationError(f"non-finite training loss at epoch {epoch}: {float(loss)}")
     run.last_online_inflow_abs = None
@@ -1881,6 +1926,7 @@ def train_task(
     from reimplementation.common.data.sampling_seeds import protect_historical_results
     protect_historical_results(planned_dir)
     stored_config = planned_dir / "resolved_config.json"
+    paired_projection = config.get("projection_weights", "dynamic") != "dynamic"
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
@@ -1888,7 +1934,7 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
-        if not config.get("observation_mode") and config.get("count_projection", "E") == "E":
+        if not paired_projection and not config.get("observation_mode") and config.get("count_projection", "E") == "E":
             release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -1987,6 +2033,8 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
+    if paired_projection:
+        _projection_initialization(run, model, optimizer)
     scheduler = build_scheduler(optimizer, cfg)
     if stack:
         from MSTT.data.afr_stack import check_resume, check_winner, initialization
@@ -2191,7 +2239,12 @@ def train_task(
             component_sums, train_samples = {}, 0
             online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
+            if paired_projection:
+                stream = _training_stream(train_loader, run.device)
+                order = hashlib.sha256()
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
+                if paired_projection:
+                    order.update(batch["sample_index"].numpy().tobytes())
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
                     amp=amp, clip=clip, epoch=epoch, monitor=monitor, step_index=step_index,
@@ -2297,6 +2350,9 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
+            if paired_projection:
+                row.update(train_samples=train_samples, sample_order_sha256=order.hexdigest(),
+                           rng_start_sha256=stream, rng_end_sha256=_training_stream(train_loader, run.device))
             if run.routing_monitor:
                 for seed, values in online_validation.items():
                     fields = ("inflow_mae", "objective_loss", "sample_count")
@@ -2579,7 +2635,7 @@ def train_task(
         metadata["status"] = "completed"
         atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
-        if not cfg.get("observation_mode") and not count_enabled:
+        if not paired_projection and not cfg.get("observation_mode") and not count_enabled:
             release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:

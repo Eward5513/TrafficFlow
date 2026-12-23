@@ -97,6 +97,7 @@ class MSTTConfig:
     functional_routing: str = "none"
     observation_mode: str = "none"
     count_projection: str = "E"
+    projection_weights: str = "dynamic"
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any], **overrides: Any) -> "MSTTConfig":
@@ -224,13 +225,16 @@ class MSTT(nn.Module):
         if config.observation_mode in ("prior", "innovation"):
             self.embedding.register_buffer("mask_last_value", torch.zeros(1, 1, 1, 32))
         self.projection = None
-        if config.conservation_mode == "projected":
+        # Identity uses the same dual supervision, with forward_with_aux returning
+        # the Head tensor itself in both slots (no scaler round trip).
+        if config.conservation_mode == "projected" and config.projection_weights != "identity":
             if target_mean is None or target_std is None:
                 raise ValueError("projected mode requires the training-only target scaler at initialization")
             self.projection = ConservationProjection(
                 config.d_model, config.projection_mlp_hidden_dim, target_mean, target_std,
                 joint_obs_lower_bound=bool(config.joint_obs_lower_bound),
                 count_projection=config.count_projection,
+                weight_mode=config.projection_weights,
             )
         # After every baseline module so its initialization does not consume
         # random numbers that belong to the shared D-group weights.
@@ -484,7 +488,10 @@ class MSTT(nn.Module):
             "ffn_hidden_dims": [int(ffn.w_gate.out_features) for ffn in backbone_ffns],
             "total_parameters": self.parameter_count(),
         }
-        if self.projection is not None:
+        if self.config.projection_weights != "dynamic":
+            summary["projection_weights"] = self.config.projection_weights
+            summary["projection_parameters"] = sum(p.numel() for p in self.projection.parameters()) if self.projection else 0
+        elif self.projection is not None:
             first, last = self.projection.mlp[0], self.projection.mlp[-1]
             summary["projection_mlp"] = {
                 "input_dim": int(first.in_features),
@@ -539,7 +546,7 @@ class MSTT(nn.Module):
                 "output": [int(ffn.w_out.in_features), int(ffn.w_out.out_features)],
             },
             head_projection=[int(head_proj.in_features), int(head_proj.out_features)],
-            projection_feature_source="encoded last step",
+            projection_feature_source="encoded last step" if self.config.projection_weights == "dynamic" else None,
             raw_channel_order=["inflow", "outflow", "accumulation_start", "accumulation_end"],
             trainable_parameters=self.trainable_parameter_report(),
         )
