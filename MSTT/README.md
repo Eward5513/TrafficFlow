@@ -165,3 +165,6 @@ CPU2 输出根的 `xuancheng26/training_results_3s/operations/mstt_observation_c
 调度器按 UUID 锁派发三项训练，各自完成后立即发布验收。共享窗口优先只读复用核对过源文件摘要的映射。
 主轮从原始四态重算，沿用 E 的 FP32 尺度往返。仅在第 100 轮没有测试读数时冻结该权重补评。
 联合原件和交付回执按[归档规范](../analysis/EXPERIMENT_DELIVERY.md)登记，报告由执行人复核后本地提交。
+批次成功退出后，使用 `python -B -u -m analysis.mstt_observation_correction.projection_30min`
+从已封存的汇总和回执整理终稿。此命令只更新报告、索引与交付记录，在批次操作目录的
+`review.json` 中保留初稿和终稿摘要。补交初稿后可用同一命令恢复终稿，无需重新评分。

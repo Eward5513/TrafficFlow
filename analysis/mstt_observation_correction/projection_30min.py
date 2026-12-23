@@ -318,12 +318,24 @@ def report(models, contrasts):
         verb = "降低" if delta > 0 else "增加" if delta < 0 else "持平"
         direction = "验证同向" if val*delta > 0 else "验证未同向"
         lines.append(f'- {label}的测试流入 MAE {verb} {abs(delta):.7f}，{direction}。'
-                     f'后者在 {sum(d>0 for d in p["days"])}/5 个测试日误差更低。')
+                     f'{k[1]} 在 {sum(d>0 for d in p["days"])}/5 个测试日、'
+                     f'{sum(d>0 for d in p["seeds"])}/5 个评估采样上低于 {k[0]}。')
     gap, total = pairs["BD"]["delta"],effects["D"]["total"]
     if total > 1e-6 and 0 < gap < total:
         lines.append(f'- 动态超过均分的部分占 A 到 D 测试总改善的 {100*gap/total:.2f}%。')
     else:
         lines.append(f'- A 到 D 的测试改善为 {total:+.7f}，B 到 D 为 {gap:+.7f}，仅比较绝对差。')
+    raw_gap = models["D"]["test"]["raw"] - c["test"]["raw"]
+    step_gap = effects["D"]["step"] - effects["C"]["step"]
+    lines += ["", "按主轮分解测试流入误差，A 到 B 的原始输出改善为 "
+              f'{effects["B"]["raw"]:+.7f}，B 最后一步均分的改善为 {effects["B"]["step"]:+.7f}。'
+              f'直接对 A 的输出均分，误差变化为 {effects["A"]["uniform_minus_native"]:+.7f}。'
+              f'B 到 C 的原始输出改善为 {effects["C"]["raw"]-effects["B"]["raw"]:+.7f}。'
+              f'固定第 100 轮时，测试 B−C 为 {models["B"]["tail"]["test"]-c["tail"]["test"]:+.7f}，'
+              "主轮差值包含选轮影响。", "",
+              f'D 的原始流入 MAE 比 C {"高" if raw_gap>0 else "低"} {abs(raw_gap):.7f}，'
+              f'最后一步投影带来的改善比 C {"多" if step_gap>0 else "少"} {abs(step_gap):.7f}。'
+              "这解释了两组原生结果的差异。只换读出规则的比较见第二节固定 D 主权重的结果。"]
     keep = gap > 0 and pairs["CD"]["delta"] > 0 and all(
         contrasts["validation"]["pairs"][k]["delta"] > 0 for k in ("BD","CD"))
     lines += ["", ("两个划分中动态均优于两种简单权重，本次观察支持保留动态 MLP。" if keep else
@@ -336,3 +348,53 @@ def report(models, contrasts):
     for a,m in models.items():
         lines.append(f'- {a} `{m["path"]}`，主权重 `{m["sha"]}`，回执 `{m["archive"]["receipt"]}`。')
     return "\n".join(lines)+"\n"
+
+
+def review():
+    """Refresh the reviewed narrative only. Keep the sealed scores and draft immutable."""
+    from pathlib import Path
+    import socket
+    import experiment_delivery as delivery
+    import task_runtime as runtime
+    from MSTT.afr_runtime import guard_writes
+    from MSTT.projection_protocol import BRANCH, DOCS, ROOT
+
+    require(socket.gethostname() == "gpu4" and ROOT == Path.cwd() and idx.ref() == BRANCH, ROOT)
+    guard_writes()
+    with ar.locked(runtime.scheduler_dir(BATCH)/"controller.lock"):
+        status = read(OPS/"status.json")
+        require(status["batch"] == BATCH and status["finished"] and not status["failed"]
+                and not status["active"] and not status["waiting"] and read(OPS/"exit.json")["exit_code"] == 0,
+                "incomplete batch")
+        delivered = product("deliver")
+        source = ar.verify(delivered["archive"])
+        require(source == AUDIT/product("score")["generation"] and read(source/"QC.json")["status"] == "passed",
+                source)
+        item = read(ar.safe(idx.control(), delivered["index"]+".json"))
+        name = str((DOCS/source.name/"REPORT.md").relative_to(ROOT))
+        require(item["archive"] == delivered["archive"] and item["batch"] == BATCH
+                and set(delivered["reports"]) == {name} and delivery.accepted(item), name)
+        models = read(source/"models.json")
+        body = delivery.public(report(models, read(source/"contrasts.json")))
+        # Keep the official handoff and the original generation's code attribution.
+        _, sep, footer = (ROOT/name).read_text(encoding="utf-8").partition("\n\n## 归档交接\n")
+        require(sep and item["archive"]["receipt"] in footer, name)
+        payload = (body + sep + footer).encode()
+        require(item["reports"] == delivered["reports"] or (ROOT/name).read_bytes() == payload,
+                "unexpected previous review")
+        idx.update(item, {name:payload})
+        for model in models.values():
+            rec = delivery.training_event(model["path"], BATCH)
+            require(rec["archive"] == model["archive"] and rec["reports"] in (delivered["reports"],item["reports"]),
+                    model["path"])
+            rec["reports"] = item["reports"]
+            idx.update(rec)
+            require(delivery.accepted(rec), model["path"])
+        require(delivery.accepted(item), name)
+        write(OPS/"review.json", dict(batch=BATCH, archive=item["archive"], index=item["key"],
+                                      reports=item["reports"], draft=delivered["reports"], code=idx.head()))
+        print("Reviewed", item["reports"], flush=True)
+
+
+if __name__ == "__main__":
+    review()
