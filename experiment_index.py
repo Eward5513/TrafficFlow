@@ -64,17 +64,22 @@ def cell(value):
     return str(value).replace("|", "&#124;").replace("\r", " ").replace("\n", " ").replace("<", "&lt;")
 
 
+def archive_cell(loc):
+    return f"已核验 {loc['path']}（{loc['files']} 件） · {loc['receipt']}"
+
+
 def describe(item):
-    loc = item.get("archive", {})
-    path = (f"已核验 {loc['path']}（{loc['files']} 件） · {loc['receipt']}"
-            if loc else item.get("failure", "待归档"))
+    loc = item.get("archive")
+    path = archive_cell(loc) if loc else item.get("failure", "待归档")
     training = item["kind"] == "training"
+    audit = item.get("audit_archive")
+    linked = archive_cell(audit) if audit else "尚未执行（补审计另行登记）"
     reports = [f"[{Path(p).name}]({quote(os.path.relpath(p, 'analysis'))})" for p in item["reports"]]
     details = " ".join([*reports, item.get("scope", ""), item.get("failure", "")])
     fields = [f"{item['batch']} · {item.get('identity', '')}", item.get("conditions", "待核对"),
               f"{item['branch']} {item['code']} {item['time']}",
               path if training else item.get("runs", "待核对"),
-              "尚未执行（补审计另行登记）" if training else path, details]
+              linked if training else path, details]
     return "| " + " | ".join(map(cell, fields))
 
 

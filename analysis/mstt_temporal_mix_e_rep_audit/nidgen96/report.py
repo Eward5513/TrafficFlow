@@ -8,8 +8,9 @@ import numpy as np
 import experiment_delivery as delivery
 import experiment_index as idx
 from ..share96.parts import verify
-from . import (ARMS, BATCH, FREQ, GROUPS, LIMIT, MAIN, REPORT, ROLES, SPEC, SPLITS,
+from . import (ARMS, BATCH, FREQ, GROUPS, LIMIT, LOSS, MAIN, REPORT, ROLES, SPEC, SPLITS,
                check, csv_table, digest, matrix, ops, read, sha, write)
+from .review import conclusions, mechanisms, physical_checks, training_notes
 
 PAIRS = ("AE", "BE", "CE", "DE", "BA", "DC", "CA", "DB", "DCAB")
 INTERACTION = "(D−C)−(B−A)"
@@ -22,7 +23,8 @@ def product(study, out, runs, scope, reports=()):
     request = dict(batch=BATCH, generation=generation, runs=sorted(runs), scope=scope,
                    reports=list(reports), module=module)
     write(data/"delivery_request.json", request)
-    item = delivery.deliver(data, REPORT, **request)
+    send = delivery.handoff if reports else delivery.deliver
+    item = send(data, REPORT, **request)
     check(delivery.accepted(item), "unverified delivery")
     write(out/"delivery.json", item)
     return dict(key=item["key"], receipt=item["archive"], generation=generation)
@@ -173,7 +175,8 @@ def verify_all(state, final=True):
     from .queue import leases
     from ..share96.scheduler import group_alive
     peak, _ = leases(state["events"], final=True)
-    check(set(state["plan"]) == set(matrix()) and peak <= LIMIT, "matrix or peak")
+    check(state["plan"] == matrix() and state["jobs"].keys() == state["plan"].keys()
+          and peak <= LIMIT, "matrix or peak")
     report_key = "joint/all/report"
     receipts, count, probes, failed = {}, 0, 0, []
     for key, job in state["jobs"].items():
@@ -181,29 +184,80 @@ def verify_all(state, final=True):
             continue
         check(job["status"] == "ok", (key, job["status"]))
         folder = Path(state["root"])/"evidence"/key/job["generation"]
-        check(verify(folder, job["signature"])["checksum"] == job["checksum"], key)
+        done = verify(folder, job["signature"])
+        check(done["checksum"] == job["checksum"] and done["result"] == job["summary"], key)
+        stage = key.split("/")[-1]
+        if stage == "train":
+            result = job["summary"]
+            check(result["training"] and result["evaluation"] and result["epochs"] == 100
+                  and result["run_id"] == state["runs"][key.rsplit("/", 1)[0]]["run_id"], key)
+        if stage == "history":
+            check(job["summary"]["reuse"] and job["summary"]["run"] == SPEC["sources"][key.split("/")[0]], key)
+        if stage in ("replay", "score"):
+            check(job["summary"]["units"] == 20 and job["summary"]["probes"] == 256, key)
         for attempt in job["attempts"]:
             if not attempt["receipt"]["ok"]:
                 failed.append([key, attempt["token"], attempt["receipt"].get("error")])
         if job.get("pid"):
             check(not group_alive(job["pid"]), "live process group "+key)
-        if key.endswith("/score"):
+        if stage == "score":
+            check(job["summary"]["scientific_qc"], key)
             count += job["summary"]["units"]
             probes += job["summary"]["probes"]
-        if key.split("/")[-1] in ("archive", "compare", "publish", "report"):
+        if stage in ("archive", "compare", "publish", "report"):
             item = read(idx.control()/(job["summary"]["key"]+".json"))
             check(item["batch"] == BATCH and delivery.accepted(item) and item["archive"] == job["summary"]["receipt"],
                   "unverified CPU2 product "+key)
+            if stage == "publish":
+                check(job["summary"]["published"] and job["summary"]["verified"]
+                      and item["archive"]["path"] == state["runs"][key.rsplit("/", 1)[0]]["relative"], key)
+            else:
+                check(item["generation"] == job["generation"] == Path(item["archive"]["path"]).name, key)
             receipts[key] = item["archive"]
     check(len(receipts) == (41 if final else 40) and count == 400 and probes == 5120, "coverage")
     return dict(batch=BATCH, verified=len(receipts), peak=peak, units=count, probes=probes,
                 attempts_failed=failed, receipts=receipts)
 
 
+def link_archives(study, receipts):
+    """Only link products after verification. Keep the original publication receipt intact."""
+    for f in FREQ:
+        prep = idx.event("audit", ["progress", f+"/data"], BATCH)
+        prep.update(archive=receipts[f+"/all/compare"], runs="同频五组共用输入，见分频原件 input/")
+        idx.update(prep)
+        for a in GROUPS:
+            key = f+"/"+a
+            audit = receipts[key+"/archive"]
+            if a == "E":
+                item = idx.event("audit", [BATCH, f, "historical"], BATCH)
+                item["archive"] = audit
+            else:
+                item = delivery.training_event(study.state["runs"][key]["relative"], BATCH)
+                check(item["archive"] == receipts[key+"/publish"], key)
+                item["audit_archive"] = audit
+            idx.update(item)
+
+
+def mark_previous(study, generation):
+    # Old archives, sealed delivery.json and the hashes of their original reports stay available.
+    for old in study.state.get("superseded", []):
+        if old["key"] != study.key or old["job"]["status"] != "ok":
+            continue
+        prior = old["job"]["summary"]
+        item = read(idx.control()/(prior["key"]+".json"))
+        check(item["batch"] == BATCH and item["archive"] == prior["receipt"], prior["key"])
+        if not item["reports"]:
+            continue
+        item["archived_reports"], item["reports"] = item["reports"], {}
+        item["scope"] += f"。此版仅供追溯，后续联合报告代次为 {generation}"
+        idx.update(item)
+
+
 def report(study, out):
     root = out/"product"
     root.mkdir(exist_ok=True)
     qc = verify_all(study.state, final=False)
+    link_archives(study, qc["receipts"])
     effects = {f: read(study.part("compare", "all", f)/"product/effects.json") for f in FREQ}
     def decision(split):
         values = {}
@@ -236,17 +290,20 @@ def report(study, out):
                 include(Path(a["log"]), root/"failures"/a["token"]/"worker.log")
     text = markdown(study, summary, effects, geometry, locked, repeat, qc)
     (root/"REPORT.md").write_text(text, encoding="utf-8")
-    return product(study, out, [r["relative"] for r in study.state["runs"].values()],
-                   "16 次新训练与 4 个历史 E，400 个评分单元，5120 个模型探针窗，双角色科学 QC 通过", ["REPORT.md"])
+    result = product(study, out, [r["relative"] for r in study.state["runs"].values()],
+                     "16 次新训练与 4 个历史 E，400 个评分单元，5120 个模型探针窗，双角色科学 QC 通过", ["REPORT.md"])
+    mark_previous(study, result["generation"])
+    return result
 
 
 def markdown(study, results, effects, geometry, locked, repeat, qc):
     valid = [a for a in ARMS if locked[a]["passed"]]
     choice = min(valid, key=lambda a: SPEC["arms"][a][3]) if valid else None
-    lines = ["# 用同一个 NID16 生成 12×32 个位置分量", "",
+    lines = ["# NID16 生成 Adaptive32 能否替代 Temporal Mix E", "",
              (f"按验证集门槛，参数最少的工程复核候选是 **{choice}**。" if choice else
               "**四组均未达到替换 E 的工程复核门槛。**"),
-             "只用主角色验证集筛查。按候选减 E 计算，四频平均差不超过 +0.010、最大单频差不超过 +0.020 才通过。"
+             "主指标为末步全量流入 MAE，使用守恒投影后的原车数。只用主角色验证集筛查。"
+             "按候选减 E 计算，四频平均差不超过 +0.010、最大单频差不超过 +0.020 才通过。"
              "测试列给出相同门槛下的复现情况。单个模型种子无法证明统计等价。", ""]
 
     def table(head, records):
@@ -262,13 +319,15 @@ def markdown(study, results, effects, geometry, locked, repeat, qc):
          "通过" if locked[a]["passed"] else "、".join(s for s,b in (
              ("均值超限",locked[a]["mean"]>.010), ("单频超限",locked[a]["worst"]>.020)) if b),
          repeat[a]["mean"], repeat[a]["worst"], "是" if repeat[a]["passed"] else "否"] for a in ARMS])
-    lines.extend(["E 的 539,904 个自由参数由 A/C 的 6,528 或 B/D 的 26,048 个生成器参数替代。"
+    lines.extend(["E 共 699,464 个参数，其中 539,904 个自由表参数由 A/C 的 6,528 或 B/D 的 26,048 个生成器参数替代。"
                   "C/D 另有 44,992 个道路均值参数。A/B 直接生成，C/D 按路减去 12 步均值后加 S。"
                   "四组均保留直接 NID。A/C、B/D 已核对初始有效表和输出，均从头训练。"
-                  "B/D 同时增加容量和 GELU，C/D 同时释放均值与增加参数，比较解释为整体结构效果。",
-                  "", "## 全量配对评价", "",
+                  "B/D 同时增加容量和 GELU，C/D 同时释放均值与增加参数，比较解释为整体结构效果。", ""])
+    conclusions(lines, table, results, effects, locked)
+    lines.extend(["## 全量配对评价", "",
                   "宣城 3 秒相位，5 分钟粒度，过去 12 步重建末步，官方 20/4/5 天划分。"
-                  "训练抽样与模型种子各为 42。表中误差为守恒投影后原车数尺度的流入 MAE。"
+                  "AllSpC2All，independent_fcd_v1，渗透率波动 5%–15%。训练抽样与模型种子各为 42。"
+                  "验证、测试每个种子分别有 1,108、1,385 窗，每窗 1,406 条路。"
                   "每个采样种子先在全量窗口和道路上计分，随后五种子等权，标准差用 n−1。"
                   "选优取验证最低值，同分保留最早轮，辅助角色用同次验证 objective。"
                   "人类轮次等于 epoch 索引加 1。差值为前项减后项，负值为改善。"
@@ -288,17 +347,21 @@ def markdown(study, results, effects, geometry, locked, repeat, qc):
                 for pair in PAIRS for parts in [[effects[t][key][pair] for t in FREQ]]
                 for v in [[p["delta"] for p in parts]] for rel in [[p["relative"] for p in parts]]
                 for y,f,d in [max((r["delta"],t,r["group"]) for t,p in zip(FREQ,parts) for r in p["date"])]])
+            table("相对差|30min|1h|2h|day", [
+                [label(pair), *[f"{p:+.3%}" if p is not None else None for p in
+                               (effects[f][key][pair]["relative"] for f in FREQ)]] for pair in PAIRS])
             table("频率|组|轮次|验证选优值|42|43|44|45|46|标准差|逐日等权|投影前|四状态均值|平均预测绝对偏差|两两差|总体方差", [
                 [f,a,s["roles"][role]["epoch"]+1,s["roles"][role]["validation_value"],
                  *q["final"]["seeds"],q["final"]["std"][0][0],q["final"]["daily_equal"][0][0],
                  q["raw"]["mean"][0][0],float(np.mean([x[0] for x in q["final"]["mean"]])),
                  sen[0],sen[2],sen[3]] for f in FREQ for a in GROUPS for s in [results[f][a]] for q in [s[key]]
                 for sen in [q["sensitivity"][0][0]]])
+    physical_checks(study, lines, table)
     main = MAIN+"/validation"
     lines.extend(["## 分层定位", "", "下表取主角色验证集。低流为非零且十分位 1–3，中流 4–7，高流 8–10，零均流单列。"
                   "并列按 node_index。C0 按训练末步均流降序取前 422 和连续三组 328。"
                   "早峰 07–09、晚峰 17–19，平峰指其余已覆盖时刻。另存 00–06、06–10、10–16、16–20、20–24 分段。"
-                  "时间均左闭右开，每日 00:00–00:55 缺完整历史。日期按调休日历，当前观测取末步部分流入。"
+                  "时间均左闭右开，每日首个可评分的末步为 00:55。日期按调休日历，当前观测取末步部分流入。"
                   "各轴独立闭合，轴间有重叠。贡献为分组有符号绝对误差差总和除以全网点数，分组位置不能解释退化成因。", ""])
     def group_text(values):
         return "，".join(f'{r["group"]} {r["contribution"]:+.5f} ({r["share"]:.1%})' for r in values)
@@ -325,6 +388,7 @@ def markdown(study, results, effects, geometry, locked, repeat, qc):
                   ("drop_R","drop_P","drop_I","zero","base_nid","generator_nid","shuffle_s","linear")],
          p["linear"]["change"][0][0] if "linear" in p else None]
         for sp in SPLITS for f in FREQ for a in GROUPS for p in [results[f][a][MAIN+"/"+sp]["probe"]]])
+    mechanisms(lines, table, results, geometry)
     lines.extend(["## 真实更新与效率", "", "同一真实首批、同一 dropout 记录裁剪前梯度。两路和已对总梯度，C/D 的 H 梯度按位置求和核零。"
                   "负余弦比例只统计两路均非零的道路。梯度方向不能单独说明验证差异。"
                   "在线训练有 dropout 和步间更新，验证固定权重。吞吐按 554000 个窗口除以累计训练秒数，包含监控开销。"
@@ -335,12 +399,50 @@ def markdown(study, results, effects, geometry, locked, repeat, qc):
     table("频率|组|轮次|直接范数|生成范数|余弦|负率|零范数路数|生成器更新|S 更新", [
         [f,a,*[g[k] for k in ("epoch","direct","generated","cosine","negative","zero","generator_update","s_update")]]
         for f in FREQ for a in ARMS for g in results[f][a]["training"]["gradients"]])
-    lines.extend(["## 验收与定位", "", f"四频各 4 次新训练、1 个历史 E。320 个新单元和 80 个历史单元，"
+    training_notes(study, lines, table, results)
+    jobs = study.state["jobs"]
+    starts = sum(len(j["attempts"]) for k, j in jobs.items() if k.endswith("/train"))
+    same = sum(results[f][a]["source"]["same_epoch"] for f in FREQ for a in ARMS)
+    lines.extend(["## 逐格验收与原件定位", "",
+                  f"计划 16 格，训练启动 {starts} 次，{same} 格主辅同轮，核对权重后保留两份逻辑评分。"
+                  f"四频各 4 次新训练、1 个历史 E。320 个新单元和 80 个历史单元，"
                   f"探针共 {qc['probes']} 个模型窗口。租约时间线峰值 {qc['peak']}，失败尝试 {len(qc['attempts_failed'])}。"
-                  "单实验的 replay 与 score 目录保存预测、表、分层、误差和曲线，lookup 给出种子、日期、道路索引。"
-                  "分频产品保存配对差和初始化复核，联合 manifest.json 记录执行版本和尝试，QC.json 列全部相对路径及回执。"
-                  "各产品的 registry/experiment_delivery/objects 记录按字节和 SHA-256 核验。", ""])
-    table("频率|组|运行号|独立审计代次|回执键", [
-        [f,a,results[f][a]["source"]["run_id"],Path(v["path"]).name,Path(v["receipt"]).parent.name]
+                  "主、辅轮次分别按验证流入 MAE 和验证 objective 选取。发布到 CPU2 正式位置后原位验收。", ""])
+    table("频率|组|训练轮数|主 / 辅轮次|主验证|主测试|评价单元|发布|训练归档件数|回放与评分|审计归档件数|科学 QC|报告", [
+        [f, a, jobs[k+"train"]["summary"]["epochs"],
+         f'{q["roles"][MAIN]["epoch"]+1} / {q["roles"][LOSS]["epoch"]+1}',
+         *[q[MAIN+"/"+sp]["final"]["mean"][0][0] for sp in SPLITS], jobs[k+"score"]["summary"]["units"],
+         "通过", qc["receipts"][k+"publish"]["files"], "通过", qc["receipts"][k+"archive"]["files"], "通过", "已列入"]
+        for f in FREQ for a in ARMS for k in [f+"/"+a+"/"] for q in [results[f][a]]])
+    lines.extend(["### 如何从 CPU2 复查", "",
+                  f"批次 `{BATCH}`。训练执行版本 `{jobs['30min/A/train']['summary']['code']}`，"
+                  f"本次汇总版本 `{study.state['code']}`。各任务用实际版本，见联合 manifest.json 中的 attempts。"
+                  "联合 QC.json 索引报告封存前的 40 份回执，含 16 份训练、20 份单模型审计、4 份分频比较。"
+                  "第 41 份联合回执由交付程序生成，见文末及[实验索引](../../../EXPERIMENT_INDEX.md)。", "",
+                  "以下路径相对于 CPU2 输出根的 `xuancheng26/training_results_3s/`。"
+                  "实验前缀为 `datasets/variable_<频率>_p5_p15/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/p5_p15/<实验名>/`。"
+                  "A–D 的实验名为 `state_aux_gate_nidgen96_v1_` 加首表结构名，训练目录为 `training/seed_42/<运行号>/`。"
+                  "E 沿用 `state_aux_gate_tod8_jointhour8_projected_all/seed_42/<运行号>/`。", "",
+                  f"各实验审计在 `audit/nidgen96/{BATCH}/<代次>/`。"
+                  "replay 含两角色原车数预测、真值和主角色干预，lookup 含道路、日期与探针索引。"
+                  "score/metrics.csv 按种子列出投影前后四状态及均值的 MAE、RMSE、偏差与 WAPE，"
+                  "diagnostics.json 列守恒残差、负值与低于观测的次数、比例和幅度。"
+                  "curve.csv 与 gradients.csv 分别记录逐轮训练和分流量梯度。"
+                  "回执位置为 `registry/experiment_delivery/objects/<回执键>/verified.json`，逐件记录字节与 SHA-256。", ""])
+    table("频率|组|运行号|训练回执键|独立审计代次|审计回执键", [
+        [f,a,results[f][a]["source"]["run_id"],
+         Path(qc["receipts"][f+"/"+a+"/publish"]["receipt"]).parent.name if a in ARMS else "历史只读",
+         Path(v["path"]).name,Path(v["receipt"]).parent.name]
         for f in FREQ for a in GROUPS for v in [qc["receipts"][f+"/"+a+"/archive"]]])
+    lines.extend([f"分频及联合产品位于 `audits/nidgen96/{BATCH}/products/report/all/<代次>/`。"
+                  "分频产品的 input/roads.csv 保存排序与并列，input/history_check.json 保存历史名单检查和换路置换。"
+                  "各角色和切分目录的 contributions.csv 给出样本数、占比与贡献。", ""])
+    table("频率|调度种子|旧 C0 名单相同|置换固定点|分频代次|回执键", [
+        [f, prep["schedule_seed"], {True:"是", False:"否", None:"未能核对"}[prep["c0"]["match"]],
+         read(study.prep(f)/"history_check.json")["permutation"]["fixed"],
+         Path(v["path"]).name, Path(v["receipt"]).parent.name]
+        for f in FREQ for prep in [jobs[f+"/data/prepare"]["summary"]] for v in [qc["receipts"][f+"/all/compare"]]])
+    for prior in study.state.get("superseded", []):
+        if prior["key"] == study.key:
+            lines.extend([f"本次汇总取代联合报告代次 `{prior['job']['generation']}`。该代次的证据与回执保留供追溯。", ""])
     return "\n".join(lines)
