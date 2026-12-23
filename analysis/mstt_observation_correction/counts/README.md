@@ -40,6 +40,16 @@ archive 串行调用 publish_result，保留 CPU2 暂存并核对归档。audit 
 原件按单实验 audit 或联合 products/report/all 分代，在 CPU2 原位逐文件验收。
 报告写入本目录上级 report/gpu4 下的批次和代次。人工复核、补全解读后精确暂存本批 Markdown 与索引，独立本地提交。
 
+## 人工复核与最终验收
+
+主流程全部结束后，审阅本批 REPORT.md 和四份分频附表。将审阅后的 UTF-8 结论经标准输入传给
+`python -B -u -m analysis.mstt_observation_correction.counts.review`。
+正文需用相对链接 `../<报告代次>/REPORT.md` 指向实际验收的代次。
+该入口持有同一控制器锁，核对全部阶段的尝试、依赖摘要和完成记录，复读 CPU2 各文件核对 SHA-256。
+接管前已启动的进程无法由新父进程取得退出码，保留 adopted 与空退出码，仍要求签名和结果文件齐全。
+复核按内容生成独立代次，保存汇总验收清单、最终心跳、控制器日志和 CONCLUSION.md。
+只将结论和索引登记到工作树。回执见 `$OPS/review.json`。此步骤不启动训练、推理或重新拟合。
+
 ## 预定口径
 
 - 顺序 I、O、起止存量。E 保留原 FP32 公式和原标准化往返。新投影以原 FP32 Head 车辆数与 Softmax 为输入，
