@@ -1,0 +1,22 @@
+{
+  "experiment_id": "timee_high703_full_v1",
+  "queue": "timee_high703_full_v1",
+  "parent_config": "time_decomposition/tod_jointhour.json",
+  "identity_config": "road_class_experts/timee_frozen.json",
+  "max_devices": 4,
+  "tasks": ["High703-30min", "High703-1h", "High703-2h", "High703-day"],
+  "task": "AllSpC2All",
+  "observation_key": "p5_p15",
+  "model_seed": 42,
+  "train_sampling_seed": 42,
+  "schedule_seed": 42,
+  "evaluation_sampling_seeds": [42, 43, 44, 45, 46],
+  "supervision": "road_inflow_decile4_v1:C2+C3",
+  "selection": ["I_H", "J_H", "first minimum over 100 epochs"],
+  "direct": ["E", "HIGH", "EQ", "FIX"],
+  "corrected": ["B_K", "HIGH-K", "EQ-K", "FIX-transfer", "FIX-recal"],
+  "primary": ["FIX", "FIX-transfer"],
+  "folds": "four synchronous leave-one-validation-date-out and full",
+  "lower_bound": "paired max(X,inflow), unchanged coefficients",
+  "tolerance": {"prediction": 0.0002, "metric": 0.00002, "conservation": 0.001, "identity": 1e-10}
+}

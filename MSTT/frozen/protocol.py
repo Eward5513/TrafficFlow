@@ -169,7 +169,7 @@ def teacher(cfg, graph, mean, std, identity):
     return net.eval().requires_grad_(False)
 
 
-def inspect(job, plan):
+def inspect(job, plan, *, defer_test=False):
     """CPU only. Cross-check the four main winners, mapped sources and all scaler bindings."""
     import numpy as np
     from MSTT.config import task_spec
@@ -193,8 +193,16 @@ def inspect(job, plan):
                             ("best_checkpoint.pt", "checkpoint")):
         require(sha(root/filename) == parent[field], root/filename)
     rt.metadata_complete(root)
-    status = assess_run(root, run_id=parent["run"], epochs=100)
-    require(status["phase"] == "complete", status)
+    if defer_test:
+        # assess_run opens prediction archives, including test. Only authenticate
+        # the fit and pinned artifacts until the caller's test barrier is open.
+        from MSTT.run_contract import history_rows, training_evidence
+        ok, detail = training_evidence(root, history_rows(root), 100, parent["run"])
+        require(ok, detail)
+        status = {"phase": "training_verified_test_deferred"}
+    else:
+        status = assess_run(root, run_id=parent["run"], epochs=100)
+        require(status["phase"] == "complete", status)
     saved, meta = read(root/"resolved_config.json"), read(root/"run_metadata.json")
     require(meta["sample_counts"] == COUNTS and meta["best_epoch"] == parent["epoch_zero_based"]
             and meta["epochs_executed"] == 100 and not meta["smoke"], root)
@@ -251,5 +259,8 @@ def inspect(job, plan):
     ident = dict(**parent, file=str(root/"best_checkpoint.pt"), sources=src, train_sha256=train,
                  windows=hashes, deciles_sha=digest(table["flow_decile"]), manifest=manifest,
                  publication=status["phase"], strict=True, projection_scaler=True)
-    teacher(cfg, graph, *target_scaler(base, task), ident)
+    net = teacher(cfg, graph, *target_scaler(base, task), ident)
+    if defer_test:
+        ident["parameters"] = {name: list(p.shape) for name, p in net.named_parameters()}
+        ident["high_mask"] = digest(np.asarray(table["road_class_id"]) >= 2)
     return ident

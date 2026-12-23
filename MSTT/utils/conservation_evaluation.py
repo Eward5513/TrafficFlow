@@ -155,7 +155,8 @@ def _accumulate_traffic(pred: np.ndarray, true: np.ndarray) -> dict[str, float]:
 
 
 @torch.no_grad()
-def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config, capture_path=None, loo_ffn=None):
+def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config, capture_path=None,
+                                loo_ffn=None, road_index=None):
     """Batch metrics with the same means as a concatenated evaluation.
 
     Prediction arrays are written for one seed only when ``capture_path`` is set.
@@ -187,8 +188,13 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         final = outputs["final_pred"].float()
         if final.shape != batch["y"].shape:
             raise ValueError(f"prediction {tuple(final.shape)} != target {tuple(batch['y'].shape)}")
-        physical = criterion.denormalize(final)
+        full = outputs
         target = batch["y_raw"].float()
+        if road_index is not None:
+            outputs = {k: full[k].index_select(-2, road_index) for k in ("final_pred", "raw_pred")}
+            final = outputs["final_pred"]
+            target = target.index_select(-2, road_index)
+        physical = criterion.denormalize(final)
         element = criterion.elementwise(final, target)
         loss_sum += float(element.double().sum())
         elements += int(element.numel())
@@ -237,6 +243,12 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             candidate_sums = sums if candidate_sums is None else candidate_sums + sums
         samples += int(final.shape[0])
         if capture_path is not None:
+            if road_index is not None:
+                # Screening only changes the reductions. Keep the original road axis on disk.
+                outputs = full
+                final, target = full["final_pred"], batch["y_raw"]
+                physical = criterion.denormalize(final)
+                raw_physical = criterion.denormalize(full["raw_pred"])
             if loo_ffn is not None:
                 for k in ("candidate_final", "candidate_raw", "candidate_coefficients", "router_weights"):
                     if k in outputs and not (k == "candidate_raw" and config["loo_role"] == "R"):
@@ -286,6 +298,10 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         metrics["raw_inflow_mae"] = raw_inflow.as_metrics()["mae"]
     if correction_count:
         metrics["projection_correction_mae"] = correction_abs / correction_count
+    if road_index is not None:
+        if elements != samples*703*4 or raw_moments.count != elements:
+            raise ValueError("high-half denominator")
+        metrics.update(selection="I_H", effective_count=samples*703, objective_elements=elements)
     if loo_ffn is not None:
         metrics.update(prediction="fused", selection="val_inflow_mae", effective_count=samples*1406)
     if candidate_sums is not None:

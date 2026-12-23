@@ -165,6 +165,8 @@ def main(argv: list[str] | None = None) -> dict:
     apply_thread_cap()
     args = build_parser().parse_args(argv)
     config = apply_explicit_run_id(overlay_args(load_config(args.config), args), args)
+    if config.get("high703") or config.get("experiment_id") == "timee_high703_full_v1":
+        raise SystemExit("use MSTT.run_timee_high703 for the four-job selection and test barrier")
     if args.gpu is not None:
         config["device"] = f"cuda:{args.gpu}"
     validate_config(config)

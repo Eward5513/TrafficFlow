@@ -312,3 +312,10 @@ directories were removed from the data disk after the five-seed metrics were cop
 
 [GPU4 第二阶段计划与命令](../analysis/mstt_auto_functional_routing/stage2/README.md) 使用专用任务
 `AFRStack2I`，由独立控制器解析 `configs/afr_stack.json`。复用普通 MSTT 单变量回归与正式暂存发布，保留旧任务枚举和 AFR 直写限制。
+
+## TimeE-High703
+
+[独立高流量专家的运行、恢复、封存与交付](../analysis/mstt_timee_high703/README.md)使用
+`MSTT.run_timee_high703` 和 `configs/timee_high703.json`。每频从头训练完整 TimeE。
+1,406 路参加前向，仅 C2+C3 的 703 路直接监督和选模。四频验证封存后才开放测试。
+原 E 和历史修正仅用于对照与离线审计。

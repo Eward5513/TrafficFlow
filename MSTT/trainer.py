@@ -259,6 +259,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         return
     raw = json.loads(path.read_text(encoding="utf-8"))
     stored = with_legacy_defaults(raw)
+    if raw.get("high703") != config.get("high703"):
+        raise ReimplementationError("different supervision or High703 run identity")
     if config.get("road_class_ffn_fusion", "none") != "none":
         from MSTT.data.road_flow_classes import resolve_softmix_classes
 
@@ -721,6 +723,11 @@ class TaskRun:
             self.config["road_class_path"] = loaded_classes["path"]
             self.config["road_class_sha256"] = loaded_classes["sha256"]
         self.model_config = model_config(self.config, self.task)
+        self.high_index = None
+        if self.config.get("high703"):
+            self.config.update(checkpoint_selection="I_H", secondary_selection="J_H", metric_scope="high703")
+            from MSTT.high703.training import supervision
+            self.high_index = supervision(self)
 
     @property
     def channel_names(self) -> tuple[str, ...]:
@@ -732,6 +739,9 @@ class TaskRun:
         return self.mean_y, self.std_y
 
     def _open_splits(self, splits: tuple[str, ...]):
+        if self.config.get("high703") and "test" in splits:
+            from MSTT.high703.protocol import test_guard
+            test_guard(self.config)
         if self.task.name == "AFRStack2I":
             from MSTT.data.afr_stack import Windows
             from MSTT.time_calendar import digest_of_labels
@@ -836,7 +846,7 @@ class TaskRun:
             packed = evaluate_sampling_normalized(self.loaders[split], one, self.input_normalization)
         metrics = packed["metrics"]
         metrics.update(sampling_history(packed["sampling_metrics"]) if split == "validation" else {})
-        if self.config.get("loo_role") and split == "validation":
+        if (self.config.get("loo_role") or self.high_index is not None) and split == "validation":
             for seed, values in packed["sampling_metrics"]["per_seed"].items():
                 for field in ("inflow_mae", "objective_loss", "objective_raw", "objective_final", "effective_count"):
                     metrics[f"validation_seed_{seed}_{field}"] = values[field]
@@ -883,6 +893,7 @@ class TaskRun:
                 _limited(loader, limit),
                 deployed,
                 criterion=self.criterion, device=self.device, config=self.config, capture_path=capture,
+                road_index=self.high_index,
                 loo_ffn=model.blocks[0].ffn if self.config.get("loo_role") else None,
             )
             if routes:
@@ -1127,6 +1138,8 @@ def _check_reloaded_metric(name: str, observed: float, expected: float) -> None:
 
 def release_resume_files(run_dir: Path) -> None:
     """A finished format-2 directory keeps the two winners and drops the resume file."""
+    if _read_json_object(run_dir / "resolved_config.json").get("high703"):
+        return
     for name in ("last_checkpoint.pt", PENDING_INFLOW_FILE, PENDING_LOSS_FILE):
         path = Path(run_dir) / name
         if path.is_file():
@@ -1297,6 +1310,7 @@ def train_step(
     mode = run.config.get("conservation_mode", "none")
     routing = getattr(run, "routing_monitor", None)
     evidence = getattr(run, "softmix_evidence", None)
+    high = getattr(run, "high_evidence", None)
     if getattr(model, "routed", False):
         from MSTT.functional_routing import train_candidates
         loss, parts, outputs = train_candidates(run, model, batch, epoch)
@@ -1310,6 +1324,8 @@ def train_step(
                                    weight_sink=evidence.weights if evidence else None)
         if run.config.get("loo_role"):
             loss, parts = evidence.objective(outputs, batch, epoch, step_index)
+        elif high is not None:
+            loss, parts = high.objective(model, outputs, batch, epoch, step_index)
         else:
             loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
@@ -1325,10 +1341,14 @@ def train_step(
             physical = run.criterion.denormalize(outputs["candidate_final"].detach())
             observed = observed.unsqueeze(-1)
         error = (physical[..., inflow_index] - observed).abs()
+        if high is not None:
+            error = error.index_select(-1, run.high_index)
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
     grad_scaler.scale(loss).backward()
+    if high is not None:
+        high.before_clip(model)
     if routing:
         routing.before(model)
     observe = monitor is not None and monitor.begin_update_step(epoch, step_index)
@@ -1382,7 +1402,7 @@ def train_step(
         else:
             norm = global_grad_l2(model.parameters())
             scale = 1.0
-        if getattr(model, "softmix", False) and not math.isfinite(norm):
+        if (getattr(model, "softmix", False) or high is not None) and not math.isfinite(norm):
             raise ReimplementationError(f"nonfinite gradient norm at epoch {epoch}, step {step_index}")
         if grad_scaler.is_enabled():
             skipped = _scaler_found_inf(grad_scaler, optimizer)
@@ -1413,6 +1433,8 @@ def train_step(
         if run.config.get("loo_role"):
             evidence.postclip()
         grad_scaler.step(optimizer)
+        if high is not None:
+            high.after_step(model, norm, scale)
         if routing:
             routing.after(model)
         if joint_tracking:
@@ -1693,6 +1715,8 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    if config.get("high703"):
+        raise ReimplementationError("High703 final evaluation requires the batch opening receipt and controller")
     if config.get("road_class_ffn_fusion", "none") != "none":
         from data_root import parse_canonical_run
 
@@ -1981,6 +2005,11 @@ def train_task(
     validate_tsf_mode(config, task_spec(task))
     output_root = conservation_output_root(config, output_root)
     planned_dir = run_directory(output_root, rate, task_spec(task).name, int(config["seed"]), config)
+    if config.get("experiment_id") == "timee_high703_full_v1" and not config.get("high703"):
+        raise ReimplementationError("missing High703 supervision identity")
+    if config.get("high703"):
+        from MSTT.high703.training import guard_fit
+        guard_fit(config, planned_dir, overwrite, resume)
     if task == "AFRStack2I" and ("stack_selection" in config or (planned_dir / "training_seal.json").exists()):
         raise ReimplementationError("sealed AFRStack2I training must use stage2 finish")
     from reimplementation.common.data.sampling_seeds import protect_historical_results
@@ -2092,6 +2121,9 @@ def train_task(
     }
     optimizer = build_optimizer(model, cfg)
     scheduler = build_scheduler(optimizer, cfg)
+    if cfg.get("high703"):
+        from MSTT.high703.training import Evidence
+        run.high_evidence = Evidence(run, model, optimizer)
     if stack:
         from MSTT.data.afr_stack import check_resume, check_winner, initialization
         from MSTT.model.functional_routing import digest as state_digest
@@ -2106,6 +2138,8 @@ def train_task(
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
         payload = load_checkpoint(Path(resume_path), map_location="cpu")
+        if cfg.get("high703"):
+            run.high_evidence.resume(payload)
         if stack:
             check_resume(run, payload, optimizer, scheduler)
             if payload["epoch"] >= 99 or payload["stack_initialization_sha256"] != init_sha:
@@ -2281,6 +2315,8 @@ def train_task(
         monitor.prepare(snapshot_init=start_epoch == 0)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
+            if cfg.get("high703"):
+                monitor.resume_stack_progress(payload["high703_monitor"])
             if stack:
                 monitor.resume_stack_progress(progress)
             if joint_active(model):
@@ -2401,6 +2437,8 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
+            if cfg.get("high703"):
+                run.high_evidence.epoch(row, train_samples, online_inflow_count)
             if cfg.get("loo_role"):
                 row.update(loo_identity=cfg["loo_identity"], selection_name=val_metrics["selection"],
                            prediction=val_metrics["prediction"],val_effective_count=val_metrics["effective_count"],
@@ -2455,6 +2493,8 @@ def train_task(
                 fit_record = _stack_training_record(run, model, monitor, history, clock, previous_wall_seconds)
                 stack_sealed = True
             current_payload = checkpoint_payload(epoch)
+            if cfg.get("high703"):
+                current_payload["high703_monitor"] = monitor.stack_progress()
             if stack and epoch == epochs - 1:
                 current_payload["stack_training"] = fit_record
             inflow_body = None
@@ -2469,6 +2509,8 @@ def train_task(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
             committed_epoch = int(epoch)
+            if cfg.get("high703"):
+                run.high_evidence.progress(row)
             if identity_active(model) and (inflow_body is not None or loss_body is not None):
                 from MSTT.identity_runtime import save_identity_selected_tables
 
@@ -2523,6 +2565,9 @@ def train_task(
             raise ReimplementationError(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
+        if cfg.get("high703"):
+            from MSTT.high703.training import selected
+            return selected(run, model, monitor, history, clock, previous_wall_seconds)
         if stack:
             for role, checkpoint, name in (("inflow", inflow_ckpt, BEST_BY_INFLOW_FILE),
                                            ("by_loss", loss_ckpt, BEST_BY_LOSS_FILE)):

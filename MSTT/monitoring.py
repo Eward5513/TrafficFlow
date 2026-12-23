@@ -1400,6 +1400,9 @@ class RunMonitor:
         summary = json.loads((self.directory / "summary.json").read_text(encoding="utf-8"))
         files = {"manifest.json", "health.jsonl", "module_stats.jsonl", "ffn_capacity.jsonl",
                  "mechanisms.jsonl", *summary["update_monitor"]["outputs"].values()}
+        if self.run.config.get("high703"):
+            # Plain TimeE has a single FFN. Capacity diagnostics are optional.
+            files.discard("ffn_capacity.jsonl")
         files.update(str(p.relative_to(self.directory)) for p in (self.directory / "channels").glob("*.npz"))
         return dict(summary=summary, files={name: sha256_file(self.directory / name) for name in sorted(files)},
                     mechanism_bytes=(self.directory / "mechanisms.jsonl").stat().st_size)
