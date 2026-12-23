@@ -25,7 +25,7 @@ def allocation(d, m, teacher):
 
 
 @torch.no_grad()
-def geometry(z, y):
+def geometry(z, y, *, train_reference=None):
     if z.shape != y.shape or z.shape[-1] != 4:
         raise ValueError((z.shape, y.shape))
     z, y = z.detach().double(), y.detach().double()
@@ -33,8 +33,12 @@ def geometry(z, y):
     s = z.new_tensor([1., -1., 1., -1.])
     m = r.abs()
     d = r.sign() * s * (y - z)
-    valid_truth = (torch.isfinite(d).all() & (y >= 0).all() & (y == y.round()).all()
-                   & (conservation_residual(y) == 0).all() & ((d.sum(-1, keepdim=True)-m).abs() <= 1e-8).all())
+    # The published independent stocks have seven paired, one-vehicle offsets in
+    # training. Verify every original count by key. Held-out targets conserve exactly.
+    e = conservation_residual(y).unsqueeze(-1)
+    matches = (e == 0).all() if train_reference is None else torch.equal(y, train_reference)
+    valid_truth = (matches & torch.isfinite(d).all() & (y >= 0).all() & (y == y.round()).all()
+                   & ((d.sum(-1, keepdim=True)-m+r.sign()*e).abs() <= 1e-8).all())
     if not valid_truth:
         raise ValueError("nonfinite prediction or invalid physical four-state target")
     return r, m, d, s

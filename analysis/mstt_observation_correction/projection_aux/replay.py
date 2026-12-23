@@ -7,6 +7,7 @@ import torch
 import data_root as dr
 import experiment_archive as ar
 from MSTT.model.conservation import conservation_residual, project_conservation
+from MSTT.projection_aux_truth import training_reference
 from MSTT.projection_aux_protocol import (BASE, BATCH, NAME, OUT, RATE, SEEDS, TASK, group, joint,
                                            product, read, require, seal, write)
 from MSTT.trainer import TaskRun, move_batch
@@ -38,7 +39,8 @@ def sources(batch, f, split, req, frozen):
     if split == "validation":
         d = run.datasets["train"]
         qc["train"] = validate_dataset(d,data,"train")
-        validate_truth(d.y_raw)
+        train_y, weekdays = training_reference(data["days"]["train"])
+        require(np.array_equal(train_y, d.y_raw) and np.array_equal(weekdays, d.day_index), f)
         y, x = d.y_raw[:,0,:,0], d.x_raw[:,-1,:,0]
         require(y.shape == x.shape == (20*277,1406) and ((0<=x)&(x<=y)).all(),f)
         np.savez(path/"train42.npz",Y=y,X=x,slots=d.target_slot)

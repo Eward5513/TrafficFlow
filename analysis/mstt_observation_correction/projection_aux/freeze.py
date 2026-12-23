@@ -60,9 +60,11 @@ def historical(job, data):
 
 
 def training_evidence(root, rows, cfg):
+    from MSTT.projection_aux_truth import MANIFEST
     path = root/"projection_aux"
     init, first = read(path/"init.json"), read(path/"first.json")
-    require(init["signature"] == cfg["projection_aux"] and sum(init["mlp"].values()) == 3364
+    require(init["physical_manifest"] == MANIFEST and init["signature"] == cfg["projection_aux"]
+            and sum(init["mlp"].values()) == 3364
             and init["initialization"] == first["initial"] and init["unique"] and init["optimizer_fresh"],root)
     probes = [read(path/f"probe_{i:03d}.json") for i in PROBES]
     for i,p in zip(PROBES,probes):
@@ -79,7 +81,8 @@ def training_evidence(root, rows, cfg):
         require(abs(sum(draws)/5-row["selection_value"]) < 1e-10,i)
         require(row["optimizer_steps"] == e["cumulative"] == 347*(i+1) and row["train_samples"] == 5540
                 and e["updates"] == 347 and e["epoch"] == i and not e["skipped"] and not e["nonfinite"]
-                and e["points"] == 5540*1406 and e["valid"] == row["aux_valid"],i)
+                and e["points"] == e["original_targets_checked"] == 5540*1406 and e["true_residual_nonzero"] == 14
+                and e["valid"] == row["aux_valid"],i)
         with np.load(path/f"steps_{i:03d}.npz") as s:
             require(s["valid"].shape == (347,) and s["valid"].sum() == e["valid"],i)
             stats.append(np.stack([s[k] for k in ("mlp_main","mlp_aux","dot","update","global_combined")]))

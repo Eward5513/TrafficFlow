@@ -19,6 +19,7 @@ import experiment_index as idx
 import task_runtime as runtime
 from MSTT.afr_runtime import GIB, check_mount, guard_writes, resources
 from MSTT.count_protocol import publish, train
+from MSTT.projection_aux_truth import trace_targets
 from MSTT.projection_aux_protocol import (BATCH, BRANCH, LIMIT, NAME, OPS, OUT, PLAN, ROOT, SCRATCH, STATUS,
                                           graph, index_training, plan, product, read, receipt, require, versions, write)
 from MSTT.run_local_observation_calibration import environment, hardware, room, snapshot, valid_card
@@ -384,7 +385,7 @@ def supervise(batch, stage):
 
 
 def recover_epoch_zero(batch):
-    """Preserve a failed probe and its old plan. No epoch or published run may be replaced."""
+    """Preserve the failed first epoch and old plan. Never replace a committed epoch or published run."""
     old = read(PLAN)
     previous = old["training"]
     require(not list((OPS/"active").glob("*/*.json")) and not list((OPS/"receipts").glob("*/*.json")),
@@ -417,7 +418,8 @@ def recover_epoch_zero(batch):
         require(not target.exists(),target)
         source.rename(target)
     write(base/"repair.json",dict(old=previous,new=batch["training"],head=idx.head(),time=time.time(),
-                                  reason="probe RNG tuple/list readback",archived=[p.name for _,p in move]))
+                                  reason="trace the 14 original train stock offsets and verify each batch by key",
+                                  archived=[p.name for _,p in move]))
     write(PLAN,batch)
 
 
@@ -465,6 +467,12 @@ def main():
                           pid=os.getpid(), ticks=start_ticks(os.getpid()), budget_gib=dict(windows=64,workers=336,disk=600))
             write(OPS/"controllers"/f"{time.time_ns()}.json",record)
             batch = plan()
+            physical = trace_targets(batch)
+            proof = OPS/"physical.json"
+            if not proof.exists():
+                write(proof,physical)
+            require(read(proof) == physical, "physical source drift")
+            print("physical source verified", ar.sha(proof), physical["mapped_days"],flush=True)
             if PLAN.exists():
                 if args.resume and args.repair_uncommitted and batch != read(PLAN):
                     recover_epoch_zero(batch)

@@ -28,7 +28,8 @@ PAIRS = (("E0","A"), ("E0","B"), ("A","B"))
 
 def versions():
     files = sources()["training"]
-    for path in (FILE, ROOT/"MSTT/projection_aux.py", ROOT/"MSTT/count_monitor.py", ROOT/"MSTT/afr_runtime.py"):
+    for path in (FILE, ROOT/"MSTT/projection_aux.py", ROOT/"MSTT/projection_aux_truth.py",
+                 ROOT/"MSTT/count_monitor.py", ROOT/"MSTT/afr_runtime.py"):
         files[str(path.relative_to(ROOT))] = ar.sha(path)
     audit = {p.stem: ar.sha(p) for p in sorted(PACKAGE.glob("*.py"))}
     for path in (PACKAGE.parent/"audit.py", PACKAGE.parent/"counts/replay.py", PACKAGE.parent/"counts/calibrate.py"):

@@ -11,6 +11,7 @@ import torch
 from MSTT.count_monitor import PROBES, save_checked
 from MSTT.model.functional_routing import digest
 from MSTT.model.projection_teacher import allocation, geometry
+from MSTT.projection_aux_truth import MANIFEST, training_reference
 
 
 def check(ok, name):
@@ -47,6 +48,9 @@ class Supervision:
         self.path = run.run_dir / "projection_aux"
         self.path.mkdir(exist_ok=True)
         self.cfg = run.config["projection_aux"]
+        values, weekdays = training_reference(run.package["days"]["train"])
+        self.truth = torch.from_numpy(values).to(run.device)
+        self.weekdays = torch.from_numpy(weekdays).to(run.device)
         self.named = dict(model.named_parameters())
         self.params = tuple(self.named.values())
         self.phi = tuple(model.projection.mlp.parameters())
@@ -58,7 +62,7 @@ class Supervision:
         check(sorted(opt) == sorted(map(id, self.params)) and not optimizer.state, "AdamW membership")
         init = dict(initialization=digest(self.named.items()), mlp=self.names, parameters=model.parameter_count(),
                     signature=self.cfg, probes=list(PROBES), train_sha256=run.data_file_sha256,
-                    optimizer_fresh=True, unique=True)
+                    optimizer_fresh=True, unique=True, physical_manifest=MANIFEST)
         file = self.path / "init.json"
         if file.exists():
             check(json.loads(file.read_text()) == init, "resume initialization")
@@ -69,6 +73,7 @@ class Supervision:
         check(set(steps(self.optimizer)) == {347 * epoch}, "restored step count")
         self.epoch, self.stats, self.sums = epoch, [], []
         self.residuals = []
+        self.indices = []
 
     def prepare(self, step, batch, outputs, main):
         self.step = step
@@ -76,7 +81,12 @@ class Supervision:
         w = outputs["correction_weights"]
         with torch.no_grad():
             z = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
-            r, m, d, _ = geometry(z, batch["y_raw"])
+            idx = batch["sample_index"].reshape(-1)
+            check(((batch["target_slot"].reshape(-1) == idx % 277 + 11)
+                   & (batch["window_start_slot"].reshape(-1) == idx % 277)
+                   & (batch["day_index"].reshape(-1) == self.weekdays.index_select(0,idx))).all(), "target key")
+            self.indices.append(idx)
+            r, m, d, _ = geometry(z, batch["y_raw"], train_reference=self.truth.index_select(0,idx).double())
             mask = m > self.cfg["epsilon"]
             x = allocation(d, m, self.cfg["teacher"])
             check(((x.sum(-1, keepdim=True)-m).abs() < 1e-8).all() & (x >= 0).all(), "simplex")
@@ -194,6 +204,7 @@ class Supervision:
         r = torch.cat(self.residuals)
         m = r.abs()
         check(len(rows) == 347 and r.numel() == 5540*1406 and np.isfinite(rows).all(), "epoch coverage")
+        check(torch.equal(torch.cat(self.indices).sort().values, torch.arange(5540,device=r.device)), "unique keys")
         valid = sums[:, 0]
         count = int(valid.sum())
         main, aux = rows[:, 1], rows[:, 2]
@@ -219,7 +230,7 @@ class Supervision:
                       clipped=int((rows[:, 9] < 1).sum()), above_five=int((rows[:, 4] > 5).sum()),
                       zero_main=int((main == 0).sum()), zero_aux=int((aux == 0).sum()),
                       conflicts=int((cosine < 0).sum()), defined=len(cosine), gradients=stats,
-                      skipped=0, nonfinite=0)
+                      skipped=0, nonfinite=0, original_targets_checked=r.numel(), true_residual_nonzero=14)
         for name in ("predicted", "target"):
             record[name] = [v/count for v in record[name]] if count else None
         history_row.update(aux_valid=count, aux_weight_mse=mse, optimizer_steps=record["cumulative"])
