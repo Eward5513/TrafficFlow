@@ -7,7 +7,7 @@ import experiment_index as idx
 from MSTT.config import STATE_CHANNELS
 from MSTT.model.conservation import conservation_residual, project_conservation
 from MSTT.projection_protocol import (AUDIT, BATCH, MODES, OPS, OUT, RATE, SEEDS, TASK,
-                                      product, read, require, write)
+                                      product, read, require, scored, write)
 from MSTT.run_contract import history_rows
 from MSTT.train import resolve_output_root
 from MSTT.trainer import (TaskRun, assert_conservation_checkpoint, assert_model_checkpoint_matches,
@@ -252,6 +252,7 @@ def score(batch, attempt):
                                  max_projected_residual=max(models[a][s]["max_residual"] for a in "BCD" for s in POINTS)))
     (folder/"REPORT.md").write_text(report(models,contrasts), encoding="utf-8")
     write(folder/"manifest.json", ar.snapshot(folder))
+    scored(batch, folder.name)
     return dict(generation=folder.name, manifest=ar.sha(folder/"manifest.json"))
 
 

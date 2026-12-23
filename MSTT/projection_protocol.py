@@ -145,6 +145,17 @@ def product(key):
     return read(path)
 
 
+def scored(batch, generation):
+    """Update the same audit row that deliver() will seal once all receipts pass."""
+    runs = sorted(j["relative_path"] for j in [*batch["jobs"].values(), batch["reuse"]])
+    destination = (DOCS/generation).relative_to(ROOT)
+    item = idx.event("audit", [NAME, BATCH, generation, str(destination), runs], BATCH)
+    if not item.get("archive"):
+        item.update(identity=f"{NAME} / {generation}", conditions=SPEC["dataset_id"]+" / "+RATE,
+                    runs="三项训练与只读 TimeE 已验收", scope="配对与科学 QC 通过，待核验 CPU2 联合原件")
+        idx.update(item)
+
+
 def deliver(batch):
     source = AUDIT / product("score")["generation"]
     require(ar.sha(source/"manifest.json") == product("score")["manifest"], source)
@@ -159,7 +170,8 @@ def deliver(batch):
     for j in jobs:
         rec = delivery.training_event(j["relative_path"], BATCH)
         rec["reports"] = item["reports"]
+        rec["linked_audit"] = f'联合审计已核验 · {source.name} · {item["archive"]["receipt"]}'
         rec["scope"] = (f'{j["arm"]} · ' + ("只读复用 TimeE 第 78 轮，无末轮" if j["arm"] == "D"
-                         else "100 轮完成，发布与 CPU2 逐文件核验通过") + f' · 联合审计 {source.name}')
+                         else "100 轮完成，发布与 CPU2 逐文件核验通过"))
         idx.update(rec)
     return dict(archive=item["archive"], reports=item["reports"], index=item["key"])
