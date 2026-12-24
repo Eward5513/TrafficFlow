@@ -190,8 +190,11 @@ def authenticate(s):
     nets, table, _ = build(cfg, identity)
     cls = table["road_class_id"]
     require(np.bincount(cls).tolist()==[421,282,281,422] and np.array_equal(cls>=2,table["flow_decile"]>5)
-            and read(base/refs["S_training"]["path"]/"initialization.json")["supervised"]==np.flatnonzero(cls>=2).tolist()
-            and all(n.parameter_count()==699464 for n in nets.values()), "mask")
+            and read(base/refs["S_training"]["path"]/"initialization.json")["supervised"]==np.flatnonzero(cls>=2).tolist(),
+            "High703 mask")
+    # teacher() freezes the strict reload. parameter_count() counts only trainable elements.
+    require(all(n.parameter_counts()==dict(total=699464, frozen=699464, trainable=0)
+                for n in nets.values()), "frozen parent size")
     with np.load(base/refs["S_validation"]["path"]/"network.npz") as net:
         require(net["road_id"].tolist()==table["road_ids"] and np.array_equal(net["cls"],cls)
                 and np.array_equal(net["decile"],table["flow_decile"]), "S axis")
