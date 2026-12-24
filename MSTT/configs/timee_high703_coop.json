@@ -1,0 +1,31 @@
+{
+  "name": "TimeE-High703-Coop5-30min",
+  "dataset_id": "variable_30min_p5_p15",
+  "physical_definition_version": "independent_fcd_v1",
+  "task": "AllSpC2All",
+  "observation_key": "p5_p15",
+  "T": ["state_aux_gate_tod8_jointhour8_projected_all", "20261208T170949_d053eed0_e", 78, "2912fbda1c97585f57379ca644d2f66269ded8492ada18278216f4233df5f681"],
+  "S": ["timee_high703_full_v1", "20261223T193422_d60fcbb4_high703_30min", 41, "49c83e77a829d6d8489352c2a213b72333f401109b385e56233896488d125946"],
+  "as_seal": "20261224T110102_f7bf55c6/products/report/all/20261224T110102Z_f7bf55c60a_seal",
+  "as_sha256": "3d70a2c985ab82ded599ff6f62d7c2fff0b6887f674c1d51430369fcf424e4ac",
+  "terms": {
+    "A": {"T": 1, "S": 1},
+    "B": {"F": 1},
+    "C": {"L": 0.5, "F": 0.5},
+    "D": {"T": 1, "S": 1, "F": 1},
+    "E": {"T": 1, "S": 1, "F": 1}
+  },
+  "fixed_T": "B",
+  "detach_T_in_F": "E",
+  "epochs": 10,
+  "learning_rate": 0.00001,
+  "warmup_prefix": true,
+  "t_initial": 5,
+  "max_devices": 3,
+  "selection": "earliest minimum all-road validation EQ inflow over 1..10, secondary by group objective",
+  "primary": ["EQ direct", "EQ K R2"],
+  "validation_rank": "ascending uncorrected EQ inflow MAE including origin, then group name",
+  "diagnostics": ["T", "S on H", "FIX", "max(X,p)", "cross swaps", "A+E matched epoch"],
+  "severe_error": 10,
+  "tolerance": {"prediction": 0.0002, "metric": 0.00002, "conservation": 0.001, "identity": 1e-10}
+}

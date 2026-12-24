@@ -1,5 +1,11 @@
 # MSTT
 
+## GPU4 上的 TimeE 和 High703 协同续训
+
+独立入口 `MSTT.run_timee_high703_coop` 只接受 30min、p5_p15、五组各十轮。
+同轮配对选模，五组统一封存，训练及审计最多占用三张物理卡。
+见[来源、启动、恢复和交付](../analysis/mstt_timee_high703_coop/README.md)。
+
 ## GPU1 分流量完整专家与全参数微调
 
 独立入口 `MSTT.run_timee_flow_specialists12` 统一调度四频 Low703、四频 High703-FT
