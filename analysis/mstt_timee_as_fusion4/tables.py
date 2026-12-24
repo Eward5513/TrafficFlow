@@ -113,8 +113,8 @@ class Report:
         links = " · ".join(f"[{f}]({f}/REPORT.md)" for f in FREQ) if self.all else "[四频总报告](../REPORT.md)"
         self.write("# 低流量收缩能否替代冻结 A · "+self.title,"",links+" · CPU2 · "+self.b.batch,
                    "",f"测试流入 MAE，单位为{PAPER}。越低越好。收益为参照减候选，正值表示改善。","",HOLDER)
-        for j,title in enumerate(("连续流入","双方均取观测下界")):
-            self.write("",f"### {title}下的替代结果")
+        for j,title in enumerate(("连续流入的替代结果","双方加观测下界后的替代结果")):
+            self.write("",f"### {title}")
             self.table("频率 N_K A2_K B3_K R2_K G_A G_R A2−R2 保留率 B3−R2 β0 β1")
             rows = [(f,means(self.mae[i:i+1])[...,j]) for i,f in enumerate(self.freqs)]
             if self.all:
@@ -155,6 +155,12 @@ class Report:
         self.section("直接、修正和观测下界")
         self.write("连续值不截断、不取整。↑ 在最后对双方分别取 max(X,p)，不重拟合。R2 的直接列复用 N。"
                    "模型种子只有一个，测试抽样标准差按五个抽样的均值计算。")
+        if self.all:
+            self.table("频率 "+" ".join(METHODS))
+            for j in (0,1):
+                for f,v in zip([*FREQ,"等权"],[*self.mae.mean((1,2)),self.avg],strict=True):
+                    self.row(f+"↑"*j,*v[:,j])
+        self.write("","下表中的 N 到 NK 只增加卡尔曼修正，NK 到 R2K 只增加低半收缩。")
         self.table("路径 完整验证 留日折外 测试 测试抽样标准差 验证↑ 折外↑ 测试↑")
         for m in METHODS:
             vals = np.stack([means(self.data[k]["mae"])[M(m)] for k in SPLITS])
@@ -180,12 +186,17 @@ class Report:
             for (d,s),v in np.ndenumerate(self.mae.mean(0)[:,:,7,j]):
                 a,b,r = self.mae.mean(0)[d,s,[8,9,12],j]
                 self.row(d+26,s+42,v,a,b,r,v-a,v-r,a-r,b-r)
-        if not self.all:
-            for j in (0,6):
-                self.table("日 抽样 "+" ".join(METHODS[j:j+6])+" A2−B3 B3−C4 A2−C4 A2−D0")
-                for d,s in np.ndindex(5,5):
-                    v = self.mae[0,d,s,j:j+6,0]
-                    self.row(d+26,s+42,*v,v[2]-v[3],v[3]-v[4],v[2]-v[4],v[2]-v[5])
+        if self.all:
+            self.detail("按同日同抽样等权合并的直接与修正结果")
+        average = self.mae.mean(0)
+        for j in (0,6):
+            self.write("","直接融合" if not j else "卡尔曼修正")
+            self.table("日 抽样 "+" ".join(METHODS[j:j+6])+" A2−B3 B3−C4 A2−C4 A2−D0")
+            for d,s in np.ndindex(5,5):
+                v = average[d,s,j:j+6,0]
+                self.row(d+26,s+42,*v,v[2]-v[3],v[3]-v[4],v[2]-v[4],v[2]-v[5])
+        if self.all:
+            self.end()
 
     def stability(self):
         self.section("固定系数的配对稳定性")
@@ -284,7 +295,7 @@ class Report:
                 self.row(CELLS[cell],ratio(n,self.stat[0,0,3+int(cell>=10),0]),m,int(n),ae/n,sg/n,
                          ratio(over,n),ratio(under,n),*[self.contribution(base,m,cell,j)
                          for j in range(2) for base in ("NK","A2K")])
-        self.write("","下表同时给出正负贡献。获益和损害点按逐点绝对误差差与 ±1e−10 比较，正负金额包括全部非零差。")
+        self.write("","逐点绝对误差的降低量超过 1e−10 计获益，小于 −1e−10 计损害。正负贡献包括全部非零差。")
         self.table("零观测类 候选 相对NK获益点 损害点 正贡献 负贡献 净差")
         for g in (0,1):
             cell = C(f"C{g}:X0")
@@ -312,7 +323,8 @@ class Report:
                 self.row("C"+str(g),m,v[5]/v[0],*self.tail[M(m),0,1+g],u,vec(d.mean((0,2))),
                          location(extreme(d),self.freqs) if m!=u else "—",d.min())
         self.section("低半系数拆分与固定端点")
-        self.write("列出相对 E 或 BK 的全网贡献及边际差。C0、C1 分开给出，两类合计按点数加总。")
+        self.write("列出相对 E 或 BK 的全网贡献及边际差。C0、C1 分开给出，两类合计按点数加总。"
+                   "Y0、miss、X+ 分别表示真零、正流量漏观和有观测。")
         self.table("阶段 切片 A2 B3 C4 D0 A2→B3 A2→D0")
         for k,ref in (("","E"),("K","BK")):
             for cells in [[i] for i in range(7,13)]+[[7,10],[8,11],[9,12]]:
@@ -430,7 +442,7 @@ class Report:
         b = self.b
         opening = read(self.seal/"opening.json")
         self.write(f"CPU2 · {b.batch} · [实验索引]({self.prefix}../../../EXPERIMENT_INDEX.md)。"
-                   f"远端基线 {b.state['baseline']}，本地起点 {b.state['initial']}，首个执行版本 {b.state['code']}。"
+                   f"远端基线 {b.state['baseline']}，本地起点 {b.state['initial']}，计算版本 {self.frozen['code']}，制表版本 {b.code}。"
                    f"本轮封存 {self.frozen['utc']}，回读 SHA-256 为 `{opening['sha256']}`，测试开放 {opening['utc']}。",
                    "","同频 E 取上一轮 Low703 回放的通用 E，不读 L 预测。A 与 S 均取各自回放的纯 F，"
                    "分别与训练主最佳 pair 和投影后、raw 物理预测逐点相等。原路序按字符串核验，旧统计表通过 index 对齐。"
@@ -449,6 +461,7 @@ class Report:
                      f'{max(x["max"] for r in checks["blocks"].values() for x in r.values()):.3e}',
                      f'{max(x["max"] for r in checks["legacy"].values() for x in r.values()):.3e}')
         self.write("","每频 20 个验证块分别用完整验证解、折外解复算，再计 25 个测试块，故复算 65 块次。"
+                   "证书误差包括中位数、区间、端点、目标值、留日损失的绝对差与权重总量的相对差。"
                    "同源复算容差 1e−10。E 跨回放容差 2e−4，发布小数 2e−5，直接守恒最大残差 1e−3。"
                    "下表位置依次为划分、抽样、日期及块内零基片序、原路序、final/raw、四量。全零时列首个位置。")
         self.table("频率 对照 最大绝对差 位置")
