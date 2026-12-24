@@ -208,7 +208,6 @@ def reserve(node, candidates, active, parents):
         i, card = candidates.pop(0)
         uid = card["uuid"]
         token = GpuLease(uid)
-        require(token.path == lock_path(uid),token.path)
         try:
             fcntl.flock(token.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -216,6 +215,10 @@ def reserve(node, candidates, active, parents):
             event("contention", node=node, uuid=uid, lock=identity(token.path))
             continue
         try:
+            # GpuLease.path is a LazyPath. Compare physical paths and the locked descriptor.
+            path = lock_path(uid)
+            if Path(token.path).resolve() != path or not os.path.samestat(os.fstat(token.handle.fileno()),path.stat()):
+                raise RuntimeError(f"unexpected UUID lock identity for {uid}: {token.path}")
             fresh = hardware(None)[i]
             require(valid_card(fresh) and fresh["uuid"] == uid, "GPU identity/telemetry changed")
             if not idle(fresh):
@@ -350,6 +353,9 @@ def supervise(batch, stage):
                 if n[0]=="train":
                     index_training(batch["jobs"][n[1]], "100 轮和原生评估完成，等待发布")
                 done[n] = ar.sha(folder/"result.json")
+                if receipt(*n).exists():
+                    previous = read(receipt(*n))
+                    write(Path(previous["folder"])/"superseded_receipt.json",previous)
                 write(receipt(*n), dict(r, sha256=done[n], end=time.time(), exit_code=rc))
                 print("verified", n, flush=True)
             else:
@@ -518,6 +524,9 @@ def main():
             locks = runtime.gpu_lock_dir()
             require(os.access(locks,os.W_OK) and locks == ar.dr.tmp_root()/"trafficflow/control/gpu_uuid_locks",locks)
             if STOP.exists() and args.resume:
+                for file in (STATUS, OPS/"exit.json"):
+                    if file.is_file():
+                        shutil.copyfile(file,OPS/"controllers"/f"{time.time_ns()}_{file.name}")
                 STOP.rename(OPS/f"STOP.{time.time_ns()}")
             record = dict(head=idx.head(), branch=idx.ref(), command=sys.argv, python=sys.executable,
                           machine=socket.gethostname(), started=time.time(), versions=versions(), resources=resources(),
