@@ -43,11 +43,13 @@ def steps(optimizer):
 
 
 class Supervision:
+    setting = "projection_aux"
+
     def __init__(self, run, model, optimizer):
         self.run, self.optimizer = run, optimizer
-        self.path = run.run_dir / "projection_aux"
+        self.path = run.run_dir / self.setting
         self.path.mkdir(exist_ok=True)
-        self.cfg = run.config["projection_aux"]
+        self.cfg = run.config[self.setting]
         values, weekdays = training_reference(run.package["days"]["train"])
         self.truth = torch.from_numpy(values).to(run.device)
         self.weekdays = torch.from_numpy(weekdays).to(run.device)
@@ -145,7 +147,8 @@ class Supervision:
         for p, g in zip(self.phi, self.extra):
             check(p.grad is not None, "missing main MLP gradient")
             p.grad.add_(g, alpha=self.cfg["lambda_aux"])
-        actual, extra = flat(p.grad for p in self.phi), flat(self.extra) * self.cfg["lambda_aux"]
+        actual = flat(p.grad for p in self.phi)
+        extra = flat(self.extra) * self.cfg["lambda_aux"] if self.extra else torch.zeros_like(main)
         check(torch.isfinite(actual).all() & torch.isfinite(extra).all(), "nonfinite MLP update")
         if self.probe:
             self.verify(before, clipped)
@@ -159,6 +162,11 @@ class Supervision:
 
     def verify(self, before, clipped):
         additions = {id(p): g * self.cfg["lambda_aux"] for p, g in zip(self.phi, self.extra)}
+        if not additions:
+            # The unsupervised control must leave every clipped tensor exactly unchanged.
+            check(all(torch.equal(p.grad, old) for p, old in zip(self.params, before)
+                      if id(p) in self.ids), "unexpected projection gradient injection")
+            additions = {id(p): torch.zeros_like(p) for p in self.phi}
         groups = {k: dict(elements=0, tensors=0, maximum=0., absent=0) for k in ("head", "tsf", "embedding", "other")}
         expected, deltas, checks = [], [], {}
         for (name, p), old, ref in zip(self.named.items(), before, clipped):
@@ -197,7 +205,8 @@ class Supervision:
             save_checked(self.path/f"probe_{self.epoch:03d}.json", self.record)
             print("gradient isolation verified", self.epoch+1, self.record["combined"], flush=True)
         if self.step % 100 == 0:
-            print("aux update", self.epoch+1, self.step+1, float(self.aux_loss), flush=True)
+            value = "off" if self.cfg.get("direction") == "off" else float(self.aux_loss)
+            print("aux update", self.epoch+1, self.step+1, value, flush=True)
 
     def finish(self, history_row):
         rows, sums = torch.stack(self.stats).cpu().numpy(), torch.stack(self.sums).cpu().numpy()

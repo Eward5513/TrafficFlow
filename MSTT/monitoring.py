@@ -1743,7 +1743,9 @@ class RunMonitor:
                 "raw_pred_physical": "physical units of the head output before projection",
                 "forward_with_aux.raw_pred": "normalized head output",
                 "forward_with_aux.final_pred": "normalized output of forward",
-                "correction_weights": "softmax correction weights, not a traffic state",
+                "correction_weights": ("signed unit-sum correction weights, alpha_proj=1"
+                                       if self.run.config.get("projection_weights") == "signed"
+                                       else "softmax correction weights, not a traffic state"),
                 "diagnostic_records": "analysis only; they do not change the optimizer or the selected checkpoint",
                 "update_samples": "measured gradients and AdamW displacements at sampled batches; modules are in the jsonl and update_modules.csv",
                 "moment_lags": "adaptive-update difference carried by AdamW moments after one anchor step; lag cap is not disappearance",

@@ -20,7 +20,7 @@ def conservation_residual(physical: torch.Tensor) -> torch.Tensor:
 
 
 def project_conservation(physical: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
-    """y' = y - (a^T y) (a * w); w is a probability vector, not an average of y."""
+    """y' = y - (a^T y) (a * w). Equality requires unit sum, including signed weights."""
     if weights.shape != physical.shape:
         raise ValueError("correction weights must have the same shape as predictions")
     a = physical.new_tensor(CONSERVATION_A)
@@ -200,7 +200,9 @@ class ConservationProjection(nn.Module):
         self.register_buffer("target_std", std)
         self.weight_mode = weight_mode
         self.d_model = d_model
-        if weight_mode == "dynamic":
+        if weight_mode == "signed" and (count_projection != "E" or joint_obs_lower_bound):
+            raise ValueError("signed weights require continuous equality projection")
+        if weight_mode in ("dynamic", "signed"):
             self.mlp = nn.Sequential(nn.Linear(d_model + 4, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, 4))
             nn.init.zeros_(self.mlp[-1].weight)
             nn.init.zeros_(self.mlp[-1].bias)
@@ -243,14 +245,21 @@ class ConservationProjection(nn.Module):
         # FP32 even inside AMP: independent channel scales must not be rounded to bf16/fp16.
         with torch.autocast(device_type=raw_normalized.device.type, enabled=False):
             raw_fp32 = raw_normalized.float()
+            extra = {}
             if self.weight_mode == "uniform":
                 weights = raw_fp32.new_full((4,), 0.25).expand_as(raw_fp32)
             elif self.weight_mode == "global":
                 weights = self.logits.softmax(dim=-1).expand_as(raw_fp32)
             else:
-                weights = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1)).softmax(dim=-1)
+                logits = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1))
+                if self.weight_mode == "signed":
+                    # Fixed alpha_proj = 1. Keep the exact ancestor for the training VJP probes.
+                    weights = 0.25 + (logits - logits.mean(dim=-1, keepdim=True))
+                    if self.training and torch.is_grad_enabled():
+                        extra["signed_logits"] = logits
+                else:
+                    weights = logits.softmax(dim=-1)
             raw_physical = raw_fp32 * self.target_std + self.target_mean
-            extra = {}
             if self.count_projection != "E":
                 from .count_projection import project
 

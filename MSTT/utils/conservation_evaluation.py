@@ -202,6 +202,15 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         if "raw_pred" in outputs:
             raw_physical = criterion.denormalize(outputs["raw_pred"].float())
             variants["raw_"] = raw_physical
+        if config.get("projection_weights") == "signed":
+            from MSTT.model.conservation import project_conservation
+            w = outputs["correction_weights"]
+            replay = project_conservation(raw_physical, w)
+            restored = criterion.denormalize((replay - criterion.mean) / criterion.std)
+            errors = torch.stack([(w.double().sum(-1)-1).abs().max(), (restored-physical).abs().max(),
+                                  conservation_residual(physical.double()).abs().max()])
+            if not (errors <= errors.new_tensor([1e-6, 1e-4, 1e-4])).all():
+                raise ValueError(("signed evaluation QC", batch["sample_index"].tolist(), errors.tolist()))
         for prefix, pred in variants.items():
             residual_value = conservation_residual(pred).abs()
             slot = residual.setdefault(prefix, [0.0, 0.0, 0])

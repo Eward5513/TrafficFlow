@@ -491,7 +491,9 @@ class MSTT(nn.Module):
         if self.config.projection_weights != "dynamic":
             summary["projection_weights"] = self.config.projection_weights
             summary["projection_parameters"] = sum(p.numel() for p in self.projection.parameters()) if self.projection else 0
-        elif self.projection is not None:
+        if self.config.projection_weights == "signed":
+            summary["alpha_proj"] = 1.0
+        if self.projection is not None and self.config.projection_weights in ("dynamic", "signed"):
             first, last = self.projection.mlp[0], self.projection.mlp[-1]
             summary["projection_mlp"] = {
                 "input_dim": int(first.in_features),
@@ -546,7 +548,7 @@ class MSTT(nn.Module):
                 "output": [int(ffn.w_out.in_features), int(ffn.w_out.out_features)],
             },
             head_projection=[int(head_proj.in_features), int(head_proj.out_features)],
-            projection_feature_source="encoded last step" if self.config.projection_weights == "dynamic" else None,
+            projection_feature_source="encoded last step" if self.config.projection_weights in ("dynamic", "signed") else None,
             raw_channel_order=["inflow", "outflow", "accumulation_start", "accumulation_end"],
             trainable_parameters=self.trainable_parameter_report(),
         )

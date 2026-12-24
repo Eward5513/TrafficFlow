@@ -173,3 +173,9 @@ CPU2 输出根的 `xuancheng26/training_results_3s/operations/mstt_observation_c
 
 [独立矩阵及操作说明](../analysis/mstt_observation_correction/projection_aux/README.md)
 给四频 TimeE 增加两种在线教师。仅新入口设置 `projection_aux`，原模型和验证选轮不变。
+
+## GPU1 有符号守恒投影
+
+[操作与口径](../analysis/mstt_observation_correction/signed_projection/README.md)。
+`MSTT.run_signed_projection` 独立调度四频 A–D，按同频原始 TimeE 生成配置。
+`projection_weights=signed` 对四输出中心化，方向监督只注入投影 MLP，验证封存后才做测试校准审计。

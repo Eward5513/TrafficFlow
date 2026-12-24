@@ -407,7 +407,7 @@ _CHOICES = {
     "conservation_mode": ("none", "soft", "projected"),
     "projection_supervision": ("all",),
     "count_projection": ("E", "N", "J2", "J4"),
-    "projection_weights": ("dynamic", "identity", "uniform", "global"),
+    "projection_weights": ("dynamic", "identity", "uniform", "global", "signed"),
     "spatial_attention": ("sparse", "global"),
     "spatial_direction": ("forward", "backward", "bidirectional"),
     "head_type": ("flatten",),
@@ -833,6 +833,16 @@ def validate_config(config: Mapping[str, Any]) -> None:
     mode = config.get("observation_mode", "none")
     simple_weights = config.get("projection_weights", "dynamic") != "dynamic"
     aux = config.get("projection_aux")
+    signed = config.get("signed_projection")
+    if config.get("projection_weights") == "signed":
+        if (not isinstance(signed, dict) or signed.get("alpha_proj") != 1.
+                or signed.get("direction") not in ("off", "linear", "square", "weight_square")
+                or signed.get("lambda_aux") != (None if signed["direction"] == "off" else 1.)
+                or not signed.get("signature") or aux is not None or config.get("allow_tf32")
+                or config.get("projection_mlp_hidden_dim") != 32 or config.get("clip_grad_norm") != 5.):
+            raise ValueError("invalid signed projection protocol")
+    elif signed is not None:
+        raise ValueError("direction supervision requires signed projection")
     if aux is not None:
         if (aux.get("teacher") not in ("mse4", "mae4_inflow") or aux.get("lambda_aux") != 1.
                 or aux.get("epsilon") != 1e-4 or not aux.get("signature") or simple_weights

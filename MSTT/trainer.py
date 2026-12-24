@@ -295,6 +295,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         diff["monitor_enabled"] = (stored_enabled, requested_enabled)
     if stored.get("projection_aux") != config.get("projection_aux"):
         diff["projection_aux"] = (stored.get("projection_aux"), config.get("projection_aux"))
+    if stored.get("signed_projection") != config.get("signed_projection"):
+        diff["signed_projection"] = (stored.get("signed_projection"), config.get("signed_projection"))
     stored_clip = float(stored.get("clip_grad_norm", 5.0) or 0.0)
     requested_clip = float(config.get("clip_grad_norm", 5.0) or 0.0)
     if stored_clip != requested_clip:
@@ -395,10 +397,13 @@ def predict_with_aux(model, batch, *, amp, device, details=None):
         )
     if details is not None:
         details.update(outputs["projection_details"])
-    return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
+    return {key: value if key == "signed_logits" else value.float().unsqueeze(1)
+            for key, value in outputs.items() if torch.is_tensor(value)}
 
 
 def assert_conservation_checkpoint(payload, config, *, normalization_sha256=None):
+    if payload.get("config", {}).get("signed_projection") != config.get("signed_projection"):
+        raise ReimplementationError("checkpoint signed projection signature differs")
     if payload.get("config", {}).get("projection_aux") != config.get("projection_aux"):
         raise ReimplementationError("checkpoint auxiliary projection signature differs")
     saved_mode = payload.get("conservation_mode", payload.get("config", {}).get("conservation_mode", "none"))
@@ -1939,7 +1944,7 @@ def train_task(
     from reimplementation.common.data.sampling_seeds import protect_historical_results
     protect_historical_results(planned_dir)
     stored_config = planned_dir / "resolved_config.json"
-    aux_enabled = bool(config.get("projection_aux"))
+    aux_enabled = bool(config.get("projection_aux") or config.get("signed_projection"))
     paired_projection = aux_enabled or config.get("projection_weights", "dynamic") != "dynamic"
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
@@ -2047,7 +2052,10 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
-    if aux_enabled:
+    if config.get("signed_projection"):
+        from MSTT.signed_projection import DirectionMonitor
+        run.projection_aux = DirectionMonitor(run, model, optimizer)
+    elif aux_enabled:
         from MSTT.projection_aux import Supervision
         run.projection_aux = Supervision(run, model, optimizer)
     elif paired_projection:
