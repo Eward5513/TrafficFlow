@@ -172,13 +172,15 @@ def publish(s,g):
                epochs_executed=10,updates=3470,best_epoch=sel["epochs"]["I"],epoch_basis=1,model_seed=42,
                train_sampling_seed=42,schedule_seed=42,evaluation_sampling_seeds=SEEDS,sample_counts=COUNTS,
                task="AllSpC2All",physical_definition_version="independent_fcd_v1",smoke=False,per_model=699464,
-               parents=inputs(s)["parents"],seal=receipt("seal"),validation=receipt(g+"_validation"),**j))
+               parents=inputs(s)["parents"],seal=receipt("seal"),validation_receipt=receipt(g+"_validation"),**j))
     rt._relocate_json_paths(root,run)
     inventory = ar.snapshot(root)
     stable(scratch(s)/"manifests"/(run+".json"),inventory)
     def contract(folder):
         rt.metadata_complete(folder)
-        require(read(folder/"run_metadata.json")["selection"]==sel and ar.snapshot(folder)==inventory,folder)
+        metadata = read(folder/"run_metadata.json")
+        require(metadata["selection"]==sel and all(metadata[k]==v for k,v in j.items())
+                and metadata["validation_receipt"]==receipt(g+"_validation") and ar.snapshot(folder)==inventory,folder)
         for split in ("validation","test"):
             require(all(sha(folder/f)==h for f,h in read(folder/(split+".json"))["files"].items()),split)
     final = rt.publish_result(run,j["result_rel"],contract=contract,cleanup=False)
