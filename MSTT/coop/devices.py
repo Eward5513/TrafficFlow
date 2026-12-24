@@ -113,15 +113,20 @@ class Admission:
         for w in self.s["workers"].values():
             if w.get("model")!=model or w["action"]!="fit" or w["key"] not in "DE":
                 continue
-            if w["status"] not in ("done","running"):
+            if not w.get("driver_peak"):
                 continue
-            p = control()/"progress"/(w["key"]+".json")
-            if not p.is_file():
-                continue
-            row = read(p)
-            if row["pid"]!=w["pid"] or "reserved" not in row or not w.get("driver_peak"):
-                continue
-            if not (row.get("epoch",0)>=2 or row["phase"]=="completed epoch" or w["status"]=="done"):
+            if w["status"]=="done":
+                # Test progress reuses the group's heartbeat. Only the fit exit
+                # receipt keeps its final allocator peak bound to the original PID.
+                row = w["receipt"]["details"]
+            elif w["status"]=="running":
+                p = control()/"progress"/(w["key"]+".json")
+                if not p.is_file():
+                    continue
+                row = read(p)
+                if row["pid"]!=w["pid"] or "reserved" not in row or row.get("epoch",0)<2:
+                    continue
+            else:
                 continue
             peaks.append((max(math.ceil(row["reserved"]/MIB)+1024,w["driver_peak"]), w["token"]))
         if peaks:
