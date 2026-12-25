@@ -11,8 +11,9 @@ import experiment_archive as ar
 import experiment_delivery as delivery
 import experiment_index as idx
 import task_runtime as runtime
+from MSTT.run_signed_projection import stage_version
 from MSTT.signed_projection_protocol import (AUDIT, BATCH, BRANCH, DOCS, FREQ, NAME, OPS, guard, PLAN, ROOT, STATUS,
-                                           graph, product, read, require, write)
+                                           graph, product, read, require, versions, write)
 from .report import acceptance
 
 
@@ -20,13 +21,15 @@ def dispatch_evidence(evidence):
     """Reconstruct simultaneous reservations independently of the controller's peak field."""
     pending, locks, failures = {}, {}, {}
     peak = used = launched = 0
-    occupancy = []
+    occupancy, probe_errors = [], []
     repairs = {ar.sha(p.parent/"batch.json"):read(p) for p in (OPS/"repairs").glob("*/repair.json")}
     for line in (OPS/"dispatch.jsonl").read_text().splitlines():
         event = json.loads(line)
         kind, token = event["event"], event.get("attempt")
         uid = event.get("uuid")
-        if kind == "reserve":
+        if kind == "probe_error":
+            probe_errors.append(event)
+        elif kind == "reserve":
             require(token not in pending and (not uid or uid not in pending.values()), event)
             pending[token] = uid
             if uid:
@@ -69,7 +72,8 @@ def dispatch_evidence(evidence):
         running += delta
         actual = max(actual,running)
     require(running==0 and 0<actual<=peak,(running,actual,peak))
-    return dict(peak=peak,gpu_peak=actual,locks=locks,launched=launched,used=used,recovered=failures)
+    return dict(peak=peak,gpu_peak=actual,locks=locks,launched=launched,used=used,recovered=failures,
+                probe_errors=probe_errors)
 
 
 def link_recoveries(item, evidence, batch):
@@ -98,13 +102,17 @@ def review(body):
             and not list((OPS/"active").glob("*/*.json")) and read(OPS/"exit.json")["exit_code"]==0, status["pid"])
     evidence = acceptance()
     require({k:r["sha256"] for k,r in evidence["records"].items()} == status["done"],"receipt mismatch")
+    code = versions()
+    for name, row in evidence["records"].items():
+        require(row["version"] == stage_version(row["stage"],code), name)
+    evidence["review"] = dict(head=idx.head(), sha256=code["audit"]["review"])
     evidence["dispatch"] = dispatch_evidence(evidence)
     require(len(evidence["records"])==78 and len(batch["calibration"])==20,PLAN)
     summary = product("summary","all")["archive"]
     source = ar.verify(summary)
     require(read(source/"summary.json")["pins"] == {f:product("score",f)["archive"] for f in FREQ},source)
     require(BATCH in body and source.name in body and all(f"({f}/FULL_REPORT.md)" in body for f in FREQ),source.name)
-    generation = "review_"+ar.identifier([status["done"],body])[:24]
+    generation = "review_"+ar.identifier([status["done"],evidence["review"],body])[:24]
     target = AUDIT/generation
     target.mkdir(parents=True,exist_ok=True)
     reports = ["REPORT.md"]
@@ -128,9 +136,12 @@ def review(body):
         if (OPS/directory).exists():
             shutil.copytree(OPS/directory,target/directory,dirs_exist_ok=True)
     jobs = [*batch["jobs"].values(),*batch["reuse"].values()]
+    scope = "16 项完整训练、四频 E0/H 复用、20 组验证系数及原件逐文件回读通过"
+    if evidence["dispatch"]["probe_errors"]:
+        scope += f"。调度探测异常 {len(evidence['dispatch']['probe_errors'])} 次，恢复经过见总报告"
     item = delivery.deliver(target,DOCS/generation,batch=BATCH,module=NAME,generation=generation,
                             runs=[j["relative_path"] for j in jobs],reports=reports,
-                            scope="16 项完整训练、四频 E0/H 复用、20 组验证系数及原件逐文件回读通过")
+                            scope=scope)
     require(item["index"]=="written" and ar.verify(item["archive"]) == ar.cpu_root()/item["archive"]["path"],target)
     require(len(item["reports"]) == 5 and len(jobs) == 24, generation)
     for j in jobs:
@@ -139,8 +150,19 @@ def review(body):
         entry["reports"] = item["reports"]
         entry["linked_audit"] = f"{generation} · {item['archive']['receipt']}"
         model = product("freeze",j["frequency"])["models"][j["arm"]]
-        entry["scope"] = (("只读复用" if j["arm"] in ("E0","H") else "正式训练 100 轮") +
-                          f" {j['arm']} · 主轮 {model['epoch']+1} · 主权重 SHA-256 {model['sha']}")
+        scope = "正式训练 100 轮"
+        if j["arm"] in ("E0","H"):
+            # The delivery key survives a controller repair. Cite the accepted verification,
+            # while keeping earlier receipts and the original training archive intact.
+            row = evidence["records"]["reuse/"+j["key"]]
+            pin = product("reuse",j["key"])
+            require(pin["archive"] == entry["archive"] == model["archive"] and pin["sha"] == model["sha"],j["key"])
+            entry["code"] = row["head"]
+            scope = f"只读复用 · 有效核验 {row['attempt']}"
+            for old in sorted((OPS/"attempts/reuse"/j["key"]).glob("*/superseded_receipt.json")):
+                previous = read(old)
+                scope += f" · 旧核验 {previous['attempt']} @ {previous['head']} 已替代"
+        entry["scope"] = f"{scope} · {j['arm']} · 主轮 {model['epoch']+1} · 主权重 SHA-256 {model['sha']}"
         idx.update(entry)
     link_recoveries(item,evidence,batch)
     for path in idx.control().glob("*.json"):
