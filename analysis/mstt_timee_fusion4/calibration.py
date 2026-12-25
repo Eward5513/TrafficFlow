@@ -35,7 +35,31 @@ def certificate(p,r,x,y,c,gains):
     mass = np.maximum(0.,res.x[:-1])
     mass /= mass.sum()
     lower = float((mass@cuts).min())
-    return dict(planes=planes,weights=mass.tolist(),lower=lower,gap=score-lower)
+    proof = dict(planes=planes,weights=mass.tolist(),lower=lower,gap=score-lower)
+    if score-lower>TOL and 0<a<1 and 0<K<8:
+        # The eight sampled directions can miss a narrow sector at a kink.
+        # For an interior solution, seek a zero-slope minorant by choosing
+        # individual dual coordinates near the kink. Never change a or b.
+        active = abs(err)<=1e-9*(1+abs(u)+abs(v))
+        sign = np.sign(err)
+        sign[active] = 0.
+        matrix = np.stack((u[active],v[active]))
+        rhs = -np.array([(sign*t).sum() for t in (u,v)])
+        require(matrix.shape[1]>0, ("no active residuals",proof["gap"]))
+        dual = linprog(-err[active]*1e9,A_eq=matrix,b_eq=rhs,
+                       bounds=(-1.,1.),method="highs-ds")
+        require(dual.success,dual.message)
+        # Any vector in the box gives a global lower bound, even when the
+        # near-zero residuals are nonzero or the LP equalities are inexact.
+        sign[active] = np.clip(dual.x,-1.,1.)
+        f,g,h = ((sign*t).mean() for t in (z,u,v))
+        vertices = [f,f+g,f+g+8*h]
+        lower = float(min(vertices))
+        proof.update(sampled_gap=proof["gap"],sampled_weights=mass.tolist(),
+                     active=np.flatnonzero(active).tolist(),dual=sign[active].tolist(),
+                     planes=planes+[vertices],weights=[0.]*len(planes)+[1.],
+                     lower=lower,gap=score-lower)
+    return proof
 
 
 def solve(p,r,x,y,c,*,certify=False):
