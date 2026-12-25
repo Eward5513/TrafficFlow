@@ -305,6 +305,53 @@ def folder(f,a,s,seed,day):
     return DIRS[f,a]/s/str(seed)/DATES[s][day]
 
 
+def preserve_previous():
+    """Keep the first review and its receipts. Only the coordinate and downstream stages changed."""
+    global PREVIOUS
+    PREVIOUS={}
+    prior=WORK/"science.json"
+    correction=WORK/"coordinate_review.json"
+    if prior.exists() and read(prior)["signature"]!=COMPUTE_TAG:
+        evidence=read(prior)
+        require(evidence["input"]==read(WORK/"receipts"/f"reuse_{INPUT[:24]}.json"), "input change")
+        immutable(correction,dict(prior=evidence,successor=COMPUTE_TAG,
+            reason="BLAS 点积抵消尾差影响严格零值计数。改为先相加再归一化，补齐逐通道损益。"))
+    if not correction.exists():
+        return
+    review=read(correction)
+    require(review["successor"]==COMPUTE_TAG, "unexpected coordinate generation")
+    immutable(ATTEMPT/"coordinate_review.json",review)
+    for f,receipt in review["prior"]["summaries"].items():
+        path=sources.verify(receipt)
+        note="已替换，旧版点积抵消尾差影响严格零计数。有效分解签名 "+COMPUTE_TAG[:20]+"。"
+        register(path.name,note,receipt,None if f=="all" else f)
+        if f!="all":
+            for a,item in read(path/"parents.json")[f].items():
+                old=ar.safe(OUT,item["path"])
+                PREVIOUS[f,a]=old
+                register(old.name,note,item,f,a)
+    require(PREVIOUS.keys()==DIRS.keys(),"prior coverage")
+
+
+def compare_previous(old,worker,row):
+    done=read(old/"done.json")
+    require(done["key"]==row["key"],old)
+    prior=read(old/"statistics.json")["sums"]
+    for stage in "RQU":
+        for metric in ("I","O","N0","N1","four","mse","r","r2"):
+            k=stage+"."+metric
+            require(prior[k]==row["sums"][k],(old,k))
+    c=np.load(old/"coefficients.npy",mmap_mode="r")
+    step=sources.members(old/"points.npz",["t"])["t"]
+    results={}
+    for label,first,second in (("R",c[:4],worker.points["R"]),("U",c[4:],worker.points["U"]),
+                               ("t",step,worker.points["t"])):
+        results[label]=dict(changed=int((first!=second).sum()),max=float(abs(first-second).max()),
+                            zero_recovered=((first!=0)&(second==0)).sum(1).tolist(),
+                            nonzero_recovered=((first==0)&(second!=0)).sum(1).tolist())
+    return results
+
+
 def row_key(f,a,s,seed,day):
     return dict(frequency=f,group=a,split=s,seed=seed,date=DATES[s][day])
 
@@ -344,6 +391,9 @@ def day_job(job):
             key=row_key(f,a,s,seed,day)
             worker=science.Day(key,info["edges"],pred,y,x)
             row=worker.compute(info["scales"],bins)
+            if PREVIOUS:
+                old=PREVIOUS[f,a]/s/str(seed)/DATES[s][day]
+                row["coordinate_review"]=compare_previous(old,worker,row)
             target=folder(f,a,s,seed,day)
             tmp=WORK/"staging"/uuid.uuid4().hex
             tmp.mkdir(parents=True)
@@ -448,6 +498,7 @@ def run():
     require(np.max(abs(science.B@science.B.T-np.eye(4)))<1e-15,"orthogonality")
     status("source_review")
     prepare()
+    preserve_previous()
     points()
     checked=reduce_all()
     status("verified",shared=180,all_model_days=1395)

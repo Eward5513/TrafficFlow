@@ -13,11 +13,19 @@ QC = dict(weight=1e-6, replay=1e-4, native=1e-4, algebra=1e-9, geometry=1e-9,
 LABELS = ("positive", "negative", "opposite", "zero")
 MOVES = ("still", "zero_still", "zero_moved", "away", "toward", "hit", "cross")
 RESULT = ("worse", "tie", "better")
-METRICS = ("I", "four", "I2", "mse")
+METRICS = ("I", "four", "I2", "mse", "O", "N0", "N1", "O2", "N02", "N12")
 
 
 def residual(z):
     return z[:, 3]-z[:, 2]-z[:, 0]+z[:, 1]
+
+
+def coordinates(e):
+    # Sum before normalizing. A BLAS dot can fuse one multiply-add and leave
+    # a nonzero low bit when the two input vehicles cancel exactly.
+    i, o, start, end = e.T
+    return np.column_stack((residual(e)/2, (i+o)/np.sqrt(2), (start+end)/np.sqrt(2),
+                            ((i-o)+(end-start))/2))
 
 
 def square(x):
@@ -70,7 +78,8 @@ class Day:
 
     def decompose(self, stage, e, h, energy):
         sums = self.sums
-        c = e @ B.T
+        c = coordinates(e)
+        self.check(stage+".basis", c-e@B.T, QC["geometry"])
         self.points[stage] = c.T.copy()
         self.check(stage+".normal", 2*c[:, 0]-h, QC["geometry"])
         self.check(stage+".reconstruct", c@B-e, QC["geometry"])
@@ -131,8 +140,8 @@ class Day:
         pre = stage+"."
         losses = dict(I=err[:, 0], four=err.mean(1), I2=e[:, 0]**2, mse=square(e)/4)
         for j, state in enumerate(STATES):
-            self.sums[pre+state] = float(err[:, j].sum())
-            self.sums[pre+state+"2"] = float(e[:, j]@e[:, j])
+            losses[state] = err[:, j]
+            losses[state+"2"] = e[:, j]**2
         for name, v in losses.items():
             self.sums[pre+name] = float(v.sum())
         self.sums[pre+"r"] = float(abs(r).sum())
@@ -157,7 +166,7 @@ class Day:
             code = (np.sign(gain["I"])*3+np.sign(gain[k])+4).astype("i1")
             self.partition(name+".trade."+k, code, [a+"_"+b for a in RESULT for b in RESULT],
                            dict(n=np.ones(N), I=gain["I"], joint=gain[k]))
-        self.points[name] = np.stack(list(gain.values()))
+        self.points[name] = np.stack([gain[k] for k in METRICS])
         return gain
 
     def geometry(self, z, p, r, raw, native):
@@ -175,15 +184,22 @@ class Day:
         for k,v in dict(normal=normal, alignment=alignment, cost=cost, plane=alignment-cost,
                         net=normal+alignment-cost, qstar=r*r/16).items():
             self.sums["geometry."+k] = float(v.sum())
-        steps = t@B[1:].T
+        # b·t = b·(p-z) for all three tangent directions. Direct differences
+        # keep exact zeros even when the equal split is not representable.
+        steps = coordinates(p-z)[:, 1:]
+        self.check("t.coordinates", steps-t@B[1:].T, QC["geometry"])
+        self.check("t.reconstruct", steps@B[1:]-t, QC["geometry"])
         self.points["t"] = steps.T.copy()
         plane = np.zeros(N)
         for j, direction in enumerate(DIRECTIONS[1:]):
             pre = "move."+direction
             c, step = self.points["R"][j+1], steps[:, j]
             # Keep exact zero and classify crossing separately from improvement.
-            gain = -2*c*step-step*step
+            gain = -step*(2*c+step)
             self.check(pre, gain-(c*c-(c+step)**2), QC["geometry"], initial)
+            self.check(pre+".actual", gain-(c*c-self.points["U"][j+1]**2), QC["geometry"], initial)
+            expected = np.where(step==0, 0, np.where(c*step>=0, -1, np.sign(2*abs(c)-abs(step))))
+            self.check(pre+".crossing", np.sign(gain)-expected)
             plane += gain/4
             code = np.select([(step==0)&(c!=0), (step==0)&(c==0), c==0, c*step>0,
                               abs(step)<abs(c), abs(step)==abs(c)], list(range(6)), 6)

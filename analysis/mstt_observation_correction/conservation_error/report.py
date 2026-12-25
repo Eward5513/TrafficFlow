@@ -62,7 +62,7 @@ def model_tables(doc, panel, details):
                for v in "RQU" for p in [c[v+".I"]]])
     doc += ["### 同头修正，正值表示改善","",
             "RQ、QU、RU 表示从首字母到末字母。净收益为修正前误差减修正后误差，正收益和损害为总量，"
-            "改善、持平、恶化按未舍入逐点损失判定。I2 是流入平方误差。"]
+            "改善、持平、恶化按未舍入逐点损失判定。I2、O2、N02、N12 分别是四个通道的平方误差。"]
     table(doc,"组 步骤 指标 平均净收益 正收益和 损害绝对和 改善 持平 恶化",
           [(a,v,k,m["mean"][pre+"net"],m["sums"][pre+"benefit"],m["sums"][pre+"damage"],
             *[pct(m["mean"][pre+t]) for t in ("better","tie","worse")])

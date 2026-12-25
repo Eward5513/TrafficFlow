@@ -28,3 +28,7 @@ python -B -u -m analysis.mstt_observation_correction.conservation_error.controll
 python -B -u -m analysis.mstt_observation_correction.conservation_error.controller --review "$WORK/review.md"
 python -B -u -m analysis.mstt_observation_correction.conservation_error.controller --confirm "$(git rev-parse HEAD)"
 ```
+
+## 精确抵消复核
+
+首轮评分对账通过后，检查 30min 测试采样 42 首日发现矩阵点积可能把严格抵消算成极小非零值。保留旧代次和回执。流量、存量先求和再除以 √2，平面方向用 bᵀt = bᵀ(p−z) 计算，并逐点对照去法向位移。严格零按新结果直接判断，未设阈值。用实际两端系数的平方差和过冲分类独立检查每个方向。重复 --run 保留来源，按新签名重建共用该运算的全部分解和汇总。coordinate_review 记录对旧版的逐日差异，R、Q32、U 的原始指标逐日要求不变。新 RQ、QU、RU 各十行，前四行顺序不变，后六行依次为 O、N0、N1 的绝对误差收益和这三项的平方误差收益。
