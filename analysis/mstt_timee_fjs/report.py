@@ -10,7 +10,7 @@ import experiment_delivery as ed
 import experiment_index as idx
 from experiment_archive import read, record, require, sha
 from MSTT.frozen.protocol import DAYS, SEEDS, FREQ
-from MSTT.fjs.protocol import GROUPS, JOBS, MODULE, checked, ctl, name, opened, product, receipt
+from MSTT.fjs.protocol import GROUPS, JOBS, MODULE, checked, ctl, name, note, opened, product, receipt
 
 
 def fmt(x):
@@ -65,6 +65,45 @@ def early(s,freeze):
     return result
 
 
+def attribution(path,review,label,core):
+    """Report contributions to network MAE and check the hourly axis against that total."""
+    metrics = review["metrics"]
+    parts = ("zero","miss","seen")
+    def change(l,r):
+        a,b = metrics[l],metrics[r]
+        delta = a["U"]["mae"]-b["U"]["mae"]
+        contributions = [a[k]["contribution"]-b[k]["contribution"] for k in parts]
+        require(abs(sum(contributions)-delta)<1e-10,(l,r))
+        return [delta,*contributions,a["positive"]["contribution"]-b["positive"]["contribution"]]
+    rows = []
+    for pair in review["pairs"]:
+        methods,kind = pair.rsplit("_",1)
+        left,right = (m+"_"+kind for m in methods.split("-"))
+        if left in metrics and right in metrics:
+            rows.append([pair,*change(left,right)])
+    for m in core:
+        rows.append([m+" Q−R2",*change(m+"_Q",m+"_R2")])
+    body = table(label+"全网误差的分区贡献","左减右 全网 真零 漏观有车 已观测有车 全部有车",rows)
+    body += ["","每格为该分区的绝对误差差额除以全网点数。前三个分区互斥，全部有车为后两个分区之和。"
+             "正值表示右侧改善。真值只用于诊断。"]
+    body += table(label+"专家责任区的独立表现","专家 MAE 对原专家平均绝对漂移 预测均值 标准差 负值率",(
+        [k,v["mae"],v["drift"],v["average"],v["std"],v["negative"]]
+        for k,v in review["branches"].items()))
+    for kind in ("Q","R2"):
+        hours = {}
+        for m in core:
+            key = m+"_"+kind
+            with np.load(path/"axes"/(key+".npz")) as axes:
+                a = axes["hours"]
+            require(a.shape==(24,7) and (a[:,0]>0).all() and a[:,0].sum()==review["n"] and
+                    abs(a[:,2].sum()/review["n"]-metrics[key]["U"]["mae"])<1e-10,key)
+            hours[m] = a[:,2]/a[:,0]
+        body += table(label+"分小时 "+kind+" 条件 MAE","小时 "+" ".join(core),(
+            [h,*[hours[m][h] for m in core]] for h in range(24)))
+    body += ["","从每日第 11 槽开始，0 时只有一个目标槽。逐小时条件 MAE 需按实际点数加权。"]
+    return body
+
+
 def appendix(s,f,z,core):
     body = [f"# {f} · 四分支融合审计","",f"[四频报告](../REPORT.md) · 批次 {s['batch']}",
             "", "日期均为 2023 年 4 月。MAE 单位为辆／路／5 分钟，每格 389,462 点。按列等权计算五抽样均值。"]
@@ -109,6 +148,9 @@ def appendix(s,f,z,core):
                                    [proof["modules"][k] for k in ("head","attention","FFN","projection")]
                                    if proof.get("modules") else None])
     body += table("阶段选轮与增益","阶段 首轮最低步 主轮 含零回退轮 主轮验证 零步减主轮 首轮末减主轮 末轮验证 秒",choices)
+    body += table("封存参数与有效权重","方法 αH αL K λ 有效H 有效L λK",(
+        [m,h,l,k,a,(1-a)*h,(1-a)*l,a*k] for m in core for h,l,k,a in [z["params"][m]]))
+    body += ["","两半各在自己的道路上混合。λ 为 0 时 K 不可辨识，λ 为 1 时两个 α 不可辨识。"]
     body += ["","第一层 P 与最终 Q 分别排序。在线训练为当轮至该步按实际样本数加权的批均值。"
              "固定回放关闭 dropout。参数按 αH、αL、K、λ 排列，P 阶段后两者不参与。"
              "裁剪按 H、L，触边按活跃标量次序统计当轮累计次数。"]
@@ -154,6 +196,7 @@ def appendix(s,f,z,core):
         body += table(label+"主对照和道路变化","左减右 左 右 差 相对% 胜平负 最差日/抽样/差 道路改善/平/退化",(
             [k,v["left"],v["right"],v["mean"],100*v["relative"],v["count"],v["worst"],v.get("roads")]
             for k,v in review["pairs"].items()))
+        body += attribution(path,review,label,core)
         body += table(label+"换回原专家及中性参数的代价","干预 干预减主轮P 干预减主轮Q 干预减主轮R2",(
             [m,*[b[m+"_"+k].mean()-b[m[:2]+"_"+k].mean() for k in ("P","Q","R2")]]
             for m in review["quality"] if m.startswith("J") and "_" in m))
@@ -215,6 +258,13 @@ def pages(s,review):
              "父代回放只读复用，完整参数与折外证书见 solve，封存决策见 seal，逐点和日期配对见 review。"]
     body += table("CPU2 联合原件","项目 相对路径 文件数 字节",(
         [k,p,receipt(k)["files"],receipt(k)["bytes"]] for k,p in s["paths"].items() if "/audits/" in p))
+    body += ["","下表为实际控制器命令和用卡进程。时钟为 Linux 启动计数，派发轮和释放轮均指调度周期。"]
+    body += table("控制器启动与恢复","UTC PID 启动时钟 提交 实际命令",(
+        [a["time"],a["pid"],a["ticks"],a["code"]," ".join(a["argv"])] for a in s["attempts"]))
+    body += table("用卡与释放","任务 PID 启动时钟 GPU UUID 派发轮 释放轮 启动UTC 释放UTC 驱动峰值MiB 退出码",(
+        [w["token"],w["pid"],w["ticks"],s["grant"][u]["index"],u,w["cycle"],w["release_cycle"],
+         w["started"],w["ended"],w.get("driver_peak"),w["exit"]]
+        for w in sorted(s["workers"].values(),key=lambda x:x["started"]) if (u:=w["gpu_uuid"])))
     prefix = f"analysis/{MODULE}/report/{s['batch']}/"
     docs = {"REPORT.md":body,**{f+"/REPORT.md":appendix(s,f,freeze["selected"][f],core) for f in FREQ}}
     return {prefix+k:("\n".join(v).strip()+"\n").encode() for k,v in sorted(docs.items())}
