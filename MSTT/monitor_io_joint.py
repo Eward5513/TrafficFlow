@@ -23,7 +23,6 @@ from MSTT.model.conservation import (
     project_joint_lower_bound,
     slice_observed_states,
 )
-from MSTT.model.conservation import _select_active_set
 
 _EPS = 1e-8
 _GATE_BINS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0000001)
@@ -34,7 +33,7 @@ def _stats(values: torch.Tensor) -> dict[str, Any]:
     finite = flat[torch.isfinite(flat)]
     if int(finite.numel()) == 0:
         return {"count": 0, "missing": True}
-    quantiles = torch.quantile(finite.detach().float().cpu(), torch.tensor([0.05, 0.5, 0.95], dtype=torch.float32))
+    quantiles = torch.quantile(finite, finite.new_tensor([0.05, 0.5, 0.95]))
     return {
         "count": int(finite.numel()),
         "mean": float(finite.mean()),
@@ -307,11 +306,10 @@ def summarize_joint_projection(
         head = raw_fp32 * projection.target_std + projection.target_mean
         equality = project_conservation(head, weights)
         states = slice_observed_states(observed_raw).float()
-        joint, info = project_joint_lower_bound(head, weights, states, caller="RunMonitor joint diagnostic")
+        trace = {}
+        joint, info = project_joint_lower_bound(head, weights, states, caller="RunMonitor joint diagnostic", trace=trace)
         lower = states.clamp_min(0)
-        choice, _feasible, _extra = _select_active_set(
-            head.detach().double(), weights.detach().double(), lower.detach().double(), atol=JOINT_FEASIBILITY_ATOL,
-        )
+        choice = trace["choice"]
     truth = truth.float()
     head_error = (head - truth).abs()
     equality_error = (equality - truth).abs()
@@ -506,6 +504,7 @@ def replay_gate_modes(model, loader, run) -> dict[str, Any]:
 
 
 def replay_joint_stages(model, loader, run, *, checkpoint: str) -> dict[str, Any]:
+    from MSTT.trainer import _day_type
     from reimplementation.common.data.sampling_seeds import iter_sampling_loaders
 
     device = run.device
@@ -519,7 +518,7 @@ def replay_joint_stages(model, loader, run, *, checkpoint: str) -> dict[str, Any
                 for batch in single:
                     moved = _move_batch(batch, device)
                     tod, dow = time_features(moved, model.config.input_window, steps_per_day=model.config.steps_per_day)
-                    hidden = model._encode(moved["x"], tod, dow)
+                    hidden = model._encode(moved["x"], tod, dow, day_type=_day_type(model, moved))
                     raw = model.head(hidden)
                     pieces.append(summarize_joint_projection(
                         model.projection, hidden[:, -1], raw, moved["x_raw"], moved["y_raw"][:, -1],
@@ -594,12 +593,13 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
         model.eval()
         with torch.enable_grad():
             tod, dow = time_features(moved, model.config.input_window, steps_per_day=model.config.steps_per_day)
-            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"))
-            final = run.criterion.denormalize(outputs["final_pred"])
-            raw = run.criterion.denormalize(outputs["raw_pred"])
+            from MSTT.trainer import _day_type
+            from MSTT.utils.losses import conservation_objective
+
+            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"),
+                                             day_type=_day_type(model, moved))
             truth = moved["y_raw"][:, -1].float()
-            coefficient = float(run.config.get("projection_raw_loss_weight", 0.5))
-            loss = (final - truth).abs().mean() + coefficient * (raw - truth).abs().mean()
+            loss, _ = conservation_objective(run.criterion, outputs, truth, run.config)
             targets = [params[name] for group in names.values() for name in group]
             grads = torch.autograd.grad(loss, targets, allow_unused=True)
     finally:
@@ -626,5 +626,5 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
             continue
         vector = torch.cat(pieces)
         report[group] = {"parameters": int(vector.numel()), "grad_l2": float(vector.norm()), "grad_rms": float(vector.square().mean().sqrt())}
-    report["note"] = "one fixed training probe; physical MAE plus the configured raw-head weight; gradients were not written back"
+    report["note"] = f"Fixed probe with {run.criterion.describe()} and configured projection objective. Read-only gradients."
     return report

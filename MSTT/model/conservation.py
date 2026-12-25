@@ -131,6 +131,7 @@ def project_joint_lower_bound(
     observed_raw: torch.Tensor,
     *,
     caller: str,
+    trace: dict | None = None,
 ) -> tuple[torch.Tensor, dict[str, int | float]]:
     """Exact active-set solution of the weighted projection onto ``a·y=0``, ``y>=L``.
 
@@ -173,6 +174,8 @@ def project_joint_lower_bound(
                 f"z={flat_z.tolist()} w={flat_w.tolist()} L={flat_l.tolist()} obs={flat_o.tolist()}"
             )
     projected = _apply_active_set(physical64, weights64, lower64, choice)
+    if trace is not None:
+        trace.update(choice=choice, second_screen=~feasible, projected64=projected.detach())
     info["recomputed_roads"] = recomputed
     info["screening_atol"] = JOINT_FEASIBILITY_ATOL
     info["recompute_atol"] = JOINT_RECOMPUTE_ATOL
@@ -233,7 +236,8 @@ class ConservationProjection(nn.Module):
         # FP32 even inside AMP: independent channel scales must not be rounded to bf16/fp16.
         with torch.autocast(device_type=raw_normalized.device.type, enabled=False):
             raw_fp32 = raw_normalized.float()
-            weights = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1)).softmax(dim=-1)
+            logits = self.mlp(torch.cat((features.float(), raw_fp32), dim=-1))
+            weights = logits.softmax(dim=-1)
             raw_physical = raw_fp32 * self.target_std + self.target_mean
             if self.joint_obs_lower_bound:
                 if observed_raw is None:
@@ -246,10 +250,14 @@ class ConservationProjection(nn.Module):
                     raise ValueError(
                         f"{caller} observed states {tuple(states.shape)} do not match predictions {tuple(raw_physical.shape)}"
                     )
+                observer = getattr(self, "joint_observer", None)
+                trace = {} if observer is not None and observer.capture else None
                 final_physical, info = project_joint_lower_bound(
-                    raw_physical, weights, states, caller=caller,
+                    raw_physical, weights, states, caller=caller, trace=trace,
                 )
                 self.last_joint_info = info
+                if observer is not None:
+                    observer.record(info, raw_fp32, raw_physical, logits, weights, states, final_physical, trace)
             else:
                 final_physical = project_conservation(raw_physical, weights)
             final_normalized = (final_physical - self.target_mean) / self.target_std

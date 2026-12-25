@@ -150,3 +150,11 @@ directories were removed from the data disk after the five-seed metrics were cop
 History2X、History2U 仅由该控制器调用。两者沿用 TimeE 的六通道输入和时间表，
 复用 A 的末槽 Value 屏蔽，单标量 flatten 头不投影。各自的 inflow 指标对应
 `target_type` 指定的人群。原观测矫正 A/B/C 的入口和矩阵保持独立。
+
+## TimeE 的四态 MSE 与观测下界
+
+单次 30min 实验 `timee_mse_joint_obs_lower_v1` 使用独立配置
+`configs/observation_model/timee_mse_joint_obs_lower_v1.json`。
+训练和评估共用四态联合投影，投影后原尺度 MSE 加 0.5 倍头部原尺度 MSE。
+动用 GPU4 前须通过[该批次的准入与恢复入口](../analysis/mstt_observation_model/README.md#timee-四态联合投影单次实验)。
+TimeE 母配置和通用排队策略维持原值。

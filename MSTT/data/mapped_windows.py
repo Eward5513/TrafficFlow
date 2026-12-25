@@ -43,8 +43,11 @@ DISK_MARGIN = 20 * (1024 ** 3)
 
 
 def cache_root() -> Path:
-    from task_runtime import scheduler_dir
+    from task_runtime import scheduler_dir, task_cache_dir
 
+    task = os.getenv("MSTT_MAPPED_CACHE_TASK")
+    if task:
+        return task_cache_dir(task) / "window_cache"
     return scheduler_dir("mstt_time_decomposition") / "window_cache"
 
 

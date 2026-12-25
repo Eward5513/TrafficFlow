@@ -3034,9 +3034,10 @@ class RunMonitor:
                 statistic_grads = []
                 losses = []
                 for index in range(4):
-                    task_loss = (final[..., index] - truth[..., index]).abs().mean() + coefficient * (
+                    error = torch.square if self.run.criterion.kind == "mse_raw" else torch.abs
+                    task_loss = error(final[..., index] - truth[..., index]).mean() + coefficient * error(
                         raw[..., index] - truth[..., index]
-                    ).abs().mean()
+                    ).mean()
                     losses.append(float(task_loss.detach()))
                     differentiated = torch.autograd.grad(
                         task_loss, [*task_params, *statistic_params], retain_graph=index < 3, allow_unused=True,

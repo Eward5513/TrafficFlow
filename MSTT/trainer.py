@@ -1198,6 +1198,9 @@ def train_step(
 ) -> tuple[float, float]:
     """One optimizer step; returns (loss, pre-clip grad norm or 0.0 without clipping)."""
     batch = move_batch(batch, run.device)
+    probe = getattr(run, "bounds_probe", None)
+    if probe is not None:
+        probe.begin_step(epoch, step_index)
     if int(epoch) == 0 and int(step_index) == 0 and hasattr(model, "_nzt"):
         model._nzt["armed"] = True
     mode = run.config.get("conservation_mode", "none")
@@ -1226,6 +1229,8 @@ def train_step(
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
+    if probe is not None:
+        probe.observe(batch, outputs, parts, optimizer)
     backward = loss
     if run.config.get("observation_mode") == "innovation":
         obs = (outputs["expected"] - batch["x"][:, -1:]).square().mean()
@@ -1234,6 +1239,8 @@ def train_step(
             raise ReimplementationError("non-finite observation loss")
         parts.update(objective_loss=loss, obs_z_mse=obs, backward_loss=backward)
     grad_scaler.scale(backward).backward()
+    if probe is not None:
+        probe.check_backward()
     if run.config.get("observation_mode") == "innovation":
         for name in ("expected", "gain"):
             parts[name + "_grad_l2"] = torch.linalg.vector_norm(torch.stack(
@@ -1345,6 +1352,8 @@ def train_step(
         if observe:
             monitor.release_update_scratch()
     grad_scaler.update()
+    if probe is not None:
+        probe.step_done(optimizer, norm, skipped, scale)
     if monitor is not None and monitor.active():
         sample_count = int(batch["y_raw"].shape[0])
         learning_rate = float(optimizer.param_groups[0]["lr"])
@@ -1383,8 +1392,9 @@ def _write_time_first_step(run: TaskRun, model: MSTT, run_dir: Path, data_sha: s
     visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
     uuid = visible if visible.startswith("GPU-") else ""
     try:
+        scope = ["-i", uuid] if hasattr(run, "bounds_probe") and uuid else []
         listed = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader"],
+            ["nvidia-smi", *scope, "--query-gpu=index,uuid", "--format=csv,noheader"],
             check=True, capture_output=True, text=True,
         )
         wanted = visible.split(",")[0].strip()
@@ -1862,6 +1872,7 @@ def train_task(
     overwrite: bool = False,
     resume: Path | None = None,
     stack_resident=None,
+    bounds_monitor=None,
 ) -> dict[str, Any]:
     config = canonical_normalization_config(dict(config))
     validate_config(config)
@@ -1916,6 +1927,8 @@ def train_task(
         raise ReimplementationError("scalar input files differ from preflight")
     run.data_file_sha256 = data_sha
     model = run.build_model()
+    if bounds_monitor is not None:
+        run.bounds_probe = bounds_monitor(run, model)
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
     resume_path = resume
@@ -2176,6 +2189,8 @@ def train_task(
             if slot_monitor is not None:
                 slot_monitor.on_resume(run, model, start_epoch)
         for epoch in range(start_epoch, epochs):
+            if bounds_monitor is not None:
+                run.bounds_probe.begin_epoch(epoch)
             if afr_runtime.direct():
                 afr_runtime.check_mount(run_dir)
             epoch_start = time.perf_counter()
@@ -2228,6 +2243,8 @@ def train_task(
                 afr_runtime.check_mount(run_dir)
             val_metrics, val_packed = run.evaluate(model, "validation", cfg.get("max_eval_batches"))
             validation_seeds = validation_seed_report(val_packed)
+            if bounds_monitor is not None:
+                run.bounds_probe.validation(val_packed["sampling_metrics"]["per_seed"])
             if stack:
                 stack_validation = val_packed["sampling_metrics"]["per_seed"]
                 if stack_resident is not None and epoch == start_epoch:
@@ -2317,6 +2334,8 @@ def train_task(
                     validation_seeds=validation_seeds,
                 )
             afr_runtime.flush()
+            if bounds_monitor is not None:
+                run.bounds_probe.end_epoch(row, epoch_start, monitor.anomalies)
             if run.routing_monitor:
                 row["epoch_total_seconds"] = time.perf_counter() - epoch_start
             _write_history(run_dir, history)
@@ -2413,6 +2432,8 @@ def train_task(
             return {"run_dir": str(run_dir), "status": "selection_ready"}
         limit = cfg.get("max_eval_batches")
         run.capture_predictions = bool(cfg.get("chunked_eval"))
+        if bounds_monitor is not None:
+            run.bounds_probe.final_pass()
         same_epoch = int(inflow_ckpt["epoch"]) == int(loss_ckpt["epoch"])
         run.capture_role = "inflow"
         inflow_sha = _file_sha256(run_dir / BEST_BY_INFLOW_FILE)
@@ -2546,6 +2567,9 @@ def train_task(
             if monitor.level >= 4:
                 monitor.on_predictions_ready(model)
             monitor.finish()
+        if bounds_monitor is not None:
+            afr_runtime.flush()
+            run.bounds_probe.finish(monitor.anomalies)
         if metadata.get("archive_protocol") == "chunked_monitor_v1":
             from MSTT.prediction_archive import verify_seed_coverage
             from MSTT.run_contract import final_status

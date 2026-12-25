@@ -66,3 +66,30 @@ remaining、active、waiting、failed 为空才完成。按原有计算粒度保
 2. 复查以上路径和依赖队列。补充报告中 X 分层与历史响应实测表，保留逐块明细。
 3. 复核清单、种子、尺度、增益锁定、日期口径、阶段回执、继承锁、续训、重放和交付。
    源码审查无待修项。设备与实测验收另见本批预检、运行和验收记录。
+
+## TimeE 四态联合投影单次实验
+
+`timee_mse_obsbounds_gpu4_v1` 只训练 `timee_mse_obsbounds_gpu4_v1_30min`，
+模型种子与训练采样均为 42。入口从同一工作树读取 TimeE 母配置，
+核对展开配置仅变更身份、`loss=mse_raw`、`joint_obs_lower_bound=true`。
+目标为末片四通道实际车辆数，观测取同一路末片前四个原始输入。
+训练 100 轮，按验证 42–46 等权流入 MAE 和总目标分别保留最早最优权重。
+正式批次首步探针在第 1、5、10、25、50、75、100 轮直接读取求解器的选择和同一计算图的梯度。
+逐轮全量记录与抽样 NPZ 在训练结果的 `monitoring/bounds/`。
+
+在 GPU4 的已授权工作树设置 `TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"` 并导出。
+此批次的唯一恢复命令为 `python -B -u -m MSTT.run_timee_bounds --resume`。
+控制目录位于正式结果树的 `operations/mstt_observation_model/timee_mse_obsbounds_gpu4_v1/`。
+只使用已有 `plan.json` 的物理 3 UUID 和已核验的 CPU2 挂载。窗口映射、缓存与临时结果均置于
+`task_runtime.task_dir(run_id)`，批次、作业及物理卡锁保留在本机控制目录。
+13 次约 5 秒间隔观测须满足均值低于 30%、P90 低于 60%、无新增 PID，
+可用显存至少 8,704 MiB 加各进程显存波动量。锁内复核后，单个训练子进程继承锁和 UUID。
+控制器观察共卡压力，必要时保留最后已提交轮再排队。首次真实退出后仍只允许物理 3。
+
+先核对 `active.json`、`status.json`、`phase.json`、`attempts/` 和 `receipts/`。
+控制器按已验收阶段接管，校验活进程、父阶段、代码和数据版本，避免重复派发。
+训练通过 `task_runtime.publish_result` 发布并单独验收。冻结回放、统计和报告均在 CPU 上执行，
+共同归档于 `audits/mstt_observation_model/timee_mse_obsbounds_gpu4_v1/products/report/all/`。
+沿用历史 E0 与 H 的同键预测，R、E、N、J、Q、QJ 使用各自同一头部，
+卡尔曼 F 迁移旧系数，V 在验证全集封存。逐采样、逐日、分层、物理与反例见统计代次。
+仅交付本批次的中文报告和实验索引行，程序不提交或推送。
