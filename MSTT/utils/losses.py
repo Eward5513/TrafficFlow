@@ -47,6 +47,7 @@ class RawScaleLoss(nn.Module):
             raise ValueError("target scaler mean/std must match and std must be positive")
         self.register_buffer("mean", mean_t, persistent=False)
         self.register_buffer("std", std_t, persistent=False)
+        self.register_buffer("supervised_nodes", None, persistent=False)
         self.kind = kind
         self.huber_delta = float(huber_delta)
         self.channel_balance = channel_balance
@@ -75,8 +76,13 @@ class RawScaleLoss(nn.Module):
         magnitude = error.abs()
         return torch.where(magnitude <= delta, 0.5 * magnitude.square(), delta * magnitude - 0.5 * delta * delta)
 
+    def select(self, elements):
+        if self.supervised_nodes is None:
+            return elements
+        return elements.index_select(-2, self.supervised_nodes)
+
     def forward(self, prediction_normalized: torch.Tensor, target_raw: torch.Tensor) -> torch.Tensor:
-        return self.elementwise(prediction_normalized, target_raw).mean()
+        return self.select(self.elementwise(prediction_normalized, target_raw)).mean()
 
     def describe(self) -> str:
         name = self.kind if self.kind != "huber_raw" else f"huber_raw_delta_{self.huber_delta:g}"

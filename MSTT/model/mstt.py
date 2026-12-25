@@ -24,7 +24,7 @@ from MSTT.model.ffn import SwiGLU
 from MSTT.model.head import PredictionHead
 from MSTT.model.conservation import ConservationProjection
 from MSTT.model.io_gate import TSFInputOutputGate
-from MSTT.model.transformer_block import build_factorized_block
+from MSTT.model.transformer_block import FFNResidual, build_factorized_block
 
 
 @dataclass
@@ -192,7 +192,7 @@ class MSTT(nn.Module):
             # Flow block first, then stock, so blocks.0 stays the traffic-flow path.
             self.blocks = nn.ModuleList([
                 build_factorized_block(config, graph),
-                build_factorized_block(config, graph),
+                FFNResidual(config) if self.shared_attention else build_factorized_block(config, graph),
             ])
             self.head = PredictionHead(
                 config.d_model, config.input_window, 2,
@@ -270,13 +270,17 @@ class MSTT(nn.Module):
 
     @property
     def parallel_tsf(self) -> bool:
-        return str(self.config.tsf_mode) == "flow_stock_parallel"
+        return self.config.tsf_mode in ("flow_stock_parallel", "flow_stock_ffn")
+
+    @property
+    def shared_attention(self) -> bool:
+        return self.config.tsf_mode == "flow_stock_ffn"
 
     def _reject_unsupported_parallel(self, config: MSTTConfig) -> None:
         """Conditions ``MSTTConfig`` can decide. Task name and forecast live in ``validate_tsf_mode``."""
         mode = str(config.tsf_mode)
-        if mode not in {"shared", "flow_stock_parallel"}:
-            raise ValueError(f"tsf_mode must be 'shared' or 'flow_stock_parallel', got {mode!r}")
+        if mode not in {"shared", "flow_stock_parallel", "flow_stock_ffn"}:
+            raise ValueError(f"unsupported tsf_mode {mode!r}")
         if mode == "shared":
             return
         reasons = []
@@ -395,8 +399,13 @@ class MSTT(nn.Module):
         if self.projection is None or self.stock_head is None:
             raise RuntimeError("flow_stock_parallel requires stock_head and the conservation projection")
         embedded = self._embed_shared(x, time_of_day, day_of_week, day_type=day_type)
-        flow_hidden = self.blocks[0](embedded)
-        stock_hidden = self.blocks[1](embedded)
+        if self.shared_attention:
+            shared = self.blocks[0].spatial_residual(embedded)
+            flow_hidden = self.blocks[0](shared, from_spatial=True)
+            stock_hidden = self.blocks[1](shared)
+        else:
+            flow_hidden = self.blocks[0](embedded)
+            stock_hidden = self.blocks[1](embedded)
         flow_raw = self.head(flow_hidden)
         stock_raw = self.stock_head(stock_hidden)
         raw = torch.cat((flow_raw, stock_raw), dim=-1)
@@ -555,6 +564,7 @@ class MSTT(nn.Module):
         if self.parallel_tsf:
             stock_proj = self.stock_head.proj
             summary.update(
+                backbone_mode=self.config.tsf_mode,
                 tsf_block_count=2,
                 branch_count=2,
                 temporal_attention_count=2,
@@ -577,6 +587,9 @@ class MSTT(nn.Module):
                 projection_feature_source="blocks.0 last hidden step",
                 hidden_fusion="none",
             )
+            if self.shared_attention:
+                summary.update(tsf_block_count=1, temporal_attention_count=1, spatial_attention_count=1,
+                               block_order=["shared:T,S", "flow:FFN", "stock:FFN"])
         if getattr(self.embedding, "identity_axis", "none") == "staged_nid_tid":
             summary["staged_parameters"] = self.staged_parameter_report()
         if getattr(self.embedding, "identity_axis", "none") == "road_week":
@@ -643,7 +656,7 @@ class MSTT(nn.Module):
         if name == "global":
             return {
                 "type": "global",
-                "branch_count": 1,
+                "branch_count": 2 if self.config.tsf_mode == "flow_stock_parallel" else 1,
                 "keys_per_query": int(self.config.num_nodes),
                 "graph_mask": False,
                 "edge_type_bias": "not_applicable",

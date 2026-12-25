@@ -427,7 +427,7 @@ _CHOICES = {
     "selection_metric": ("mean_validation_mae",),
     "amp": ("none", "bf16", "fp16"),
     "lr_scheduler": ("cosine", "none"),
-    "tsf_mode": ("shared", "flow_stock_parallel"),
+    "tsf_mode": ("shared", "flow_stock_parallel", "flow_stock_ffn"),
 }
 
 
@@ -1076,8 +1076,8 @@ def validate_tsf_mode(config: Mapping[str, Any], task: TaskSpec | None = None) -
     passes the task before it claims a GPU.
     """
     mode = str(config.get("tsf_mode") or "shared")
-    if mode not in {"shared", "flow_stock_parallel"}:
-        raise ValueError(f"tsf_mode must be 'shared' or 'flow_stock_parallel', got {mode!r}")
+    if mode not in {"shared", "flow_stock_parallel", "flow_stock_ffn"}:
+        raise ValueError(f"unsupported tsf_mode {mode!r}")
     if mode == "shared":
         return
     reasons = []

@@ -1764,7 +1764,7 @@ class RunMonitor:
                     "stock": "blocks.1.ffn.w_out.weight",
                     "note": "separate branch output projections, not one shared backbone",
                 }
-                if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel"
+                if getattr(self.model, "parallel_tsf", False)
                 else self.model.gradient_parameter if hasattr(self.model, "gradient_parameter")
                 else "blocks.0.ffn.shared.w_out.weight" if hasattr(self.model.blocks[0].ffn, "shared")
                 else "blocks.0.ffn.w_out.weight"
@@ -2175,7 +2175,7 @@ class RunMonitor:
 
     def _write_ffn_capacity(self, epoch_index: int | None, details: list[dict]) -> None:
         for detail in details:
-            if detail.get("tsf_mode") == "flow_stock_parallel":
+            if detail.get("tsf_mode") in ("flow_stock_parallel", "flow_stock_ffn"):
                 branches = detail.get("branches") or {}
                 for label in ("flow", "stock"):
                     record = branches.get(label) or {}
@@ -2236,9 +2236,10 @@ class RunMonitor:
 
         for label, block in (("flow", self.model.blocks[0]), ("stock", self.model.blocks[1])):
             bucket = captured[label]
+            attention = self.model.blocks[0] if self.model.shared_attention else block
             handles.extend((
-                block.temporal.register_forward_pre_hook(pre(bucket, "temporal_in")),
-                block.spatial.register_forward_pre_hook(pre(bucket, "spatial_in")),
+                attention.temporal.register_forward_pre_hook(pre(bucket, "temporal_in")),
+                attention.spatial.register_forward_pre_hook(pre(bucket, "spatial_in")),
                 block.ffn_norm.register_forward_pre_hook(pre(bucket, "ffn_before")),
                 block.ffn_norm.register_forward_hook(post(bucket, "ffn_in")),
                 block.ffn.register_forward_hook(post(bucket, "ffn_out")),
@@ -2286,7 +2287,7 @@ class RunMonitor:
             "date": probe["date"],
             "sample_index": probe["sample_index"],
             "target_slot": probe["target_slot"],
-            "tsf_mode": "flow_stock_parallel",
+            "tsf_mode": self.model.config.tsf_mode,
             "embedding_parts": _embedding_part_report(self.model, embedded),
             "projection_feature_source": "blocks.0 last hidden step",
             "raw_channel_order": ["inflow", "outflow", "accumulation_start", "accumulation_end"],
@@ -2313,7 +2314,11 @@ class RunMonitor:
             except Exception as exc:
                 record["ffn_capacity"] = {"applicable": False, "reason": repr(exc)}
                 self.anomalies.append(f"ffn_capacity {label} probe: {exc!r}")
-            if mechanisms or return_arrays:
+            if self.model.shared_attention and label == "stock":
+                record["attention_source"] = "shared with flow"
+                if mechanisms or return_arrays:
+                    record["response"] = self._response_report(passed["ffn_in"], moved, ffn=block.ffn)
+            elif mechanisms or return_arrays:
                 record.update(
                     temporal=_temporal_attention(block.temporal, passed["temporal_in"], self.road_index),
                     spatial=_spatial_attention(block.spatial, passed["spatial_in"], self.road_index, QUERY_TIMES),
@@ -2371,7 +2376,7 @@ class RunMonitor:
         return detail
 
     def _one_probe(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
-        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+        if getattr(self.model, "parallel_tsf", False):
             return self._one_probe_parallel(probe, return_arrays=return_arrays, mechanisms=mechanisms)
         batch = self._probe_batch(probe)
         device = self._device()
@@ -2906,7 +2911,7 @@ class RunMonitor:
             }
         return {
             "applicable": True,
-            "scope": "flow_stock_parallel",
+            "scope": self.model.config.tsf_mode,
             "units": "probe MAE",
             "probe_id": probe["probe_id"],
             "coefficient": coefficient,
@@ -2979,7 +2984,7 @@ class RunMonitor:
         }
 
     def _task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
-        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+        if getattr(self.model, "parallel_tsf", False):
             return self._parallel_task_gradient(probe)
         channels = tuple(self.run.channel_names)
         if channels != STATE_CHANNELS:
@@ -3031,6 +3036,9 @@ class RunMonitor:
                 final = self.run.criterion.final_counts(outputs)
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
+                if getattr(self.run.criterion, "supervised_nodes", None) is not None:
+                    nodes = self.run.criterion.supervised_nodes
+                    final, raw, truth = (v.index_select(-2, nodes) for v in (final, raw, truth))
                 grads = []
                 statistic_grads = []
                 losses = []

@@ -174,6 +174,8 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     raw_loss_sum = 0.0
     objective_sum = 0.0
     final_sum = 0.0
+    active_abs = 0.0
+    active = getattr(criterion, "supervised_nodes", None) is not None
     elements = 0
     samples = 0
     captured = {name: [] for name in ("pred_raw", "y_raw", "y_pred_normalized", "sample_index", "day_index", "window_start_slot", "target_slot")}
@@ -189,14 +191,20 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         physical = outputs["final_physical"] if "final_physical" in outputs else criterion.denormalize(final)
         target = batch["y_raw"].float()
         element = (physical - target).abs() if "final_physical" in outputs else criterion.elementwise(final, target)
+        if active:
+            element = criterion.select(element)
+            raw_error = criterion.select(criterion.elementwise(outputs["raw_pred"], target))
+            active_abs += float(element[..., 0].double().sum())
+            raw_loss_sum += float(raw_error.double().sum())
         loss_sum += float(element.double().sum())
         elements += int(element.numel())
-        total, parts = conservation_objective(criterion, outputs, target, config)
-        objective_sum += float(total.double()) * int(element.numel())
-        supervised_key, raw_key = _objective_keys(criterion)
-        final_sum += float(parts[supervised_key].double()) * int(element.numel())
-        if raw_key in parts:
-            raw_loss_sum += float(parts[raw_key].double()) * int(element.numel())
+        if not active:
+            total, parts = conservation_objective(criterion, outputs, target, config)
+            objective_sum += float(total.double()) * int(element.numel())
+            supervised_key, raw_key = _objective_keys(criterion)
+            final_sum += float(parts[supervised_key].double()) * int(element.numel())
+            if raw_key in parts:
+                raw_loss_sum += float(parts[raw_key].double()) * int(element.numel())
         variants = {"": physical}
         raw_physical = None
         if "raw_pred" in outputs:
@@ -263,6 +271,12 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     metrics["scaled_mae"] = float(np.mean([metrics[f"{name}_mae"] / float(std[index]) for index, name in enumerate(names)]))
     metrics["mean_channel_wape"] = float(np.mean([metrics[f"{name}_wape"] for name in names]))
     metrics["sample_count"] = samples
+    if active:
+        if elements != samples * 1152 * 4:
+            raise ValueError("active supervision denominator")
+        final_sum = loss_sum
+        objective_sum = final_sum + .5 * raw_loss_sum
+        metrics.update(active_inflow_mae=active_abs / (samples * 1152), supervised_elements=elements)
     metrics["loss"] = loss_sum / elements
     metrics["objective_loss"] = objective_sum / elements
     metrics["objective_final"] = final_sum / elements

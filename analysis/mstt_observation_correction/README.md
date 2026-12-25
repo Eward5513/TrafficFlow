@@ -1,5 +1,8 @@
 # GPU4 历史先验与单路新息修正
 
+GPU1 的 [双 FFN、双 TSF 与 Active1152](flow_stock/README.md) 独立复用四频原始 TimeE，
+另有专用配置、调度器和报告。本页下文的 A 代表历史先验。
+
 后续的 [144 项局部观测修正与 Q4 策略](local_calibration/README.md) 使用独立入口、
 逐点模型与结果目录。下文保留历史 A/B/C 实验的操作说明。
 

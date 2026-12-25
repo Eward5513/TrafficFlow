@@ -38,10 +38,24 @@ class MSTTBlock(nn.Module):
         hidden = hidden + self.dropout(self.spatial(self.spatial_norm(hidden)))
         return hidden
 
-    def forward(self, hidden: torch.Tensor) -> torch.Tensor:
-        hidden = self.spatial_residual(hidden)
+    def forward(self, hidden: torch.Tensor, *, from_spatial: bool = False) -> torch.Tensor:
+        if not from_spatial:
+            hidden = self.spatial_residual(hidden)
         hidden = hidden + self.dropout(self.ffn(self.ffn_norm(hidden)))
         return hidden
+
+
+class FFNResidual(nn.Module):
+    """Private second residual after a shared T and S pass."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.ffn_norm = nn.RMSNorm(config.d_model, eps=config.norm_eps)
+        self.ffn = SwiGLU(config.d_model, config.ffn_hidden_dim)
+        self.dropout = nn.Dropout(config.dropout)
+
+    def forward(self, hidden):
+        return hidden + self.dropout(self.ffn(self.ffn_norm(hidden)))
 
 
 def build_factorized_block(config, graph) -> MSTTBlock:

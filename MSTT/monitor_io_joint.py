@@ -574,7 +574,7 @@ def _merge_joint(pieces: list[dict[str, Any]]) -> dict[str, Any]:
 
 def module_grad_norms(model, batch, run) -> dict[str, Any]:
     """L2 of one probe loss, without writing ``parameter.grad``."""
-    if str(getattr(model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
+    if str(getattr(model.config, "tsf_mode", "shared")) in ("flow_stock_parallel", "flow_stock_ffn"):
         return {
             "applicable": False,
             "reason": "tsf_io_gate module gradients do not apply to flow_stock_parallel; branch FFN gradients are recorded separately",
@@ -594,11 +594,15 @@ def module_grad_norms(model, batch, run) -> dict[str, Any]:
         model.eval()
         with torch.enable_grad():
             tod, dow = time_features(moved, model.config.input_window, steps_per_day=model.config.steps_per_day)
-            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"))
+            from MSTT.trainer import _day_type
+            outputs = model.forward_with_aux(moved["x"], tod, dow, observed_raw=moved.get("x_raw"),
+                                             day_type=_day_type(model, moved))
             final = run.criterion.denormalize(outputs["final_pred"])
             raw = run.criterion.denormalize(outputs["raw_pred"])
             truth = moved["y_raw"][:, -1].float()
             coefficient = float(run.config.get("projection_raw_loss_weight", 0.5))
+            if getattr(run.criterion, "supervised_nodes", None) is not None:
+                final, raw, truth = (run.criterion.select(v) for v in (final, raw, truth))
             loss = (final - truth).abs().mean() + coefficient * (raw - truth).abs().mean()
             targets = [params[name] for group in names.values() for name in group]
             grads = torch.autograd.grad(loss, targets, allow_unused=True)

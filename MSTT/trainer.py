@@ -293,6 +293,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_enabled = bool(config.get("monitor_enabled", False))
     if stored_enabled != requested_enabled:
         diff["monitor_enabled"] = (stored_enabled, requested_enabled)
+    if stored.get("flow_stock") != config.get("flow_stock"):
+        diff["flow_stock"] = (stored.get("flow_stock"), config.get("flow_stock"))
     if stored.get("projection_aux") != config.get("projection_aux"):
         diff["projection_aux"] = (stored.get("projection_aux"), config.get("projection_aux"))
     if stored.get("signed_projection") != config.get("signed_projection"):
@@ -402,6 +404,8 @@ def predict_with_aux(model, batch, *, amp, device, details=None):
 
 
 def assert_conservation_checkpoint(payload, config, *, normalization_sha256=None):
+    if payload.get("config", {}).get("flow_stock") != config.get("flow_stock"):
+        raise ReimplementationError("checkpoint branch or supervision changed")
     if payload.get("config", {}).get("signed_projection") != config.get("signed_projection"):
         raise ReimplementationError("checkpoint signed projection signature differs")
     if payload.get("config", {}).get("projection_aux") != config.get("projection_aux"):
@@ -625,6 +629,9 @@ class TaskRun:
             huber_delta=float(config["huber_delta"]),
             channel_balance=str(config["channel_balance"]),
         ).to(self.device)
+        if self.config.get("flow_stock"):
+            from MSTT.flow_stock import configure_loss
+            configure_loss(self)
         self.inflow_statistics = None
         if bool(self.config.get("use_inflow_statistics_embedding", False)):
             from MSTT.data.inflow_statistics import load_statistics
@@ -883,6 +890,8 @@ class TaskRun:
         projected prediction and is not this value. Speed and snapshot count
         are not selection targets.
         """
+        if self.config.get("flow_stock", {}).get("arm") == "D":
+            return float(metrics["active_inflow_mae"])
         if selects_inflow_mae(self.task) and "inflow_mae" in metrics:
             return float(metrics["inflow_mae"])
         return float(metrics["mae"])
@@ -1267,6 +1276,8 @@ def train_step(
                     else run.criterion.denormalize(final.detach()))
         observed = batch["y_raw"][..., inflow_index].detach().float()
         error = (physical[..., inflow_index] - observed).abs()
+        if getattr(run.criterion, "supervised_nodes", None) is not None:
+            error = error.index_select(-1, run.criterion.supervised_nodes)
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
     optimizer.zero_grad(set_to_none=True)
@@ -1287,6 +1298,11 @@ def train_step(
     if aux is not None:
         aux.prepare(step_index, batch, outputs, loss)
     grad_scaler.scale(backward).backward()
+    if run.config.get("flow_stock") and epoch == step_index == 0:
+        report = gradient_report(model)
+        if report["missing"] or report["nonfinite"]:
+            raise ReimplementationError(str(report))
+        atomic_write_json(run.run_dir / "first_backward.json", report)
     if verify is not None:
         verify()
     if run.config.get("observation_mode") == "innovation":
@@ -1763,7 +1779,8 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
             if role == "inflow" and applicable:
-                _check_reloaded_metric("inflow_mae", float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
+                _check_reloaded_metric("inflow_mae", run.selection_value(validation_metrics) if cfg.get("flow_stock")
+                                       else float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
             if role == "by_loss" or (stack and same_epoch):
                 _check_reloaded_metric("objective_loss", float(validation_metrics["objective_loss"]), float(expected_loss["val_objective_loss"]))
             if validation_metrics["sample_count"] != counts["validation"]:
@@ -1945,7 +1962,7 @@ def train_task(
     protect_historical_results(planned_dir)
     stored_config = planned_dir / "resolved_config.json"
     aux_enabled = bool(config.get("projection_aux") or config.get("signed_projection"))
-    paired_projection = aux_enabled or config.get("projection_weights", "dynamic") != "dynamic"
+    paired_projection = aux_enabled or config.get("projection_weights", "dynamic") != "dynamic" or bool(config.get("flow_stock"))
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
@@ -1981,7 +1998,11 @@ def train_task(
     data_sha = cfg["stack_sha256"] if stack else train_data_sha256(
         run.data_root, run.rate, run.task, run.package["days"]["train"])
     run.data_file_sha256 = data_sha
-    model = run.build_model()
+    if cfg.get("flow_stock"):
+        from MSTT.flow_stock import aligned_model
+        model = aligned_model(run)
+    else:
+        model = run.build_model()
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
     count_enabled = cfg.get("count_projection", "E") != "E"
@@ -2052,7 +2073,10 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
-    if config.get("signed_projection"):
+    if cfg.get("flow_stock"):
+        from MSTT.flow_stock import verify_initial
+        verify_initial(run, model, optimizer)
+    elif config.get("signed_projection"):
         from MSTT.signed_projection import DirectionMonitor
         run.projection_aux = DirectionMonitor(run, model, optimizer)
     elif aux_enabled:
@@ -2114,7 +2138,7 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
-        if (cfg.get("observation_mode") or count_enabled or aux_enabled) and (
+        if (cfg.get("observation_mode") or count_enabled or aux_enabled or cfg.get("flow_stock")) and (
                 payload["config"]["run_id"] != cfg["run_id"]
                 or payload["config"].get("prior_binding") != cfg.get("prior_binding")
                 or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
@@ -2244,7 +2268,11 @@ def train_task(
         flush=True,
     )
     try:
+        if cfg.get("flow_stock"):
+            before_monitor = _rng_state(train_loader)
         monitor.prepare(snapshot_init=start_epoch == 0)
+        if cfg.get("flow_stock"):
+            _restore_rng(before_monitor, train_loader)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
             if stack:
@@ -2313,6 +2341,8 @@ def train_task(
                 count_monitor.save_checked(run.count_folder / f"epoch_{epoch:03d}.json", evidence)
                 del run.count_train, run.count_validation
             validation_seeds = validation_seed_report(val_packed)
+            if cfg.get("flow_stock"):
+                draws = val_packed["sampling_metrics"]["per_seed"]
             if stack:
                 stack_validation = val_packed["sampling_metrics"]["per_seed"]
                 if stack_resident is not None and epoch == start_epoch:
@@ -2329,6 +2359,8 @@ def train_task(
             if not np.isfinite(value) or not np.isfinite(objective_value):
                 raise ReimplementationError(f"non-finite validation selection at epoch {epoch}")
             inflow_value = float(val_metrics["inflow_mae"]) if inflow_applicable and "inflow_mae" in val_metrics else None
+            if cfg.get("flow_stock"):
+                inflow_value = value
             improved = value < best_value
             if improved:
                 best_value, best_epoch, wait = value, epoch, 0
@@ -2380,6 +2412,16 @@ def train_task(
             if paired_projection:
                 row.update(train_samples=train_samples, sample_order_sha256=order.hexdigest(),
                            rng_start_sha256=stream, rng_end_sha256=_training_stream(train_loader, run.device))
+            if cfg.get("flow_stock"):
+                roads = 1152 if cfg["flow_stock"]["arm"] == "D" else 1406
+                if (train_samples, loss_batches, batch_samples) != (5540, 347, 4):
+                    raise ReimplementationError("training window coverage")
+                row.update(train_loss=row["train_total_loss"], supervised_elements=train_samples*roads*4,
+                           tail_elements=batch_samples*roads*4, selection_roads=roads)
+                for seed, metrics in draws.items():
+                    for field in ("inflow_mae", "objective_loss", "active_inflow_mae"):
+                        if field in metrics:
+                            row[f"validation_seed_{seed}_{field}"] = metrics[field]
             if aux_enabled:
                 inflows = [validation_seeds[str(s)]["inflow_mae"] for s in cfg["evaluation_sampling_seeds"]]
                 if len(inflows) != 5 or abs(sum(inflows)/5 - value) > 1e-10:
@@ -2403,6 +2445,8 @@ def train_task(
             history.append(row)
             epochs_this_process += 1
             if monitor.active():
+                if cfg.get("flow_stock"):
+                    before_monitor = _rng_state(train_loader)
                 monitor.on_epoch_end(
                     epoch,
                     row,
@@ -2411,6 +2455,8 @@ def train_task(
                     train_samples=int(train_samples),
                     validation_seeds=validation_seeds,
                 )
+                if cfg.get("flow_stock"):
+                    _restore_rng(before_monitor, train_loader)
             afr_runtime.flush()
             if run.routing_monitor:
                 row["epoch_total_seconds"] = time.perf_counter() - epoch_start
@@ -2517,7 +2563,8 @@ def train_task(
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
         if inflow_applicable:
             _check_reloaded_metric(
-                "inflow_mae", float(val_metrics["inflow_mae"]), float(expected_inflow["selection_value"]),
+                "inflow_mae", run.selection_value(val_metrics) if cfg.get("flow_stock")
+                else float(val_metrics["inflow_mae"]), float(expected_inflow["selection_value"]),
             )
         _save_split(run, "validation", val_metrics, val_packed, bool(cfg["save_validation_predictions"]))
         expected_validation = int(run.package["sample_counts"]["validation"])
@@ -2624,7 +2671,8 @@ def train_task(
                 **conservation_settings(cfg),
                 "selection_prediction": "final",
                 "effective_selection_metric": (
-                    "val_inflow_mae" if selects_inflow_mae(run.task)
+                    "active_inflow_mae" if cfg.get("flow_stock", {}).get("arm") == "D"
+                    else "val_inflow_mae" if selects_inflow_mae(run.task)
                     else ("val_mae" if cfg.get("conservation_mode", "none") != "none" else cfg["selection_metric"])
                 ),
                 **model_reports(model),
@@ -2696,7 +2744,7 @@ def train_task(
         monitor.close()
         logger.close()
     summary = summary_from_disk(run_dir)
-    if not afr_runtime.direct() and not cfg.get("observation_mode") and not count_enabled:
+    if not afr_runtime.direct() and not cfg.get("observation_mode") and not count_enabled and not cfg.get("flow_stock"):
         merge_summary(output_root, [summary])
     print(
         f"[MSTT] done {run.task.name} {run.rate} best_epoch={best_epoch} "
