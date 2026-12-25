@@ -32,6 +32,8 @@ python -B -u -m MSTT.run_timee_fusion4 resume --compatible-from "$PREVIOUS_CODE_
 
 ## 归档与验收
 
+同一批次在 `report/<批次ID>/30min/` 下有四份相互链接的中文报告。主报告 `REPORT.md` 收录结论、关键对照、来源与 CPU2 原件位置。`validation.md` 和 `comparison_report.md` 分别展开验证和封存测试的日期配对、分组和物理指标。`full_report.md` 展开各轮训练与梯度证据。交付前核对生成的整套附表，提交后按四份文件的摘要与各条索引逐一确认。
+
 每组独立发布到对应实验的 training/seed_42 下，验证与终评各在 audit 下单独验收。联合 initial、seal、origin、score、review 分代存于 CPU2 的 audits/mstt_timee_fusion4/批次/products/report/all 下。验证期每组每轮保存五抽样四状态 final 和 raw、日期、时槽、道路、X、Y。封存主轮、验证排序、所有重标定、留日和配对策略后，回读开启回执才打开测试。验证指标和测试指标独立重读，使用另一种 FP64 代数形式和支持平面下界检查。只对验证拟合后处理。表格生成后审读原件并在 scratch 下写 reviewed.md，逐项确认索引与报告，精确本地提交后 confirm。入口不自动提交或推送。
 
 ```bash

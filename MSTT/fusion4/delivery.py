@@ -1,4 +1,5 @@
 """Independent validation, publication, test, joint evidence and reviewed narrative receipts."""
+import hashlib
 from pathlib import Path
 
 import data_root as dr
@@ -208,25 +209,44 @@ def archive_joint(s,name,fn):
         ar.atomic(scratch(s)/"tables.md",draft(s).encode())
 
 
+def reports(s,tables):
+    """Keep the reviewed conclusions, source identities and archive locations together."""
+    folder = f"analysis/{MODULE}/report/{s['batch']}/30min"
+    main = "REPORT.md"
+    sections = [("validation.md","验证逐点汇总"),("comparison_report.md","测试逐点汇总"),
+                ("full_report.md","训练轨迹和梯度")]
+    offsets = [tables.index("\n## "+title+"\n") for _,title in sections]+[tables.index("\n## 原件与资源\n")]
+    require(offsets==sorted(offsets),"unexpected appendix layout")
+    reviewed = (scratch(s)/"reviewed.md").read_text().strip()
+    links = " · ".join(f"[{title}]({file})" for file,title in sections)
+    pages = {main:reviewed+"\n\n"+links+"\n\n"+tables[:offsets[0]].strip()+"\n\n"+tables[offsets[-1]:].strip()}
+    for i,(file,title) in enumerate(sections):
+        body = tables[offsets[i]:offsets[i+1]].strip().removeprefix("## "+title+"\n").lstrip()
+        pages[file] = (f"# TimeE 四分支融合 30min · {title}\n\n"
+                       f"批次 `{s['batch']}` · [主报告与原件位置]({main})\n\n"+body)
+    # The external register stores sorted keys. Keep index link order stable on reread.
+    return {f"{folder}/{k}":(v.rstrip()+"\n").encode() for k,v in sorted(pages.items())}
+
+
 def deliver(s,confirm):
     require(s["status"]=="verified" and s["peak"]<=4 and s["observed"]>0 and not s["pending"]
             and not any(w["status"] in ("dispatch","running") for w in s["workers"].values()),"unfinished")
     from analysis.mstt_timee_fusion4.tables import draft
     tables = (scratch(s)/"tables.md").read_text()
     require(tables==draft(s),"draft changed")
-    text = (scratch(s)/"reviewed.md").read_text().strip()+"\n\n"+tables
-    target = f"analysis/{MODULE}/report/{s['batch']}/30min/REPORT.md"
+    pages = reports(s,tables)
+    expected = {k:hashlib.sha256(data).hexdigest() for k,data in pages.items()}
     result = {}
     for name,path in s["paths"].items():
         rec = receipt(name)
         if confirm:
             item = idx.event("training" if name.endswith("_training") else "audit",path,s["batch"])
             item["commit"] = idx.head()
-            require(item["reports"]=={target:sha(dr.code_root()/target)} and ed.accepted(item,committed=True),name)
+            require(item["reports"]==expected and ed.accepted(item,committed=True),name)
             idx.save(item)
         else:
             require(ar.verify(rec)==product(s,name),name)
-            item = update(s,name,ticket=rec,report={target:text.encode()})
+            item = update(s,name,ticket=rec,report=pages)
         result[name] = dict(key=item["key"],receipt=rec,commit=item["commit"])
     record(control()/("delivery.json" if confirm else "reviewed.json"),result)
-    print(target,len(result),idx.head())
+    print(sorted(pages),len(result),idx.head())
