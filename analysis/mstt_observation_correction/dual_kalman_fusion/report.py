@@ -34,7 +34,7 @@ def gain(cell):
 def leading(doc,results,locks,freqs):
     doc.extend(["## 流入 MAE 与同口径收益", "",
                 "每格收益为参考减候选，正值改善，括号是相对参考降幅。单位为辆/5 分钟。"
-                "末行 λ 仅列分频参数均值，未用它评分。", ""])
+                +("末行 λ 仅列分频参数均值，未用它评分。" if "all" in freqs else ""), ""])
     for s,label in (("test","测试"),("validation","验证")):
         for mode in MODES:
             doc.extend(["### "+label+(" · X4" if mode else " · 无下界"),""])
@@ -101,9 +101,14 @@ def results_table(doc,r):
         [a,pct(m[a+".active"]),*[vec((m[a+"."+field+"."+k] for k in keys),fmt) for keys in
              (STATES,("start","end")) for field,fmt in (("rate",pct),("lift",num))],
          vec(m[a+".comp."+k] for k in STATES[2:]),num(m[a+".N1"]-m[a[0]+".N1"])] for a in ARMS if a.endswith("-X4")))
+    doc.extend(["对同一组逐点核 X4 的两项流量绝对误差和四态等权绝对误差均不增加。"
+                "以下按通道绝对误差变化取平均，严格大于零含 FP64 尾差。单独的存量误差及平方误差没有此保证。",""])
+    table(doc,"组 四态严格增加数 最大增加量 超1e−9数 最大守恒变化",(
+        [a,int(r["sums"][a+".worse_strict"]),num(v["max"]),v["over"],num(r["qc"][a+".balance"]["max"])]
+        for a in ARMS if a.endswith("-X4") for v in [r["qc"][a+".four"]]))
     doc.extend(["### 配对收益","", "U→A 单列为原修正收益。标 X4 的两端均用同一规则。",""])
     table(doc,"对照 流入及相对收益 流出及相对收益 N0 N1 四态MAE 四态MSE M的MAE",(
-        [pair[:1]+"→"+pair[1:],gain(v["I"]),gain(v["O"]),*[num(v[k]["gain"]) for k in ("N0","N1","four","mse","M")]]
+        [pair[0]+pair[2:]+"→"+pair[1:],gain(v["I"]),gain(v["O"]),*[num(v[k]["gain"]) for k in ("N0","N1","four","mse","M")]]
         for pair in ("UA",*(k+mode for mode in MODES for k in PAIRS)) for v in (r["contrasts"][pair],)))
     table(doc,"X4收益减原收益 I O N0 N1 四态",(
         [k,*[num(v[j]) for j in (*STATES,"four")]] for k,v in r["interaction"].items()))
@@ -182,6 +187,15 @@ def strata(doc,r):
     doc.extend(["### 逐维分层", "", "观测位序为流入、流出，0 表示零，1 表示正。分歧按绝对 d 的固定车辆数区间分层。"
         "A 偏差取无下界的流入。所有比较和口径共用掩码，逐维闭合。真值层只作解释。"
         "下表层内 MAE 与差用层分母，正贡献 / 损害 / 净贡献用全体分母。流出和四态的同样统计保存在 summary.json 的 layers。",""])
+    rows = []
+    for mode in MODES:
+        for pair in FOCUS:
+            v = r["layers"]["truth."+pair+mode]
+            net = v["I.net"]
+            rows.append([pair+mode,num(net[-1]/r["n"]),pct(ratio(net[-1],sum(net))),
+                         num(ratio(sum(net[:-1]),sum(v["n"][:-1])))])
+    doc.extend(["先看高流量尾部。占净收益比例超过 100% 表示其余点合计反向，分母接近零时应看绝对量。",""])
+    table(doc,"对照 至少20辆贡献 占净收益 其余点层内收益",rows)
     for mode in MODES:
         for pair in FOCUS:
             rows = []
@@ -271,6 +285,13 @@ def render(review,base,plan,ev,results):
             doc = [f"# {f} 的双路卡尔曼修正与流入误差","","[总报告](../REPORT.md)",""]
             leading(doc,results,locks,[f])
             v = results[f]["test"]
+            val = results[f]["validation"]
+            c = v["contrasts"]
+            doc.extend([f"本频 A→D 验证收益 {num(val['contrasts']['AD']['I']['gain'])}，"
+                        f"测试 {c['AD']['I']['matrix']['wins']}/25 个采样日改善，留一日最小收益 "
+                        f"{num(c['AD']['I']['loo']['low'])}。D→E 验证收益 "
+                        f"{num(val['contrasts']['DE']['I']['gain'])}，测试 {c['DE']['I']['matrix']['wins']}/25 个采样日改善。"
+                        f"加 X4 后 D→E 测试收益 {num(c['DE-X4']['I']['gain'])}。",""])
             doc.extend(["本频测试 A→D / A→E / D→E 的流出收益 "
                         +vec(v["contrasts"][k]["O"]["gain"] for k in FOCUS)+"，X4 后 "
                         +vec(v["contrasts"][k+"-X4"]["O"]["gain"] for k in FOCUS)+"。",""])
