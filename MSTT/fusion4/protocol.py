@@ -1,6 +1,7 @@
 """Pinned GPU1 cohort. Test windows and test predictions require the archived opening."""
 import hashlib
 import os
+from contextvars import ContextVar
 from pathlib import Path
 
 import data_root as dr
@@ -17,10 +18,11 @@ GROUPS, ROLES = "ABCD", "TRHL"
 DATASET = "variable_30min_p5_p15"
 PICKS = {"I": "best_checkpoint.pt", "J": "best_by_loss_checkpoint.pt", "last": "last_checkpoint.pt"}
 LIMIT = 4
+CONTROLLER = ContextVar("fusion4_controller", default="timee_fusion4_30min_v1")
 
 
 def control():
-    return rt.scheduler_dir("timee_fusion4_30min_v1")
+    return rt.scheduler_dir(CONTROLLER.get())
 
 
 def work(job):
@@ -32,6 +34,9 @@ def scratch(s):
 
 
 def progress(key, **data):
+    if CONTROLLER.get() != "timee_fusion4_30min_v1":
+        data["role"] = key
+        key = os.environ["FUSION_WORK_KEY"]
     row = dict(time=idx.timestamp(), pid=os.getpid(), key=key, **data)
     record(control()/"progress"/(key+".json"), row)
     print(row, flush=True)
@@ -73,8 +78,14 @@ def settings(s,g):
     return cfg
 
 
-def receipt(name):
-    return read(control()/"receipts"/(name+".json"))
+def receipt_path(name,s=None):
+    if s and s.get("frequency") and name!="seal":
+        name = s["frequency"]+"_"+name
+    return control()/"receipts"/(name+".json")
+
+
+def receipt(name,s=None):
+    return read(receipt_path(name,s))
 
 
 def product(s, name):
@@ -83,7 +94,7 @@ def product(s, name):
 
 def sealed(s,name,member):
     p = product(s,name)/member
-    rec = receipt(name)
+    rec = receipt(name,s)
     marker = ar.cpu_root()/rec["receipt"]
     require(rec["path"]==s["paths"][name] and sha(marker)==rec["sha256"]
             and read(marker)["files"][member]["sha256"]==sha(p),p)
@@ -98,6 +109,9 @@ def initial_values(s):
 
 
 def opened(s):
+    if "cohort" in s:
+        from .extension import barrier
+        return barrier(s)
     z = sealed(s,"seal","freeze.json")
     token = sealed(s,"seal","opening.json")
     require(token["sha256"]==sha(product(s,"seal")/"freeze.json") and token["utc"]>z["utc"]
@@ -183,10 +197,10 @@ def build(cfg, identity):
     return nets, table, scale
 
 
-def provenance(k,root,revision):
+def provenance(k,root,revision,freq="30min"):
     ops = ar.cpu_root()/ar.RESULTS/"operations"
     if k=="R":
-        path = ops/"mstt_observation_correction/timee_obs_correction_gpu4_v1/receipts/A_30min/train.json"
+        path = ops/f"mstt_observation_correction/timee_obs_correction_gpu4_v1/receipts/A_{freq}/train.json"
         req = read(path)["request"]
         sources = req["sources"]["training"]
         require(req["run_id"]==root.name and all(
@@ -195,11 +209,13 @@ def provenance(k,root,revision):
                       "MSTT/configs/observation_correction/matrix.json")), path)
         basis = "original source hashes"
     elif k=="T":
-        path = ops/"mstt_time_decomposition/receipts/E_30min_a2.json"
+        path = ops/f"mstt_time_decomposition/receipts/E_{freq}_a2.json"
         require(root.name in read(path)["argv"] and read(path)["exit_code"]==0 and
                 hashlib.sha256(idx.git("show",revision+":MSTT/configs/time_decomposition/tod_jointhour.json")
                                ).hexdigest()==sha(BASE),path)
         basis = "inferred from 2026-12-09 03:12 launch, configuration and Git timeline, no recorded HEAD"
+        if freq!="30min":
+            basis = "inferred from E queue, configuration and Git timeline, no recorded HEAD"
     else:
         path = root/"selection.json"
         require(read(path)["code"]==revision and read(root/"initialization.json")["from_scratch"], k)
@@ -212,7 +228,7 @@ def mapped_check(s,identity,split):
     from MSTT.data.dataset import input_scaler
     from MSTT.config import task_spec
     from MSTT.time_calendar import load_calendar
-    cfg = configuration(s["jobs"]["D"])
+    cfg = configuration(s["jobs"]["A"])
     mu,std = input_scaler(Path(cfg["data_root"]),RATE,task_spec(TASK))
     result,truth = {},{}
     for seed in ([42] if split=="train" else SEEDS):
@@ -225,7 +241,7 @@ def mapped_check(s,identity,split):
             x,y = d.x_raw[sl],d.y_raw[sl,0]
             cal = load_calendar()[day]
             require((meta["date"],meta["sampling_seed"],meta["dataset_id"],meta["observation_key"],
-                     meta["split"],meta["definition_sha256"])==(day,seed,DATASET,RATE,split,cfg["definition_sha256"])
+                     meta["split"],meta["definition_sha256"])==(day,seed,cfg["dataset_id"],RATE,split,cfg["definition_sha256"])
                     and np.all(d.day_type[sl]==int(cal["arranged_rest"])) and np.all(d.day_index[sl]%7==int(cal["dow"]))
                     and np.array_equal(x[1:,:11],x[:-1,1:]) and np.isfinite(y).all()
                     and truth.setdefault(day,digest(y))==digest(y) and (x[:,-1,:,0]>=0).all()
@@ -246,7 +262,7 @@ def authenticate(s):
     from MSTT.high703.protocol import plan
     from MSTT.run_contract import history_rows, training_evidence
     from reimplementation.common.experiment_protocol import libcity_cosine_lr
-    job = s["jobs"]["D"]
+    job = s["jobs"]["A"]
     cfg = configuration(job)
     progress("all",phase="authenticate four parents and opaque hashes")
     identity = inspect(job,plan(),defer_test=True)
@@ -254,9 +270,10 @@ def authenticate(s):
             and len(identity["windows"])==130,"axes")
     identity.update(parents={},refs={})
     cpu = ar.cpu_root()
-    old = history_identity()["runs"]["30min"]
+    old = history_identity()["runs"][job["freq"]]
     for k,(exp,run,e,h,pin,revision) in s["plan"]["parents"].items():
-        root = path_for(DATASET,exp,run,old[{"T":"E","R":"A"}[k]]["path"] if k in "TR" else None)
+        original = old[{"T":"E","R":"A"}[k]] if k in "TR" else None
+        root = path_for(job["dataset_id"],exp,run,original["path"] if original else None)
         rel = str(root.relative_to(cpu))
         marker = ar.REGISTRY/"objects"/ar.identifier(rel)/"verified.json"
         rec = dict(path=rel,receipt=str(marker),sha256=pin)
@@ -266,8 +283,23 @@ def authenticate(s):
         rt.metadata_complete(root)
         meta = read(root/"run_metadata.json")
         saved = read(root/"resolved_config.json")
-        ok,msg = training_evidence(root,history_rows(root),100,run)
+        rows = history_rows(root)
+        ok,msg = training_evidence(root,rows,100,run)
         require(ok,msg)
+        if "frequency" in s:
+            require(len(rows)==100 and min(rows,key=lambda r:r["selection_value"])["epoch"]==e-1
+                    and saved["train_sampling_seed"]==saved["model_seed"]==42 and
+                    saved["evaluation_sampling_seeds"]==SEEDS and meta["data_file_sha256"]==identity["train_sha256"]
+                    and saved["run_id"]==run and saved["experiment_id"]==exp,(k,root))
+            if original:
+                require([original[x] for x in ("run","experiment","checkpoint","epoch_zero_based","config","metadata")]
+                        ==[run,exp,h,e-1,files["resolved_config.json"]["sha256"],files["run_metadata.json"]["sha256"]],root)
+            else:
+                selection = read(root/"selection.json")
+                require(selection["winners"]["I"]==h and selection["epochs"]["I"]==e-1
+                        and selection["history"]==sha(root/"training_history.json")
+                        and any(rel in line and str(marker) in line for line in
+                                (PROJECT/idx.INDEX).read_text().splitlines()),root)
         require(files["best_checkpoint.pt"]["sha256"]==h==read(root/"archive_acceptance.json")["checkpoint_sha256"]
                 and meta["best_epoch"]==e-1 and meta["epochs_executed"]==100 and not meta["smoke"]
                 and meta["sample_counts"]==COUNTS and saved["task"]==TASK and saved["penetration"]==RATE
@@ -277,7 +309,7 @@ def authenticate(s):
                 and saved["calendar_sha256"]==identity["sources"]["calendar"],k)
         identity["parents"][k] = dict(file=str(root/"best_checkpoint.pt"),run=run,experiment=exp,
             epoch_zero_based=e-1,checkpoint=h,path=rel,config=files["resolved_config.json"]["sha256"],
-            source=provenance(k,root,revision))
+            source=provenance(k,root,revision,job["freq"]))
         progress("all",phase="verified",parent=k,epoch=e,sha=h)
     nets,table,_ = build(cfg,identity)
     cls = table["road_class_id"]

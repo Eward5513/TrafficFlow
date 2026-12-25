@@ -8,7 +8,7 @@ import experiment_delivery as ed
 import experiment_index as idx
 import task_runtime as rt
 from .protocol import (COUNTS, DAYS, GROUPS, MODULE, PICKS, SEEDS, control, inputs, opened, product,
-                       read, receipt, record, require, scratch, sha, stable, work)
+                       read, receipt, receipt_path, record, require, scratch, sha, stable, work)
 
 
 def update(s,name,detail=None,*,ticket=None,fail=False,report=None):
@@ -19,12 +19,25 @@ def update(s,name,detail=None,*,ticket=None,fail=False,report=None):
     with ar.locked(idx.control()/(item["key"]+".lock")):
         item = idx.event(kind,path,s["batch"])
         g = name.split("_")[0]
-        jobs = [s["jobs"][g]] if g in GROUPS else list(s["jobs"].values())
-        sources = " + ".join(s["plan"]["parents"][k][1] for k in "TRHL")
+        jobs = [s["jobs"][g]] if g in s["jobs"] else list(s["jobs"].values())
+        joint = "frequencies" in s and "frequency" not in s
+        sources = ("、".join(j["run_id"] for j in jobs) if joint else
+                   " + ".join(s["plan"]["parents"][k][1] for k in "TRHL"))
         item["identity"] = f"GPU1 · Fusion4 · {name} · {s['generation']}"
         item["conditions"] = ("variable_30min_p5_p15 · physical_independent_fcd_v1 · MSTT · AllSpC2All · "
                              "in_all_sp_c__out_all · p5_p15 · 模型/抽样/日程 42 · 评估 42–46")
         item["runs"] = " · ".join([j["result_rel"] for j in jobs]+[sources])
+        if joint:
+            item["identity"] = f"GPU1 · Fusion4 A · 联合 {name} · {s['generation']}"
+            item["conditions"] = item["conditions"].replace("variable_30min","variable_{1h,2h,day}")
+            item["conditions"] += " · timee_fusion4_a_v1 · 30min 只读复用 "+s["plan"]["reuse"]["batch"]
+        elif "frequency" in s:
+            f = s["frequency"]
+            item["identity"] = f"GPU1 · Fusion4 A · {f} · {name} · {s['generation']}"
+            item["conditions"] = item["conditions"].replace("variable_30min", "variable_"+f)
+            if f=="30min":
+                item["identity"] += " · 只读复用 "+s["plan"]["reuse"]["batch"]
+            item["conditions"] += " · timee_fusion4_a_v1"
         if training:
             item.update(result_rel=path,linked_audit_status=" · ".join(jobs[0][k] for k in ("validation","test")))
         if detail:
@@ -71,7 +84,7 @@ def finish(s,name,root,extra):
         require(meta["batch"]==s["batch"] and meta["input_sha"]==s["input_sha"] and meta["plan"]==s["plan"],dest)
     rec = ar.archive(root,s["paths"][name],meta)
     require(ar.verify(rec)==dest,dest)
-    stable(control()/"receipts"/(name+".json"),rec)
+    stable(receipt_path(name,s),rec)
     update(s,name,"科学核验与 CPU2 原位验收通过",ticket=rec)
 
 
@@ -130,7 +143,7 @@ def publish(s,g):
                epochs_executed=10,updates=3470,best_epoch=sel["epochs"]["I"],epoch_basis=1,model_seed=42,
                train_sampling_seed=42,schedule_seed=42,evaluation_sampling_seeds=SEEDS,sample_counts=COUNTS,
                task="AllSpC2All",physical_definition_version="independent_fcd_v1",smoke=False,per_model=699464,
-               parents=inputs(s)["parents"],initial=receipt("initial"),terminal_audit=j["test"],**j))
+               parents=inputs(s)["parents"],initial=receipt("initial",s),terminal_audit=j["test"],**j))
     inventory = ar.snapshot(root)
     stable(scratch(s)/"manifests"/(run+".json"),inventory)
 
@@ -138,14 +151,14 @@ def publish(s,g):
         rt.metadata_complete(folder)
         metadata = read(folder/"run_metadata.json")
         require(metadata["selection"]==sel and all(metadata[k]==v for k,v in j.items())
-                and metadata["initial"]==receipt("initial") and ar.snapshot(folder)==inventory,folder)
+                and metadata["initial"]==receipt("initial",s) and ar.snapshot(folder)==inventory,folder)
 
     final = rt.publish_result(run,j["result_rel"],contract=contract,cleanup=False)
     status = rt.read_publish_status(run)
     rec = status["training_archive"]
     require(status["phase"]=="published" and status["experiment_index"]=="written" and ar.verify(rec)==final
             and read(dr.output_root()/rec["receipt"])["files"]==inventory,run)
-    stable(control()/"receipts"/(g+"_training.json"),rec)
+    stable(receipt_path(g+"_training",s),rec)
     update(s,g+"_training","发布完成且 CPU2 完整核验",ticket=rec)
     stage = scratch(s)/(g+"_validation")
     if not product(s,g+"_validation").exists():
@@ -172,7 +185,7 @@ def terminal(s,g):
     extra = dict(group=g,epoch=epoch,parents=inputs(s)["parents"],seal=receipt("seal"),
                  runs=[v["path"] for v in inputs(s)["refs"].values()])
     if g!="0":
-        extra.update(training=receipt(g+"_training"),validation=receipt(g+"_validation"),selection=z["selected"][g])
+        extra.update(training=receipt(g+"_training",s),validation=receipt(g+"_validation",s),selection=z["selected"][g])
         extra["runs"].append(s["jobs"][g]["result_rel"])
     finish(s,name,root,extra)
 

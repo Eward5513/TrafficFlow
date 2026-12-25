@@ -20,9 +20,9 @@ import task_runtime as rt
 from MSTT.run_time_decomposition import cmdline, start_ticks, rss_bytes
 from MSTT.run_timee_flow_specialists12 import descendants, lock_inventory
 from MSTT.fusion4.devices import Admission, bind, inventory, pressure, visible_devices, external_load
-from MSTT.fusion4.protocol import (BASE, BRANCH, DATASET, GROUPS, LIMIT, MODULE, PLAN, PROJECT, authenticate,
+from MSTT.fusion4.protocol import (BASE, BRANCH, CONTROLLER, DATASET, GROUPS, LIMIT, MODULE, PLAN, PROJECT, authenticate,
                                 control, design, product, read, record, require, scratch, sha, work)
-from MSTT.fusion4.delivery import note, terminal, publish, archive_joint
+from MSTT.fusion4.delivery import note as original_note, terminal, publish, archive_joint
 
 ENTRY = "MSTT.run_timee_fusion4"
 GPU = ("parent","fit","test")
@@ -39,25 +39,32 @@ def source():
     require(rt.tasks_root().is_relative_to(dr.tmp_root()) and
             not idx.git("diff","--name-only","HEAD","--","MSTT","reimplementation/common","analysis/"+MODULE,
                         "analysis/mstt_timee_as_fusion4","data_root.py","task_runtime.py","experiment_archive.py"),"uncommitted source or local scratch")
-    return dict(roots=dr.runtime_roots(),mount=os.environ["TRAFFICFLOW_CPU2_MOUNT_SOURCE"],
-                python=sys.executable,plan=sha(PLAN),base=sha(BASE),cap=LIMIT)
+    sig = dict(roots=dr.runtime_roots(),mount=os.environ["TRAFFICFLOW_CPU2_MOUNT_SOURCE"],
+               python=sys.executable,plan=sha(PLAN),base=sha(BASE),cap=LIMIT)
+    if CONTROLLER.get()!="timee_fusion4_30min_v1":
+        from MSTT.fusion4.extension import CONFIG
+        sig.update(extension=sha(CONFIG),control=str(control()))
+    return sig
 
 
-def initial(visible,baseline):
+def initial(visible,baseline,extension=None):
     require(baseline==idx.git("rev-parse","origin/"+BRANCH).decode().strip(),baseline)
     idx.git("merge-base","--is-ancestor",baseline,idx.head())
-    batch = dr.new_run_id(MODULE, DATASET)
+    batch = dr.new_run_id(MODULE, extension.QUEUE if extension else DATASET)
     generation = time.strftime("%Y%m%dT%H%M%SZ",time.gmtime())+"_"+idx.head()[:10]
-    p,jobs,paths = design(batch,generation)
+    p,jobs,paths = (extension.design if extension else design)(batch,generation)
     require(all(not (ar.cpu_root()/rel).exists() for rel in paths.values()) and
             all(not work(j).exists() for j in jobs.values()) and not (control()/"receipts").exists(),batch)
     root = rt.begin_task("fusion4_"+batch)
     for pth in (root,ar.cpu_root()):
-        require(shutil.disk_usage(pth).free>140*(1<<30) and os.statvfs(pth).f_favail>20000,pth)
-    return dict(batch=batch,generation=generation,scratch=str(root),jobs=jobs,paths=paths,plan=p,
+        require(shutil.disk_usage(pth).free>(230 if extension else 140)*(1<<30) and os.statvfs(pth).f_favail>20000,pth)
+    s = dict(batch=batch,generation=generation,scratch=str(root),jobs=jobs,paths=paths,plan=p,
                 revision=idx.head(),base=baseline,code=idx.head(),started=idx.timestamp(),cycle=0,
                 inventory=inventory(),visible=sorted(visible),locks=lock_inventory(visible),signature=source(),phase="initial",
                 first_exit=None,workers={},done=[],attempts=[],contention=0,peak=0,observed=0)
+    if extension:
+        extension.initialize(s)
+    return s
 
 
 def active(s):
@@ -70,6 +77,9 @@ def active(s):
 
 
 def pending(s):
+    if "frequencies" in s:
+        from MSTT.fusion4.extension import pending as ready
+        return ready(s)
     done = set(s["done"])
     for act in ("check","initial","seal","prepare_test","score","review"):
         if act+":all" in done:
@@ -87,13 +97,25 @@ def pending(s):
     return []
 
 
+def note(s,w):
+    if "frequencies" in s:
+        from MSTT.fusion4.extension import note as event
+        return event(s,w)
+    original_note(s,w)
+
+
 def invoke(s,w):
     act,g = w["action"],w["key"]
     if act in GPU:
         bind(w,s)
+    else:
+        require(os.environ["CUDA_VISIBLE_DEVICES"]=="","CPU isolation")
+    if "frequencies" in s:
+        from MSTT.fusion4.extension import invoke as run
+        return run(s,w)
+    if act in GPU:
         from MSTT.fusion4.training import execute
         return execute(s,w)
-    require(os.environ["CUDA_VISIBLE_DEVICES"]=="","CPU isolation")
     if act=="check":
         authenticate(s)
     elif act=="terminal":
@@ -116,6 +138,7 @@ def worker(token):
             break
         time.sleep(.2)
     active(s)
+    require(("frequencies" in s)==(CONTROLLER.get()!="timee_fusion4_30min_v1"),"entry mismatch")
     require(w["status"]=="running" and w["pid"]==os.getpid()==os.getpgrp()
             and start_ticks(os.getpid())==w["ticks"] and s["code"]==w["code"]==idx.head()
             and os.environ["TRAFFICFLOW_BATCH_ID"]==s["batch"] and os.environ["CUDA_VISIBLE_DEVICES"]==w["gpu_uuid"]
@@ -237,8 +260,12 @@ class Queue:
             print(w["ended"],token,w["status"],flush=True)
             if good:
                 if act=="check":
-                    f = scratch(s)/"inputs.json"
-                    s.update(input_sha=sha(f),lr=read(f)["lr"])
+                    if "frequencies" in s:
+                        f = scratch(s)/g/"inputs.json"
+                        s["input_sha"][g],s["lr"][g] = sha(f),read(f)["lr"]
+                    else:
+                        f = scratch(s)/"inputs.json"
+                        s.update(input_sha=sha(f),lr=read(f)["lr"])
                 s["done"].append(act+":"+g)
             elif not retry:
                 self.failed.append(token)
@@ -257,12 +284,12 @@ class Queue:
         fds = [choice[0].fileno()] if choice else []
         require((action in GPU)==bool(u) and (not u or (u in self.visible-held and len(held)<LIMIT)),key)
         token = f"{action}-{key}-{len(s['workers']):03d}"
-        argv = [sys.executable,"-B","-u","-m",ENTRY,"worker",token]
+        argv = [sys.executable,"-B","-u","-m",s.get("entry",ENTRY),"worker",token]
         log = scratch(s)/"logs"/(token+".log")
         log.parent.mkdir(parents=True,exist_ok=True)
         env = dict(rt.runtime_env(task_id="fusion4_"+s["batch"]),CUDA_VISIBLE_DEVICES=u,TRAFFICFLOW_BATCH_ID=s["batch"],
                    FUSION_BUDGET=json.dumps(budget),FUSION_TOKEN=token,PYTHONHASHSEED="42",CUBLAS_WORKSPACE_CONFIG=":4096:8",
-                   OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",NUMEXPR_NUM_THREADS="1")
+                   FUSION_WORK_KEY=key,OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",NUMEXPR_NUM_THREADS="1")
         w = dict(key=key,action=action,token=token,argv=argv,status="dispatch",started=idx.timestamp(),
                  fds=fds,gpu_uuid=u,lock=s["locks"].get(u),budget=budget,model=budget.get("model"),
                  code=s["code"],cycle=s["cycle"],phase=s["phase"],log=str(log))
@@ -327,7 +354,9 @@ class Queue:
         require(not self.failed and not pending(s) and s["first_exit"] and 0<s["observed"]<=s["peak"]<=LIMIT,s["status"])
 
 
-def main():
+def main(extension=None):
+    if extension:
+        CONTROLLER.set(extension.QUEUE)
     parser = argparse.ArgumentParser()
     parser.add_argument("action",choices=("start","resume","status","worker","deliver","confirm"))
     parser.add_argument("token",nargs="?")
@@ -347,6 +376,8 @@ def main():
     with (control()/"batch.lock").open("a+") as f:
         fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if args.action in ("deliver","confirm"):
+            if extension:
+                return extension.deliver(read(path),args.action=="confirm")
             from MSTT.fusion4.delivery import deliver
             return deliver(read(path),args.action=="confirm")
         sig = source()
@@ -354,10 +385,12 @@ def main():
         require(visible,"no authorized GPUs")
         if args.action=="start":
             require(not path.exists(), "use resume")
-            s = initial(visible,args.baseline)
+            s = initial(visible,args.baseline,extension)
             record(path,s)
         else:
             s = read(path)
+            if extension:
+                extension.reconcile(s)
             require(sig==s["signature"] and s.get("status")!="verified","incompatible resume")
             if s["code"]!=idx.head():
                 require(args.compatible_from==s["code"],"review compatibility")

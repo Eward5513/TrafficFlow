@@ -23,6 +23,7 @@ TIE = 1e-10
 
 
 def initial(s,out):
+    old_parameters = list(PARAMETERS[s.get("frequency","30min")][:3])
     ident = inputs(s)
     data = windows(s,settings(s,"A"),ident,"train",42)
     record(out/"inputs.json",ident)
@@ -60,12 +61,13 @@ def initial(s,out):
     progress("all",phase="training LAD",c=c)
     fit = solve(p,r,x,y,c,certify=True)
     # Old parameters are read only after the training-only solution is fixed.
-    old = [float(abs((1-OLD[2])*p+OLD[2]*(r+OLD[1]*(x-(1-v)*r))-y).mean()) for v in (OLD[0],c)]
+    original_c,k,w = old_parameters
+    old = [float(abs((1-w)*p+w*(r+k*(x-(1-v)*r))-y).mean()) for v in (original_c,c)]
     require(fit["mae"]<=old[1]+TIE,"old feasible")
     pack(out/"calibration.npz",P=p,R=r,X=x,Y=y,high=high,road_id=roads)
     record(out/"initial.json",dict(batch=s["batch"],input_sha=s["input_sha"],parents=ident["parents"],
            n=x.size,dates=DAYS["train"],slots=[11,287],seed=42,numerator=(y-x).sum(),denominator=y.sum(),c=c,
-           all_slots=dict(c=1-all_x/all_y,X=all_x,Y=all_y),old=OLD,old_mae=old,c_delta=c-OLD[0],fit=fit,
+           all_slots=dict(c=1-all_x/all_y,X=all_x,Y=all_y),old=old_parameters,old_mae=old,c_delta=c-original_c,fit=fit,
            fp32=np.float32(fit["gains"]).tolist(),cast_error=(np.float32(fit["gains"])-np.array(fit["gains"])).tolist(),
            kernel=kernel,utc=idx.timestamp()))
 
@@ -75,16 +77,18 @@ def prepare_test(s):
     record(scratch(s)/"test_mapping.json",mapped_check(s,inputs(s),"test"))
 
 
-def old_coefficients():
+def old_coefficients(freq="30min"):
     plan = read(PLAN.with_name("timee_high703_coop.json"))
     path = ar.cpu_root()/ar.RESULTS/"audits/mstt_timee_as_fusion4"/plan["as_seal"]
     params = sources.parameters()
+    old = list(PARAMETERS[freq][:3])
     require(sha(path/"freeze.json")==plan["as_sha256"]==read(path/"opening.json")["sha256"]
-            and read(path/"freeze.json")["parameters"]==params and params["kalman"]["30min"]==OLD,"old pins")
-    fits = read(path/"freeze.json")["fits"]["30min"]
+            and read(path/"freeze.json")["parameters"]==params and params["kalman"][freq]==old,"old pins")
+    fits = read(path/"freeze.json")["fits"][freq]
     beta = [fits[f"b{i}"]["full"]["t"] for i in (0,1)]
-    require(beta==[0.,.9315751050991276],"R2")
-    return dict(alpha=fits["aH"]["full"]["t"],beta=beta,kalman=OLD,path=str(path.relative_to(ar.cpu_root())),
+    require(beta[0]==0. and abs(beta[1]-{"30min":.9315751050991276,"1h":.989096912,
+            "2h":1.,"day":1.}[freq])<1e-9 and 0<=fits["aH"]["full"]["t"]<=1,"R2")
+    return dict(alpha=fits["aH"]["full"]["t"],beta=beta,kalman=old,path=str(path.relative_to(ar.cpu_root())),
                 sha256=plan["as_sha256"],prior=params)
 
 
@@ -132,11 +136,11 @@ def matched(s,out):
     return histories
 
 
-def load(s,split):
+def load(s,split,arms=ARMS):
     if split=="test":
         opened(s)
     ident = inputs(s)
-    cfg = settings(s,"D")
+    cfg = settings(s,"A")
     sets = [windows(s,cfg,ident,split,i) for i in SEEDS]
     x = np.concatenate([d.x_raw[:,-1,:,0] for d in sets]).astype(float)
     y4 = np.concatenate([d.y_raw[:,0] for d in sets])
@@ -144,7 +148,7 @@ def load(s,split):
     slots = np.concatenate([d.target_slot for d in sets])
     require(all(np.array_equal(sets[0].y_raw,d.y_raw) for d in sets),"five draws share truth")
     data,proof = {},{}
-    for g in ARMS:
+    for g in arms:
         root = product(s,(g if g!="0" else "A")+"_training")
         epoch = read(root/"selection.json")["epochs"]["I"] if g!="0" else 0
         if split=="validation":
@@ -160,7 +164,7 @@ def load(s,split):
                     t = resolve_softmix_classes(cfg.copy())
                     require(t["road_ids"]==roads.tolist() and np.array_equal(t["road_class_id"],cls)
                             and len(set(roads))==1406,"UID")
-                require(int(v["epoch"])==epoch and int(v["seed"])==seed and str(v["batch"])==s["batch"]
+                require(int(v["epoch"])==epoch and int(v["seed"])==seed and str(v["batch"])==s.get("source_batch",s["batch"])
                         and str(v["split"])==split and v["days"].tolist()==DAYS[split] and
                         np.array_equal(v["sample"],np.arange(len(d))) and np.array_equal(v["cls"],cls)
                         and np.array_equal(v["road_id"],roads) and np.array_equal(v["slot"],d.target_slot)
@@ -188,12 +192,12 @@ def endpoints(state,high,omit=False,alpha=.5):
     return p,r
 
 
-def validate_fits(s,out,data,x,y,cls,c):
+def validate_fits(s,out,data,x,y,cls,c,*,models="03ABCD",scopes=NETWORK,threads=10):
     calibrate.kernel(scratch(s))
     high = cls>=2
     days = np.tile(np.repeat(DAYS["validation"],277),len(SEEDS))
     fits = {}
-    for g in "03ABCD":
+    for g in models:
         p,r = endpoints(data["0" if g=="3" else g],high,g=="3")
         def fit_one(label):
             scope,fold = label
@@ -206,9 +210,9 @@ def validate_fits(s,out,data,x,y,cls,c):
                 a,b,u,t = (v[~ix][:,axis] for v in (p,r,x,y))
                 z["held"] = float(abs((1-w)*a+w*(b+K*(u-(1-c)*b))-t).mean())
             return z
-        labels = [(scope,fold) for scope in NETWORK for fold in FOLDS]
-        fits[g] = {k:{} for k in NETWORK}
-        with ThreadPoolExecutor(max_workers=10) as pool:
+        labels = [(scope,fold) for scope in scopes for fold in FOLDS]
+        fits[g] = {k:{} for k in scopes}
+        with ThreadPoolExecutor(max_workers=threads) as pool:
             for (scope,fold),row in zip(labels,pool.map(fit_one,labels)):
                 fits[g][scope][fold] = row
                 progress("all",phase="LAD",group=g,scope=scope,fold=fold,gains=row["gains"])
@@ -372,10 +376,12 @@ def score(s,out):
     record(out/"results.json",results)
 
 
-def replay_fits(z,p,r,x,y,cls,group):
+def replay_fits(z,p,r,x,y,cls,group,scopes=NETWORK):
     days = np.tile(np.repeat(DAYS["validation"],277),5)
     result = {}
     for key,axis in zip(NETWORK,(slice(None),cls<2,cls>=2)):
+        if key not in scopes:
+            continue
         for fold,fit in z["fits"][group][key].items():
             k,w = fit["gains"]
             ix = days!=fold

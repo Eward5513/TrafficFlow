@@ -143,7 +143,8 @@ class Admission:
         kind = ("four" if key in ("C","D") else "two") if action=="fit" else action
         estimates = {"parent":5888,"test":5888,"two":8704,"four":8960}
         need = estimates[kind]
-        peaks = []
+        peaks = [v["peak_mib"] for v in self.s.get("previous_peaks",[])
+                 if v["model"]==c["name"] and v["stage"]==kind]
         for w in self.s["workers"].values():
             if w.get("model")!=c["name"] or w["action"]!=action or w["budget"]["stage"]!=kind:
                 continue

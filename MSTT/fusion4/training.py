@@ -104,7 +104,12 @@ def origin_qc(idn,v,d,seed,split):
             ref = idn["parents"][k]
             old,y,dow = raw_seed(Path(ref["file"]).parent,ref["checkpoint"],split,seed)
             require(np.array_equal(y,d.y_raw[:,0]) and np.array_equal(dow,d.day_index),k)
-            qc[k]["replay"] = maximum(p.astype(float)-old,2e-4,k)
+            delta = p.astype(float)-old
+            if not np.isfinite(delta).all() or abs(delta).max()>2e-4:
+                i,j,a,b = np.argwhere(~np.isfinite(delta)|(abs(delta)>2e-4))[0]
+                raise ValueError((ref["run"],split,seed,DAYS[split][i//277],int(d.target_slot[i]),
+                                  int(j),int(a),int(b),float(delta[i,j,a,b])))
+            qc[k]["replay"] = maximum(delta,2e-4,k)
     return qc
 
 
@@ -126,6 +131,8 @@ def evaluate(run,split,epoch):
         if source:
             with np.load(source) as a:
                 origin = {k:a[k] for k in ROLES}
+            if "frequency" in run.state:
+                require(all(np.array_equal(v[k],origin[k]) for k in "TR"),("frozen output",epoch,seed))
         row = metrics(v,data["x"],data["y"],run.high,gains,run.c,run.terms,origin)
         pack(run.root/rel,**v,**data,epoch=epoch,gains=gains,c=run.c,group=run.g,batch=run.state["batch"])
         files[rel] = sha(run.root/rel)
@@ -180,6 +187,11 @@ class Run:
             self.scheduler[k] = LibCityCosineLRScheduler(opt,t_initial=5,lr_min=1e-6,warmup_t=5,
                                                         warmup_lr_init=1e-6,warmup_prefix=True)
         self.init = initial_values(s)
+        if "frequency" in s:
+            require(self.terms==["F"] and list(self.optim)==([] if test else ["H","L"])
+                    and cfg["amp"]=="none" and not cfg["allow_tf32"] and cfg["batch_size"]==16
+                    and cfg["eval_batch_size"]==32 and cfg["clip_grad_norm"]==5 and cfg["weight_decay"]==1e-4,
+                    "A training protocol")
         self.c = self.init["c"]
         self.gains = torch.nn.Parameter(torch.tensor(self.init["fit"]["gains"],device="cuda",dtype=torch.float32),
                                          requires_grad=not test)
