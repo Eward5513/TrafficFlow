@@ -77,6 +77,10 @@ def pairing(doc,r,edges):
     table(doc,"口径 日块严格 日块容差 日期严格 日期容差 采样严格 采样容差 最差块 最差收益",(
         [name,*(vec(x) for group in ("blocks","days","seeds") for x in v["wins"][group]),
          key(v["worst"][0]),v["worst"][1]] for name,v in pairs))
+    def counts(v,offset):
+        win,loss = v["point_counts"][offset:offset+2]
+        return vec([win,r["n"]-win-loss,loss])
+    table(doc,"口径 逐点严格 逐点容差",([k,counts(v,0),counts(v,2)] for k,v in pairs))
     table(doc,"口径 同步删除 剩余最小 剩余最大 变号",(
         [name,{"days":"一日","seeds":"一采样","frequency":"一频"}[k],*vv["range"],"是" if vv["flip"] else "否"]
         for name,v in pairs for k,vv in v["omissions"].items()))
@@ -163,6 +167,33 @@ def proof(doc,r):
                 "该批参数与主方法不同，跨批差值无法单独识别 High703 的因果作用。",""])
 
 
+def frequency_notes(doc,r,validation):
+    doc.extend(["### 如何理解本周期的结果",""])
+    p = r["pairs"]
+    for w in POLICIES:
+        q,b,z = [p[w+"."+k] for k in "QRZ"]
+        g = z["G"]["mean"]
+        daily = z["G"]["days"]
+        date = DATES["test"][daily.index(min(daily))]
+        lo,hi = (z["layers"]["half"][k]["gain"] for k in ("低半","高半"))
+        doc.extend([f"**{w}**　R2 令流入收益变化 {b['G']['mean']-q['G']['mean']:+.10f}，"
+            f"X4 再改变 {g-b['G']['mean']:+.10f}。X4 后，高半贡献 {hi:+.10f}，低半贡献 {lo:+.10f}。"
+            f"其中 C3 贡献 {z['layers']['cls']['C3']['gain']:+.10f}。"
+            f"测试 25 块中 {z['wins']['blocks'][0][0]} 块改善。最弱日 {date} 收益 {min(daily):+.10f}，"
+            f"逐日删除后最小收益 {min(z['omissions']['days']['values']):+.10f}。"
+            f"同口径验证收益 {validation['pairs'][w+'.Z']['G']['mean']:+.10f}。",""])
+    z = p["FIX.Z"]
+    m = r["metrics"]
+    def gain(field):
+        return m["FIX.ZA"][field]["mae"]-m["FIX.ZC"][field]["mae"]
+    harm = r["cases"]["FIX.Z.harm"]
+    doc.extend([f"FIX 加 X4 后，流出和四量 MAE 收益依次为 {gain('O'):+.10f}、{gain('four'):+.10f}，"
+        f"期初、期末存量分别为 {gain('N0'):+.10f}、{gain('N1'):+.10f}。"
+        f"有 {int(z['layers']['trade']['入好出坏']['n']):,} 点流入改善而流出恶化。"
+        f"流入反例见 {key(harm['key'])}，真值 {fmt(harm['y'][0])}，"
+        f"预测从 {fmt(harm['ZA'][0])} 变为 {fmt(harm['ZC'][0])}，绝对误差增加 {fmt(harm['value'])}。",""])
+
+
 def render(review,base,plan,evidence,results):
     reports = {}
     head,story = review.strip().split("\n---\n",1)
@@ -189,6 +220,8 @@ def render(review,base,plan,evidence,results):
         summary(doc,results,freqs,"test")
         if all_f:
             doc.extend([" · ".join(link(v,base/v/"FULL_REPORT.md") for v in FREQ),"",story,""])
+        else:
+            frequency_notes(doc,r,results["validation"][f])
         doc.extend(["## 配对范围与冻结条件","",
             "宣城 3 秒仿真 independent_fcd_v1，variable_{30min,1h,2h,day}_p5_p15。周期指 5%–15% 渗透率变化周期。"
             "MSTT AllSpC2All，12 片重建末片。模型、日程、训练采样各 42。2023 年 4 月 1–21 日去掉 9 日，"
