@@ -48,6 +48,69 @@ def diff(r, p):
     return r["deltas"][p]["mean"]
 
 
+def interpretation(result):
+    rows = {f:result(f) for f in FREQ}
+    main, valid = rows["2h"], result("2h", "validation")
+    fixed = result("2h", "test", DIAG)
+
+    def frequencies(metric):
+        return "、".join(f for f,r in rows.items() if metric(r) < 0) or "无"
+
+    def direction(x):
+        return "低估" if x < 0 else ("高估" if x > 0 else "无偏")
+
+    def tendency(r, model):
+        value = part(r,"band0",model,"bias")
+        return direction(value)+"（"+change(value)+"）"
+
+    head = main["strata"]["band0"]
+    better, _, worse = head["signs"][AC]
+    fixed_better = fixed["strata"]["band0"]["signs"][AC][0]
+    days = sorted(k for k in main["strata"] if k.startswith("head_positive/"))
+    daily = "、".join(k.split("/")[1].replace("_","-")+" "+change(part(main,k,AC,"delta")) for k in days)
+    improve = sum(v[AC] < 0 for v in main["seed_deltas"])
+    fixed_improve = sum(v[AC] < 0 for v in fixed["seed_deltas"])
+    tail = [r["strata"]["tail_positive"] for r in rows.values()]
+    support = vector([v["points"] for v in tail], str)
+    misses = vector([round(v["stats"][ALIGNED]["under_count"]["mean"]*5) for v in tail], str)
+    nonzero = [part(r,"tail_positive",AE,"delta") for r in rows.values()]
+    tail_note = ("四频在真实流入非零时的 MAE 均高于 TimeE，尾组总体均值掩盖了这一点。"
+                 if all(x is not None and x > 0 for x in nonzero) else "应结合非零点的误差判断漏计情况。")
+    independent, shared = [np.mean([contribution(r,g,AE) for r in rows.values()])
+                           for g in ("independent","band3")]
+    other = diff(main,AC)-contribution(main,"band0",AC)
+    same_direction = np.sign(diff(main,AC)) == np.sign(diff(fixed,AC))
+    selection_note = ("两种比较方向一致，仍须区分效应大小。" if same_direction else
+                      "同轮与主选轮的方向相反，主选轮的差值包含了选轮不同带来的影响。")
+    return [
+        "## 主角色测试差值来自哪些道路", "",
+        f"相对旧 C1078，测试 MAE 下降的频率为 {frequencies(lambda r:diff(r,AC))}。"
+        f"四频中 30min 的验证 A−C 为 {change(diff(result('30min','validation'),AC))}，"
+        f"测试为 {change(diff(rows['30min'],AC))}，其中前 422 路贡献 {change(contribution(rows['30min'],'band0',AC))}。"
+        "主角色在验证集选定后保持不变。", "",
+        f"相对 TimeE，独立路和共享路对四频平均测试差分别贡献 {change(independent)} 和 "
+        f"{change(shared)}。共享组段内 MAE 下降的频率为 "
+        f"{frequencies(lambda r:part(r,'band3',AE,'delta'))}。"
+        f"在共享路上只看真实流入非零的点，按 30min、1h、2h、day 排列，A−E 为 {vector(nonzero, change)}。"
+        f"五份观测的总点数为 {support}，其中 A 低估的点数为 {misses}。{tail_note}", "",
+        f"**2h 的改善{'覆盖多数头部道路' if better > head['roads']/2 else '没有覆盖多数头部道路'}，且随日期变化。** "
+        f"与旧 C1078 相比，头部 {better} 路改善、{worse} 路退化，"
+        f"与 TimeE 相比仍有 {head['signs'][AE][2]} 路退化。头部 A−C 贡献为 {change(contribution(main,'band0',AC))}，"
+        f"其余三段合计 {change(other)}，{'抵消部分头部改善' if other > 0 else '也有改善'}。"
+        f"头部且末步观测非零时，逐日段内 A−C 依次为 {daily}。"
+        "该交集按自身点数归一化，不能和头部贡献相加。", "",
+        f"2h 验证集头部由旧 C 的{tendency(valid,LEGACY)}变为 A 的{tendency(valid,ALIGNED)}，"
+        f"E 为{tendency(valid,TIMEE)}。测试集上，A、C、E 分别为"
+        f"{'、'.join(tendency(main,a) for a in GROUPS)}。"
+        f"验证集头部 MAE 的 A−C 贡献为 {change(contribution(valid,'band0',AC))}。"
+        "偏差的符号与绝对误差的变化需分开看。", "",
+        f"**2h 的选轮敏感性。** 各自按验证流入选轮时，5 份测试观测中有 {improve} 份 A−C 为负。"
+        f"固定第 82 轮则有 {fixed_improve} 份，头部改善道路数变为 {fixed_better}，"
+        f"头部 A−C 贡献为 {change(contribution(fixed,'band0',AC))}。"
+        f"各自辅助选轮的全网 A−C 为 {change(diff(result('2h','test',ROLES[1]),AC))}。"
+        f"{selection_note}", ""]
+
+
 def markdown(study, summary, validation, test, qc):
     def result(f, split="test", role=MAIN):
         return summary[f]["results"][role+"/"+split]
@@ -92,13 +155,15 @@ def markdown(study, summary, validation, test, qc):
         "模型、训练采样、调度种子分别固定为 42。12 步输入重建末步，100 轮联合训练全部参数。"
         "best_by_inflow 按验证集投影后流入 MAE 选轮，best_by_loss 按验证目标选轮，并列取早。"
         "每份观测按 1,406 路 × 验证 1,108 窗或测试 1,385 窗计算，含尾批。先同采样配对，"
-        "再对 42–46 等权，标准差分母为 4，最后四频等权。单位为原车数。"
+        "逐种子核对 A−E = (A−C) + (C−E)，再对 42–46 等权，标准差分母为 4，最后四频等权。"
+        "单位为原车数。表内各项独立四舍五入。"
         "工程阈值不代表统计等价。五次观测共用一组训练权重，不能据此估计跨训练种子的波动或推断注意力机制。",
-        "", "## 初值与训练随机流", "",
+        "", *interpretation(result), "## 初值与训练随机流", "",
         "仅用训练采样 42 的 5,540 个目标窗计算真实流入均值，稳定降序，同值按原节点升序。"
         "独立槽按原序连续编号。完整 Xavier 表取独立路原列，共享槽取零基列 1078。"
         "共同参数 159,560，紧凑表 414,336，AdamW 全部单次持有，共 573,896，比 E 少 125,568。"
-        "下表各项按四段和全网列出实际变化路数。共享源列若属于独立路，两槽起点相同，存储和梯度独立。"]
+        "四频的槽映射均与同频旧 C 一致。原节点 1078 在共享组时沿用自身列，因此该组只有 327 路与 E 初值不同。"
+        "下表从左到右按 1–422、423–750、751–1078、1079–1406 和全网列出初值变化路数。"]
     table(lines, "频率|原节点 1078|A−E|A−C|C−E|映射 SHA-256", [
         [f,"独立" if s["init"]["shared_source_independent"] else "共享",
          *[vector([v[g]["changed"] for g in ("0","1","2","3","all")],str)
@@ -106,8 +171,8 @@ def markdown(study, summary, validation, test, qc):
          s["init"]["mapping"]] for f,s in summary.items()])
     lines += ["E 初值按准确构造前状态重建，精度使用真实历史权重与逐点预测。C 初值直接读取 initial.pt。"
               "核对完整 Xavier 摘要、全部共同参数、同输入前 64 维、实际嵌入展开、C 的共同参数和 CPU 随机摘要。"
-              "逐轮记录实际顺序与首尾批。旧 C 可核对第 1、10、30、60、90、100 轮的首批样本和 CPU、CUDA 状态，"
-              "以及两次选轮时 Python、NumPy、Torch CPU、CUDA、loader 状态。其余旧轮完整顺序未留存。"
+              "逐轮记录实际顺序摘要与首尾批。与旧 C 的第 1、10、30、60、90、100 轮首批样本和 CPU、CUDA 状态完全一致，"
+              "两个角色对应轮次的 Python、NumPy、Torch CPU、CUDA、loader 状态也相同。旧 C 未留存逐轮完整顺序。"
               "首批梯度按槽求和，绝对容差 1e-6，相对容差 1e-4，不除以 328。"]
     table(lines, "频率|槽梯度最大绝对残差|实际 GPU 与驱动|PyTorch / CUDA / cuDNN", [
         [f, f"{max(x['closure'] for x in s['rng']['snapshots'].values()):.4g}",s["device"]["gpu"],
@@ -213,12 +278,19 @@ def provenance(lines, study, summary, qc):
               f"争锁 {qc['contention']} 次，接管记录 {len(qc['resumes'])} 次，已处理失败尝试 {len(qc['attempts_failed'])} 次。"
               "已验收任务无未释放租约。共用锁位于 TMP 下 trafficflow/control/gpu_uuid_locks，按完整 UUID 命名。"
               "锁竞争与跨队列排他需结合调度记录判断。", "",
-              "正式评分 240 单元，新算 80，历史复用 160，历史缺失回放 0，缺失 0。另做对齐版首尾批回放及 2h 第 82 轮诊断。"
+              "正式评分 240 单元，新算 80，历史复用 160，历史缺失回放 0，缺失 0。"
+              f"A 的主辅角色同轮时共用权重，共 {sum(10 if s['sources'][ALIGNED]['same_epoch'] else 20 for s in summary.values())} 份正式预测，"
+              "各角色独立登记并回放首尾批。2h 第 82 轮另做 10 个全窗诊断单元。"
               "回放绝对容差 1e-4、相对容差 1e-5，官方 MAE 绝对差不超过 1e-4。初值使用严格相等。", "",
               "从[实验索引](../../../EXPERIMENT_INDEX.md)查 CPU2 正式路径。以下回执键均位于 "
               "xuancheng26/training_results_3s/registry/experiment_delivery/objects/键/verified.json。"
               "历史行保留 PosGen96 原回执。分频和联合原件在 audits/c1078_aligned/批次/products/report/all/代次，"
               "新增单模型在实验根下 audit/c1078_aligned/批次/代次。"]
+    for old in study.state.get("superseded", []):
+        if old["key"] == study.key and old["job"]["status"] == "ok":
+            lines.extend(["", f"联合报告在复审后补充逐日和分组解读。前一代 {old['job']['generation']} 保留在 CPU2。"
+                          "仅重新生成联合报告，沿用已验收的四次训练、回放、评分和分频配对。", ""])
+
     def receipt(loc):
         return Path(loc["receipt"]).parent.name
 

@@ -186,14 +186,14 @@ def link_archives(study, receipts):
             idx.update(item)
 
 
-def mark_previous(study, generation):
+def mark_previous(study, generation, *, batch=BATCH):
     # Old archives, sealed delivery.json and the hashes of their original reports stay available.
     for old in study.state.get("superseded", []):
         if old["key"] != study.key or old["job"]["status"] != "ok":
             continue
         prior = old["job"]["summary"]
         item = read(idx.control()/(prior["key"]+".json"))
-        check(item["batch"] == BATCH and item["archive"] == prior["receipt"], prior["key"])
+        check(item["batch"] == batch == study.name and item["archive"] == prior["receipt"], prior["key"])
         if not item["reports"]:
             continue
         item["archived_reports"], item["reports"] = item["reports"], {}

@@ -10,7 +10,7 @@ import experiment_delivery as delivery
 import experiment_index as idx
 from analysis.mstt_temporal_mix_e_stage2_audit.common import MAIN, sha, write
 from ..posgen96.queue import leases
-from ..posgen96.report import collect, include
+from ..posgen96.report import collect, include, mark_previous
 from ..share96.parts import verify
 from ..share96.scheduler import group_alive
 from . import (ALIGNED, BATCH, FREQ, GROUPS, LEGACY, PAIRS, REPORT, SPEC, UNITS,
@@ -119,6 +119,16 @@ def verify_all(state, final=True):
             receipts[key] = item["archive"]
     check(counts == dict(trained=4, new=80, reused=160, diagnostic=10)
           and len(receipts) == 12+int(final) and len(reuse) == 8, counts)
+    if final:
+        check(delivery.for_report(REPORT)["archive"] == receipts["joint/all/report"], "current report")
+        for old in state.get("superseded", []):
+            if old["key"] != "joint/all/report" or old["job"]["status"] != "ok":
+                continue
+            prior = old["job"]["summary"]
+            item = read(idx.control()/(prior["key"]+".json"))
+            check(item["batch"] == BATCH and item["archive"] == prior["receipt"]
+                  and not item["reports"] and item.get("archived_reports") and delivery.accepted(item),
+                  "superseded report custody")
     return dict(batch=BATCH, counts=counts, verified=len(receipts), receipts=receipts, reuse=reuse,
                 attempts_failed=failures, peak=peak, first_exit=first, initial=initial, post=post,
                 refill=state["refill"], contention=state["contention"], resumes=state["resumes"])
@@ -164,4 +174,6 @@ def report(study, out):
             shutil.copyfile(ops()/name, root/name)
     text = markdown(study, summary, validation, test, qc)
     (root/"REPORT.md").write_text(text, encoding="utf-8")
-    return deliver(study, out, study.state["runs"], "四次训练，八次只读复用，240 个正式评分单元和 2h 第 82 轮诊断 10 单元，科学 QC 通过", True)
+    result = deliver(study, out, study.state["runs"], "四次训练，八次只读复用，240 个正式评分单元和 2h 第 82 轮诊断 10 单元，科学 QC 通过", True)
+    mark_previous(study, result["generation"], batch=BATCH)
+    return result
