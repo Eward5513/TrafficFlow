@@ -1,0 +1,41 @@
+# GPU1 上的 TimeE 四分支融合续训
+
+仅用于 [30min 配置](../../MSTT/configs/timee_fusion4.json) 中的四组。同一批次先只读核对四份来源与历史提交，重新计算训练有效窗的漏观比例和联合初值。模型参数互不共享。R 的零缓冲区仅在原始 prior 主权重严格加载时启用。六通道末片在门控之前去除，补零在门控之后，十二步身份不变。输入干预同时核对原始和投影输出。
+
+T、R 每步在更新前 eval 预测，脱离梯度后进入 F。H/L 各自看全路，只对责任路计入最终流入绝对误差，分别除以实际窗数乘 1406。梯度在分支间无依赖，按序释放图，标量累计两项梯度。额外的 J 由原生四状态目标计算。A 仅 F，B 加两个专家 J，C 加 T、R 两项 J，D 加全部 J。分支随机流从 42 的 Philox 序列起点按 TRHL 相隔 2^52，额外前向不进入训练流。网络分别裁剪及 AdamW，K 和 λ 使用独立 Adam 后限幅。最后统一更新。每组十个更新轮，前五轮预热，第六轮峰值 1e−5。全网五抽样验证 Q 选最早最小的主轮，副轮用组内总目标。另列包含第零轮的最优轮。
+
+## 操作
+
+仅在已授权的 GPU1 工作树和本机 trafficflow 环境中使用。核对主机、同机锁、活动批次、四根、NFS 导出与系统挂载配置、磁盘和显存。BASE 为开工时已抓取核实的远端提交。先独立确认实际的 CPU2 导出，再将其赋予 TRAFFICFLOW_CPU2_MOUNT_SOURCE。保留管理员可见性约束。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_CPU2_OUTPUT_ROOT="$TRAFFICFLOW_OUTPUT_ROOT"
+: "${TRAFFICFLOW_CPU2_MOUNT_SOURCE:?verify CPU2 export first}"
+unset TRAFFICFLOW_RESULT_REL MSTT_AFR_DIRECT TRAFFICFLOW_AUDIT_GENERATION TRAFFICFLOW_AUDIT_SOURCES TRAFFICFLOW_EVIDENCE_MAP
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+export CTL="$TRAFFICFLOW_TMP_ROOT/trafficflow/control/timee_fusion4_30min_v1"
+mkdir -p "$CTL"
+export BASE
+tmux -L tf-fusion4 new-session -d -s fusion4 'python -B -u -m MSTT.run_timee_fusion4 start --baseline "$BASE" > "$CTL/controller_$(date -u +%Y%m%dT%H%M%S).log" 2>&1'
+python -B -m MSTT.run_timee_fusion4 status
+```
+
+控制器不分配 GPU。物理 4–7 的固定 UUID 与授权范围取交集，批次自始至终至多四卡，每卡一个任务。约每 2 秒采样，先空卡后低利用率卡。近 60 秒的 PID 和启动时钟必须一致，均值至多 25%，峰值至多 65%，每个驻留作业预留至少 2 GiB、20% 或八倍实测摆幅三者中的最大值。检查短期增长和独立安全余量 2 GiB。按同机单图约 4.2 GiB 分配峰值、6.8 GiB 保留峰值，分开限制推理、双专家及四分支首批，已测峰值至少留 15%。锁内再查，全 UUID 锁由最后一个用卡子进程持有。监测到驻留变化、显存压力或明显竞争时撤回受影响任务。state.json 中按任务记录命令、PID、启动时钟、锁、阶段和首次退出。progress、device、exits 以及 scratch 下的 logs 和 telemetry.jsonl 用于核查。
+
+控制器断开后检查批次锁、原进程及退出回执。无活控制器才用下列恢复命令，兼容修复才加上一执行版本。原运行号下 resume.pt 保存所有模型、优化器、调度器、随机流、当轮顺序、步号和历史。已完成的训练不因发布、审计或交付失败而重算。测试开启后禁止续训。
+
+```bash
+python -B -u -m MSTT.run_timee_fusion4 resume
+python -B -u -m MSTT.run_timee_fusion4 resume --compatible-from "$PREVIOUS_CODE_SHA"
+```
+
+## 归档与验收
+
+每组独立发布到对应实验的 training/seed_42 下，验证与终评各在 audit 下单独验收。联合 initial、seal、origin、score、review 分代存于 CPU2 的 audits/mstt_timee_fusion4/批次/products/report/all 下。验证期每组每轮保存五抽样四状态 final 和 raw、日期、时槽、道路、X、Y。封存主轮、验证排序、所有重标定、留日和配对策略后，回读开启回执才打开测试。验证指标和测试指标独立重读，使用另一种 FP64 代数形式和支持平面下界检查。只对验证拟合后处理。表格生成后审读原件并在 scratch 下写 reviewed.md，逐项确认索引与报告，精确本地提交后 confirm。入口不自动提交或推送。
+
+```bash
+export CUDA_VISIBLE_DEVICES=""
+python -B -m MSTT.run_timee_fusion4 deliver
+python -B -m MSTT.run_timee_fusion4 confirm
+```

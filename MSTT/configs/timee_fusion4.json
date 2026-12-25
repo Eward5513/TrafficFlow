@@ -1,0 +1,32 @@
+{
+  "dataset_id": "variable_30min_p5_p15", "physical_definition_version": "independent_fcd_v1",
+  "task": "AllSpC2All", "observation_key": "p5_p15", "model_seed": 42,
+  "parents": {
+    "T": ["state_aux_gate_tod8_jointhour8_projected_all", "20261208T170949_d053eed0_e", 78,
+          "2912fbda1c97585f57379ca644d2f66269ded8492ada18278216f4233df5f681",
+          "feaa1e3a02e7c5c6241659ee9fd8cb7126f006d2c3be9848e9e256d09a07e153", "137f9e66dddff55f3f46c364d4b86dd8ac324d20"],
+    "R": ["timee_history_prior_v1", "timee_obs_correction_gpu4_v1_A_30min", 78,
+          "0adb00f8017bc2911c9b007ae71f819bc825f253fdd930b061e05e0b67cf3d4b",
+          "82c59045692d642fecad70ad20ca0fe8dece3f28a4371ec757de9a2072f21a5a", "a96469d0d844b5c0bec606dad33b2d464fb3b818"],
+    "H": ["timee_high703_full_v1", "20261223T193422_d60fcbb4_high703_30min", 41,
+          "49c83e77a829d6d8489352c2a213b72333f401109b385e56233896488d125946",
+          "f1e18d8a05ebd7b8525e6b6e6ae2cae18837d421429bf781c185d5f4dd1d1cef", "432318141d89163c2da2f60c1abd3bcd4863ab44"],
+    "L": ["timee_low703_full_v1", "20261224T024435_ce84f4cc_L_30min", 66,
+          "ce2673306921a2525d37c3fce4cb975d13e31f9d1c70872b0cb8d7d29fbc6cf7",
+          "5879cd85e62197e4dbd89a8cea44b3caa591f9faa5fe5aaff54ef242efbd5b4b", "23fb0dc55f1eacdefe2c378b2caf9b5aa981aea7"]
+  },
+  "parent_fields": ["experiment", "run", "epoch_one_based", "checkpoint_sha256", "receipt_sha256", "source_revision_T_inferred"],
+  "groups": {"A": ["F"], "B": ["F", "L", "H"], "C": ["F", "T", "R"], "D": ["F", "T", "R", "L", "H"]},
+  "base_eval_detached": ["T","R"], "philox_order": "TRHL",
+  "learning_rate": 0.00001, "epochs": 10, "gain_lr": 0.001,
+  "gain_bounds": [[0,8],[0,1]], "max_devices": 4,
+  "physical": {
+    "4": "GPU-a9f25e17-198b-a5b9-b2c2-fdb0b1a2c873",
+    "5": "GPU-02c3b673-5ed5-25fd-acee-90d2185fd400",
+    "6": "GPU-902fec1e-8fd6-c775-d6f5-18f9dfa142b6",
+    "7": "GPU-e23d7f60-da36-0b4d-0598-ae75e705f887"
+  },
+  "selection": "validation Q then earlier epoch, 1..10. Secondary within-arm objective. Fallback includes epoch zero.",
+  "audit": "Q, R2, lower bound, pooled and split calibration (4 synchronized folds), swaps, omission, old K and alpha, factorial and day-seed pairing",
+  "tolerance": {"prediction": 0.0002, "metric": 0.00002, "conservation": 0.001, "identity": 1e-10}
+}

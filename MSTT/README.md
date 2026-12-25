@@ -1,5 +1,10 @@
 # MSTT
 
+## GPU1 上的 TimeE 四分支融合
+
+独立入口 `MSTT.run_timee_fusion4` 对 30min 的 T、历史先验 R、高低半专家做 A–D 续训和梯度审计。
+见[训练目标、共卡调度、封存和交付](../analysis/mstt_timee_fusion4/README.md)。
+
 ## GPU4 上的 TimeE 和 High703 协同续训
 
 独立入口 `MSTT.run_timee_high703_coop` 只接受 30min、p5_p15、五组各十轮。

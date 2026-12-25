@@ -339,6 +339,11 @@ class InputEmbedding(nn.Module):
         elif self.value_embedding_mode in AUX_GATE_MODES:
             # Gate after the four state MLPs, before node / TOD / DOW. Not stored.
             # Road-class experts, when installed, replace only those four MLPs.
+            # A strict history-prior checkpoint carries this zero buffer.
+            # Omit the last dynamic slot before either biased MLP sees it.
+            mask = getattr(self, "mask_last_value", None)
+            if mask is not None:
+                x = x[:, :-1]
             states = x[..., :STATE_AUX_BRANCHES]
             aux = x[..., STATE_AUX_BRANCHES:]
             value_experts = getattr(self, "value_experts", None)
@@ -350,6 +355,8 @@ class InputEmbedding(nn.Module):
                     dim=-1,
                 )
             value = embedded * self.auxiliary_gate(aux)
+            if mask is not None:
+                value = torch.cat((value, torch.zeros_like(value[:, :1])), dim=1)
         else:
             raise ValueError(f"unknown value_embedding_mode {self.value_embedding_mode!r}")
         if self.identity_axis == STAGED_AXIS:
