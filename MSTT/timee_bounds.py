@@ -63,6 +63,9 @@ def configuration():
 
     def load(path, rid):
         cfg = overlay_args(load_config(path), argparse.Namespace(dataset_id=DATASET))
+        # The ordinary model defaults to "none" in MSTTConfig, outside the flat CLI defaults.
+        # Persist it for strict resume and retention of this run's last checkpoint.
+        cfg.setdefault("observation_mode", "none")
         cfg["run_id"] = rid
         validate_config(cfg)
         return cfg
