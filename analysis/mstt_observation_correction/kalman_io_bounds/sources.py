@@ -15,6 +15,7 @@ from ..conservation_error import sources as old
 from . import ACCEPTED, BASE, DATES, FREQ, NAME, N, PREVIOUS, SEEDS
 
 PHYSICAL = "independent_fcd_v1"
+FEATURE = "all_sp_c_raw_mean_v1"
 HISTORY = "timee_obs_correction_gpu4_v1"
 MODELS = ("E0", "H")
 
@@ -103,6 +104,10 @@ def dataset(f, d):
     ds = dr.resolve_xuancheng_dataset(dataset_id=f"variable_{f}_p5_p15")
     root = ds["dataset_root"]
     manifest = read(ds["manifest_path"])
+    ready = read(root/"all_sp_c_ready.json")
+    require(ready["definition_version"] == FEATURE and ready["dataset_id"] == ds["dataset_id"]
+            and ready["status"] == "ready" and ready["normalization_sha256"] == d["auxiliary"]
+            and ready["sampling_seeds"] == SEEDS and ready["observation_key"] == "p5_p15", root)
     shared = root/"shared"
     calendar = dr.code_root()/"analysis/mstt_workday_holiday_cpu_audit/tables/calendar.csv"
     with calendar.open(encoding="utf-8") as file:
@@ -244,10 +249,12 @@ def window(info, split, seed, date, shared, sl):
                 require(np.array_equal(values + (11 if key == "window_start_slot" else 0), shared[ref][sl]), (file, key))
             require(np.array_equal(data["y_raw"][:, 0], shared["y"][sl]), file)
             if width == 6:
-                fields = dict(date=date, dataset_id=info["dataset"], definition_version=PHYSICAL,
+                fields = dict(date=date, dataset_id=info["dataset"], definition_version=FEATURE,
                               sampling_seed=seed, observation_key="p5_p15", node_order_sha256=info["node"],
-                              source_all_sha256=hashes["all"])
-                require(all(data[k].item() == v for k, v in fields.items()) and data["channels"].tolist()[:4] ==
+                              source_all_sha256=hashes["all"], target_source="all.npz")
+                for k, v in fields.items():
+                    require(data[k].item() == v, (file, k, data[k].item(), v))
+                require(data["channels"].tolist()[:4] ==
                         ["inflow", "outflow", "accumulation_start", "accumulation_end"], file)
             with zipfile.ZipFile(file) as archive:
                 stored = archive.getinfo("x_raw.npy").compress_type == zipfile.ZIP_STORED
