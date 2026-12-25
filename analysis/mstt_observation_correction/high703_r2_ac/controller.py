@@ -450,6 +450,16 @@ def summary_job(f):
     jobs = [j for v in freqs for j in ordered(v,SPLIT)]
     path = JOINT/f"summary_{SPLIT}_{f}_{SUMMARY_TAG[:20]}"
     result = reduce.aggregate(PLAN,f,SPLIT,[ROWS[j] for j in jobs],[READS[j] for j in jobs],TAILS)
+    # Keep a previous per-frequency generation only after exact re-verification.
+    original = read(OUT/INPUT["path"]/"freeze.json")["code"]["reduce.py"]
+    original_tag = identifier([POINTS[SPLIT],original])
+    prior = JOINT/f"summary_{SPLIT}_{f}_{original_tag[:20]}"
+    if f!="all" and prior!=path and (WORK/"receipts"/(prior.name+".json")).exists():
+        receipt = read(WORK/"receipts"/(prior.name+".json"))
+        require(old.verify(receipt)==prior,prior)
+        if (read(prior/"parents.json")=={f:POINTS[SPLIT][f]} and
+                read(prior/"summary.json")==result):
+            return receipt
     immutable(path/"summary.json",result)
     immutable(path/"parents.json",{v:POINTS[SPLIT][v] for v in freqs})
     return seal(path,"summary",SUMMARY_TAG,None if f=="all" else f)
@@ -459,13 +469,32 @@ def summary_index(f,receipt):
     register(Path(receipt["path"]).name,SPLIT+" 汇总，历史、四态、分位数与逐点贡献闭合。",receipt,None if f=="all" else f)
 
 
+def restore_days(f):
+    path = DIRS[f]
+    receipt = seal(path,"points",DAY_TAG,f)
+    proof = read(path/"proof.json")
+    jobs = ordered(f,SPLIT)
+    require(proof["signature"]==DAY_TAG and proof["input"]==INPUT and proof["opening"]==OPENING
+            and proof["frequency"]==f and proof["split"]==SPLIT and len(proof["days"])==len(jobs),path)
+    for j,v in zip(jobs,proof["days"],strict=True):
+        require(v["key"]==key_of(j) and v["day"]==sha(folder(j)/"done.json")
+                and v==read(WORK/"readback"/DAY_TAG/(identifier(j)+".json"))
+                and v["outputs"]==8 and v["points"]==N and v["signature"]==DAY_TAG,j)
+    return receipt
+
+
 def run_split(s):
     global SPLIT, DIRS, READS, ROWS, TAILS, DAY_TAG, SUMMARY_TAG
     SPLIT = s
     DAY_TAG = identifier([TAG,INPUT,OPENING,s])
     DIRS = {f:JOINT/f"points_{s}_{f}_{DAY_TAG[:20]}" for f in FREQ}
     jobs = [j for j in JOBS if j[1]==s]
-    if s=="validation":
+    if all((WORK/"receipts"/(p.name+".json")).exists() for p in DIRS.values()):
+        POINTS[s] = schedule(s+"_restore",restore_days,FREQ,4,"archive",point_index)
+        READS = {j:read(WORK/"readback"/DAY_TAG/(identifier(j)+".json")) for j in jobs}
+        log("restored",split=s,days=len(READS),outputs=8*len(READS))
+        pending = []
+    elif s=="validation":
         first = schedule("first",day_job,jobs[:4],4)
         new = [v for v in first.values() if not v["reused"]]
         if new:
@@ -476,10 +505,11 @@ def run_split(s):
         pending = jobs[4:]
     else:
         pending = jobs
-    schedule("days",day_job,pending,120)
-    READS = schedule(s+"_readback",verify_day,jobs,120,"readback")
+    if pending:
+        schedule("days",day_job,pending,120)
+        READS = schedule(s+"_readback",verify_day,jobs,120,"readback")
+        POINTS[s] = schedule(s+"_archive",archive_days,FREQ,4,"archive",point_index)
     require(len(READS)==len(jobs) and sum(v["outputs"] for v in READS.values())==8*len(jobs),s)
-    POINTS[s] = schedule(s+"_archive",archive_days,FREQ,4,"archive",point_index)
     SUMMARY_TAG = identifier([POINTS[s],CODE["reduce.py"]])
     ROWS = {j:read(folder(j)/"statistics.json") for j in jobs}
     TAILS = schedule(s+"_tails",tail_job,[w+"."+k for w in POLICIES for k in STAGES],20,"reduce")

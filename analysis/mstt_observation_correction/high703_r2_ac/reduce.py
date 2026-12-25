@@ -107,10 +107,16 @@ def reconcile(plan,f,s,rows):
     return scores
 
 
-def extrema(tables):
+def extrema(tables,keys):
+    # Only the 30min origin has a Coop5 comparison. Require every applicable
+    # check, including a complete set on each date and draw of that frequency.
+    names = set().union(*(v.keys() for v in tables))
+    common = {k for k in names if not k.startswith(("coop_", "AS_coop_"))}
+    for v,key in zip(tables,keys,strict=True):
+        require(set(v)==(names if key[0]=="30min" else common),key)
     result = {}
-    for name in tables[0]:
-        values = [v[name] for v in tables]
+    for name in sorted(names):
+        values = [v[name] for v in tables if name in v]
         result[name] = dict(max(values,key=lambda r:r["max"]),
                             first=next((r["first"] for r in values if r["first"]),None))
     return result
@@ -154,5 +160,5 @@ def aggregate(plan,f,s,rows,reads,tails):
             require(abs(v[k]["mean"]-metrics[n+k]["I"]["mae"])<=TOL,n)
     return dict(frequency=f,split=s,blocks=len(rows),n=len(rows)*N,outputs=len(rows)*8,keys=keys,
         metrics=metrics,diagnostics=diagnostics,cases=cases,pairs=pairs,bare=reconcile(plan,f,s,rows),
-        qc=extrema([v["qc"] for v in rows]),readback=extrema([v["checks"] for v in reads]),
+        qc=extrema([v["qc"] for v in rows],keys),readback=extrema([v["checks"] for v in reads],keys),
         readback_stats=max(v["stats"] for v in reads))
