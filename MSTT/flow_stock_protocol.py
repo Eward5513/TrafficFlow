@@ -69,6 +69,7 @@ def train_mask(data):
     manifest = source_manifest(root)
     totals = np.zeros((1406,4), dtype=np.int64)
     windows_only = np.zeros_like(totals)
+    prefix = {}
     hashes = {}
     for day in dates:
         p = root/"train"/(day+".npz")
@@ -81,10 +82,20 @@ def train_mask(data):
                     and np.isfinite(y).all() and (y>=0).all() and np.array_equal(y,y.round()),p)
             totals += y.sum(axis=0,dtype="i8")
             windows_only += y[11:].sum(axis=0,dtype="i8")
+            prefix[day] = y[:11].copy()
     zero = ~totals.any(axis=1)
+    target_zero = ~windows_only.any(axis=1)
     require(len(dates)==20 and zero.sum()==254 and np.array_equal(zero,totals[:,0]==0)
-            and np.array_equal(zero,~windows_only.any(axis=1)) and np.array_equal(zero,windows_only[:,0]==0),
+            and np.array_equal(target_zero,windows_only[:,0]==0) and not (zero & ~target_zero).any(),
             ("train-only zero roads",int(zero.sum())))
+    # Last-step windows omit slots 0–10. Audit every difference without changing the full-day mask.
+    excluded = []
+    for j in np.flatnonzero(zero != target_zero):
+        for day,values in prefix.items():
+            for t in np.flatnonzero(values[:,j].any(axis=1)):
+                excluded.append(dict(day=day,slot=int(t),index=int(j),road=ids[j],states=values[t,j].tolist()))
+    require(excluded==[dict(day="2023_04_05",slot=2,index=570,road="34180201916",states=[1,1,0,0])],
+            ("unexpected prefix activity",excluded))
     history = ar.evidence("analysis/mstt_road_pattern_nid_audit/road_statistics.csv")
     with history.open(encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
@@ -94,6 +105,7 @@ def train_mask(data):
                 and np.array_equal([float(r["max"])==0 for r in part],totals[:,i]==0),channel)
     top = np.argsort(-windows_only[:,0],kind="stable")[:422]
     result = dict(dates=dates, sources=hashes, channels=CHANNELS, full_slots=288, formal_slots=277, ids=ids,
+                  formal_zero=np.flatnonzero(target_zero).tolist(),prefix_only=excluded,
                   history=ar.sha(history), rule="all four channels exactly zero in all 5760 raw train slots",
                   totals=totals.tolist(), target_totals=windows_only.tolist(), mask=(~zero).tolist(),
                   Z=np.flatnonzero(zero).tolist(), S=np.flatnonzero(~zero).tolist(), top=top.tolist(),
