@@ -291,17 +291,57 @@ def index_state(batch, stage, problem=None):
                  scope=f"{stage} · {ar.RESULTS}/operations/{MODULE}/{BATCH}/receipts")
     if batch:
         event["runs"] = " · ".join(k+" "+v["path"]+" "+v["archive"]["receipt"] for k,v in batch["controls"].items())
+    if batch and result("publish").exists():
+        publication = read(result("publish"))
+        archive = publication["body"]["item"]["archive"]
+        training = read(result("train"))["request"]["source"]["commit"]
+        event["runs"] += f" · M {archive['path']} · {archive['receipt']} · 训练 {training}"
     if problem:
         event["failure"] = delivery.public(str(problem))[:360]
     else:
         event.pop("failure", None)
-    if result("report").exists():
+    if not problem and result("report").exists():
         item = read(result("report"))["body"]["item"]
-        event.update(archive=item["archive"], reports=item["reports"], scope="单次训练及 45 块配对验收完成")
+        generations = " · ".join(read(result(s))["body"]["item"]["generation"] for s in STAGES[3:])
+        # A later verification must keep the actual report revision and completion time.
+        event.update(archive=item["archive"], reports=item["reports"], time=item["time"], code=item["code"],
+                     scope=f"单次训练及 45 块配对验收完成 · {generations} · 训练行记录发布时状态")
+    else:
+        event.pop("archive",None)
+        event["reports"] = {}
     idx.update(event)
 
 
-def supervise(plan, resume):
+def supersede_draft():
+    """Retain the accepted first draft. Only an unchanged, generated, untracked report can move."""
+    draft = OPS/"draft"
+    path = result("report")
+    if not path.exists():
+        return
+    record = read(path)
+    item = record["body"]["item"]
+    if "training_source" in read(Path(item["source"])/"QC.json"):
+        return
+    require(not ACTIVE.exists() and all(result(s).exists() for s in STAGES), "incomplete batch")
+    file = REPORT/"REPORT.md"
+    rel = str(file.relative_to(ROOT))
+    require(not idx.git("ls-files","--",rel) and list(item["reports"]) == [rel], "foreign report")
+    draft.mkdir(exist_ok=True)
+    original = draft/file.name
+    if file.exists():
+        require(delivery.accepted(item) and not file.is_symlink(), "draft was edited")
+        if not original.exists():
+            ar.atomic(original, file.read_bytes())
+        require(sha(original) == sha(file) == item["reports"][rel], "draft changed during retention")
+        file.unlink()
+    require(sha(original) == item["reports"][rel] and not file.exists(), "retain both drafts for review")
+    item.update(reports={}, expected=[], scope="初稿已核验并保留。来源追溯和舍入明细见本批最终报告代次")
+    idx.update(item)
+    require(not (draft/path.name).exists(), "conflicting draft receipt")
+    path.rename(draft/path.name)
+
+
+def supervise(plan, resume, revise_report=False):
     gpu = identity(plan)
     for name in ("CUDA_VISIBLE_DEVICES","NVIDIA_VISIBLE_DEVICES"):
         value = os.getenv(name)
@@ -316,11 +356,18 @@ def supervise(plan, resume):
     write(OPS/"starts"/f"{time.time_ns()}.json", hw)
     if ACTIVE.exists():
         reconcile(plan)
+    if revise_report:
+        require(resume and all(result(s).exists() for s in STAGES[:-1]), "review needs accepted upstream receipts")
     batch = None
     for stage in STAGES:
+        status("verifying", checking=stage, active=[])
         if stage == "train":
             delivery.remember_run(REL)
+        if revise_report and stage == "report":
+            # Keep the accepted draft in place until all upstream archives have been rechecked.
+            supersede_draft()
         while not result(stage).exists():
+            require(not revise_report or stage == "report", "report revision cannot dispatch upstream work")
             check_mount(OPS)
             hw = resources()
             if (hw["available"] < hw["reserve"]+48*GIB or hw["cpus"]<4 or
@@ -359,8 +406,14 @@ def supervise(plan, resume):
             if not result("train").exists():
                 require(req["source"]["training"] == src["training"], "review training compatibility")
         if stage in ("publish","replay","analysis","report"):
-            require(delivery.accepted(record["body"]["item"]), stage)
-        index_state(batch, stage)
+            item = record["body"]["item"]
+            require(delivery.accepted(item), stage)
+            archive = item["archive"]
+            files = read(ar.cpu_root()/archive["receipt"])["files"]
+            require(len(files) == archive["files"] and sum(v["bytes"] for v in files.values()) == archive["bytes"],
+                    f"{stage} archive totals")
+        if stage == "report" or not result("report").exists():
+            index_state(batch, stage)
         print(stage, "verified", record["request"]["source"]["commit"], flush=True)
     require(PHASE.exists() and not ACTIVE.exists() and (REPORT/"REPORT.md").exists(), "incomplete")
     status("accepted", queued=[], active=[], remaining=[], failed=[], complete=list(STAGES))
@@ -369,6 +422,7 @@ def supervise(plan, resume):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--revise-report", action="store_true")
     parser.add_argument("--worker", type=Path)
     args = parser.parse_args()
     guard_writes()
@@ -388,7 +442,7 @@ def main():
         for key in ("OPENBLAS","OMP","MKL","NUMEXPR","MSTT"):
             os.environ[key+"_NUM_THREADS"] = "4"
         try:
-            supervise(plan, args.resume)
+            supervise(plan, args.resume, args.revise_report)
         except BaseException as exc:
             write(OPS/"failures"/f"{time.time_ns()}.json", dict(**now(), traceback=traceback.format_exc()))
             status("interrupted", error=str(exc), active=get(ACTIVE))

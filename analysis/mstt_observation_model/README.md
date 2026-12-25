@@ -93,3 +93,10 @@ remaining、active、waiting、failed 为空才完成。按原有计算粒度保
 沿用历史 E0 与 H 的同键预测，R、E、N、J、Q、QJ 使用各自同一头部，
 卡尔曼 F 迁移旧系数，V 在验证全集封存。逐采样、逐日、分层、物理与反例见统计代次。
 仅交付本批次的中文报告和实验索引行，程序不提交或推送。
+
+复审时对未提交且摘要一致的初稿使用一次 `python -B -u -m MSTT.run_timee_bounds --resume --revise-report`。
+此模式要求前五阶段的回执齐备。核验上游后仅派发 CPU 报告任务，保留初稿归档、
+原索引记录以及控制目录 `draft/` 下的初稿与回执。正式报告代次另存训练标签
+与上游 CSV 的逐格核对记录及非守恒键（`training_source.json`）、QJ 浮点舍入明细
+（`qj_roundoff.csv`）、分日期和采样的位移与共同低估计数（`stability.csv`）。
+随后按普通 `--resume` 核对有效代次，保留报告生成时的代码版本和时间。
