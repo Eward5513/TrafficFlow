@@ -263,5 +263,5 @@ def render(review,base,plan,evidence,results):
             items.append(evidence["summaries"][s][f])
         table(doc,"原件相对路径 文件 字节 回执键 回执SHA-256",(
             [v["path"],v["files"],v["bytes"],Path(v["receipt"]).parent.name,v["sha256"]] for v in items))
-        reports[str(file)] = ("\n".join(doc)+"\n").encode()
+        reports[str(file)] = ("\n".join(doc).rstrip("\n")+"\n").encode()
     return reports
