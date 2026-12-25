@@ -31,6 +31,15 @@ calibration 保存逐点验证与拟合，origin 和 test 保存原点与主轮�
 `python -B -m MSTT.run_timee_fusion4_a deliver`。核查总报告、四个单频附表和本批索引，
 单独提交后执行 `python -B -m MSTT.run_timee_fusion4_a confirm` 核验每条回执及提交内容。
 
+也可直接从标准输入读取已审阅的 UTF-8 Markdown，无需向任务目录另写草稿。正文须含本批 ID。
+先核对正文和 SHA-256，交付和提交后确认均使用同一份原文与预先记录的摘要。
+
+```bash
+python -B -m MSTT.run_timee_fusion4_a deliver --review-sha256 "$REVIEW_SHA" < "$REVIEW_MD"
+# 审阅并单独提交报告和索引后
+python -B -m MSTT.run_timee_fusion4_a confirm --review-sha256 "$REVIEW_SHA" < "$REVIEW_MD"
+```
+
 ## 原 30min 四组
 
 仅用于 [30min 配置](../../MSTT/configs/timee_fusion4.json) 中的四组。同一批次先只读核对四份来源与历史提交，重新计算训练有效窗的漏观比例和联合初值。模型参数互不共享。R 的零缓冲区仅在原始 prior 主权重严格加载时启用。六通道末片在门控之前去除，补零在门控之后，十二步身份不变。输入干预同时核对原始和投影输出。

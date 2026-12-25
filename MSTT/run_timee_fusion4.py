@@ -362,7 +362,11 @@ def main(extension=None):
     parser.add_argument("token",nargs="?")
     parser.add_argument("--baseline")
     parser.add_argument("--compatible-from")
+    if extension:
+        parser.add_argument("--review-sha256")
     args = parser.parse_args()
+    if extension and args.review_sha256 is not None and args.action not in ("deliver","confirm"):
+        parser.error("--review-sha256 requires deliver or confirm")
     path = control()/STATE
     if args.action=="worker":
         return worker(args.token)
@@ -377,7 +381,7 @@ def main(extension=None):
         fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         if args.action in ("deliver","confirm"):
             if extension:
-                return extension.deliver(read(path),args.action=="confirm")
+                return extension.deliver(read(path),args.action=="confirm",args.review_sha256)
             from MSTT.fusion4.delivery import deliver
             return deliver(read(path),args.action=="confirm")
         sig = source()

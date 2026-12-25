@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import math
 import os
+import sys
 
 import data_root as dr
 import experiment_archive as ar
@@ -253,7 +254,7 @@ def invoke(s,w):
             save_stage(local,name,getattr(continuation,name))
 
 
-def deliver(s,confirm):
+def deliver(s,confirm,review_sha256=None):
     from analysis.mstt_timee_fusion4.continuation_tables import reports
     require(os.environ.get("CUDA_VISIBLE_DEVICES")=="" and ar.cpu_root()==dr.output_root(),"CPU-only delivery")
     reconcile(s)
@@ -263,7 +264,14 @@ def deliver(s,confirm):
             "incomplete graph")
     for f in FREQ:
         barrier(view(s,f))
-    pages = reports(s)
+    review = None
+    if review_sha256 is not None:
+        data = sys.stdin.buffer.read(4_000_000)
+        require(hashlib.sha256(data).hexdigest()==review_sha256,"review digest mismatch")
+        review = idx.report_bytes(data)
+        require(s["batch"] in review,"review belongs to a different batch")
+        print("review",s["batch"],len(data),review_sha256,flush=True)
+    pages = reports(s,review)
     expected = {k:hashlib.sha256(data).hexdigest() for k,data in pages.items()}
     result = {}
     for name,path in s["paths"].items():

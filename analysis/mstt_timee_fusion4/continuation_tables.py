@@ -194,9 +194,11 @@ def detail(s,f):
     return "\n".join(lines)
 
 
-def reports(s):
+def reports(s,review=None):
     base = f"analysis/{MODULE}/report/{s['batch']}"
-    main = (scratch(s)/"reviewed.md").read_text(encoding="utf-8").strip()
+    if review is None:
+        review = (scratch(s)/"reviewed.md").read_text(encoding="utf-8")
+    main = review.strip()
     require(main.startswith("# ") and all(f in main for f in ALL),"reviewed interpretation")
     lines = [main,""," · ".join(f"[{f} 详表]({f}/REPORT.md)" for f in ALL),
              "",f"[30min 原始四组报告](../{s['plan']['reuse']['batch']}/30min/REPORT.md) · [索引](../../../EXPERIMENT_INDEX.md)",
