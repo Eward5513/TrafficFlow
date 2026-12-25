@@ -39,6 +39,7 @@ def verify(root,s,f,g):
             step = row["step"]
             ck = saved(path/f"snapshots/step_{step}.pt")
             require(ck["binding"]==init and ck["coef"]==row["coef"] and ck["step"]==step and
+                    ck["rows"]==rows[:PROBES.index(step)+1] and
                     set(ck["optim"])==set(ck["scheduler"])==set(ck["models"])==set(ck["rng"])==roles
                     and len(ck["param"])==len(active) and ck["param"].tolist()==[ck["coef"][i] for i in active]
                     and len(ck["steps"])==step%347 and len(row["val"]["draws"])==5,step)
@@ -64,8 +65,12 @@ def verify(root,s,f,g):
                         np.clip(r["proposed"],0,s["plan"]["upper"]).tolist()==r["end"] and
                         all(r["end"][j]==init["fixed"][j] for j in range(4) if j not in active)
                         and all(("norm" in r["branches"][k])==(k in roles) for k in "HL"),(e,i))
+                for role in roles:
+                    b = r["branches"][role]
+                    require(0<=b["post"]<=5.0001 and abs(b["post"]-min(5.,b["norm"]))<1e-4,(e,i,role))
                 if (e-1)*347+i in (0,346,1388,3123):
-                    require("check" in r and all(r["branches"][k]["probe"]["outside"]==0 for k in "HL"),i)
+                    require("check" in r and r["ids"]==items["order"][16*i:16*(i+1)]
+                            and all(r["branches"][k]["probe"]["outside"]==0 for k in "HL"),i)
             expected = steps[-1]["end"]
         for split,h in sel["replay"].items():
             require(sha(path/(split+".npz"))==h,h)
@@ -113,11 +118,13 @@ def publish(s,f,g):
     note(s,key,ticket=rec)
 
 
-def independent(d,coef,c,experts=None):
+def independent(d,coef,c,experts=None,*,target="Q"):
     ah,al,k,a = coef
     t,r = (d[m][...,0,0].astype(float) for m in "TR")
     h,l = (experts[m].astype(float) if experts else d[m][...,0,0].astype(float) for m in "HL")
     p = np.where(d["cls"]>=2,(1-ah)*t+ah*h,(1-al)*t+al*l)
+    if target=="P":
+        return p,None
     q = (1-a)*p+a*r+a*k*(d["x"].astype(float)-(1-c)*r)
     return p,q
 
@@ -145,7 +152,7 @@ def validate(s,f,g):
             elif g=="J3":
                 with np.load(root/"P/validation.npz") as v:
                     experts = {k:v[k][...,0,0] for k in "HL"}
-            p,q = independent(d,row["coef"],c,experts)
+            p,q = independent(d,row["coef"],c,experts,target=target)
             e = abs((p if target=="P" else q)-d["y"])
             blocks = e.reshape(5,4,-1).mean(-1)
             diff = max(abs(blocks.mean()-row["val"]["mae"]),

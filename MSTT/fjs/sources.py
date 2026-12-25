@@ -39,11 +39,14 @@ def windows(s,f,split,seed):
 def source_parameters(s,f):
     path = prior(s,f,"seal")
     freeze = read(path/"freeze.json")
-    require(read(path/"opening.json")["sha256"]==sha(path/"freeze.json")
-            and freeze["batch"]==s["plan"]["batches"][int(f!="30min")],path)
+    token = read(path/"opening.json")
+    cohort = freeze if f=="30min" else freeze["cohort"]
+    require(token["sha256"]==sha(path/"freeze.json") and token["utc"]>freeze["utc"]
+            and token["batch"]==cohort["batch"]==s["plan"]["batches"][int(f!="30min")],path)
     z = freeze if f=="30min" else freeze["frozen"][f]
     if f!="30min":
-        require(z==read(prior(s,f,"calibration")/"parameters.json"),f)
+        require(z["batch"]==cohort["batch"] and z["job"]==cohort["jobs"][f]
+                and z==read(prior(s,f,"calibration")/"parameters.json"),f)
     require(z["selected"]["A"]==read(prior(s,f,"A_training")/"selection.json")
             and z["historical"]==old_coefficients(f),f)
     return dict(epoch=z["selected"]["A"]["epochs"]["I"],A=z["gains"]["A"],

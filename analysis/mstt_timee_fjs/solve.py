@@ -180,13 +180,25 @@ def check(s,f,fold,result):
         else:
             bound = certificate(p.ravel(),r.ravel(),x.ravel(),y.ravel(),c,[k,a])["lower"]
             if m=="S2":
-                for item,mask,tau in zip(row["halves"],(hi,~hi),(ah,al)):
+                for item,mask,tau,expert in zip(row["halves"],(hi,~hi),(ah,al),(h,l),strict=True):
+                    # Rebuild both directional derivatives directly at the fitted P.
+                    # Only observations at a kink may contribute either sign.
+                    slope = expert[:,mask]-t[:,mask]
+                    err = p[:,mask]-y[:,mask]
+                    atom = abs(err)<=1e-12*(1+abs(slope))
+                    signed = np.sum(slope*np.sign(err),where=~atom)/err.size
+                    free = np.sum(abs(slope),where=atom)/err.size
+                    left,right = signed-free,signed+free
+                    require((tau==0 or left<=TOL) and (tau==1 or right>=-TOL)
+                            and np.count_nonzero(slope)==item["used"],(fold,m,tau,left,right))
+                    item["directional"] = [left,right]
                     require(abs(item["mae"]-abs(p[:,mask]-y[:,mask]).mean())<TOL and
                             tau==item["t"] and item["gap"]<=TOL,item)
             require(abs(row["P"]-abs(p-y).mean())<TOL,m)
         require(violation==0 and identity<TOL and abs(row["mae"]-error)<TOL and
                 -TOL<=error-bound<=(1e-8 if m=="S3" else TOL),(m,fold,error,bound,identity))
-        row["review"] = dict(loss=error,violation=violation,identity=identity,gap=error-bound,lower=bound)
+        row["review"] = dict(loss=error,P=abs(p-y).mean(),violation=violation,identity=identity,
+                             gap=error-bound,lower=bound)
         if fold not in ("train","val"):
             d = load(s,f,"validation")
             val = np.flatnonzero(np.arange(5540)//277%4==int(fold)-22)

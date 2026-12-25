@@ -48,7 +48,8 @@ def terminal(s,f,g):
     root.mkdir(exist_ok=True)
     key = name(f,g)
     pair = experts(s,z,f,g,"test") if g in JOBS else {}
-    p,q = mix(d,z["params"][g],z["ref"]["c"],{k:v[...,0,0] for k,v in pair.items()})
+    overrides = {k:v[...,0,0] for k,v in pair.items()} if pair else None
+    p,q = mix(d,z["params"][g],z["ref"]["c"],overrides)
     r2 = q*shrink(d,z["ref"]["historical"]["beta"])
     pack(root/"physical.npz",P=p,Q=q,R2=r2)
     record(root/"blocks.json",{k:block_values(v-d["y"],"test").tolist() for k,v in dict(P=p,Q=q,R2=r2).items()})
@@ -103,7 +104,7 @@ def physics(pair,x):
 
 
 def analyze(s,f,z,split,folder):
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True,exist_ok=True)
     d = load(s,f,split,verify=True)
     x,y = d["x"].astype(float),d["y"].astype(float)
     cls,roads = d["cls"],d["roads"]

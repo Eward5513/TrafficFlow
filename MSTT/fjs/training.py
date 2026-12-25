@@ -34,18 +34,21 @@ def selected(s,f,g,target):
     return row
 
 
-def mix(d,coef,c,experts=None):
+def mix(d,coef,c,experts=None,*,target="Q"):
     h,l,k,w = coef
-    t,r = (d[a][...,0,0].astype(float) for a in "TR")
+    t = d["T"][...,0,0].astype(float)
     high = d["cls"]>=2
     if experts is None:
         experts = {a:d[a][...,0,0] for a in "HL"}
     p = t+np.where(high,h,l)*(np.where(high,experts["H"],experts["L"])-t)
+    if target=="P":
+        return p,None
+    r = d["R"][...,0,0].astype(float)
     return p,p+w*(r+k*(d["x"]-(1-c)*r)-p)
 
 
 def metrics(d,coef,c,target,experts=None):
-    p,q = mix(d,coef,c,experts)
+    p,q = mix(d,coef,c,experts,target=target)
     high = d["cls"]>=2
     errors = abs((p if target=="P" else q)-d["y"])
     draws = errors.reshape(-1,1108,1406).mean((1,2)) if len(errors)==5540 else None
@@ -139,7 +142,11 @@ class Stage:
                 opt = self.optim[k] = build_optimizer(n,cfg)
                 self.schedules[k] = LibCityCosineLRScheduler(opt,t_initial=5,lr_min=1e-6,warmup_t=5,
                                                             warmup_lr_init=1e-6,warmup_prefix=True)
-                require(not opt.state and sum(p.numel() for a in opt.param_groups for p in a["params"])==699464,k)
+                params = [p for a in opt.param_groups for p in a["params"]]
+                require(not opt.state and len(params)==len({id(p) for p in params})
+                        and {id(p) for p in params}=={id(p) for p in n.parameters()}
+                        and all(p.requires_grad and p.dtype==torch.float32 for p in params)
+                        and sum(p.numel() for p in params)==699464,k)
                 gen = torch.Generator(device="cuda").manual_seed(42)
                 gen.set_offset("TRHL".index(k)<<52)
                 self.rng[k] = gen.get_state()
@@ -227,7 +234,7 @@ class Stage:
                 expected_grad = torch.stack([fields[j].double().sum()/total if j in fields
                                              else sign.new_zeros((),dtype=torch.float64) for j in self.active])
                 proof.update(zeros=int((sign==0).sum()),expected=expected_grad.tolist(),
-                             source=digest(u.cpu().numpy()),prediction=digest(p.cpu().numpy()))
+                             source=digest(u.detach().cpu().numpy()),prediction=digest(p.detach().cpu().numpy()))
                 if self.g=="J1" and self.step==0:
                     old = read(prior(self.s,self.f,"A_training")/"monitoring/probe_1.json")
                     kk,ww = self.params.new_tensor(old["loss"]["scalar"]["start"]).unbind()
@@ -261,9 +268,10 @@ class Stage:
                 grad = vector(v.grad for v in n.parameters())
                 proof["modules"] = displacements(n,torch.zeros_like(grad),grad)
             row["norm"] = float(torch.nn.utils.clip_grad_norm_(n.parameters(),5.,error_if_nonfinite=True))
+            row["post"] = norm(vector(v.grad for v in n.parameters()))
+            require(row["post"]<=5.0001,(k,row["post"]))
             if inspect:
-                proof["post"] = norm(vector(v.grad for v in n.parameters()))
-                require(proof["post"]<=5.0001,k)
+                proof["post"] = row["post"]
         return row
 
     def update(self,ids):
@@ -315,7 +323,7 @@ class Stage:
         train = None
         if not self.gpu:
             data = self.data["train"]
-            pq = mix(data,self.coef(),self.c,self.experts.get("train"))
+            pq = mix(data,self.coef(),self.c,self.experts.get("train"),target=self.target)
             train = float(abs(pq[self.target=="Q"]-data["y"]).mean())
         n = sum(v["n"] for v in self.steps)
         row = dict(step=self.step,coef=self.coef(),val=values,seconds=self.elapsed+time.monotonic()-self.t0,
@@ -385,7 +393,7 @@ class Stage:
             for split,d in self.data.items():
                 pair = replay(self.s,self.f,self.g,self.nets,split,choice["step"])
                 experts = {k:v[...,0,0] for k,v in pair.items()}
-                p,q = mix(d,choice["coef"],self.c,experts)
+                p,q = mix(d,choice["coef"],self.c,experts,target=self.target)
                 score = abs((p if self.target=="P" else q)-d["y"]).mean()
                 if split=="validation":
                     require(abs(score-choice["val"]["mae"])<1e-10,"selected replay")
