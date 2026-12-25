@@ -1,0 +1,200 @@
+{
+  "frequencies": [
+    "30min",
+    "1h",
+    "2h",
+    "day"
+  ],
+  "dataset": "variable_<freq>_p5_p15",
+  "physical": "independent_fcd_v1",
+  "task": "AllSpC2All",
+  "model_seed": 42,
+  "schedule_seed": 42,
+  "train_sampling_seed": 42,
+  "evaluation": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "gpu": "all authorized idle UUIDs from first dispatch",
+  "epochs": 10,
+  "windows": 5540,
+  "batch_size": 16,
+  "eval_batch_size": 32,
+  "probe_steps": [
+    0,
+    10,
+    25,
+    50,
+    100,
+    200,
+    347
+  ],
+  "lr": 0.00001,
+  "scalar_lr": 0.001,
+  "parameters": [
+    "alpha_H",
+    "alpha_L",
+    "K",
+    "lambda"
+  ],
+  "neutral": [
+    0.5,
+    0.5,
+    1,
+    0.5
+  ],
+  "upper": [
+    1,
+    1,
+    8,
+    1
+  ],
+  "methods": {
+    "F1": [
+      "Q"
+    ],
+    "F2": [
+      "Q"
+    ],
+    "F3": [
+      "P",
+      "Q"
+    ],
+    "J1": [
+      "Q"
+    ],
+    "J2": [
+      "Q"
+    ],
+    "J3": [
+      "P",
+      "Q"
+    ]
+  },
+  "active": {
+    "1": [
+      2,
+      3
+    ],
+    "2": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "3": [
+      2,
+      3
+    ],
+    "P": [
+      0,
+      1
+    ]
+  },
+  "selection": "minimum FP64 continuous validation MAE of stage target, earliest epoch 1..10; diagnostic fallback includes zero",
+  "direct": [
+    "S1_train",
+    "S2_train",
+    "S3_train",
+    "S1_val",
+    "S2_val",
+    "S3_val"
+  ],
+  "folds": "leave one validation day out synchronously, refit both layers",
+  "ranking": "four equal frequencies, Q. F/J and S_train eligible, report S_val separately with synchronized OOF",
+  "post": [
+    "P",
+    "Q",
+    "R2",
+    "Qbound",
+    "R2bound"
+  ],
+  "controls": [
+    "T",
+    "P_equal",
+    "3_old",
+    "3_alpha",
+    "0_cal",
+    "A",
+    "A_cal",
+    "J*_backH",
+    "J*_backL",
+    "J*_backHL",
+    "J*_neutral",
+    "J*_omitL"
+  ],
+  "pairs": [
+    "F1-F2",
+    "J1-J2",
+    "F2-F3",
+    "J2-J3",
+    "F1-J1",
+    "F2-J2",
+    "F3-J3",
+    "S2_train-S3_train",
+    "S2_val-S3_val",
+    "F1-S1_train",
+    "F2-S3_train",
+    "F3-S2_train",
+    "S1_train-S1_val",
+    "S2_train-S2_val",
+    "S3_train-S3_val",
+    "S1_val-J1",
+    "S1_val-J2",
+    "S1_val-J3",
+    "S3_val-J1",
+    "S3_val-J2",
+    "S3_val-J3",
+    "A-J1"
+  ],
+  "tie": 1e-10,
+  "gap": 1e-8,
+  "batches": [
+    "20261225T221530_adcf33d9",
+    "20261226T011721_eeaa806e"
+  ],
+  "receipts": {
+    "30min": {
+      "initial": "a738a9f95ceee6c71ab866984e5b6246c7088f9588c81f6245eedbdb921e5cac",
+      "A_training": "6280ad2765ee640f42179b79e605ad72a91d94c326d5fb3b65b205423f56b1e8",
+      "A_validation": "3bca36aad4ae0d77331d11b7f2644d58c1422422ac9850731cbdf0298440d5e2",
+      "origin": "4f03afb3f3e7b8f33d99c70be389804dd7b8ae9c2ffc84d77c62a877fd764d69",
+      "A_test": "bfd6d6f7d7b65c9dc712939e56578c86228601112784be5e6bc3df9c665a1a36",
+      "review": "5a4a00f9f2a21b97ffc5893c57d012cdc4daf4fca2900b85bbaba0354344b1cf",
+      "seal": "3341a960ca94000f018b4a25faeb93183142832913536e324bc9c4387a7035a4"
+    },
+    "1h": {
+      "initial": "c6269030cc587db0b9cdeb5949991d25ff12b56f54d308cdcc8b9b6ea9954bea",
+      "A_training": "1d935c983c61aec8f39f52680dab17e908a7227fe1ef60e990742a8b3418c0ec",
+      "A_validation": "5e46ef7b93cd57ecdcd50fde9bab1af121c862f101d676db7fb701612a07f7b3",
+      "origin": "7699f08ef5f1610f05a10e59a939df7bc4418ba122d8918b967fee291f6cc764",
+      "A_test": "9f664685d0b48f32c8e9755f743d9af442c328aef64f196a6dbbba963582b5b1",
+      "review": "ef4fccae97f12cd7bda195ce3575597d4a4aaeab97516bb63a4ba0cbab2b76b8",
+      "seal": "bef71b963d958769e9fbc7ea73ea95ed8e4af45ccf7b292e6dcee7f602d4d62e",
+      "calibration": "51c227f84e3d7cf5b120b09d6e4bacad49777a56dc09cd309df7e3c9f20245ff"
+    },
+    "2h": {
+      "initial": "78596ef2d4cda4f01c2cc2da535efddfe2c94911f371d72109305e19356c062d",
+      "A_training": "1d542155891f68cb2487218ca955068a2a36347c4f93bc985e89b2b2f9ed4750",
+      "A_validation": "ebccd1caa04da20db219da03440d77eda2848becf6a58e36e987d99d574d83b0",
+      "origin": "a391f3cb3543bc5bc6316a4c4cee62c054753cc2065389c18a44a64f820d2360",
+      "A_test": "487ddcc3f59e075bc32158ce4cfa204e116e85420c6f4078cb9f618caa1b3ff0",
+      "review": "85ed2588102fe3a9481a0c84d8f67a449c71dcca44d1af273a42682597077f2b",
+      "seal": "bef71b963d958769e9fbc7ea73ea95ed8e4af45ccf7b292e6dcee7f602d4d62e",
+      "calibration": "0ec032d61156597cbff2052d7de2ab094e3a05dcd799427a257831c98d0fbaa1"
+    },
+    "day": {
+      "initial": "18f433a71a2a14b97968f6833970abb0cfddce076fdbe185a769f5509d25da32",
+      "A_training": "a9f8a16425d35cfe43b7b21788720729a3bb38244dc7fc01a60833b1304b3d31",
+      "A_validation": "a43ae99b9e56506302a593b961d1790040e57cfbe896021449a206a7cc5525b8",
+      "origin": "88352758eabf7eff38ec17e846050c6c60782fece9537b389e4a9c02a81be727",
+      "A_test": "b0b6e72667cba3d207093e7874109d96ab21c1929b35c5e57daa88724be76978",
+      "review": "590f587822c0308bf18b69f0c08da0843eae6d02a20d82165aa0f8eab5467910",
+      "seal": "bef71b963d958769e9fbc7ea73ea95ed8e4af45ccf7b292e6dcee7f602d4d62e",
+      "calibration": "7e8ededf56bf16de3f0d1f84dcafda40114dceef65e4abbcdfa87c98229e6e29"
+    }
+  }
+}
