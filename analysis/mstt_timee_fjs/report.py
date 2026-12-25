@@ -28,6 +28,43 @@ def table(title,cols,rows):
     return ["","## "+title,"",row(header),row(["---"]*len(header)),*map(row,rows)]
 
 
+def early(s,freeze):
+    by_stage = {}
+    for f in FREQ:
+        for g in GROUPS:
+            info = checked(s,name(f,g)+"-validation","evidence.json")
+            for target,data in info.items():
+                by_stage.setdefault((g,target),{})[f] = data
+    result = ["","## 验证排名在首轮内如何变化","",
+              "每个位置按四频等权 MAE 从小到大排列。选轮列用各频事先锁定的更新轮。"
+              "逐层法的 Q 起点已采用对应的 P 主轮，因此只在相同目标内比较。"]
+    for target in ("P","Q"):
+        groups = [g for g in GROUPS if (g,target) in by_stage]
+        stages = []
+        for i,label in enumerate([0,10,25,50,100,200,347,"选轮",3470]):
+            scores = {}
+            for g in groups:
+                values = by_stage[g,target]
+                def mae(f):
+                    if label=="选轮":
+                        return freeze["selected"][f]["training"][g][target]["mae"]
+                    return values[f]["rows"][i if label!=3470 else -1]["val"]["mae"]
+                scores[g] = np.mean([mae(f) for f in FREQ])
+            stages.append([label,*scores.values(),"、".join(sorted(groups,key=scores.get))])
+        result += table(target+" 的首轮诊断","步 "+" ".join(groups)+" 排名",stages)
+    costs = []
+    for (g,target),values in by_stage.items():
+        roles = "HL" if g in JOBS and (target=="P" or g!="J3") else ""
+        weak = [sum(epoch["weak"][k] for row in values.values() for epoch in row["logs"]) for k in "HL"]
+        norms = [np.mean([e["norm"][k] for row in values.values() for e in row["logs"]]) for k in roles]
+        secs = [values[f]["rows"][-1]["seconds"] for f in FREQ]
+        costs.append([g,target,"GPU" if roles else "CPU",secs,sum(secs),weak,norms or None])
+    result += table("四频阶段成本与有效权重","方法 目标 设备 各频秒数 合计秒数 权重低于0.01步数H/L 平均裁前范数H/L",costs)
+    result += ["","秒数从阶段初始化完成计至第十轮验证，含首轮探针。选中后的固定回放和发布另计。"
+               "有效权重在 P 阶段取 α，在 Q 阶段取 (1−λ)α。各阶段四频合计 13,880 步。"]
+    return result
+
+
 def appendix(s,f,z,core):
     body = [f"# {f} · 四分支融合审计","",f"[四频报告](../REPORT.md) · 批次 {s['batch']}",
             "", "日期均为 2023 年 4 月。MAE 单位为辆／路／5 分钟，每格 389,462 点。按列等权计算五抽样均值。"]
@@ -78,9 +115,15 @@ def appendix(s,f,z,core):
     body += table("首轮探针与十轮轨迹","阶段 步 在线训练 固定回放 验证 低半 高半 参数 有效H/L/λK 裁剪 触边 秒",trajectories)
     body += table("真实批次梯度复核","阶段 步 角色 标量累计差 输出梯度差 逐点差 区外非零 零残差 裁前范数 裁后范数 头/注意力/FFN/投影",probes)
     body += table("专家变化","阶段 步 角色 责任区MAE 预测绝对漂移 参数位移 头 注意力 FFN 投影",drifts)
+    first = checked(s,name(f,"J1")+"-validation","evidence.json")["Q"]["probes"][0]
+    body += table("J1 首批按旧 A 算式及旧参数旁路重放","分支 P摘要相等 Q摘要相等 旧A记录 旁路复算 中性实训",(
+        [k,p["old_A_P"],p["old_A_Q"],p["old_A_recorded"],p["old_A_loss"],2*v["loss"]]
+        for k,v in first["branches"].items() for p in [v["probe"]]))
+    body += ["","此处为各责任半路的平均绝对误差。独立旁路不参与反传。旧 A 在训练批上算 T、R，"
+             "本批复用 eval 缓存。摘要不等时只作历史参照。"]
     sol = checked(s,name(f,"solve"),"certified.json")
     body += table("全量及留日解的独立证书","拟合或留出 方法 αH/αL/K/λ P Q 下界 gap 参数还原误差 约束违反 秒",(
-        [fold,m,v["coef"],v.get("P"),v["mae"],v["review"]["lower"],v["review"]["gap"],
+        [fold,m,v["coef"],v["review"].get("P",v.get("P")),v["mae"],v["review"]["lower"],v["review"]["gap"],
          v["review"]["identity"],v["review"]["violation"],v["seconds"]]
         for fold,r in sol["solutions"].items() for m in ("S1","S2","S3") for v in [r[m]]))
     body += table("验证标定的同步留日折外误差","方法 全验证拟合 留22 留23 留24 留25 折外均值",(
@@ -91,6 +134,12 @@ def appendix(s,f,z,core):
         for g,v in z["stats"].items()))
     v = z["stats"]["F3"]
     body += ["",f"F3 锁定本组 P 后，第二层训练最优值为 {fmt(v['fixed']['mae'])}，主轮差 {fmt(v['gap'][str(v['selected'])])}。"]
+    body += table("逐层 F3 的训练集优化差","阶段 首轮 末轮 主轮",(
+        [stage,a["347"],a["3470"],a[str(z["training"]["F3"][stage]["step"])]]
+        for stage,a in (("P",v["P"]),("Q",v["gap"]))))
+    body += table("第一层分半标定","拟合或留出 责任半 α P误差 左端点 右端点 零方向点 gap",(
+        [key,k,v["t"],v["mae"],v["left"],v["right"],v["n"]-v["used"],v["gap"]]
+        for key,r in sol["solutions"].items() for k,v in zip("HL",r["S2"]["halves"])))
     for split,label in (("validation","验证"),("test","测试")):
         path = product(s,name(f,"review"))/split
         review = read(path/"review.json")
@@ -132,6 +181,7 @@ def pages(s,review):
         body += table("连续 Q" if suffix=="Q" else "连续 Q＋R2","方法 30min 1h 2h day 平均",(
             [m,*row["values"],row["mean"]] for m in core+controls for row in [both["test"]["table"][m+"_"+suffix]]))
     body += ["",review,""," · ".join(f"[{f} 证据附表]({f}/REPORT.md)" for f in FREQ)]
+    body += early(s,freeze)
     body += table("开测前的四频等权排名","方案 30min 1h 2h day 平均 验证标定折外",(
         [m,*[freeze["selected"][f]["scores"][m] for f in FREQ],freeze["means"][m],
          np.mean([v["oof"][m[:2]] for v in freeze["selected"].values()]) if m.endswith("_val") else None]
