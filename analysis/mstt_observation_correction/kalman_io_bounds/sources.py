@@ -49,8 +49,19 @@ def parents():
         require(item["archive"]["receipt"] in line and len(item["reports"]) == 5, root)
         for name, digest in item["reports"].items():
             suffix = name.split("/"+root.name+"/")[1]
-            require(name.removeprefix("analysis/") in line and sha(root/suffix) == digest == sha(dr.code_root()/name)
-                    and idx.blob_at(BASE, name) == (root/suffix).read_bytes(), name)
+            # GPU1's experiment_delivery.report_delivery appends its handoff
+            # after the CPU2 payload has already been sealed. Both versions
+            # have independent, mandatory SHA-256 pins.
+            published = idx.blob_at(BASE, name)
+            original = (root/suffix).read_bytes()
+            if root == folder:
+                body, marker, handoff = published.decode().rpartition("\n\n## 归档交接\n\n")
+                require(marker and body.encode() == original and SIGNED in handoff and root.name in handoff
+                        and all(item["archive"][key] in handoff for key in ("path", "receipt")), name)
+            else:
+                require(original == published, name)
+            require(name.removeprefix("analysis/") in line and digest == sha(dr.code_root()/name)
+                    and published == (dr.code_root()/name).read_bytes(), name)
     historical = Path("analysis")/NAME/"report/gpu4"/HISTORY
     manifest = ar.evidence(historical/"manifest.json")
     require(sha(manifest) == read(dr.code_root()/"MSTT/configs/observation_correction/local_calibration_144.json")
