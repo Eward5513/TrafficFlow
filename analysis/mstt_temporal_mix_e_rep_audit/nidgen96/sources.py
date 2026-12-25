@@ -29,7 +29,7 @@ def prior(name):
     return ar.historical(OLD, OLD/name)
 
 
-def prepare_inputs(study, out):
+def window_inputs(study, out):
     f = study.freq
     split = read(study.input/DATA/"shared/split_manifest.json")
     check([len(split[k]) for k in ("train", "validation", "test")] == [20, 4, 5], "official split")
@@ -49,6 +49,12 @@ def prepare_inputs(study, out):
     for field, value in pre["identity"].items():
         if field in details["identity"]:
             check(details["identity"][field] == value, field)
+    return ds, inputs, details
+
+
+def prepare_inputs(study, out):
+    f = study.freq
+    ds, inputs, details = window_inputs(study, out)
     old = Path("tables/details")/f/"data/prepare"
     evidence = {}
     for name in ("inputs.json", "data.json", "windows.csv", "test_windows.csv", "index.csv", "permutations.json"):

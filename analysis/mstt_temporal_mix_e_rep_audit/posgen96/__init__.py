@@ -93,11 +93,11 @@ class Study(Audit):
         self.freq, self.arm, self.stage = key.split("/")
         self.input = dr.data_root()
         self.root = Path(state["root"])
-        self.name = BATCH
+        self.name = state["batch"]
         self.config = dict(datasets={f: "variable_"+f+"_p5_p15" for f in FREQ}, errors={})
         self.sources = {}
         self.cache = self.path(key)
-        self.progress = ops()/"attempts"/state["jobs"][key]["token"]/"progress.json"
+        self.progress = dr.tmp_root()/"trafficflow/control"/self.name/"attempts"/state["jobs"][key]["token"]/"progress.json"
         self.signature = state["jobs"][key]["signature"]
         os.environ.update(MSTT_REP_CACHE=str(self.root/"mapped"), MSTT_REP_INPUT_SHA=state["protocol"])
 

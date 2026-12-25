@@ -16,7 +16,7 @@ from MSTT.train import main, _mstt_contract
 from task_runtime import publish_result, read_publish_status, working_result
 
 from ..nidgen96.sources import job_for, prepare_inputs, prior, source_info
-from . import ARMS, BATCH, CODE, SPEC, STATES, check, csv_table, digest, read, rows, sha, write
+from . import ARMS, CODE, SPEC, STATES, check, csv_table, digest, read, rows, sha, write
 
 
 def mapping(bands, threshold):
@@ -139,7 +139,7 @@ def train(study, out):
     check_profile(raw)
     check(raw["run_id"] == run and raw["result_rel"] == str(rel), rel)
     check(raw["representation"] == read(cfg)["representation"], "published mapping")
-    item = delivery.training_event(rel, BATCH)
+    item = delivery.training_event(rel, study.name)
     if not item.get("archive"):
         item.update(scope="100 轮训练与双角色评价已验收，待发布", conditions=job["dataset_id"]+" "+study.arm)
         item.pop("failure", None)
@@ -154,12 +154,12 @@ def publish(study, out):
     official = dr.output_root()/rel
     if official.exists() and not working_result(run, rel).exists():
         _mstt_contract(official)
-        delivery.register_training(official, BATCH)
+        delivery.register_training(official, study.name)
     else:
         check(publish_result(run, rel, contract=_mstt_contract) == official, rel)
     publication = read_publish_status(run)
     check(publication["phase"] == "published" and publication["result_rel"] == str(rel), publication)
-    record = delivery.training_event(rel, BATCH)
+    record = delivery.training_event(rel, study.name)
     check(delivery.accepted(record) and record["archive"]["path"] == str(rel), "CPU2 training acceptance")
     write(out/"publication.json", publication)
     write(out/"training_receipt.json", record)

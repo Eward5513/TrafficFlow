@@ -7,11 +7,15 @@ from analysis.mstt_temporal_mix_e_stage2_audit.common import digest, read
 SPEC = read(CODE / "MSTT/configs/temporal_mix_e_rep/share96.json")
 NID = read(CODE / "MSTT/configs/temporal_mix_e_rep/nidgen96.json")
 POS = read(CODE / "MSTT/configs/temporal_mix_e_rep/posgen96.json")
+ALIGNED = read(CODE / "MSTT/configs/temporal_mix_e_rep/c1078_aligned.json")
 
 
 def position_config(freq, arm, slots=None):
-    layout, tod, singletons, count = POS["arms"][arm]
-    rep = dict(version=POS["version"], arm=arm, protocol=digest(POS), layout=layout, parameters=count)
+    spec = ALIGNED if arm in ALIGNED["arms"] else POS
+    layout, tod, singletons, count = spec["arms"][arm]
+    rep = dict(version=spec["version"], arm=arm, protocol=digest(spec), layout=layout, parameters=count)
+    if spec is ALIGNED:
+        rep.update(initialization=spec["initialization"])
     if singletons:
         from MSTT.model.representation import slot_check
         slot_check(slots, singletons)
@@ -20,7 +24,7 @@ def position_config(freq, arm, slots=None):
         require(slots, None, "unexpected map")
         rep.update(condition_tod=tod)
     return {**reference_values(), **layout_fields(layout), "representation": rep,
-            "experiment_id": "state_aux_gate_posgen96_v1_" + arm.lower(),
+            "experiment_id": spec.get("experiment_id", "state_aux_gate_posgen96_v1_" + arm.lower()),
             "save_validation_predictions": True, "dataset_id": DATASETS[freq],
             "reference_config_path": CONFIG_PATH, "device": "cuda:0",
             "sampling_root": f"xuancheng26/training_data_3s/datasets/{DATASETS[freq]}/sampling_seeds",

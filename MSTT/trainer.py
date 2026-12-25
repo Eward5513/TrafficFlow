@@ -1778,6 +1778,9 @@ def train_task(
         if cfg["representation"]["layout"] in ("rank_slots", "position_generated"):
             from MSTT.position_evidence import PositionEvidence
             witness = PositionEvidence
+            if cfg["representation"]["version"] == 2:
+                from MSTT.aligned_evidence import AlignedEvidence
+                witness = AlignedEvidence
         run.rep_evidence = witness(run)
     model = run.build_model()
     if cfg.get("representation"):
@@ -2183,6 +2186,8 @@ def train_task(
                 flush=True,
             )
             current_payload = checkpoint_payload(epoch)
+            if (cfg.get("representation") or {}).get("version") == 2:
+                run.rep_evidence.checkpoint(current_payload)
             inflow_body = None
             loss_body = stamp_checkpoint(current_payload, "best_by_loss", objective_value) if loss_improved else None
             if inflow_applicable and improved:

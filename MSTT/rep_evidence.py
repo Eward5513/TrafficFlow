@@ -1,4 +1,4 @@
-"""Transactional epoch witnesses for version 1. There is no second training forward."""
+"""Transactional representation witnesses. There is no second training forward."""
 from dataclasses import replace
 import hashlib
 import os
@@ -73,6 +73,9 @@ def verify(directory, config, count):
         check_profile(config)
         require(identity["parameters"], config["representation"]["parameters"], "parameter count")
         check(identity["matched_fresh_E"], "unpaired initialization")
+        if config["representation"]["version"] == 2:
+            from MSTT.aligned_evidence import verify_alignment
+            verify_alignment(root, identity, config, count)
     if config["representation"]["layout"] == "nid_generated":
         require(sha(root / "pair.pt"), identity["pair_sha"], "initial predictions")
         require(identity["parameters"], config["representation"]["parameters"], "parameter count")

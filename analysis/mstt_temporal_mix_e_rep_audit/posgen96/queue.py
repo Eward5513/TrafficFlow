@@ -1,6 +1,7 @@
 """Single local controller. A GPU lease spans dispatch through process-group exit."""
 import argparse
 import fcntl
+import importlib
 import json
 import random
 import os
@@ -24,11 +25,15 @@ from ..resources import mount
 from ..share96.scheduler import budget, constraints, free, group_alive, pool, probe_cards
 from ..share96.parts import seal, verify
 from ..share96.runtime import checked, persist, runtime
-from . import BATCH, CODE, INITIAL_LIMIT, MODULE, SPEC, Study, check, digest, matrix, ops, read, register, write
+from .. import posgen96 as profile
+from . import CODE, INITIAL_LIMIT, MODULE, check, digest, read, write
 
-ENTRY = __package__+".queue"
 STATE = "state.json"
 POLL = 10
+
+
+def ops():
+    return profile.ops()
 
 
 def lock_identity(uid):
@@ -50,7 +55,7 @@ def verify_exclusion(uid, shared):
 
 
 def environment():
-    check(os.environ["TRAFFICFLOW_BATCH_ID"] == BATCH, "batch binding")
+    check(os.environ["TRAFFICFLOW_BATCH_ID"] == profile.BATCH, "batch binding")
     check(socket.gethostname().split(".")[0].lower() == "gpu1" and CODE == dr.code_root(), "GPU1 checkout")
     check(idx.ref() == "exp/mstt-rep_learning", "wrong branch")
     locks = gpu_lock_dir()
@@ -84,7 +89,7 @@ def worktree():
 
 def identity(state, code):
     env, _ = environment()
-    check(state["env"] == env and state["protocol"] == digest(SPEC) and state["plan"] == matrix(),
+    check(state["env"] == env and state["protocol"] == digest(profile.SPEC) and state["plan"] == profile.matrix(),
           "changed registration")
     check(worktree() == code, "implementation changed during execution")
 
@@ -141,20 +146,22 @@ def pulse(path):
 
 def dispatch_stage(study, out):
     if study.stage in ("prepare", "train", "publish", "history"):
-        from . import sources as module
+        module = importlib.import_module(".sources", profile.__name__)
     elif study.stage in ("replay", "score"):
-        from . import audit as module
+        module = importlib.import_module(".audit", profile.__name__)
     else:
-        from . import report as module
+        module = importlib.import_module(".report", profile.__name__)
     return getattr(module, study.stage)(study, out)
 
 
 def stage_index(study, receipt):
+    if hasattr(study, "index_stage"):
+        return study.index_stage(receipt)
     if study.stage not in ("prepare", "history", "replay", "score", "archive"):
         return
     source = study.freq+"/"+study.arm
     job = study.state["jobs"][study.key]
-    item = idx.event("audit", ["progress", source], BATCH)
+    item = idx.event("audit", ["progress", source], profile.BATCH)
     item.update(time=idx.timestamp(), code=receipt["result"]["code"], identity=source+" / "+study.stage,
                 scope="阶段 QC 通过 · "+job["generation"]+" · "+receipt["checksum"],
                 conditions="variable_"+study.freq+"_p5_p15 p5_p15 independent_fcd_v1 MSTT AllSpC2All 42 / 42–46")
@@ -182,7 +189,7 @@ def worker(token):
     try:
         state = checked(ops()/STATE)
         job, spec = state["jobs"][key], state["plan"][key]
-        check(state["batch"] == os.environ["TRAFFICFLOW_BATCH_ID"] == BATCH
+        check(state["batch"] == os.environ["TRAFFICFLOW_BATCH_ID"] == profile.BATCH
               and os.environ["POSGEN_TOKEN"] == token and os.getpgrp() == pid, "attempt binding")
         check(job["status"] == "running" and job["token"] == token and job["signature"] == launch["signature"]
               and os.environ["CUDA_VISIBLE_DEVICES"] == (gpu or "") and bool(gpu) == spec["gpu"]
@@ -192,7 +199,7 @@ def worker(token):
                   and Path(launch["locks"][1][1]) == gpu_lock_dir()/(gpu+".lock"), "GPU ownership")
         identity(state, launch["code"])
         runtime(Path(state["root"]), token)
-        study = Study(state, key)
+        study = profile.Study(state, key)
         for dep in spec["needs"]:
             prior = state["jobs"][dep]
             check(prior["status"] == "ok" and verify(study.path(dep), prior["signature"])["checksum"]
@@ -223,7 +230,7 @@ def worker(token):
         traceback.print_exc()
         record = dict(ok=False, error=repr(exc), transient=isinstance(exc, (OSError, subprocess.TimeoutExpired)))
         try:
-            delivery.audit_failure(MODULE, f"{key} {token} {exc}", batch=BATCH, key=token)
+            delivery.audit_failure(MODULE, f"{key} {token} {exc}", batch=profile.BATCH, key=token)
         except Exception:
             traceback.print_exc()
     persist(attempt/"exit.json", dict(record, token=token, end=time.time()))
@@ -237,13 +244,13 @@ def new_job():
 def setup(args):
     env, space = environment()
     code = worktree()
-    plan = matrix()
+    plan = profile.matrix()
     if (ops()/STATE).exists():
         state = checked(ops()/STATE)
         reg = checked(ops()/"registration.json")
         check(all(state[k] == reg[k] for k in ("batch", "plan", "protocol", "runs", "filters", "root", "env")),
               "registration changed")
-        check(state["env"] == env and state["protocol"] == digest(SPEC) and state["plan"] == plan,
+        check(state["env"] == env and state["protocol"] == digest(profile.SPEC) and state["plan"] == plan,
               "locked batch mismatch")
         if code != state["code"]:
             check(args.command == "resume" and args.repair and args.repair == state["code"],
@@ -277,14 +284,16 @@ def setup(args):
         check(not (ops()/"attempts").exists(), "state lost after dispatch")
         identity(state, state["code"])
         return state
-    capacity = dict(training_scratch=16*12, publication=16*12, mapping=128, replay=160, audits=240, retry=160)
+    runs = profile.register()
+    size = len(profile.ARMS)*len(profile.FREQ)
+    capacity = dict(training_scratch=size*12, publication=size*12, mapping=128, replay=160, audits=240, retry=160)
     check(space["free"] > sum(capacity.values())*GIB, "insufficient capacity")
-    root = tasks_root().parent/"audits"/BATCH
+    root = tasks_root().parent/"audits"/profile.BATCH
     root.mkdir(parents=True, exist_ok=True)
     check(root == root.resolve() and root.stat().st_dev == ar.cpu_root().stat().st_dev, root)
-    state = dict(batch=BATCH, plan=plan, jobs={k: new_job() for k in plan}, code=code,
-                 versions=[dict(code=code, time=time.time())], protocol=digest(SPEC), env=env, root=str(root),
-                 runs=register(), filters=constraints(args.gpus), events=[], cycles=0, resumes=[], contention=0, capacity_gib=capacity, mount=space)
+    state = dict(batch=profile.BATCH, plan=plan, jobs={k: new_job() for k in plan}, code=code,
+                 versions=[dict(code=code, time=time.time())], protocol=digest(profile.SPEC), env=env, root=str(root),
+                 runs=runs, filters=constraints(args.gpus), events=[], cycles=0, resumes=[], contention=0, capacity_gib=capacity, mount=space)
     persist(ops()/"registration.json", state)
     return state
 
@@ -400,9 +409,9 @@ class Controller:
         log.parent.mkdir(parents=True, exist_ok=True)
         start = time.time()
         inputs = {k: self.jobs[k]["checksum"] for k in self.s["plan"][key]["needs"]}
-        signature = digest([BATCH, key, self.s["runs"], job["generation"], inputs, self.s["protocol"]])
+        signature = digest([profile.BATCH, key, self.s["runs"], job["generation"], inputs, self.s["protocol"]])
         launch = dict(key=key, token=token, uuid=uid, code=self.s["code"], signature=signature, inputs=inputs,
-                      batch=BATCH, concurrent=list(leases(self.s["events"])[1]),
+                      batch=profile.BATCH, concurrent=list(leases(self.s["events"])[1]),
                       locks=[[g.fileno(), str(g.name)] for g in guards], started=start, log=str(log))
         persist(folder/"launch.json", launch)
         job.update(token=token, status="running", signature=signature, uuid=uid, pid=None, ticks=None)
@@ -415,7 +424,7 @@ class Controller:
         env.update(dict.fromkeys(THREAD_VARIABLES, "6"))
         try:
             with log.open("a") as stream:
-                proc = subprocess.Popen([sys.executable, "-B", "-u", "-m", ENTRY, "_worker", token], env=env,
+                proc = subprocess.Popen([sys.executable, "-B", "-u", "-m", profile.__name__+".queue", "_worker", token], env=env,
                                         pass_fds=[g.fileno() for g in guards], start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT)
         except OSError as exc:
@@ -441,7 +450,7 @@ class Controller:
         with (ops()/"resources.jsonl").open("a") as stream:
             stream.write(json.dumps(room)+"\n")
         ready = []
-        for key, spec in matrix().items():
+        for key, spec in profile.matrix().items():
             job = self.jobs[key]
             if job["status"] != "pending":
                 continue
@@ -536,12 +545,12 @@ class Controller:
 
 def status():
     if not (ops()/STATE).exists():
-        return dict(batch=BATCH, phase="not_registered")
+        return dict(batch=profile.BATCH, phase="not_registered")
     state = checked(ops()/STATE)
     path = ops()/"status.json"
     result = read(path) if path.exists() else {}
     result.update(lifted=state["lifted"], initial_peak=state["initial_peak"], first_exit=state["first_exit"],
-                  refill=state.get("refill"), contention=state["contention"], batch=BATCH, jobs=len(state["jobs"]), peak=state["peak"], root=state["root"],
+                  refill=state.get("refill"), contention=state["contention"], batch=profile.BATCH, jobs=len(state["jobs"]), peak=state["peak"], root=state["root"],
                   control=str(ops()), ok=sum(j["status"] == "ok" for j in state["jobs"].values()), active={},
                   failed={k: j["error"] for k,j in state["jobs"].items() if j["status"] == "failed"})
     for k, j in state["jobs"].items():
@@ -554,7 +563,12 @@ def status():
     return result
 
 
-def main():
+def main(batch_profile=None):
+    # Bind exactly once in each fresh CLI, controller and worker interpreter.
+    global profile
+    if batch_profile is not None:
+        profile = batch_profile
+    BATCH = profile.BATCH
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("all", "status", "resume", "stop", "retry", "verify", "_worker", "_run"))
     parser.add_argument("token", nargs="?")
@@ -601,19 +615,19 @@ def main():
         if args.command == "verify":
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
             environment()
-            from .report import verify_all
+            verify_all = importlib.import_module(".report", profile.__name__).verify_all
             print(json.dumps(verify_all(checked(ops()/STATE)), indent=2))
             return 0
         state = setup(args)
         if all(j["status"] == "ok" for j in state["jobs"].values()):
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            from .report import verify_all
+            verify_all = importlib.import_module(".report", profile.__name__).verify_all
             print(json.dumps(verify_all(state), indent=2))
             return 0
         Controller(state, args).save()
         if (ops()/"STOP").exists():
             (ops()/"STOP").rename(ops()/("stop-"+uuid.uuid4().hex))
-        argv = [sys.executable, "-B", "-u", "-m", ENTRY, "_run", str(guard.fileno())]
+        argv = [sys.executable, "-B", "-u", "-m", profile.__name__+".queue", "_run", str(guard.fileno())]
         if args.gpus:
             argv.append("--gpus="+args.gpus)
         with (ops()/"controller.log").open("a") as stream:

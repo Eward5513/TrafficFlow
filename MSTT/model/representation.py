@@ -1,8 +1,11 @@
 """Versioned tensor layouts. The caller supplies immutable indices, never a file name."""
 from collections import Counter
+import hashlib
 
 import torch
 from torch import nn
+
+ALIGNED_INIT = "original_node_shared_prefix"
 
 
 def slot_check(ids, singletons=422):
@@ -41,7 +44,8 @@ def validate(config):
                     embedding_fusion="concat", adaptive_embedding_fusion="concat", embedding_dropout_scope="base",
                     pretrain_id_axis="none", fixed_zero_tail_dim=0, use_inflow_statistics_embedding=False,
                     **layout_fields(rep["layout"]))
-    if rep["version"] != 1 or any(config.get(k) != v for k, v in required.items()):
+    aligned = rep["layout"] == "rank_slots" and rep.get("initialization") == ALIGNED_INIT
+    if rep["version"] != (2 if aligned else 1) or any(config.get(k) != v for k, v in required.items()):
         raise ValueError(f"invalid representation geometry for {rep['layout']}")
     if rep["layout"] == "slots":
         slot_check(rep["slots"])
@@ -49,6 +53,11 @@ def validate(config):
         if rep["singletons"] not in (750, 1078):
             raise ValueError("unsupported rank partition")
         slot_check(rep["slots"], rep["singletons"])
+        if aligned:
+            if rep["singletons"] != 1078 or [i for i in rep["slots"] if i != 1078] != list(range(1078)):
+                raise ValueError("aligned slots must be numbered in original node order")
+        elif "initialization" in rep:
+            raise ValueError("unknown rank-slot initialization")
     elif "slots" in rep:
         raise ValueError("unexpected slot mapping")
     if rep["layout"] == "position_generated" and (
@@ -176,7 +185,16 @@ class PositionTable(nn.Module):
         if self.index_mode in ("slots", "rank_slots"):
             self.register_buffer("slot_ids", torch.tensor(config.representation["slots"], dtype=torch.long))
             size = slot_check(config.representation["slots"], config.representation.get("singletons", 422))
-            weight = original[:, :size].clone()
+            if config.representation.get("initialization") == ALIGNED_INIT:
+                # Singleton slots follow node order. The last slot keeps its old source,
+                # even if that column was also selected for an independent road.
+                nodes = torch.where(self.slot_ids < size - 1)[0]
+                columns = torch.cat((nodes, nodes.new_tensor([size - 1])))
+                weight = original.index_select(1, columns)
+                self.init_info.update(protocol=ALIGNED_INIT,
+                                      full_sha256=hashlib.sha256(original.numpy().tobytes()).hexdigest())
+            else:
+                weight = original[:, :size].clone()
         else:
             nodes = embedding.node_embedding.weight.detach().expand(12, -1, -1)
             embedding.node_embedding = None

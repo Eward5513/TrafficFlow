@@ -1,5 +1,8 @@
 # MSTT
 
+[GPU1 C1078 原道路对齐复验](../analysis/mstt_temporal_mix_e_rep_audit/c1078_aligned/README.md)
+使用独立入口 `bash MSTT/run_c1078_aligned.sh all`。只训练四频对齐版。旧 C1078 和 TimeE 按固定运行号只读核验。
+
 [GPU1 PosGen96 四频训练和配对审计](../analysis/mstt_temporal_mix_e_rep_audit/posgen96/README.md)
 使用独立入口 `bash MSTT/run_posgen96.sh all`。NR、NTR 逐位置生成 Adaptive32，
 C750、C1078 按训练目标均流恢复独立槽。默认模型配置不变。
