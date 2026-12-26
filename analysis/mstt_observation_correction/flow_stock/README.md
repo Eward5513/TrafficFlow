@@ -40,3 +40,12 @@ CUDA_VISIBLE_DEVICES="" python -B -u -m analysis.mstt_observation_correction.flo
 ```
 
 逐项复验后报告交付到 report/gpu1 下的本批目录。入口不自动提交或推送。
+
+本批首次 1h 探针在读取上游回执时因缺少 pathlib.Path 导入退出。用 --stage stop
+暂停派发，已运行的训练正常结束后逐项调用同一个 publish 接口。修正导入并本地提交后，
+在 --resume 之前仅执行一次
+`CUDA_VISIBLE_DEVICES="" python -B -u -m analysis.mstt_observation_correction.flow_stock.reconcile`。
+此操作要求旧控制器已完全停止，剔除这条导入后公共代码逐字节相同，训练源和既有审计源不变，
+并核对退出记录、依赖、原件与发布回执。原始调度记录存入 operations 下的
+`repairs/path_import`，在派发记录中分开保存实际执行版本和兼容版本。
+不改训练、复用来源、CPU2 验收清单或任何原始结果。已获得下游回执后禁止再次执行。
