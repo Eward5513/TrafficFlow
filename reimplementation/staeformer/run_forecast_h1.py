@@ -92,10 +92,13 @@ def location(batch, version):
 def configuration(plan, info, binding, receipt):
     ds, key, freq = info["dataset_id"], info["observation_key"], info["frequency"]
     run_id = rt.validate_task_id(f"{plan['batch']}_{freq}_{key}")
+    experiment = dr.experiment_dir(ar.RESULTS, ds, info["version"], "staeformer", "all_sp_c", "all", key,
+                                   h1.EXPERIMENT)
+    rel = experiment/"training/seed_42"/run_id
     final = dr.sampling_run_results_dir(dr.xuancheng26_training_results_3s_root(), "all_sp_c", "all", key, 42,
             physical_version=info["version"], dataset_id=ds, model_name="staeformer",
-            experiment_id=h1.EXPERIMENT, run_id=run_id)
-    rel = final.relative_to(dr.output_root())
+            experiment_id=h1.EXPERIMENT, run_id=run_id, result_rel=rel)
+    require(final == rt.official_result(rel), rel)
     fields(dr.parse_canonical_run(rel), dict(dataset_id=ds, observation_key=key, model_name="staeformer",
            layout="training", physical_definition_version=info["version"], model_seed="42", run_id=run_id,
            input_type="all_sp_c", target_type="all", experiment_id=h1.EXPERIMENT), rel)
