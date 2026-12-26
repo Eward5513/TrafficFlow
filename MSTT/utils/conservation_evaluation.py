@@ -247,9 +247,12 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
                 captured.setdefault("raw_pred_physical", []).append(raw_physical.detach().float().cpu().numpy())
             if "correction_weights" in outputs:
                 captured.setdefault("correction_weights", []).append(outputs["correction_weights"].detach().float().cpu().numpy())
-            for key in ("sample_index", "day_index", "window_start_slot", "target_slot"):
+            indices = ("sample_index", "day_index", "window_start_slot", "target_slot")
+            if "forecast_data" in config:
+                indices += ("day_type", "history_end_slot")
+            for key in indices:
                 if key in batch:
-                    captured[key].append(batch[key].detach().cpu().numpy())
+                    captured.setdefault(key, []).append(batch[key].detach().cpu().numpy())
         saw = True
         del batch, outputs, final, physical, target
     if not saw:

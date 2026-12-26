@@ -66,6 +66,7 @@ from MSTT.data.input_normalization import (
 from MSTT.data.graph import load_r_graph
 from MSTT.model import MSTT, MSTTConfig
 from MSTT.utils.device import resolve_device
+from MSTT.data import base_h1
 from MSTT.utils.losses import (
     RawScaleLoss,
     _objective_part_keys,
@@ -304,6 +305,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
     requested_stats_sha = str(config.get("inflow_statistics_sha256") or "")
     if stored_stats_sha != requested_stats_sha:
         diff["inflow_statistics_sha256"] = (stored_stats_sha, requested_stats_sha)
+    if stored.get("forecast_data") != config.get("forecast_data"):
+        raise ReimplementationError("forecast data binding changed")
     for key in ("forecast_horizon", "forecast_sample_protocol", "forecast_input_source", "reconstructor_run_id"):
         stored_value = stored.get(key, 0 if key == "forecast_horizon" else "")
         requested_value = config.get(key, 0 if key == "forecast_horizon" else "")
@@ -545,7 +548,7 @@ class TaskRun:
         self.num_nodes = int(config["num_nodes"])
         self.data_root = Path(config["data_root"])
         self.device, self.device_info = resolve_device(str(config["device"]))
-        if reconstruction.active(config):
+        if reconstruction.active(config) or ("forecast_data" in config and self.device.type == "cuda"):
             self.device_info.update(physical_gpu_index=int(os.environ["MSTT_GPU_INDEX"]),
                                     uuid=os.environ["CUDA_VISIBLE_DEVICES"])
         if self.device.type == "cuda":
@@ -561,6 +564,8 @@ class TaskRun:
             direction=str(config["spatial_direction"]),
         )
         self.mean_y, self.std_y = target_scaler(self.data_root, self.task)
+        if "forecast_data" in self.config:
+            base_h1.bind(self)
         self.input_normalization = load_input_normalization(
             self.config, task=self.task, data_root=self.data_root, rate=self.rate,
         )
@@ -626,6 +631,8 @@ class TaskRun:
         reconstruction.guard(self.config, test="test" in splits)
         from MSTT.data.forecast import RECON_SOURCE, NextStepForecastDataset, build_reconstruction_cache, forecast_enabled
 
+        if "forecast_data" in self.config:
+            return {s: base_h1.open_split(self.data_root, s, self.forecast_info) for s in splits}
         if not forecast_enabled(self.config):
             def open_one(split):
                 root = self.data_root
@@ -748,6 +755,8 @@ class TaskRun:
                     "seed": int(seed_number),
                     "sample_count": int(packed["sample_count"]),
                 }
+                if "forecast_data" in self.config:
+                    identity["forecast_sha256"] = base_h1.identifier(self.config["forecast_data"])
                 write_identity(capture, identity)
                 packed.update(identity)
             metrics["loss_name"] = self.criterion.describe()
@@ -1111,6 +1120,8 @@ def train_step(
 ) -> tuple[float, float]:
     """One optimizer step; returns (loss, pre-clip grad norm or 0.0 without clipping)."""
     batch = move_batch(batch, run.device)
+    if "forecast_data" in run.config and epoch == step_index == 0:
+        base_h1.check_first_batch(run, batch)
     target = batch["y_raw"]
     mode = run.config.get("conservation_mode", "none")
     if mode == "none":
@@ -1431,7 +1442,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
     if steps["eval_inflow"] or steps["eval_loss"]:
         cfg = dict(config)
         output_root = Path(cfg["output_root"])
-        if reconstruction.active(cfg):
+        if reconstruction.active(cfg) or "forecast_data" in cfg:
             cfg = dr.bind_runtime_config(cfg)
             output_root = Path(dr.parse_canonical_run(run_dir)["results_root"])
         cfg.update({"chunked_eval": True, "monitor_enabled": bool(contract.monitor_enabled(config))})
@@ -1455,12 +1466,13 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
         def evaluate_role(role: str, path: Path, role_sha: str, output_dir: Path | None, archives: bool, save_flags):
             checkpoint = load_checkpoint(path, map_location=run.device)
+            base_h1.check_checkpoint(checkpoint, run.config)
             assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
             model.load_state_dict(checkpoint["model_state_dict"], strict=True)
             model.eval().requires_grad_(False)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
-            if reconstruction.active(cfg):
+            if reconstruction.active(cfg) or "forecast_data" in cfg:
                 row = expected_inflow if role == "inflow" else expected_loss
                 for seed, values in validation_seed_report(validation_packed).items():
                     for key in ("inflow_mae","objective_loss"):
@@ -1621,10 +1633,14 @@ def train_task(
         }
     atomic_write_json(run_dir / "input_normalization.json", normalization_record)
     smoke = is_smoke(cfg)
-    data_sha = train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"])
+    published_h1 = "forecast_data" in cfg
+    data_sha = (base_h1.identifier(cfg["forecast_data"]) if published_h1 else
+                train_data_sha256(run.data_root, run.rate, run.task, run.package["days"]["train"]))
     run.data_file_sha256 = data_sha
     model = run.build_model()
 
+    if published_h1:
+        base_h1.record_initialization(run, model)
     if formal:
         from MSTT.reconstruction.data import digest
         tag = cfg["reconstruction"]
@@ -1685,6 +1701,7 @@ def train_task(
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
         payload = committed if formal else load_checkpoint(Path(resume_path), map_location="cpu")
+        base_h1.check_checkpoint(payload, cfg)
         reconstruction.guard(payload["config"], train=True)
         if payload["config"].get("reconstruction") != cfg.get("reconstruction"):
             raise ReimplementationError("checkpoint reconstruction binding changed")
@@ -1755,7 +1772,7 @@ def train_task(
     patience = cfg.get("early_stop_patience")
     clip = float(cfg["clip_grad_norm"])
     log_path = run_dir / "training_log.jsonl"
-    if formal:
+    if formal or published_h1:
         rewrite_jsonl(log_path, [dict(stage="epoch", task=run.task.name, rate=run.rate, **row)
                                  for row in history])
     logger = JsonlLogger(log_path)
@@ -1826,7 +1843,7 @@ def train_task(
         flush=True,
     )
     try:
-        interrupted = formal and monitor.directory.exists()
+        interrupted = (formal or published_h1) and monitor.directory.exists()
         monitor.prepare(snapshot_init=start_epoch == 0)
         if start_epoch > 0 or interrupted:
             monitor.truncate(start_epoch - 1)
@@ -1839,7 +1856,7 @@ def train_task(
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
             order = []
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
-                if formal:
+                if formal or published_h1:
                     order.extend(batch["sample_index"].reshape(-1).tolist())
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
@@ -1850,7 +1867,7 @@ def train_task(
                 loss_batches += 1
                 if epoch == start_epoch and loss_batches == 1:
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
-                    if tables is not None and (not formal or epoch == 0):
+                    if tables is not None and (not (formal or published_h1) or epoch == 0):
                         _write_time_first_step(run, model, run_dir, data_sha)
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples
@@ -1921,12 +1938,16 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
-            if formal:
+            if formal or published_h1:
+                from MSTT.reconstruction.preprocessing import digest
+
                 if sorted(order) != list(range(len(train_loader.dataset))):
                     raise ReimplementationError("invalid training permutation")
-                expected_count = train_samples * len(cfg["reconstruction"]["indices"])
+                expected_count = train_samples * (run.num_nodes if published_h1 else len(cfg["reconstruction"]["indices"]))
                 if online_inflow_count != expected_count or not np.isfinite(grad_norm_max):
                     raise ReimplementationError("invalid specialist denominator or gradient")
+                if published_h1:
+                    base_h1.check_validation(validation_seeds, row)
                 row.update(timestamp=utc_now(), order_sha256=digest(np.asarray(order, dtype="<i8")), train_samples=train_samples,
                            train_inflow_count=online_inflow_count)
                 for seed, values in validation_seeds.items():
@@ -2002,6 +2023,8 @@ def train_task(
         expected_loss = earliest_minimum(history, "val_objective_loss")
         inflow_ckpt = load_checkpoint(run_dir / BEST_BY_INFLOW_FILE, map_location=run.device)
         loss_ckpt = load_checkpoint(run_dir / BEST_BY_LOSS_FILE, map_location=run.device)
+        if published_h1:
+            base_h1.lock_selection(run_dir, cfg, history, inflow_ckpt, loss_ckpt)
         if int(loss_ckpt["epoch"]) != int(expected_loss["epoch"]):
             raise ReimplementationError(
                 f"loss checkpoint epoch {loss_ckpt['epoch']} != history {expected_loss['epoch']}"
@@ -2139,6 +2162,8 @@ def train_task(
                 "state_normalization_sha256": run.package["state_normalization_sha256"],
                 "split_manifest_sha256": run.package["split_manifest_sha256"],
                 "sample_counts": run.package["sample_counts"],
+                **({"forecast_data": cfg["forecast_data"], "source_sample_counts": run.package["source_sample_counts"]}
+                   if published_h1 else {}),
                 "device_info": run.device_info,
                 "amp": amp,
                 "batch_size": int(cfg["batch_size"]),

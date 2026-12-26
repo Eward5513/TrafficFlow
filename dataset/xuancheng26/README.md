@@ -401,3 +401,14 @@ training_results_3s/datasets/<dataset_id>/physical_<version>/<model>/
 ```
 
 固定渗透率的历史运行在 `dataset_id=legacy_unknown`、`physical_legacy_unknown`。10%–20% 训练用 `physical_independent_fcd_v1`、观测标识 `p10_p20`、实验号 `variable_p10_p20_train42_eval5`，144 条都已完成。5%–15% 用同一物理版本、观测标识 `p5_p15`、实验号 `variable_p5_p15_train42_eval5`，144 条都已完成。5%–35% 用同一物理版本、观测标识 `p5_p35`、实验号 `variable_p5_p35_train42_eval5`，144 条都已完成。完成结果的模型和指标见 [TRAINING_RESULTS.md](TRAINING_RESULTS.md)。A2A 行同时保留四状态总体测试 MAE，并单列 inflow 通道的测试 Inflow MAE。
+
+## 7. 直接预测的派生数据
+
+[TimeE 预测入口](../../MSTT/README.md#独立的-timee-下一片预测) 调用
+`model_prep/prepare_base_h1.py`，只读现有 variable 四频 × p5_p15、p5_p35 数据包。
+`training_data_3s/forecast_h1/base_h1/<version>/` 下的 `shared/<split>/<date>.npz`
+存一次全量标签。各 `<dataset_id>/seed_<seed>/<split>/<date>.npz` 存输入行、
+窗口起点、历史末片、目标片、日期身份、日历与标签绑定。各套以 `ready.json` 为发布标志。
+清单中的源文件相对 training_data_3s，派生文件相对本版本。逐日文件复读通过后原子发布。
+源包仍按每日 277 窗检查。派生视图保留起点 0–275，输入不变，目标取 full_raw 的第 12–287 片，
+与同日 all.npz 的 y_raw 第 1–276 行严格对齐。全部采样复用原训练期 scaler。

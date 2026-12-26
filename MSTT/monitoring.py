@@ -1934,6 +1934,11 @@ class RunMonitor:
 
     def _observation_spans(self, window_root: Path, split: str) -> list[dict[str, Any]]:
         reconstruction.guard(self.run.config, test=split == "test")
+        if "forecast_data" in self.run.config:
+            if split not in self.run.datasets:
+                self.run.datasets.update(self.run._open_splits((split,)))
+            dataset = self.run.datasets[split]
+            return (dataset if dataset.data_root == window_root else dataset.reopen(window_root)).spans
         if int(self.run.config.get("forecast_horizon") or 0) == 1:
             from MSTT.data.forecast import forecast_index_spans
 
@@ -2929,7 +2934,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
-    if reconstruction.active(raw):
+    if reconstruction.active(raw) or "forecast_data" in raw:
         from data_root import bind_runtime_config
         config = bind_runtime_config(dict(raw))
     if device is not None:

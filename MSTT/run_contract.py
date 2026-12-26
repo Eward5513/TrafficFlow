@@ -260,6 +260,12 @@ def final_status(
     test_seeds = config.get("reconstruction", {}).get("panels", {}).get("test", seeds)
     chunked = uses_chunked_protocol(config)
     counts = _counts(meta, directory)
+    if "forecast_data" in config:
+        from MSTT.data.base_h1 import COUNTS
+        expected = {s: COUNTS[s] for s in SPLITS}
+        if config.get("forecast_sample_counts") != COUNTS or counts not in (None, expected):
+            raise ArchiveError("H1 sample counts disagree with the published view")
+        counts = expected
     result: dict[str, Any] = {
         "missing": missing, "stages": stages, "seeds": seeds, "test_seeds": test_seeds, "counts": counts,
         "checkpoint_sha": None, "loss_sha": None, "same_epoch": None, "chunked": chunked,
@@ -295,6 +301,13 @@ def final_status(
     same_epoch = int(inflow_epoch) == int(loss_epoch)
     sha = sha256_file(best)
     loss_sha = sha256_file(loss)
+    if "forecast_data" in config:
+        from experiment_archive import identifier
+        selection = read_object(directory / "forecast_selection.json")
+        if (len(rows) != 100 or selection.get("run_id") != run_id
+                or selection.get("forecast_sha256") != identifier(config["forecast_data"])
+                or selection.get(BEST, {}).get("sha256") != sha or selection.get(LOSS, {}).get("sha256") != loss_sha):
+            raise ArchiveError("H1 checkpoint selection changed")
     result.update(checkpoint_sha=sha, loss_sha=loss_sha, same_epoch=same_epoch, inflow_epoch=inflow_epoch, loss_epoch=loss_epoch)
     ok, detail = _metrics_ok(directory, seeds, test_seeds)
     stages["root_metrics"] = "ok" if ok else "missing"
@@ -451,11 +464,17 @@ def assess_run(
         if next_epoch < required:
             base["stages"] = {"training": "running"}
             return {**base, "phase": "resume", "reason": f"last checkpoint is epoch {last['epoch']} of {required}"}
+        if "forecast_data" in config and not (directory/"forecast_selection.json").exists():
+            return {**base, "phase": "resume", "reason": "commit the H1 selection before final evaluation"}
         rows = last["history"] or history_rows(directory)
         status = final_status(directory, config=config, meta=meta, rows=rows, epochs=required, run_id=run_id)
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
+        if "forecast_data" in config:
+            steps = plan_steps(directory, status)
+            return {**base, "phase": "finish", "steps": steps, "needs_model": steps["needs_model"],
+                    "reason": "repair H1 final artifacts", "missing": status["missing"]}
         return {
             **base, "phase": "finish" if active(config) else "resume", "next_epoch": required, "missing": status["missing"],
             "reason": "last checkpoint is at the final epoch; the formal final phase must run",
@@ -509,5 +528,5 @@ def accept_run(directory: Path, *, config: Mapping, rows: list[Mapping], status:
     meta.pop("reason", None)
     meta.pop("stage", None)
     if counts is not None:
-        meta["sample_counts"] = dict(counts)
+        meta["sample_counts"] = dict(config.get("forecast_sample_counts", counts))
     atomic_write_json(directory / "run_metadata.json", meta)

@@ -108,6 +108,13 @@ def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | Non
         sample_index = np.asarray(payload["sample_index"]).reshape(-1)
         if int(sample_index.shape[0]) != int(count) or len(set(sample_index.tolist())) != int(count):
             raise ArchiveError(f"seed {seed} sample_index values are not unique")
+        if "history_end_slot" in payload.files:
+            history = payload["history_end_slot"].reshape(-1)
+            if not (np.array_equal(sample_index, np.arange(count))
+                    and np.array_equal(history, payload["window_start_slot"].reshape(-1) + 11)
+                    and np.array_equal(history + 1, payload["target_slot"].reshape(-1))
+                    and np.all(history < 287)):
+                raise ArchiveError(f"seed {seed} invalid H1 time axis")
         for key in ("day_index", "window_start_slot", "target_slot"):
             rows = _row_count(payload[key])
             if rows != int(count):

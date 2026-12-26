@@ -145,7 +145,8 @@ def targets(case, info, key, access=None):
         return y[:, 0]
 
 
-def _inspect_inputs(case):
+def inspect_package(case):
+    """Check the shared observation package without deriving road groups or opening windows."""
     cfg = parent(case)
     task = task_spec(TASK)
     spec = dr.resolve_xuancheng_dataset(dataset_id=case["dataset_id"])
@@ -208,7 +209,6 @@ def _inspect_inputs(case):
                             direction=cfg["spatial_direction"])
     edges = graph["node_ids"]
     require(len(set(edges)) == n and all(isinstance(v,str) and v for v in edges), "road IDs")
-    table, cube = groups(case, days["train"], edges, slots)
     calendar = load_calendar()
     dates = {day: {k: int(calendar[day][k]) for k in ("dow","arranged_rest")} for day in all_days}
     require(all(v["dow"] == datetime.strptime(day, "%Y_%m_%d").weekday()
@@ -220,14 +220,23 @@ def _inspect_inputs(case):
                 graph_nodes_sha=sha(Path(cfg["r_nodes"])), schedule_file_sha=sha(spec["dataset_root"]/"penetration_schedule.json"),
                 schedule_sha=schedule_sha, version=version, definition_sha=manifest["definition_sha256"],
                 node_sha=sha(shared/"node_mapping.csv"), graph_sha=graph["graph_sha256"], edges=edges,
-                groups=table, calendar=dates, calendar_sha=calendar_sha256(), inputs=list(task.input_channels),
+                calendar=dates, calendar_sha=calendar_sha256(), inputs=list(task.input_channels),
                 outputs=list(task.output_channels), unit="vehicles/road/5min", target_mode=cfg["target_mode"],
                 fit_seed=binding["fit_sampling_seed"], feature_version=ready["definition_version"],
                 extra_sha=sha(extra), normalization_sha=package["state_normalization_sha256"], target_sha=sha(target),
                 input_scaler=[v.tolist() for v in input_scaler(window, obs, task)],
                 target_scaler=[v.tolist() for v in target_scaler(window, task)], files={})
-    info["identities"] = {}
     scalar_hash = identifier({k:state[k] for k in ("input","target","definition_sha256")})
+    return info, scalar_hash, window
+
+
+def _inspect_inputs(case):
+    info, scalar_hash, window = inspect_package(case)
+    days, schedule_sha, version = info["days"], info["schedule_sha"], info["version"]
+    obs, task = case["observation_key"], task_spec(TASK)
+    slots = info["windows"] + info["history"] - 1
+    info["groups"], cube = groups(case, days["train"], info["edges"], slots)
+    info["identities"] = {}
     for split in days:
         for key in panel(case,info,split):
             folder = directory(case,key)

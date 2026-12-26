@@ -142,3 +142,28 @@ q = states["four"]
 
 API 每次接收同一自然日的合法窗口，返回 X、各主模型、P、两路增量、同步 Q 及请求的终点。
 仅三模型或仅 R2 包使用其声明的变体键。跨域输入会被拒绝。
+
+## 独立的 TimeE 下一片预测
+
+获得执行授权后，在 GPU4 预测工作树核对实际 NFS 导出、四个根、解释器和分支。
+将 `TRAFFICFLOW_CPU2_MOUNT_SOURCE` 设为已核实的导出源，`BATCH` 设为本次唯一批次号。
+以下命令同时是同批恢复入口。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+python -u -m MSTT.run_timee_forecast --batch "$BATCH"
+```
+
+本入口仅在 GPU4 进程树内将输入根指向已核实的 CPU2 输出挂载。CPU 备数、回读之后才调度四个
+`variable_<freq>_p5_p15` 单模型训练。5%–35% 只备数。所有授权空卡从第一次扫描开始逐卡竞争
+原有物理 UUID 锁。日志和中间件在 `task_runtime.task_dir("timee_"+BATCH)`，
+控制记录在本机 `trafficflow/control/mstt_timee_forecast/<batch>/`。
+恢复前先核对 controller、attempts、progress 和存活进程，原批次沿用 plan.json 锁定的四个运行号。
+每个 worker 继承控制器锁，用卡进程还继承物理锁。失败记录和既有数据保留在原处。
+
+`timee_forecast_h1_direct` 从 Temporal Mix E 父配置派生。AllSpC2All 使用部分观测 12 片预测同日
+下一片全量 I、O、N0、N1。历史时刻和调休日历不移动。逐日只读映射原六通道文件，按发布索引取行，
+监督使用发布的共享 H1 标签。预测视图每采样训练、验证、测试为 5520、1104、1380 窗。
+训练采样和模型种子各为 42，验证和测试各用 42–46。训练 100 轮后先锁定两组验证赢家，
+再原生终评。训练结果逐项按原路径发布并核验，复核直接读归档的物理投影后预测。
+联合报告在 `analysis/mstt_timee_forecast/report/<batch>/v1/REPORT.md`。控制器只更新报告和索引，不提交。
