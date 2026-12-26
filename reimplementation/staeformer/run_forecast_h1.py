@@ -371,6 +371,7 @@ def main():
                                                "MSTT_RECONSTRUCTION_WORK")), "conflicting task environment")
     os.environ["TRAFFICFLOW_BATCH_ID"] = batch
     root = control(batch)
+    root.mkdir(parents=True, exist_ok=True)
     if args.detach:
         command = [sys.executable, "-u", "-m", ENTRY, "--batch", batch, "--version", args.version]
         with (root/"controller.log").open("ab") as stream:
