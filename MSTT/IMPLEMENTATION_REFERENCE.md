@@ -17,8 +17,8 @@ into new configs.
 exp/mstt-functional-routing 的 `6668a231e80d0ec80facbe4654c8bf4b17f83da9`
 和 exp/mstt-observation-correction 的 `f6deee2120b9e4b642f4d03837199b8b6433bf9c`。
 旧报告的 A 或 H 可能指历史先验，S 可能指高半。以运行身份认定。配置
-[reconstruction_history.json](configs/reconstruction_history.json) 保留 T 的四个主权重摘要和全部候选地址。
-H、L、R 按原件清单锁定，复用清单也可提供按频率的 sha256。首次组装重新生成验证预测。
+[reconstruction_history.json](configs/reconstruction_history.json) 固定四频各四角色的地址、主权重和 CPU2 回执摘要。
+自定义来源可按频率提供 sha256、receipt_sha256。任何复用都要核对归档原件并重新生成验证预测。
 
 | 阶段 | 实现及证据 |
 |---|---|
@@ -27,8 +27,8 @@ H、L、R 按原件清单锁定，复用清单也可提供按频率的 sha256。
 | 训练 | roles.configuration 和 trainer.train_task 各自重置 seed，记录初始化参数、逐轮顺序、验证面板。protocol.supervised 在全路 forward 之后裁两项监督。 |
 | 权重 | roles.qualify 从受信原件逐项复算最早主副轮。只读取独立配置、训练历史、初始化、选轮、验证及权重文件。H 用 high703，L 用 flow_specialist，R 用 prior 与零缓冲。 |
 | 推理 | bundle.snapshots 仅保留主轮状态字典。Method._restore 从图和数值 scaler 构造网络，比较键、形状、dtype、scaler，严格加载并冻结。Method.predict 和 model.reconstruction.reconstruct 共同服务验证、测试及部署。 |
-| 标定 | panels.calibrate 只连接验证分块和训练总和。calibration.direct 与 triangle 给出验证目标证书。manifest.json 是按内容核对的最后写入点，缺失时无法作为部署包加载。 |
-| 开放 | panels.generate 在独立回放进程复核末片隔离、原预测和同步增量。metrics.replay_selection 比对可信验证值。workflow.Controller.before_test 按整批验收后写开放记录。 |
+| 标定 | panels.calibrate 只连接验证分块和训练总和。calibration.parameters 根据训练总量和求解记录还原参数。manifest.json 最后写入，缺失时无法加载部署包。 |
+| 开放 | workflow.Controller.before_test 重新核对原输入和角色、封存包、基础与回放分块、R 隔离、标定、真值与验证回执。metrics.replay_selection 复核流入 MAE、目标损失和计数。整批通过后才归档并写开放记录。 |
 | 终评 | 原生 trainer.finalize_run 使用 run_contract、prediction_archive、monitoring.replay_level4，通过原生验收后立即调用 task_runtime.publish_result。测试 Q 由封存包重算。metrics.score 在预测之后取标签。 |
 | 交付 | delivery.freeze 逐件验收联合封存与验证。delivery.conclude 用 experiment_delivery.deliver 交付测试原件和 Markdown。可按批次状态继续。 |
 
@@ -39,6 +39,19 @@ LEGACY_DEFAULTS。原 T/H/L 缺少 observation_mode 时为 full。R 必须明确
 适配器记录字段补齐，保持原权重名，拒绝非原生投影、启用路由、错误初值来源、错误责任路或不匹配的文件。
 旧版合法的惰性字段由 config.reject_retired_config 与模型身份比较限制。主副都记录零基索引与一基轮号。
 副轮缺失不影响历史推理，已发布和历史目录从不就地续训。当前批次训练保留最后轮及两赢家。
+
+正式训练按 pending、last、`committed_epoch.json`、主副赢家的顺序提交，再写历史与日志。
+checkpoints.resume_checkpoint 只读取训练材料，可识别 last 比回执先提交一轮的中断。
+有已提交证据时必须有有效 last。selection.json 锁定初始化、配置、全部轮次、恢复材料和双赢家。
+终评与发布重验这些文件，roles.verify_published 用只读复用流程核实 CPU2 归档。
+历史 T/R 缺少可信逐采样记录时，回执和报告标记 mean_only。H/L 的选轮和全网诊断分开列示。
+
+直接融合分别记录是否有非零方向、最优区间、唯一性与下端点规则。K 记录零方向及共线性。
+目标间隙仅证明目标值精度，K 的唯一性未判定时为 null。每个评分面板单独生成 `targets.json`，
+将日块的日期、采样、槽位、序号、道路顺序、来源和真值摘要绑定到评分回执。
+bundle.inference_id 用模型、时间表、预处理和推理源码的相对文件名与内容计算摘要，
+在封存、开放、独立加载、预测与评分时沿用。storage.check 分文件系统估算剩余写入量，
+按启用角色、变体及实际数据类型计算数组字节，扣除已完成项并为监控、归档和临时写入预留空间。
 
 训练的正式位置保持为
 `xuancheng26/training_results_3s/datasets/<dataset_id>/physical_independent_fcd_v1/MSTT/in_all_sp_c__out_all/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`。

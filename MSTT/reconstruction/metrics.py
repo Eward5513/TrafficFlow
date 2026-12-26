@@ -138,14 +138,32 @@ def score(case, info, split, blocks):
 
 def replay_selection(report, role, selection):
     matched = {}
+    by_seed = selection["validation"]
+    mean_only = selection["validation_source"] == "mean_only"
+    require((mean_only and not by_seed and role in "TR") or
+            (not mean_only and set(by_seed) == set(report["per_seed"])), f"{role} validation evidence")
     for seed, stages in report["per_seed"].items():
         final, raw = stages[role+"_supervised"], stages[role+"_raw_supervised"]
+        samples = selection["validation_samples"]
+        points = samples * selection["roads"]
+        require(final["points"] == raw["points"] == points, f"{role} validation count {seed}")
+        if mean_only:
+            continue
         values = dict(inflow_mae=final["I_mae"], objective_loss=final["all_mae"]+.5*raw["all_mae"],
                       mae=final["all_mae"], outflow_mae=final["O_mae"],
                       accumulation_start_mae=final["N0_mae"], accumulation_end_mae=final["N1_mae"])
-        expected = selection["validation"].get(seed, {})
+        expected = by_seed[seed]
+        require({"inflow_mae","objective_loss"} <= expected.keys()
+                and ("sample_count" in expected or "effective_count" in expected)
+                and expected.get("sample_count", samples) == samples
+                and expected.get("effective_count", points) == points, (role, seed))
         matched[seed] = {k:abs(v-expected[k]) for k,v in values.items() if k in expected}
-        require(all(v <= 2e-5 for v in matched[seed].values()), (role, seed, matched[seed]))
-    gap = abs(report["summary"][role+"_supervised"]["I_mae"]["mean"]-selection["winners"]["I"]["value"])
-    require(gap <= 2e-5, (role, "selection MAE", gap))
-    return dict(per_seed=matched, selection=gap)
+        require(all(np.isfinite(v) and v <= 2e-5 for v in matched[seed].values()), (role, seed, matched[seed]))
+    summary = report["summary"]
+    final = summary[role+"_supervised"]
+    gap = abs(final["I_mae"]["mean"]-selection["winners"]["I"]["value"])
+    objective = final["all_mae"]["mean"] + .5*summary[role+"_raw_supervised"]["all_mae"]["mean"]
+    loss_gap = abs(objective-selection["primary_objective"])
+    require(max(gap,loss_gap) <= 2e-5 and np.isfinite([gap,loss_gap]).all(), (role, gap, loss_gap))
+    return dict(per_seed=matched, selection=gap, objective=loss_gap, source=selection["validation_source"],
+                coverage="mean_only" if mean_only else "per_seed")

@@ -12,7 +12,7 @@ from experiment_archive import identifier, read, require, sha
 from MSTT.model.graph import build_spatial_graph
 from MSTT.model.mstt import MSTT, MSTTConfig
 from MSTT.model.reconstruction import reconstruct
-from .data import digest, zscore
+from .preprocessing import digest, zscore
 from .protocol import VERSION, check_fields, control, immutable, mark_forward, product
 
 
@@ -20,37 +20,59 @@ def package(plan, case):
     return product(plan, "seal")/case["key"]
 
 
-def snapshots(plan, case, info):
+def inference_id():
+    """Hash relative names and code bytes only. No Git, site roots or training package."""
+    root = Path(__file__).resolve().parents[1]
+    paths = [root/"time_tables.py", root/"reconstruction/bundle.py", root/"reconstruction/preprocessing.py",
+             *(root/"model").glob("*.py")]
+    return identifier({p.relative_to(root).as_posix():sha(p) for p in paths})
+
+
+def snapshots(plan, case, info, *, verify_only=False):
     from . import roles
     folder = package(plan, case)
     require(not (product(plan,"test")/"opening.json").exists(), "exposed")
     from .data import parent
+    verify_only = verify_only or (folder/"manifest.json").exists()
+    if verify_only:
+        require(contents(folder,case) == read(folder/"manifest.json")["files"], f"changed package {folder}")
     graph = Path(parent(case)["graph_path"])
     require(sha(graph) == info["graph_sha"], graph)
-    if not (folder/"graph.npz").exists():
+    if not verify_only and not (folder/"graph.npz").exists():
         ar.atomic(folder/"graph.npz", graph.read_bytes())
     require(sha(folder/"graph.npz") == info["graph_sha"], graph)
     for role in case["jobs"]:
         provenance, state = roles.qualify(case, info, role)
+        if not case["jobs"][role]["train"]:
+            source = product(plan,"validation")/case["key"]/"sources"/(role+".json")
+            require(read(source) == provenance, f"changed reuse source {source}")
         path = folder/(role+".pt")
-        if not path.exists():
+        if not verify_only and not path.exists():
             handle = io.BytesIO()
             torch.save(state, handle)
             ar.atomic(path, handle.getvalue())
         copy = torch.load(path, map_location="cpu", weights_only=True)
         require(copy.keys() == state.keys() and all(torch.equal(v, copy[k]) for k,v in state.items()),
                 f"{role} snapshot differs from selected primary")
-        immutable(folder/(role+".json"), dict(provenance, weights=sha(path)))
+        body = dict(provenance, weights=sha(path))
+        if verify_only:
+            require(read(folder/(role+".json")) == body, f"changed role provenance {folder} {role}")
+        else:
+            immutable(folder/(role+".json"), body)
     # Only static metadata is carried into the deployment bundle.
     meta = {k:v for k,v in info.items() if k not in ("files","identities","training","validation_truth","groups")}
     meta["groups"] = {k:v for k,v in info["groups"].items() if k not in ("means","sources")}
-    immutable(folder/"inputs.json", meta)
+    if verify_only:
+        require(read(folder/"inputs.json") == meta, f"changed portable inputs {folder}")
+    else:
+        immutable(folder/"inputs.json", meta)
 
 
 def seal(plan, case, params, proof_sha, validation_sha):
     folder = package(plan, case)
     manifest = dict(version=VERSION, batch=plan["batch"], generation=plan["generation"],
-                    code=plan["code"], source=plan["source"], plan=identifier(plan), case=case,
+                    code=plan["code"], source=plan["source"], inference_sha256=inference_id(),
+                    plan=identifier(plan), case=case,
                     main="four" if "four" in case["variants"] else None, params=params,
                     calibration=proof_sha, validation=validation_sha,
                     bounds=dict(alpha=[0,1], K=[0,8], **{"lambda":[0,1],"retention":[0,1]}),
@@ -123,8 +145,10 @@ class Method:
         obj.meta = read(folder/"inputs.json")
         obj.classes = np.asarray(obj.meta["groups"]["values"], dtype=np.int16)
         require(digest(obj.classes) == obj.meta["groups"]["class_array_sha256"], "class order")
+        obj.inference_sha256 = inference_id()
         if manifest:
-            check_fields(manifest, dict(version=VERSION, case=case, files=contents(folder, case)), "bundle")
+            check_fields(manifest, dict(version=VERSION, case=case, files=contents(folder, case),
+                         inference_sha256=obj.inference_sha256), "bundle")
         obj.params = manifest["params"] if manifest else None
         obj.models = _models(folder, case, obj.meta, obj.device)
         return obj
@@ -198,7 +222,7 @@ class Method:
         return result
 
 
-def opening_body(plan):
+def opening_records(plan):
     records = {}
     for key, case in plan["cases"].items():
         folder = package(plan, case)
@@ -209,8 +233,13 @@ def opening_body(plan):
         replay = read(replay_path)
         check_fields(replay, dict(manifest=sha(folder/"manifest.json"), passed=True), key)
         records[key] = dict(manifest=replay["manifest"], replay=sha(replay_path),
+                            inference_sha256=manifest["inference_sha256"],
                             inputs=sha(product(plan,"validation")/key/"data.json"))
-    body = dict(plan=identifier(plan), version=VERSION, batch=plan["batch"], cases=records,
+    return records
+
+
+def opening_body(plan):
+    body = dict(plan=identifier(plan), version=VERSION, batch=plan["batch"], cases=opening_records(plan),
                 receipts={s:read(control(plan["batch"])/(s+"_archive.json")) for s in ("seal","validation")})
     return dict(**body, digest=identifier(body))
 
@@ -221,6 +250,7 @@ def _match(record, manifest, folder):
     require(identifier({k:v for k,v in record.items() if k!="digest"}) == record["digest"], "opening integrity")
     require(record["version"] == manifest["version"] == VERSION and record["plan"] == manifest["plan"]
             and record["batch"] == manifest["batch"] and row["manifest"] == sha(folder/"manifest.json")
+            and row["inference_sha256"] == manifest["inference_sha256"]
             and len(row["replay"]) == 64 and len(row["inputs"]) == 64
             and set(record["receipts"]) == {"seal","validation"} and all(
                 len(v["sha256"])==64 and v["files"]>0 and v["bytes"]>0 and

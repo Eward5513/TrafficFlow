@@ -47,6 +47,7 @@ def standalone(args):
     folder = args.bundle if args.bundle.is_dir() else args.bundle.parent
     require(not output.is_relative_to(folder.resolve()), "cannot write inside a sealed package")
     method = Method.load(args.bundle,opening=args.opening)
+    inference = method.inference_sha256
     manifest = sha(folder/"manifest.json")
     keys = ("dataset_id","date","target_slot","edge_ids","sample_index","sampling_seed")
     with np.load(args.input,allow_pickle=False) as z:
@@ -66,12 +67,13 @@ def standalone(args):
             arrays = method.predict(z["x_raw"],date=day,target_slot=meta["target_slot"],edge_ids=meta["edge_ids"],
                                     channels=z["channels"],dataset_id=meta["dataset_id"].item())
             atomic_write_npz(output,**arrays,**meta,manifest=np.asarray(manifest),
-                             channels=np.asarray(method.meta["outputs"]))
-            record(receipt, dict(manifest=manifest, input=sha(args.input), prediction=sha(output),
+                             inference_sha256=np.asarray(inference), channels=np.asarray(method.meta["outputs"]))
+            record(receipt, dict(manifest=manifest, inference_sha256=inference, input=sha(args.input), prediction=sha(output),
                                  unit=method.meta["unit"], variants=method.case["variants"]))
         else:
             receipt = read(Path(str(args.input)+".json"))
             require(receipt["manifest"] == manifest and receipt["prediction"] == sha(args.input)
+                    and receipt["inference_sha256"] == z["inference_sha256"].item() == inference
                     and receipt["unit"] == method.meta["unit"] and receipt["variants"] == method.case["variants"],
                     "prediction receipt mismatch")
             require(z["manifest"].item()==manifest and z["channels"].tolist()==method.meta["outputs"]
@@ -87,7 +89,8 @@ def standalone(args):
                     meter = Traffic()
                     meter.add(z[variant],y)
                     results[variant] = meter.result()
-                record(output,dict(metrics=results,manifest=manifest,targets=sha(args.targets),input=sha(args.input)))
+                record(output,dict(metrics=results,manifest=manifest,inference_sha256=inference,
+                                   targets=sha(args.targets),input=sha(args.input)))
     return dict(path=str(output),sha256=sha(output))
 
 

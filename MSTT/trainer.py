@@ -87,7 +87,7 @@ from reimplementation.common.experiment_protocol import (
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_text
 from reimplementation.common.utils.checkpoint import assert_checkpoint_compatible, load_checkpoint, save_checkpoint
 from reimplementation.common.utils.reproducibility import seed_everything
-from reimplementation.common.utils.structured_logging import JsonlLogger
+from reimplementation.common.utils.structured_logging import JsonlLogger, rewrite_jsonl, utc_now
 
 def selects_inflow_mae(task: TaskSpec) -> bool:
     """Four-state and six-channel inputs that predict inflow select on inflow MAE."""
@@ -901,6 +901,9 @@ def commit_epoch_checkpoints(
     for path, body in staged:
         save_checkpoint(path, body)
     save_checkpoint(run_dir / "last_checkpoint.pt", payload)
+    if reconstruction.active(payload.get("config", {})):
+        from MSTT.reconstruction.checkpoints import mark_committed
+        mark_committed(run_dir, payload)
     if inflow_payload is not None:
         os.replace(run_dir / PENDING_INFLOW_FILE, run_dir / BEST_BY_INFLOW_FILE)
     if loss_payload is not None:
@@ -1590,6 +1593,10 @@ def train_task(
             raise ReimplementationError("cannot overwrite a different conservation mode; use an independent output root")
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
+    if formal:
+        from MSTT.reconstruction.checkpoints import resume_checkpoint, mark_committed
+        # Decide before writing normalization, initialization, history or monitor files.
+        committed = resume_checkpoint(planned_dir, config)
     if not formal and run_is_complete(planned_dir) and not overwrite and resume is None:
         release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
@@ -1627,7 +1634,11 @@ def train_task(
             identity=tag, supervised=tag["indices"], from_scratch=True, model_seed=run.seed,
             parameters={k: digest(t.detach().cpu().numpy()) for k, t in model.named_parameters()}))
     resume_path = resume
-    if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
+    if formal:
+        if run_dir != planned_dir:
+            raise ReimplementationError(f"training location changed from {planned_dir} to {run_dir}")
+        resume_path = run_dir / "last_checkpoint.pt" if committed is not None else None
+    elif resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
     print(
         f"[MSTT] identity layout experiment={cfg.get('experiment_id')} monitor_enabled={bool(cfg.get('monitor_enabled', False))} "
@@ -1673,7 +1684,7 @@ def train_task(
     best_loss_value, best_loss_epoch = float("inf"), -1
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
-        payload = load_checkpoint(Path(resume_path), map_location="cpu")
+        payload = committed if formal else load_checkpoint(Path(resume_path), map_location="cpu")
         reconstruction.guard(payload["config"], train=True)
         if payload["config"].get("reconstruction") != cfg.get("reconstruction"):
             raise ReimplementationError("checkpoint reconstruction binding changed")
@@ -1727,6 +1738,8 @@ def train_task(
         history = list(payload.get("history", []))
         previous_wall_seconds = float(payload.get("cumulative_wall_seconds", sum(row["epoch_total_seconds"] for row in history)))
         _restore_rng(payload["rng_state"], train_loader)
+        if formal:
+            mark_committed(run_dir, payload)
         print(f"[MSTT] resume {resume_path} at epoch {start_epoch}", flush=True)
         _write_history(run_dir, history)
     recovery_note = recover_uncommitted_best(run_dir)
@@ -1741,7 +1754,11 @@ def train_task(
     epochs = int(cfg["epochs"])
     patience = cfg.get("early_stop_patience")
     clip = float(cfg["clip_grad_norm"])
-    logger = JsonlLogger(run_dir / "training_log.jsonl")
+    log_path = run_dir / "training_log.jsonl"
+    if formal:
+        rewrite_jsonl(log_path, [dict(stage="epoch", task=run.task.name, rate=run.rate, **row)
+                                 for row in history])
+    logger = JsonlLogger(log_path)
     # Training-end evidence belongs to the committed last epoch. A resumed run that still has epochs to
     # run drops any earlier "finished" record, and a stale weights_ready status stops describing it.
     committed_epoch = start_epoch - 1
@@ -1910,7 +1927,7 @@ def train_task(
                 expected_count = train_samples * len(cfg["reconstruction"]["indices"])
                 if online_inflow_count != expected_count or not np.isfinite(grad_norm_max):
                     raise ReimplementationError("invalid specialist denominator or gradient")
-                row.update(order_sha256=digest(np.asarray(order, dtype="<i8")), train_samples=train_samples,
+                row.update(timestamp=utc_now(), order_sha256=digest(np.asarray(order, dtype="<i8")), train_samples=train_samples,
                            train_inflow_count=online_inflow_count)
                 for seed, values in validation_seeds.items():
                     row.update({f"validation_seed_{seed}_{k}": v for k, v in values.items()})
@@ -1925,8 +1942,9 @@ def train_task(
                     train_samples=int(train_samples),
                     validation_seeds=validation_seeds,
                 )
-            _write_history(run_dir, history)
-            logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
+            if not formal:
+                _write_history(run_dir, history)
+                logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             inflow_text = f" val_inflow={row['val_inflow_mae']:.5f}" if "val_inflow_mae" in row else ""
             if "train_inflow_mae_online" in row:
                 inflow_text = f" train_inflow_online={row['train_inflow_mae_online']:.5f}" + inflow_text
@@ -1956,6 +1974,9 @@ def train_task(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
             committed_epoch = int(epoch)
+            if formal:
+                _write_history(run_dir, history)
+                logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             if patience is not None and wait >= int(patience):
                 early_stopped = True
                 break

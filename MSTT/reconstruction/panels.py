@@ -9,7 +9,7 @@ from experiment_archive import identifier, read, require, sha
 from reimplementation.common.utils.atomic_io import atomic_write_npz
 from MSTT.model.reconstruction import close
 from . import bundle, calibration, data, metrics
-from .protocol import check_fields, immutable, product
+from .protocol import VERSION, check_fields, control, immutable, product
 
 
 def area(plan, case, split):
@@ -21,7 +21,8 @@ def metadata(plan, case):
 
 
 def closed(plan):
-    require(not (product(plan,"test")/"opening.json").exists(), "no fitting or validation after exposure")
+    require(not (product(plan,"test")/"opening.json").exists()
+            and not (control(plan["batch"])/"exposed.json").exists(), "no fitting or validation after exposure")
 
 
 def identity(plan, case, info, key, mode):
@@ -45,9 +46,18 @@ def verify_panel(plan, case, mode):
         bundle.verify_opening(plan)
     info = metadata(plan, case)
     path = area(plan, case, split)/(mode+".json")
-    entries = read(path)["blocks"]
+    panel = read(path)
+    entries = panel["blocks"]
     keys = list(data.panel(case, info, split))
-    require(set(entries) == {key["name"] for key in keys}, "incomplete panel receipt")
+    require(len(entries) == len(keys) and set(entries) == {key["name"] for key in keys},
+            f"incomplete panel receipt {path}")
+    if mode == "replay":
+        errors = panel["errors"]
+        require(errors.keys() == entries.keys(), f"incomplete replay comparison {path}")
+        expected = {"X", *case["jobs"], *(r+"_raw" for r in case["jobs"])}
+        for name, row in errors.items():
+            require(set(row) == expected and all(0 <= v <= (0 if k=="X" else 2e-4)
+                    for k,v in row.items()), f"invalid replay comparison {name}")
     for key in keys:
         block = _path(plan, case, key, mode)
         marker = block.with_suffix(".json")
@@ -56,21 +66,109 @@ def verify_panel(plan, case, mode):
     return sha(path)
 
 
-def accepted_validation(plan, case):
+def verify_isolation(plan, case, info):
+    path = area(plan,case,"validation")/"isolation.json"
+    proof = read(path)
+    slots = list(range(info["history"]-1,info["history"]-1+min(4,info["windows"])))
+    check_fields(proof, dict(exact_prior=True, tolerance=1e-7, date=info["days"]["validation"][0],
+                             slots=slots), path)
+    require(proof["results"].keys() == case["jobs"].keys(), path)
+    for role, probes in proof["results"].items():
+        widths = {"raw_pred":4,"final_pred":4}
+        if role == "R":
+            widths["hidden"] = 96
+        for sample in ("last","past"):
+            require(probes[sample].keys() == widths.keys(), (role,sample))
+            for name, width in widths.items():
+                row = probes[sample][name]
+                maximum, changed = row["max_abs"], row["changed"]
+                total = len(slots)*len(info["edges"])*width
+                isolated = role == "R" and sample == "last"
+                require(row["total"] == total and np.isfinite(maximum) and
+                        ((maximum == 0 and changed == 0) if isolated else
+                         (maximum > proof["tolerance"] and 0 < changed <= total)), (role,sample,name))
+    return sha(path)
+
+
+def _target_binding(info, key):
+    starts = np.arange(info["windows"], dtype="<i8")
+    return dict(key=key, dataset=info["dataset_id"], source=info["files"][key["name"]]["all"],
+                identity=info["identities"][key["name"]], edges=info["groups"]["road_id_order_sha256"],
+                channels=info["outputs"], units=info["unit"], windows=len(starts),
+                sample_index=data.digest(starts+key["offset"]), target_slot=data.digest(starts+info["history"]-1))
+
+
+def verify_targets(plan, case, split):
+    """Rebuild the ordered list of scoring originals from the declared panel, not a directory scan."""
+    if split == "test":
+        bundle.verify_opening(plan)
+    root = area(plan,case,split)
+    info = metadata(plan,case)
+    entries, truth = [], {}
+    for key in data.panel(case,info,split):
+        label = root/"targets"/(key["name"]+".npz")
+        sidecar = label.with_suffix(".json")
+        record = read(sidecar)
+        check_fields(record, dict(binding=_target_binding(info,key), sha256=sha(label)), label)
+        require(truth.setdefault(key["date"], record["Y"]) == record["Y"], key)
+        entries.append(dict(**record, sidecar=sha(sidecar)))
+    if split == "validation":
+        require(truth == info["validation_truth"], "validation truth differs from prepared sources")
+    path = root/"targets.json"
+    require(entries and read(path) == dict(plan=identifier(plan), split=split, blocks=entries), path)
+    return sha(path)
+
+
+def _fit_inputs(plan, case):
+    root = area(plan,case,"validation")
+    return dict(data=sha(root/"data.json"), validation=verify_panel(plan,case,"base"),
+                isolation=verify_isolation(plan,case,metadata(plan,case)),
+                targets=verify_targets(plan,case,"validation"), plan=identifier(plan))
+
+
+def _checked_fit(path, info, case, inputs):
+    fit = read(path)
+    points = info["counts"]["validation"] * len(case["validation_sampling_seeds"]) * len(info["edges"])
+    require(fit["inputs"] == inputs and fit["params"] == calibration.parameters(
+            fit["proof"], info["training"], case["variants"], points), f"changed fit evidence {path}")
+    return fit["params"]
+
+
+def score_receipt(plan, case, split):
+    root = area(plan,case,split)
+    folder = bundle.package(plan,case)
+    mode = "replay" if split == "validation" else "predictions"
+    manifest = read(folder/"manifest.json")
+    predictions = verify_panel(plan,case,mode)
+    targets = verify_targets(plan,case,split)
+    scores = read(root/"scores.json")
+    check_fields(scores, dict(case=case["key"], split=split, predictions=predictions, targets=targets,
+                              inference_sha256=manifest["inference_sha256"]), root)
+    return dict(scores=sha(root/"scores.json"), predictions=predictions, targets=targets,
+                manifest=sha(folder/"manifest.json"), inference_sha256=manifest["inference_sha256"])
+
+
+def _validation_receipt(plan, case):
     root = area(plan,case,"validation")
     folder = bundle.package(plan,case)
-    marker = root/"verified.json"
-    if not marker.exists():
+    inputs = _fit_inputs(plan,case)
+    params = _checked_fit(root/"calibration.json", metadata(plan,case), case, inputs)
+    check_fields(read(folder/"manifest.json"), dict(plan=identifier(plan), version=VERSION, case=case,
+                 files=bundle.contents(folder,case), inference_sha256=bundle.inference_id(),
+                 calibration=sha(root/"calibration.json"), validation=inputs["validation"],
+                 params=params), folder)
+    receipt = score_receipt(plan,case,"validation")
+    scores = read(root/"scores.json")
+    selection = {r:metrics.replay_selection(scores,r,read(folder/(r+".json"))["selection"])
+                 for r in case["jobs"]}
+    return dict(**receipt, passed=True, selection=selection, inputs=inputs, replay=receipt["predictions"])
+
+
+def accepted_validation(plan, case):
+    marker = area(plan,case,"validation")/"verified.json"
+    if not marker.is_file():
         return False
-    manifest = read(folder/"manifest.json")
-    check_fields(manifest, dict(plan=identifier(plan), case=case, files=bundle.contents(folder,case),
-                 calibration=sha(root/"calibration.json"), validation=verify_panel(plan,case,"base")), folder)
-    fit = read(root/"calibration.json")
-    check_fields(fit["inputs"], dict(data=sha(root/"data.json"), isolation=sha(root/"isolation.json"),
-                 validation=manifest["validation"], plan=identifier(plan)), "validation provenance")
-    require(fit["params"] == manifest["params"], "changed calibration")
-    check_fields(read(marker), dict(passed=True, manifest=sha(folder/"manifest.json"),
-                 replay=verify_panel(plan,case,"replay"), scores=sha(root/"scores.json")), marker)
+    require(read(marker) == _validation_receipt(plan, case), f"validation receipt mismatch {marker}")
     return True
 
 
@@ -175,6 +273,8 @@ def _scored(plan, case, info, mode, access):
     entries = read(root/(mode+".json"))["blocks"]
     keys = list(data.panel(case,info,split))
     require(len(entries) == len(keys) == len({k["name"] for k in keys}), "panel coverage")
+    labels = []
+    locked = (root/"targets.json").exists()
     for key in keys:
         path = _path(plan,case,key,mode)
         require(sha(path.with_suffix(".json")) == entries[key["name"]], key)
@@ -184,20 +284,28 @@ def _scored(plan, case, info, mode, access):
         del observed
         truth = data.targets(case,info,key,access)
         label = root/"targets"/(key["name"]+".npz")
-        if not label.is_file():
+        sidecar = label.with_suffix(".json")
+        if not locked and not label.is_file() and not sidecar.exists():
             label.parent.mkdir(parents=True,exist_ok=True)
-            atomic_write_npz(label,Y=truth, sample_index=np.arange(len(truth))+key["offset"],
-                             target_slot=np.arange(len(truth))+info["history"]-1)
+            starts = np.arange(len(truth), dtype="<i8")
+            atomic_write_npz(label,Y=truth, sample_index=starts+key["offset"],
+                             target_slot=starts+info["history"]-1)
+        binding = _target_binding(info,key)
         with np.load(label,allow_pickle=False) as saved:
             require(np.array_equal(truth,saved["Y"])
-                    and np.array_equal(saved["sample_index"], np.arange(len(truth))+key["offset"])
-                    and np.array_equal(saved["target_slot"], np.arange(len(truth))+info["history"]-1), key)
+                    and data.digest(saved["sample_index"]) == binding["sample_index"]
+                    and data.digest(saved["target_slot"]) == binding["target_slot"], key)
         digest = data.digest(truth)
-        immutable(label.with_suffix(".json"),dict(key=key,source=info["files"][key["name"]]["all"],
-                  sha256=sha(label),Y=digest))
+        record = dict(binding=binding, sha256=sha(label), Y=digest)
+        if locked:
+            require(read(sidecar) == record, sidecar)
+        else:
+            immutable(sidecar,record)
+        labels.append(dict(**record, sidecar=sha(sidecar)))
         if split == "validation":
             require(digest == info["validation_truth"][key["date"]], key)
         yield key,block,truth,digest
+    immutable(root/"targets.json",dict(plan=identifier(plan), split=split, blocks=labels))
 
 
 def calibrate(plan, case):
@@ -207,11 +315,17 @@ def calibrate(plan, case):
     def source():
         for key,block,truth,_ in _scored(plan,case,info,"base",None):
             yield dict(**block, Y=truth, split=key["split"])
-    params, proof = calibration.fit(source(),np.asarray(info["groups"]["values"]),info["training"],case["variants"])
-    scope = dict(data=sha(root/"data.json"), validation=sha(root/"base.json"),
-                 isolation=sha(root/"isolation.json"), plan=identifier(plan))
-    proof_sha = immutable(root/"calibration.json", dict(params=params, proof=proof, inputs=scope))
-    bundle.seal(plan,case,params,proof_sha,scope["validation"])
+    path = root/"calibration.json"
+    if not path.exists():
+        require(not (bundle.package(plan,case)/"manifest.json").exists(), "sealed calibration missing")
+        verify_isolation(plan,case,info)
+        params, proof = calibration.fit(source(),np.asarray(info["groups"]["values"]),info["training"],case["variants"])
+        scope = _fit_inputs(plan,case)
+        immutable(path, dict(params=params, proof=proof, inputs=scope))
+    else:
+        scope = _fit_inputs(plan,case)
+    params = _checked_fit(path, info, case, scope)
+    bundle.seal(plan,case,params,sha(path),scope["validation"])
 
 
 def evaluate(plan, case, split):
@@ -220,17 +334,22 @@ def evaluate(plan, case, split):
     folder = bundle.package(plan,case)
     if split == "validation":
         closed(plan)
+        require(verify_targets(plan,case,split) == read(root/"calibration.json")["inputs"]["targets"],
+                "validation labels changed after fit")
         access, mode = None, "replay"
     else:
         require(split == "test", split)
         access, mode = bundle._Access(plan,case,info), "predictions"
-    scores = metrics.score(case,info,split,_scored(plan,case,info,mode,access))
-    score_sha = immutable(root/"scores.json",scores)
+    receipt = root/("verified.json" if split=="validation" else "scored.json")
+    if not receipt.exists():
+        # A score file without its commit receipt cannot attest to its own contents.
+        if (root/"scores.json").exists():
+            verify_targets(plan,case,split)
+        scores = metrics.score(case,info,split,_scored(plan,case,info,mode,access))
+        scores.update(predictions=sha(root/(mode+".json")),targets=sha(root/"targets.json"),
+                      inference_sha256=read(folder/"manifest.json")["inference_sha256"])
+        immutable(root/"scores.json",scores)
     if split == "validation":
-        selection = {r:metrics.replay_selection(scores,r,read(folder/(r+".json"))["selection"])
-                     for r in case["jobs"]}
-        manifest = read(folder/"manifest.json")
-        check_fields(manifest,dict(calibration=sha(root/"calibration.json"),validation=sha(root/"base.json"),
-                     params=read(root/"calibration.json")["params"]), "sealed calibration")
-        immutable(root/"verified.json",dict(manifest=sha(folder/"manifest.json"),passed=True,
-                  selection=selection, replay=sha(root/"replay.json"), scores=score_sha))
+        immutable(root/"verified.json",_validation_receipt(plan, case))
+    else:
+        immutable(root/"scored.json",score_receipt(plan,case,split))

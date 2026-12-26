@@ -3,13 +3,12 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import os
-import shutil
 import time
 import traceback
 
 import experiment_archive as ar
 from experiment_archive import identifier, read, record, require, sha
-from . import bundle, data, delivery, panels, roles, scheduler
+from . import bundle, data, delivery, panels, roles, scheduler, storage
 from .protocol import build_plan, control, immutable, load_plan, product
 
 
@@ -56,25 +55,34 @@ class Controller:
     def prepare(self):
         plan = self.plan
         self.progress("prepare",str(plan["counts"]))
-        estimate = 0
         for case in self.cases:
-            info = data.prepare(case)
             root = panels.area(plan,case,"validation")
-            immutable(root/"data.json",info)
-            days = sum(1 for s in ("validation","test") for _ in data.panel(case,info,s))
-            estimate += days*len(info["edges"])*info["windows"]*(96+128*len(case["variants"]))
+            sealed = (bundle.package(plan,case)/"manifest.json").is_file()
+            require(sealed or not any((root/name).exists() for name in ("replay.json","verified.json")),
+                    f"missing sealed manifest for {case['key']}")
+            if sealed or (root/"data.json").exists():
+                info = panels.metadata(plan,case)
+                data.verify_inputs(case,info)
+            else:
+                info = data.prepare(case)
+                immutable(root/"data.json",info)
+            immutable(self.root/"inputs"/(case["key"]+".json"), dict(data=sha(root/"data.json")))
             for role, job in case["jobs"].items():
                 if job["train"]:
                     from experiment_delivery import remember_run
                     remember_run(job["result_rel"])
                     continue
                 provenance,_ = roles.qualify(case,info,role)
-                immutable(root/"sources"/(role+".json"),provenance)
+                source = root/"sources"/(role+".json")
+                if sealed:
+                    require(read(source) == provenance, f"changed role source {source}")
+                else:
+                    immutable(source,provenance)
                 delivery.update(plan,"reuse_"+case["key"]+"_"+role,
                                 detail=job["result_rel"]+" · "+provenance["receipt"]["receipt"]+
                                 " · 主权重 "+provenance["checkpoint"])
             self.progress("prepare",case["key"]+" 训练统计、面板和指定来源已复核")
-        require(shutil.disk_usage(ar.cpu_root()).free > estimate, "insufficient CPU2 space for day panels")
+        storage.check(plan)
         immutable(product(plan,"validation")/"plan.json",plan)
 
     def assemble(self):
@@ -88,30 +96,39 @@ class Controller:
         self.gpu("base")
         self.progress("calibrate","仅使用验证面板与训练总和")
         for case in self.cases:
-            folder = bundle.package(plan,case)
-            if not (folder/"manifest.json").exists():
-                panels.calibrate(plan,case)
-            else:
-                manifest = read(folder/"manifest.json")
-                area = panels.area(plan,case,"validation")
-                require(manifest["validation"]==sha(area/"base.json") and
-                        manifest["calibration"]==sha(area/"calibration.json"), "invalid fit dependency")
+            panels.calibrate(plan,case)
         self.gpu("replay")
         self.progress("validate","回读封存包并复核验证值")
         for case in self.cases:
-            if not panels.accepted_validation(plan,case):
+            if not (panels.area(plan,case,"validation")/"verified.json").exists():
                 panels.evaluate(plan,case,"validation")
 
     def before_test(self):
         plan = self.plan
         panels.closed(plan)
-        if not all(panels.accepted_validation(plan,case) for case in self.cases):
+        if not all((panels.area(plan,c,"validation")/"verified.json").is_file() for c in self.cases):
             self.assemble()
+        # A job marker cannot stand in for source qualification or full on-disk verification.
+        self.progress("accept_validation","开测前逐条件复查原件、来源、标定、回放和评分")
+        require(read(product(plan,"validation")/"plan.json") == plan, "changed archived plan")
+        for stage in ("train","base","replay"):
+            require(all(scheduler._done(plan,j) for j in jobs(plan,stage)), f"incomplete {stage}")
+        for case in self.cases:
+            root = panels.area(plan,case,"validation")
+            require(read(self.root/"inputs"/(case["key"]+".json")) == dict(data=sha(root/"data.json")),
+                    f"changed input record {root}")
+            info = panels.metadata(plan,case)
+            data.verify_inputs(case,info)
+            bundle.snapshots(plan,case,info,verify_only=True)
+            require(panels.accepted_validation(plan,case), f"validation incomplete {root}")
+        accepted = bundle.opening_records(plan)
+        storage.check(plan)
         for stage in ("seal","validation"):
             self.progress(stage)
             delivery.freeze(plan,stage)
         self.progress("opening","全部条件已独立验收")
         body = bundle.opening_body(plan)
+        require(body["cases"] == accepted, "opening evidence changed during archival")
         immutable(product(plan,"test")/"opening.json",body)
         immutable(self.root/"exposed.json",body)
 
@@ -120,8 +137,10 @@ class Controller:
         role = job["role"]
         path = self.root/"published"/(job["name"]+".json")
         if path.is_file():
-            receipt = read(path)
-            require(ar.verify(receipt) == ar.cpu_root()/case["jobs"][role]["result_rel"], "training receipt")
+            from .checkpoints import verify_selected
+            archived = ar.verify(read(path))
+            require(archived == ar.cpu_root()/case["jobs"][role]["result_rel"], "training receipt")
+            verify_selected(archived,read(bundle.package(self.plan,case)/(role+".json")))
             return
         result = delivery.retry(roles.finish,self.plan,case,panels.metadata(self.plan,case),role,publish=True)
         immutable(path,result)
@@ -130,14 +149,14 @@ class Controller:
         self.progress("finish","原生终评、逐运行发布与 CPU2 验收")
         todo = list(jobs(self.plan,"finish"))
         if delivery_only:
-            require(all(scheduler._done(self.plan,j["name"],j["signature"]) for j in todo),
+            require(all(scheduler._done(self.plan,j) for j in todo),
                     "native evaluation not complete")
         with ThreadPoolExecutor(max_workers=1) as pool:
             publications = []
             def publish_now(job):
                 publications.append(pool.submit(self.publish,job))
             for job in todo:
-                if scheduler._done(self.plan,job["name"],job["signature"]):
+                if scheduler._done(self.plan,job):
                     publish_now(job)
             self.queue.run(todo,on_exit=publish_now)
             for future in publications:
@@ -158,7 +177,7 @@ class Controller:
                     "missing opening or attempted refit after exposure")
             if command=="calibrate":
                 for stage in ("train","base"):
-                    require(all(scheduler._done(plan,j["name"],j["signature"]) for j in jobs(plan,stage)),
+                    require(all(scheduler._done(plan,j) for j in jobs(plan,stage)),
                             "validation predictions required")
             self.before_test()
         else:
@@ -167,8 +186,9 @@ class Controller:
             immutable(self.root/"exposed.json",read(test/"opening.json"))
             for receipt in read(test/"opening.json")["receipts"].values():
                 delivery.retry(ar.verify,receipt)
+            storage.check(plan)
         if command=="score":
-            require(all(scheduler._done(plan,j["name"],j["signature"]) for j in jobs(plan,"predictions")),
+            require(all(scheduler._done(plan,j) for j in jobs(plan,"predictions")),
                     "incomplete test predictions")
         self.finish(command in ("deliver","score"))
         if command!="deliver":
@@ -179,11 +199,11 @@ class Controller:
                 marker = self.root/"scores"/(case["key"]+".json")
                 if not marker.exists():
                     panels.evaluate(plan,case,"test")
-                    immutable(marker,dict(scores=sha(area/"scores.json"),predictions=sha(area/"predictions.json")))
+                    immutable(marker,read(area/"scored.json"))
         for case in self.cases:
             area = panels.area(plan,case,"test")
-            require(read(self.root/"scores"/(case["key"]+".json")) ==
-                    dict(scores=sha(area/"scores.json"),predictions=panels.verify_panel(plan,case,"predictions")),
+            require(read(self.root/"scores"/(case["key"]+".json")) == read(area/"scored.json") ==
+                    panels.score_receipt(plan,case,"test"),
                     "score receipt")
         self.progress("delivery","联合产物验收与报告")
         result = delivery.conclude(plan)

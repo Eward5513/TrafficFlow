@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from MSTT.prediction_archive import ARCHIVE_PROTOCOL, ArchiveError, monitor_archives_ok, verify_npz
-from MSTT.reconstruction.protocol import active, guard, guard_archive
+from MSTT.reconstruction.protocol import active, check_native_result, guard, guard_archive
 
 BEST = "best_checkpoint.pt"
 LOSS = "best_by_loss_checkpoint.pt"
@@ -434,6 +434,7 @@ def assess_run(
     guard_archive(directory)
     config = read_object(directory / "resolved_config.json")
     guard(config, test=True)
+    check_native_result(directory, config)
     meta = read_object(directory / "run_metadata.json")
     run_id = run_id or config.get("run_id") or meta.get("run_id")
     required = int(epochs or config.get("epochs") or meta.get("max_epochs") or 0)

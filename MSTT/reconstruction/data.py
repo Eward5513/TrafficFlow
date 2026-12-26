@@ -16,11 +16,8 @@ from MSTT.data import inflow_statistics as stats, road_flow_classes as roads
 from MSTT.data.dataset import input_scaler, target_scaler, train_data_sha256, validate_state_package
 from MSTT.data.graph import load_r_graph
 from MSTT.time_calendar import calendar_sha256, load_calendar
+from .preprocessing import digest, zscore
 from .protocol import PARENT, TASK, check_fields
-
-
-def digest(array):
-    return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
 def parent(case):
@@ -92,11 +89,6 @@ def fingerprints(folder):
     return {k: sha(folder/(k+".npz")) for k in ("all_sp_c", "all")}
 
 
-def zscore(raw, info, kind="input"):
-    mean, std = np.asarray(info[kind+"_scaler"], dtype=np.float32)
-    return (raw-mean)/std
-
-
 def _axes(z, key, info):
     starts = np.arange(info["windows"])
     dow = info["calendar"][key["date"]]["dow"]
@@ -145,14 +137,15 @@ def targets(case, info, key, access=None):
     with np.load(folder/"all.npz", allow_pickle=False) as z, np.load(folder/"all_sp_c.npz", allow_pickle=False) as six:
         _axes(z, key, info)
         y = z["y_raw"]
-        require(y.shape == (info["windows"], 1, len(info["edges"]), 4) and np.isfinite(y).all()
+        require(y.shape == (info["windows"], 1, len(info["edges"]), 4) and y.dtype == np.float32
+                and np.isfinite(y).all()
                 and (y >= 0).all() and np.array_equal(z["y"], zscore(y, info, "target"))
                 and np.array_equal(y, six["y_raw"]) and np.array_equal(z["x_raw"], six["x_raw"][..., :4])
                 and np.all(six["x_raw"][:, -1, :, :4] <= y[:, 0]), f"targets {folder}")
         return y[:, 0]
 
 
-def prepare(case):
+def _inspect_inputs(case):
     cfg = parent(case)
     task = task_spec(TASK)
     spec = dr.resolve_xuancheng_dataset(dataset_id=case["dataset_id"])
@@ -222,6 +215,9 @@ def prepare(case):
                 and v["arranged_rest"] in (0,1) for day, v in dates.items()), "calendar mismatch")
     info = dict(days=days, counts=package["sample_counts"], history=history, windows=count,
                 dataset_id=case["dataset_id"], manifest_sha=sha(spec["manifest_path"]),
+                window_manifest_sha=sha(window/"state_window_manifest.json"),
+                ready_sha=sha(dr.all_sp_c_ready_path(training, case["dataset_id"])),
+                graph_nodes_sha=sha(Path(cfg["r_nodes"])), schedule_file_sha=sha(spec["dataset_root"]/"penetration_schedule.json"),
                 schedule_sha=schedule_sha, version=version, definition_sha=manifest["definition_sha256"],
                 node_sha=sha(shared/"node_mapping.csv"), graph_sha=graph["graph_sha256"], edges=edges,
                 groups=table, calendar=dates, calendar_sha=calendar_sha256(), inputs=list(task.input_channels),
@@ -243,6 +239,21 @@ def prepare(case):
             info["identities"][key["name"]] = sha(path)
             info["files"][key["name"]] = fingerprints(folder)
     info["train_sha"] = train_data_sha256(window, obs, task, days["train"])
+    return info, cube
+
+
+def verify_inputs(case, locked):
+    """Rehash current upstream bytes before opening. Never decode any test window here."""
+    current, _ = _inspect_inputs(case)
+    original = {k:v for k,v in locked.items() if k not in ("training","validation_truth","fit_id")}
+    changed = [k for k in sorted(current.keys() | original.keys())
+               if k not in current or k not in original or identifier(current[k]) != identifier(original[k])]
+    require(not changed, f"{case['key']} input source changed before opening: {changed}")
+
+
+def prepare(case):
+    info, cube = _inspect_inputs(case)
+    history, n = info["history"], len(info["edges"])
     stats_rows = []
     for day, key in enumerate(panel(case, info, "train")):
         x = observations(case, info, key)[:, -1, :, 0]
@@ -252,7 +263,7 @@ def prepare(case):
                                points=y.size, X=digest(x), Y=digest(y)))
     sums = {k: sum(d[k] for d in stats_rows) for k in ("SX","SY","points")}
     require(sums["SY"] > 0 and 0 <= sums["SX"] <= sums["SY"]
-            and sums["points"] == package["sample_counts"]["train"]*n, "missing fraction")
+            and sums["points"] == info["counts"]["train"]*n, "missing fraction")
     truth = {}
     for key in panel(case, info, "validation"):
         observations(case, info, key)

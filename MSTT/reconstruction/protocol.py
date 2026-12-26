@@ -5,6 +5,7 @@ from contextvars import ContextVar
 import itertools
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 
@@ -83,6 +84,15 @@ def relative(case, experiment, run, layout):
     return str(rel)
 
 
+def _pin(spec, name, frequency):
+    if name not in spec:
+        return None
+    value = spec[name][frequency]
+    require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value),
+            f"invalid {name} for {frequency}")
+    return value
+
+
 def build_plan(args):
     dr.assert_code_and_data_separated()
     batch = rt.validate_task_id(args.batch)
@@ -128,16 +138,19 @@ def build_plan(args):
                 spec = reuse["roles"][role]
                 run = spec["runs"][f] if "runs" in spec else spec["template"].format(f=f)
                 experiment, layout = spec["experiment_id"], spec["layout"]
-                pin = spec["sha256"][f] if "sha256" in spec else None
+                pin = _pin(spec, "sha256", f)
+                receipt_pin = _pin(spec, "receipt_sha256", f)
+                if args.reuse.resolve() == CONFIG/"reconstruction_history.json":
+                    require(pin and receipt_pin, f"missing historical digests for {role} {f}")
                 train_role = False
             else:
                 run = rt.validate_task_id(f"{batch}_{key}_{role}")
-                experiment, layout, pin = PREFIX + role, "training", None
+                experiment, layout, pin, receipt_pin = PREFIX + role, "training", None, None
                 trains += 1
                 train_role = True
             rel = relative(case, experiment, run, layout)
             case["jobs"][role] = dict(role=role, train=train_role, run_id=run, experiment_id=experiment,
-                                      result_rel=rel, checkpoint_pin=pin)
+                                      result_rel=rel, checkpoint_pin=pin, receipt_pin=receipt_pin)
         cases[key] = case
     n = len(cases)
     total = n*len(roles)
@@ -185,15 +198,27 @@ def guard(cfg, *, test=False, train=False):
 def native_scope(cfg, plan, stage):
     path = product(plan, "test") / "opening.json"
     opening = None
-    job = next((j for case in plan["cases"].values() for j in case["jobs"].values()
-                if j["run_id"]==cfg["run_id"] and j["result_rel"]==cfg["result_rel"] and j["train"]), None)
-    require(job and job["role"] == cfg["reconstruction"]["role"], "not planned for native execution")
+    role = cfg["reconstruction"]["role"]
+    case = next((c for c in plan["cases"].values() if role in c["jobs"]
+                 and c["jobs"][role]["result_rel"] == cfg["result_rel"]), None)
+    require(case and case["jobs"][role]["train"] and case["jobs"][role]["run_id"] == cfg["run_id"],
+            "not planned for native execution")
+    sealed = None
     if stage in ("finish", "publish"):
         from .bundle import verify_opening
         opening = verify_opening(plan)
+        sealed = read(product(plan,"seal")/case["key"]/(role+".json"))
+        check_fields(sealed, dict(role=role, job=case["jobs"][role], fit_id=cfg["reconstruction"]["fit_id"]), role)
         stage = "finish"
     return _native.set(dict(tag=cfg["reconstruction"], run=cfg["run_id"], stage=stage,
-                            result_rel=cfg["result_rel"], opening=opening, path=path))
+                            result_rel=cfg["result_rel"], opening=opening, path=path, sealed=sealed))
+
+
+def check_native_result(directory, cfg):
+    if active(cfg):
+        from .checkpoints import verify_selected
+        guard(cfg, test=True)
+        verify_selected(directory, _native.get()["sealed"])
 
 
 def reset_scope(token):

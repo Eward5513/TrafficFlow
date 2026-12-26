@@ -39,9 +39,11 @@ def direct(u, d, *, allow_empty=False):
     if u.size:
         require(np.isfinite(loss) and abs(loss-objective(right)) <= 1e-10 and loss <= min(checks)+1e-10,
                 "LAD objective replay")
+    unique = left == right if u.size else None
     return dict(weight=left, interval=[left, right], objective=loss, endpoints_0_half_1=checks,
                 count=len(u), votes=len(x), zero_direction=len(u)-len(x), mass=total,
-                identifiable=bool(len(x)), tie="lower weighted median, no votes -> 0")
+                has_information=bool(len(x)), unique=unique, identifiable=bool(unique),
+                tie="lower weighted median, no votes -> 0")
 
 
 def triangle(t, r, x, y, p):
@@ -93,11 +95,47 @@ def triangle(t, r, x, y, p):
     replay = float(np.abs(corrected-y).mean())
     require(0 <= b <= 8*a <= 8 and abs(replay-loss) <= 1e-10 and loss <= min(vertices)[0]+1e-12,
             "infeasible correction or objective mismatch")
-    return dict(a=a, b=b, K=gain, K_identifiable=bool(a and v.any()), zero_innovation=not v.any(),
+    # A small objective gap certifies value, not uniqueness. If U=0, all a in
+    # [b/8,1] produce the same loss at this b, and for interior b give different gains.
+    zero_u, zero_v = not u.any(), not v.any()
+    collinear = zero_u or zero_v
+    if not collinear:
+        pivot = int(np.abs(v).argmax())
+        collinear = bool(np.allclose(u, v*(u.flat[pivot]/v.flat[pivot]), rtol=1e-12, atol=0.))
+    free_gain = zero_u and 0 < b < 8
+    gain_unique = False if not a or zero_v or free_gain else None
+    return dict(a=a, b=b, K=gain, K_identifiable=gain_unique, K_unique=gain_unique,
+                has_information=not (zero_u and zero_v), zero_prior_difference=zero_u,
+                zero_innovation=zero_v, collinear_directions=collinear,
+                equivalent_lambda_interval=[b/8, 1.] if zero_u else None,
+                uniqueness_note="null means undetermined; direction check alone cannot certify uniqueness",
                 boundary=[a == 0, a == 1, b == 0, b == 8*a], vertices=vertices,
                 lower=lower, upper=loss, replay=replay, gap=gap, converged=True,
                 tie="lexicographic (loss,a,b) among vertices and evaluated feasible points",
                 columns=["a","b","loss","da","db","lower","upper","gap"], trace=trace)
+
+
+def parameters(proof, train, variants, points):
+    """Derive the sealed parameters from the solver certificate, also after a partial seal."""
+    require(proof["training"] == train and proof["validation_points"] == points, "fit coverage")
+    sy, sx = train["SY"], train["SX"]
+    c = (sy-sx)/sy
+    result = dict(c=c, p=1.-c)
+    for role in ("HL" if any(v.startswith("four") for v in variants) else "H"):
+        line = proof[role]
+        left, right = line["interval"]
+        require(0 <= left <= right <= 1 and line["weight"] == left and line["count"]*2 == points,
+                f"invalid {role} fit certificate")
+        result["alpha_"+role] = left
+    ref = proof["reference"]
+    a, b = ref["a"], ref["b"]
+    require(ref["converged"] and 0 <= ref["gap"] == ref["upper"]-ref["lower"] <= GAP
+            and 0 <= b <= 8*a <= 8 and ref["K"] == (b/a if a else None), "invalid reference fit")
+    result.update({"lambda":a, "b":b, "K":ref["K"]})
+    if any(v.endswith("_r2") for v in variants):
+        result["retention"] = [1.-proof[f"gamma_C{i}"]["weight"] for i in (0,1)]
+        require(all(0 <= v <= 1 for v in result["retention"]), "invalid retention")
+    return result
 
 
 def fit(validation, groups, train, variants):
@@ -114,24 +152,16 @@ def fit(validation, groups, train, variants):
             all(v.shape == t.shape and np.isfinite(v).all() for v in data.values()), "calibration axes")
     sy, sx = train["SY"], train["SX"]
     require(0 <= sx <= sy and sy > 0 and train["points"] > 0, "training totals")
-    c = (sy-sx)/sy
-    p = 1.-c
-    params = dict(c=c, p=p)
+    p = 1.-(sy-sx)/sy
     proof = dict(training=train, validation_points=t.size)
     for role, mask in (("H", groups >= 2), ("L", groups < 2)):
         if role in data:
-            line = direct(y[:, mask]-t[:, mask], data[role][:, mask]-t[:, mask])
-            proof[role] = line
-            params["alpha_"+role] = line["weight"]
+            proof[role] = direct(y[:, mask]-t[:, mask], data[role][:, mask]-t[:, mask])
     solution = triangle(t, r, x, y, p)
     proof["reference"] = solution
-    params.update({"lambda": solution["a"], "b": solution["b"], "K": solution["K"]})
     if any(v.endswith("_r2") for v in variants):
         bk = t + solution["a"]*(r+(solution["K"] or 0.)*(x-p*r)-t)
-        params["retention"] = []
         for group in (0, 1):
             trigger = (groups == group) & (x == 0)
-            gamma = direct((y-bk)[trigger], -bk[trigger], allow_empty=True)
-            params["retention"].append(1.-gamma["weight"])
-            proof["gamma_C"+str(group)] = gamma
-    return params, proof
+            proof["gamma_C"+str(group)] = direct((y-bk)[trigger], -bk[trigger], allow_empty=True)
+    return parameters(proof, train, variants, t.size), proof

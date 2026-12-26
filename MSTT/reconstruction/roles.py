@@ -14,10 +14,9 @@ from reimplementation.common.utils.checkpoint import load_checkpoint
 from MSTT import trainer
 from MSTT.config import task_spec
 from . import data
-from .protocol import (PARENT, PREFIX, TASK, VERSION, check_fields, immutable, native_scope,
+from .checkpoints import BEST, recovery_record
+from .protocol import (PARENT, PREFIX, TASK, VERSION, check_fields, check_native_result, immutable, native_scope,
                        product, reset_scope)
-
-BEST = {"I": "best_checkpoint.pt", "J": "best_by_loss_checkpoint.pt"}
 
 
 def mask(info, role):
@@ -86,14 +85,53 @@ def receipt_for(job):
     require([p for p in dr.training_candidates(folder) if p.exists()] == [folder],
             f"missing or ambiguous training source {rel}")
     marker = ar.REGISTRY/"objects"/ar.identifier(rel)/"verified.json"
+    digest = sha(root/marker)
+    require(job["receipt_pin"] is None or digest == job["receipt_pin"],
+            f"{job['role']} CPU2 receipt {marker} expected {job['receipt_pin']}, found {digest}")
     details = read(root/marker)
-    receipt = dict(path=rel, receipt=str(marker), sha256=sha(root/marker), files=len(details["files"]),
+    receipt = dict(path=rel, receipt=str(marker), sha256=digest, files=len(details["files"]),
                    bytes=sum(entry["bytes"] for entry in details["files"].values()))
     require(ar.verify(receipt) == folder, rel)
     parsed = dr.parse_canonical_run(folder)
     parsed.pop("results_root")
     check_fields(details["identity"], {k:v for k,v in parsed.items() if k != "layout"}, rel)
     return folder, receipt
+
+
+def _validation_evidence(root, row, seeds, samples, roads, *, historical_general):
+    """Prefer independent validation records for old T/R. Never substitute test metrics."""
+    path = root/"validation_sampling_metrics.json"
+    expected = {str(s) for s in seeds}
+    source = "training_history.json"
+    records = {}
+    if historical_general and path.is_file():
+        report = read(path)
+        records = report.get("per_seed", {})
+        require(isinstance(records, dict), path)
+        if records:
+            source = path.name
+    if not records:
+        for seed in seeds:
+            prefix = f"validation_seed_{seed}_"
+            values = {k:row[prefix+k] for k in ("inflow_mae","objective_loss","sample_count","effective_count")
+                      if prefix+k in row}
+            if {"inflow_mae","objective_loss"} <= values.keys() and ("sample_count" in values or "effective_count" in values):
+                records[str(seed)] = values
+        if historical_general and not records:
+            return {}, "mean_only"
+    require(set(records) == expected, f"incomplete validation seed coverage {root}")
+    for seed, values in records.items():
+        require(isinstance(values, dict) and all(isinstance(values.get(k), (int,float))
+                and np.isfinite(values[k]) and values[k] >= 0 for k in ("inflow_mae","objective_loss")),
+                f"invalid validation MAE or objective {root} seed {seed}")
+        require(("sample_count" in values or "effective_count" in values)
+                and values.get("sample_count", samples) == samples
+                and values.get("effective_count", samples*roads) == samples*roads,
+                f"invalid validation denominator {root} seed {seed}")
+    for field, column in (("inflow_mae","selection_value"), ("objective_loss","val_objective_loss")):
+        require(abs(np.mean([v[field] for v in records.values()])-row[column]) <= 2e-5,
+                f"per-seed {field} disagrees with primary epoch {root}")
+    return records, source
 
 
 def history(root, case, info, role, *, native):
@@ -126,23 +164,21 @@ def history(root, case, info, role, *, native):
                             and row["initialization"] == initial
                             and len(row["order_sha"]) == 64, prefix)
     winners = {}
-    validation = {}
     for name, field in (("I","selection_value"), ("J","val_objective_loss")):
         row = min(rows, key=lambda r: r[field])
         index = int(row["epoch"])-origin
         winners[name] = dict(index=index, number=index+1, value=row[field])
-        if name == "I" and (native or role in "HL"):
-            validation = {str(s): {k: row[f"validation_seed_{s}_{k}"] for k in
-                                    ("inflow_mae", "objective_loss")} for s in seeds}
-    if not native and role in "TR" and (root/"validation_sampling_metrics.json").is_file():
-        validation = read(root/"validation_sampling_metrics.json")["per_seed"]
-    if validation:
-        require(set(validation) == set(map(str, seeds)), "validation seed coverage")
+    primary = rows[winners["I"]["index"]]
+    validation, source = _validation_evidence(root, primary, seeds, info["counts"]["validation"], count,
+                                             historical_general=not native and role in "TR")
     hashes = {k: sha(root/v) for k,v in BEST.items() if (root/v).is_file()}
     require("I" in hashes and (not native or "J" in hashes), root)
     return dict(winners=winners, hashes=hashes, origin=origin, validation=validation, roads=count,
+                validation_source=source, validation_samples=info["counts"]["validation"],
+                primary_objective=primary["val_objective_loss"],
                 history=sha(root/"training_history.json"), config=sha(root/"resolved_config.json"),
                 last_present=(root/"last_checkpoint.pt").is_file(),
+                recovery=recovery_record(root, read(root/"resolved_config.json"), rows) if native else None,
                 resume_policy="own native batch only" if native else "inference only")
 
 
@@ -152,6 +188,9 @@ def _identity(root, cfg, expected, job, info, selection):
     native = "reconstruction" in cfg
     if native:
         require(job["experiment_id"] == PREFIX+role, job)
+        owner = read(root/"owner.json")
+        check_fields(owner["job"], dict(role=role, train=True, experiment_id=job["experiment_id"],
+                     run_id=job["run_id"], result_rel=job["result_rel"]), role)
         stored = cfg["reconstruction"]
         # Changing only the future test panel is legal for frozen training reuse.
         check_fields(stored, {k:v for k,v in tag.items() if k not in ("panels","files")}, role)
@@ -188,6 +227,10 @@ def _identity(root, cfg, expected, job, info, selection):
         check_fields(evidence["winners"], selection["hashes"], role)
     init = read(root/"initialization.json")
     check_fields(init, dict(identity=stored, from_scratch=True, supervised=tag["indices"]), role)
+    if native:
+        require(init["model_seed"] == expected["model_seed"]
+                and all(isinstance(v,str) and len(v)==64 for v in init["parameters"].values()),
+                f"invalid initialization provenance {root}")
     require(init["parameters"] and (native or (init["total"] == 699464 and init["optimizer_no_duplicates"] and
             all(p["trainable"] for p in init["parameters"].values()))), "initial parameters")
     return sha(root/"initialization.json")
@@ -202,7 +245,8 @@ def qualify(case, info, role):
     expected = configuration(case, info, role)
     selection = history(root, case, info, role, native="reconstruction" in cfg)
     primary = selection["hashes"]["I"]
-    require(not job["checkpoint_pin"] or primary == job["checkpoint_pin"], f"{role} pinned weights")
+    require(not job["checkpoint_pin"] or primary == job["checkpoint_pin"],
+            f"{role} primary {root} expected {job['checkpoint_pin']}, found {primary}")
     provenance = _identity(root, cfg, expected, job, info, selection)
     spec = trainer.model_config(expected, task_spec(TASK)).to_dict()
     fields = {k:expected[k] for k in read(PARENT) if k not in
@@ -260,6 +304,18 @@ def qualify(case, info, role):
                 checkpoint=primary, fit_id=info["fit_id"]), state
 
 
+def verify_published(plan, case, info, role, receipt):
+    """Apply the next batch's read-only reuse path to the actual CPU2 archive."""
+    sealed = read(product(plan,"seal")/case["key"]/(role+".json"))
+    job = dict(case["jobs"][role], train=False, checkpoint_pin=sealed["checkpoint"],
+               receipt_pin=receipt["sha256"])
+    reuse = dict(case, jobs={**case["jobs"], role:job})
+    actual, _ = qualify(reuse, info, role)
+    require(actual["receipt"] == receipt, f"published receipt mismatch {role}")
+    check_fields(actual, {k:v for k,v in sealed.items()
+                  if k not in ("job","receipt","prior_test_artifacts","weights")}, role)
+
+
 def finish(plan, case, info, role, publish=False):
     from MSTT.train import _mstt_contract
     job = case["jobs"][role]
@@ -268,14 +324,12 @@ def finish(plan, case, info, role, publish=False):
     token = native_scope(cfg, plan, "publish" if publish else "finish")
     try:
         root = work(job)
-        selected = read(product(plan, "seal")/case["key"]/f"{role}.json")["selection"]
-        require(read(root/"selection.json") == selected and
-                all(sha(root/BEST[k]) == v for k,v in selected["hashes"].items()), "weights changed after seal")
+        check_native_result(rt.official_result(job["result_rel"]) if publish and not root.exists() else root, cfg)
         if not publish:
             return trainer.finalize_run(root, device="cuda:0")
         rt.publish_result(job["run_id"], job["result_rel"], contract=_mstt_contract, cleanup=False)
         receipt = rt.read_publish_status(job["run_id"])["training_archive"]
-        require(ar.verify(receipt) == ar.cpu_root()/job["result_rel"], receipt)
+        verify_published(plan, case, info, role, receipt)
         return receipt
     finally:
         reset_scope(token)

@@ -78,10 +78,12 @@ AdamW 1e-3，衰减 1e-4，预热 5 轮后 cosine，裁梯度 5，三种 dropout
 
 ## 复用、封存与恢复
 
-[历史配置](configs/reconstruction_history.json) 的 runs 或 template、experiment_id、layout 及可选
-sha256 只指定候选。T、R 用 legacy，H、L 用 training。新角色以 timee_reconstruction_v1_ 加角色命名，
-可以用同一格式指定既有正式来源。`--train-roles` 明列重新训练的角色，其他角色必须通过 CPU2 原件
-清单、身份、数据、历史、选轮及严格加载。缺失时停止。旧测试文件只登记存在性。任何来源均重新推验证预测。
+[历史配置](configs/reconstruction_history.json) 按频率锁定 16 个来源的主权重 `sha256` 和 CPU2
+回执 `receipt_sha256`。T、R 用 legacy，H、L 用 training。新角色以 timee_reconstruction_v1_ 加角色命名。
+自定义来源也用 runs 或 template、experiment_id、layout 指定，两种摘要可选，提供时必须匹配。
+`--train-roles` 明列重新训练的角色，其他角色必须通过 CPU2 原件清单、身份、数据、历史、选轮及严格加载。
+旧测试文件只登记存在性。所有来源均重新推验证预测。历史 T/R 优先核对逐采样验证表，再查主轮训练历史。
+无可核实明细时标为 `mean_only`，只复核主轮流入 MAE 和目标损失均值。已有明细残缺或互相矛盾时停止。
 权重可复用不代表可续训。历史 run 不修改。详见[实现说明](IMPLEMENTATION_REFERENCE.md)。
 
 控制目录为本机 `trafficflow/control/mstt_reconstruction/<batch>/`。同机器同批只允许一个控制器，
@@ -91,17 +93,24 @@ status 可看 PID、启动 ticks、心跳、进度、退出记录、日志名及
 `task_runtime.task_dir("reconstruct_"+batch)/logs`，最终随联合原件归档。控制器前台持续推进，
 断连先查 status。已有活进程时拒绝重复控制。
 
-- resume 从已锁定计划恢复，重新核对权重、代码及输入。按最后提交轮恢复 RNG、优化器与调度器。
-  首轮中断处理 pending，主副同轮复用原生完整预测。训练结束只写 weights_ready，保留 last。
-- calibrate 需要预先完成验证基础预测，之后自动回放和终评。整批方法包与验证原件均验收后
-  写 opening.json。改变科学条件须用新批次。已暴露批次不能再拟合或覆写。
+- resume 按已锁定计划恢复。新训练在写历史和截断监控前核对最后提交轮、两组赢家、优化器、调度器及 RNG。
+  首轮尚未提交时可以重启。已有提交证据却缺少 `last_checkpoint.pt` 时保留现场并停止。
+  恢复会按已提交历史重建 JSONL 日志。训练结束先写 weights_ready，保留 last。
+- calibrate 需要预先完成验证基础预测，之后自动回放和终评。开测前，常规和恢复流程都逐条件
+  重核当前输入和角色来源、包文件、基础与回放分块、R 干预证明、标定输入与参数、验证分数和真值清单。
+  整批验收归档后才写 opening.json。已开放批次禁止重新拟合或覆盖，改变科学条件须用新批次。
+- 控制目录中的 `space.json` 按文件系统记录剩余用量估计和余量。默认四模型每道路窗的主要数组
+  在验证阶段占 448 B，测试阶段占 304 B。另计索引、包、原生预测、训练与监控、缓存、发布和归档。
 - score 需要已完成原生终评和测试预测，独立补评分与交付。deliver 只补已完成的原生发布、
-  归档和报告索引。保留源目录。同批发布调用 task_runtime，CPU2 每个训练原件按原相对路径独立验收。
+  归档和报告索引。终评和 task_runtime 发布前均重验封存的初始化、配置、历史、最后轮和主副权重。
+  保留源目录。CPU2 每个训练原件按原相对路径独立验收，并用下批复用流程复核。
 - CPU2 联合根为 `xuancheng26/training_results_3s/audits/mstt_reconstruction/<batch>/products/report/all/`。
   同一代次有 _seal、_validation、_test 三个目录。每个条件的 _seal 子目录含 manifest.json、
   inputs.json、graph.npz、角色 .pt 及来源 .json。_validation 存 data.json、base、calibration.json、
   replay、verified.json。_test 存 opening.json、predictions 和 REPORT.md。两个面板均另存 targets、
-  scores.json、日块摘要、轴和来源。均值和样本标准差按采样汇总，跨频等权，模型种子分列。
+  targets.json、scores.json、日块摘要、轴和来源。验证和测试回执各绑定完整真值清单。
+  H/L 各自 703 路用于复核选轮，另列 1,406 路全网诊断。four 按全网统计。
+  均值和样本标准差按采样汇总，跨频等权，模型种子分列。
   增益为参照误差减变体误差。只对请求的配对做分层及留日汇总。
 - 工作树只写 `analysis/mstt_reconstruction/report/<batch>/<代次>_test/REPORT.md` 和实验索引。
   另按交付规则人工审读后单独提交。控制器不提交、不推送。
@@ -109,7 +118,9 @@ status 可看 PID、启动 ticks、心跳、进度、退出记录、日志名及
 ## 无标签部署和独立评分
 
 令 BUNDLE 指向某一个 _seal 条件子目录或其 manifest.json，OPENING 指向同批 _test/opening.json。
-在原目录加载可省略 --opening。复制部署时只需该条件的包和开放记录。CLI 独立命令使用 CPU。
+在原目录加载可省略 --opening。复制部署需该条件的包、开放记录和与封存摘要一致的推理源码，
+无需训练目录或 Git 元数据。加载、预测与独立评分核对 `inference_sha256`，缺少摘要的旧包无法通过。
+CLI 独立命令使用 CPU。
 输入为单日 NPZ。dataset_id、date（YYYY_MM_DD）、sampling_seed 是标量，edge_ids 与 channels
 是字符串数组，target_slot 与 sample_index 是递增整型向量，x_raw 是上述物理 float32 观测。
 评分文件保留相同六个身份字段，channels 改为四态顺序，Y 为 [B,N,4] 物理真值。输出使用工作树外新路径。

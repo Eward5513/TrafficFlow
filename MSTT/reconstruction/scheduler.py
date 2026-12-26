@@ -15,7 +15,7 @@ import uuid
 
 import data_root as dr
 import task_runtime as rt
-from experiment_archive import identifier, read, record, require
+from experiment_archive import identifier, read, record, require, sha
 from .protocol import _started, control, immutable, load_plan
 
 
@@ -35,7 +35,7 @@ def status(batch):
     root = control(batch)
     result = {}
     for path in sorted(root.glob("*.json")):
-        if path.stem in ("plan","controller","dispatch","progress","failure","complete"):
+        if path.stem in ("plan","controller","dispatch","progress","failure","complete","space"):
             item = read(path)
             if path.stem == "plan":
                 item = {k:item[k] for k in ("batch","branch","code","counts","host","generation")}
@@ -115,10 +115,26 @@ def _capacity(resources, limit):
                max(0,int((memory-4)//resources["memory_gib_per_worker"])))
 
 
-def _done(plan, name, signature):
-    path = control(plan["batch"])/"done"/(name+".json")
+def _completion(plan, job):
+    from . import panels, roles
+    stage = job["stage"]
+    case = plan["cases"][job["case"]]
+    evidence = dict(plan=identifier(plan), signature=job["signature"])
+    if stage == "train":
+        evidence["selection"] = sha(roles.work(case["jobs"][job["role"]])/"selection.json")
+    elif stage in ("base","replay","predictions"):
+        split = "test" if stage == "predictions" else "validation"
+        folder = panels.area(plan,case,split)
+        evidence["panel"] = sha(folder/(stage+".json"))
+        if stage == "base":
+            evidence["isolation"] = sha(folder/"isolation.json")
+    return evidence
+
+
+def _done(plan, job):
+    path = control(plan["batch"])/"done"/(job["name"]+".json")
     if path.exists():
-        require(read(path) == dict(plan=identifier(plan),signature=signature), f"stale stage {name}")
+        require(read(path) == _completion(plan, job), f"stale stage {job['name']}")
         return True
     return False
 
@@ -172,7 +188,7 @@ class Queue:
             probe = available(self.plan,self.gpus)[physical]
             if not probe["idle"]:
                 return False
-            if _done(self.plan,job["name"],job["signature"]):
+            if _done(self.plan,job):
                 return False
             batch = self.plan["batch"]
             env = rt.runtime_env(task_id="reconstruct_"+batch)
@@ -203,7 +219,7 @@ class Queue:
                 record(self.path,self.state)
 
     def run(self, jobs, on_exit=None):
-        pending = [job for job in jobs if not _done(self.plan,job["name"],job["signature"])]
+        pending = [job for job in jobs if not _done(self.plan,job)]
         if pending:
             require(self.gpus and self.limit > 0, "explicit --gpus required for unfinished GPU work")
         failures = []
@@ -216,7 +232,7 @@ class Queue:
                     del self.live[physical]
                     job = self.state["active"][physical]
                     self.release(physical,code)
-                    if code or not _done(self.plan,job["name"],job["signature"]):
+                    if code or not _done(self.plan,job):
                         failures.append((job["name"],code,job["log"]))
                     elif on_exit:
                         on_exit(job)
@@ -285,7 +301,7 @@ def worker(batch, attempt):
                 require(stage in ("base","replay","predictions"), stage)
                 panels.generate(plan,case,stage,device)
             torch.cuda.synchronize()
-            immutable(root/"done"/(job["name"]+".json"),dict(plan=identifier(plan),signature=job["signature"]))
+            immutable(root/"done"/(job["name"]+".json"),_completion(plan, job))
             record(state/"result.json",dict(**details,ended=time.time(),peak_bytes=torch.cuda.max_memory_allocated()))
         except BaseException:
             record(state/"failure.json",dict(**details,ended=time.time(),error=traceback.format_exc()))

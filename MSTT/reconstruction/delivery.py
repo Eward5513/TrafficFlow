@@ -63,12 +63,21 @@ def _fmt(value):
     return "—" if value is None else f"{value:.7f}"
 
 
+def _label(name):
+    if name in ("H_supervised","L_supervised"):
+        return f"{name[0]}（责任 703 路）"
+    if name in ("H","L"):
+        return f"{name}（全网 1,406 路，仅诊断）"
+    return f"{name}（全网 1,406 路）"
+
+
 def report(plan):
     lines = ["# TimeE 四态重建", "", f"批次 {plan['batch']}，代码 {plan['code']}。", "",
              "单位为辆/路/5 分钟。流入 MAE 保留真零。标准差按评估采样计算，单采样不定义。"
              "验证行包含标定样本，测试行使用封存参数。不同采样共享真值。", "",
              "默认终点 four 采用高低半专家与双路同步增量。带 r2 的输出只用于对照。"
-             "原生投影和同步增量保留浮点残差，R2 还可能改变净流量。"]
+             "原生投影和同步增量保留浮点残差，R2 还可能改变净流量。", "",
+             "H 的责任路为 C2+C3，L 为 C0+C1。两者各用 703 路的验证流入 MAE 选主轮。"]
     totals = defaultdict(list)
     for key,case in plan["cases"].items():
         folder = product(plan,"seal")/key
@@ -76,30 +85,35 @@ def report(plan):
         lines.extend(["",f"## {case['dataset_id']} · 模型 {case['model_seed']} · 训练采样 {case['train_sampling_seed']}",
                       "",f"包 {key}，摘要 {ar.sha(folder/'manifest.json')}。", "",
                       " | ".join(f"{k} = {v}" for k,v in manifest["params"].items()), "",
-                      "| 角色 | 训练来源 | 主轮 | 副轮 | 历史测试文件 |","|---|---|---:|---:|---|"])
+                      "| 角色 | 训练来源 | 主轮 | 副轮 | 历史测试文件 | 验证复核 |","|---|---|---:|---:|---|---|"])
+        replay = ar.read(product(plan,"validation")/key/"verified.json")["selection"]
         for role,job in case["jobs"].items():
             body = ar.read(folder/(role+".json"))
             w = body["selection"]["winners"]
             lines.append(f"| {role} | {job['run_id']} | {w['I']['number']} | {w['J']['number']} | "
-                         f"{'有' if body['prior_test_artifacts'] else '未见'} |")
+                         f"{'有' if body['prior_test_artifacts'] else '未见'} | "
+                         f"{'仅均值' if replay[role]['coverage']=='mean_only' else '逐采样及均值'} |")
+        primary = [r for role in case["jobs"] for r in
+                   ((role+"_supervised",role) if role in "HL" else (role,))]
+        outputs = primary + case["variants"]
         for split in ("validation","test"):
             results = ar.read(product(plan,split)/key/"scores.json")
             lines += ["","### "+("验证拟合" if split=="validation" else "测试"), "",
                       "| 输出 | 流入 MAE ± s | 流出 | 期初 | 期末 | 四态 | 流入 RMSE | MAPE % | WAPE % | 残差均值 | 最大 |",
                       "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
-            for name, values in results["summary"].items():
-                if name.endswith(("_supervised","_raw","_Q")):
-                    continue
+            stages = [n for n in results["summary"] if n.endswith(("_P","_single"))]
+            for name in outputs + stages:
+                values = results["summary"][name]
                 m = values["I_mae"]
                 row = [_fmt(values[k]["mean"]) for k in ("O_mae","N0_mae","N1_mae","all_mae","I_rmse",
                                                           "I_mape_nonzero","I_wape","residual_mae")]
                 row.append(_fmt(max(v[name]["residual_max"] for v in results["per_seed"].values())))
-                lines.append(f"| {name} | {_fmt(m['mean'])} ± {_fmt(m['std'])} | "+" | ".join(row)+" |")
+                lines.append(f"| {_label(name)} | {_fmt(m['mean'])} ± {_fmt(m['std'])} | "+" | ".join(row)+" |")
                 totals[(case["model_seed"],case["train_sampling_seed"],split,name)].append(m["mean"])
             seeds = list(results["per_seed"])
             lines += ["","| 流入 MAE | "+" | ".join(seeds)+" |","|---|"+"---:|"*len(seeds)]
-            for name in [*case["jobs"],*case["variants"]]:
-                lines.append(f"| {name} | "+" | ".join(_fmt(results["per_seed"][s][name]["I_mae"]) for s in seeds)+" |")
+            for name in outputs:
+                lines.append(f"| {_label(name)} | "+" | ".join(_fmt(results["per_seed"][s][name]["I_mae"]) for s in seeds)+" |")
             for pair,row in results["pairs"].items():
                 lines += ["",f"**{pair}** 的平均改善为 {_fmt(row['gain'])}，逐日胜平负为 "
                           f"{row['wins']}/{row['ties']}/{row['losses']}。","",
@@ -113,7 +127,7 @@ def report(plan):
     lines += ["","## 各频等权流入 MAE","","| 模型种子 | 训练采样 | 划分 | 输出 | 均值 |","|---|---|---|---|---:|"]
     for (m,s,split,name),values in sorted(totals.items()):
         ar.require(len(values)==len(plan["config"]["frequencies"]),name)
-        lines.append(f"| {m} | {s} | {split} | {name} | {_fmt(np.mean(values))} |")
+        lines.append(f"| {m} | {s} | {split} | {_label(name)} | {_fmt(np.mean(values))} |")
     lines += ["","各日道路窗点数、四态逐通道指标、配对分层分母及留日结果见各条件 scores.json。"
               "历史对账限同源同口径的 FIX/QC，带 R2 的四模型对应 RC。未据测试成绩选型。",""]
     return "\n".join(lines)
