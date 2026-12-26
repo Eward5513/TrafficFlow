@@ -1675,6 +1675,17 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
+    if formal:
+        named = dict(model.named_parameters())
+        fitted = [id(p) for group in optimizer.param_groups for p in group["params"]]
+        if (model.parameter_count() != 699464 or not all(p.requires_grad for p in named.values())
+                or len(fitted) != len(set(fitted)) or set(fitted) != {id(p) for p in named.values()}):
+            raise ReimplementationError("incomplete role optimizer")
+        reconstruction.immutable(run_dir/"optimizer.json",dict(
+            optimizer=type(optimizer).__name__,total=model.parameter_count(),
+            shapes={k:list(p.shape) for k,p in named.items()},
+            groups=[dict(decay=g["weight_decay"],names=[k for k,p in named.items()
+                    if id(p) in {id(t) for t in g["params"]}]) for g in optimizer.param_groups]))
     scheduler = build_scheduler(optimizer, cfg)
     amp = str(cfg["amp"])
     grad_scaler = torch.amp.GradScaler("cuda", enabled=amp == "fp16" and run.device.type == "cuda")
@@ -1852,6 +1863,15 @@ def train_task(
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
                     if tables is not None and (not formal or epoch == 0):
                         _write_time_first_step(run, model, run_dir, data_sha)
+                        if formal:
+                            gate = {k:dict(gradient=float(p.grad.norm()) if p.grad is not None else None,
+                                           after=digest(p.detach().cpu().numpy()))
+                                    for k,p in named.items() if k.startswith("embedding.auxiliary_gate.")}
+                            initial = _read_json_object(run_dir/"initialization.json")["parameters"]
+                            if not any((v["gradient"] or 0)>0 and initial[k]!=v["after"] for k,v in gate.items()):
+                                raise ReimplementationError("auxiliary gate did not update")
+                            atomic_write_json(run_dir/"gate_first_step.json",dict(gate=gate,loss=loss_value,
+                                              gradient_norm=norm,samples=order.copy(),uuid=os.environ["CUDA_VISIBLE_DEVICES"]))
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples
                 for key, value in run.last_train_components.items():
@@ -1922,6 +1942,11 @@ def train_task(
                 **peak_memory_mb(run.device),
             }
             if formal:
+                if set(validation_seeds) != {str(s) for s in cfg["evaluation_sampling_seeds"]} or any(
+                        v["sample_count"] != run.package["sample_counts"]["validation"] or
+                        not np.isfinite([v["objective_loss"], v["inflow_mae"]]).all()
+                        for v in validation_seeds.values()):
+                    raise ReimplementationError("invalid validation seed coverage")
                 if sorted(order) != list(range(len(train_loader.dataset))):
                     raise ReimplementationError("invalid training permutation")
                 expected_count = train_samples * len(cfg["reconstruction"]["indices"])

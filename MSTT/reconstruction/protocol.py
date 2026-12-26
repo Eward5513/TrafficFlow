@@ -42,6 +42,9 @@ def check_fields(actual, expected, label):
 
 
 def control(batch):
+    if (base := rt.private_batch()) is not None:
+        require(base.name == rt.validate_task_id(batch), batch)
+        return ar.safe(base, "control")
     return ar.safe(rt.scheduler_dir(MODULE), rt.validate_task_id(batch))
 
 
@@ -59,7 +62,7 @@ def immutable(path, body):
     return sha(path)
 
 
-def source_id():
+def source_files():
     root = dr.code_root()
     require(root == CONFIG.parents[1] and (root/"data_root.py").is_file(), "wrong code root")
     names = subprocess.check_output(["git", "ls-files", "-z", "--", "MSTT", "reimplementation/common",
@@ -67,7 +70,48 @@ def source_id():
     selected = [n for n in names.split("\0") if n.endswith(".py") and not n.startswith("MSTT/test_")]
     selected.extend([str(PARENT.relative_to(root)), "MSTT/configs/default.json",
                      "analysis/mstt_workday_holiday_cpu_audit/tables/calendar.csv"])
-    return identifier({n:sha(root/n) for n in selected})
+    return {n:sha(root/n) for n in selected}
+
+
+def source_id():
+    return identifier(source_files())
+
+
+def matrix(plan):
+    """Independently derive all expected cells and round-trip every canonical leaf."""
+    if "storage" not in plan:
+        return
+    cfg = plan["config"]
+    seeds = list(range(42,47))
+    check_fields(cfg, dict(observation_keys=["p5_p15","p5_p35"], frequencies=["30min","1h","2h","day"],
+                 model_seeds=[42], schedule_seed=42, variants=["four"], train_sampling_seeds=seeds,
+                 validation_sampling_seeds=seeds, test_sampling_seeds=seeds), "locked matrix")
+    expected = set()
+    paths, runs, datasets = set(), set(), set()
+    for obs,f,s in itertools.product(cfg["observation_keys"],cfg["frequencies"],seeds):
+        key = f"{obs}_{f}_m42_s{s}"
+        expected.add(key)
+        case = plan["cases"][key]
+        dataset = f"variable_{f}_{obs}"
+        datasets.add(dataset)
+        check_fields(case,dict(key=key,frequency=f,observation_key=obs,dataset_id=dataset,model_seed=42,
+                     schedule_seed=42,train_sampling_seed=s,validation_sampling_seeds=seeds,
+                     test_sampling_seeds=seeds,variants=["four"]), key)
+        require(set(case["jobs"]) == set("THLR"),key)
+        for role,job in case["jobs"].items():
+            run = f"{plan['batch']}_{key}_{role}"
+            rel = relative(case,PREFIX+role,run,"training")
+            check_fields(job,dict(role=role,train=True,run_id=run,result_rel=rel,experiment_id=PREFIX+role,
+                         checkpoint_pin=None,receipt_pin=None),key)
+            check_fields(dr.parse_canonical_run(rel), dict(dataset_id=dataset, model_seed="42", layout="training",
+                         run_id=run, observation_key=obs, experiment_id=PREFIX+role, model_name="MSTT",
+                         physical_definition_version=dr.PHYSICAL_DEFINITION_VERSION, input_type="all_sp_c",
+                         target_type="all"),run)
+            runs.add(run)
+            paths.add(rel)
+    require(expected == set(plan["cases"]) and len(datasets)==8 and len(paths)==len(runs)==160, "matrix")
+    check_fields(plan["counts"],dict(train=160,reuse=0,validation=160,fit=40,replay=40,test=40,
+                 finish=160,endpoints=40),"plan counts")
 
 
 def relative(case, experiment, run, layout):
@@ -97,7 +141,14 @@ def build_plan(args):
     dr.assert_code_and_data_separated()
     batch = rt.validate_task_id(args.batch)
     cfg = read(args.config)
-    require(set(cfg) == set(read(CONFIG/"reconstruction.json")), "unexpected plan fields")
+    from . import workspace
+    dual = "observation_keys" in cfg
+    default = read(CONFIG/("reconstruction_train5.json" if dual else "reconstruction.json"))
+    require(set(cfg)==set(default) and dual == (rt.private_batch() is not None), "plan fields or scratch policy")
+    if dual:
+        require(args.config.resolve()==CONFIG/"reconstruction_train5.json" and cfg["execution"] == workspace.POLICY
+                and not any((args.reuse,args.frequency,args.train_roles,
+                args.variants,args.limit)) and args.gpus, "fresh full matrix requires unrestricted authorized devices")
     require(type(cfg["schedule_seed"]) is int and cfg["schedule_seed"] >= 0, "schedule seed")
     require(set(cfg["frequencies"]) <= set(dr.VARIABLE_MODES), "unknown schedule frequency")
     if args.frequency:
@@ -114,7 +165,7 @@ def build_plan(args):
             if key != "model_seeds":
                 require(set(values) <= set(dr.SAMPLING_SEEDS), key)
     require(set(cfg["variants"]) <= set(VARIANTS), "unknown ablation")
-    require(set(cfg["resources"]) == set(read(CONFIG/"reconstruction.json")["resources"])
+    require(set(cfg["resources"]) == set(default["resources"])
             and all(type(n) is int and n > 0 for n in cfg["resources"].values()), "resources")
     roles = "THLR" if any(v.startswith("four") for v in cfg["variants"]) else "THR"
     reuse = read(args.reuse) if args.reuse else None
@@ -123,11 +174,12 @@ def build_plan(args):
     require(fresh <= set(roles), fresh)
     cases = {}
     trains = 0
-    for f, model, train in itertools.product(cfg["frequencies"], cfg["model_seeds"], cfg["train_sampling_seeds"]):
-        key = rt.validate_task_id(f"{f}_m{model}_s{train}")
+    observations = cfg["observation_keys"] if dual else [cfg["observation_key"]]
+    for obs, f, model, train in itertools.product(observations, cfg["frequencies"], cfg["model_seeds"], cfg["train_sampling_seeds"]):
+        key = rt.validate_task_id((obs+"_" if dual else "")+f"{f}_m{model}_s{train}")
         case = dict(key=key, frequency=f, model_seed=model, train_sampling_seed=train,
-                    schedule_seed=cfg["schedule_seed"], observation_key=cfg["observation_key"],
-                    dataset_id=dr.result_component(f"variable_{f}_{cfg['observation_key']}"),
+                    schedule_seed=cfg["schedule_seed"], observation_key=obs,
+                    dataset_id=dr.result_component(f"variable_{f}_{obs}"),
                     validation_sampling_seeds=cfg["validation_sampling_seeds"],
                     test_sampling_seeds=cfg["test_sampling_seeds"], variants=cfg["variants"], jobs={})
         if reuse is not None:
@@ -156,22 +208,66 @@ def build_plan(args):
     total = n*len(roles)
     jobs = [j["result_rel"] for c in cases.values() for j in c["jobs"].values()]
     require(len(set(jobs)) == total, "duplicate sources")
-    return dict(batch=batch, version=VERSION, config=cfg, cases=cases,
+    plan = dict(batch=batch, version=VERSION, config=cfg, cases=cases,
                 generation="v1_"+identifier([batch, cases, VERSION])[:16],
                 host=socket.gethostname(), branch=index.ref(), code=index.head(), source=source_id(),
                 roots=dr.runtime_roots(), cpu_root=str(ar.cpu_root()), lock_dir=str(rt.gpu_lock_dir()),
                 counts=dict(train=trains, reuse=total-trains, validation=total, fit=n, replay=n,
                             test=n, finish=trains, endpoints=n*len(cfg["variants"])))
+    if dual:
+        from .devices import authorized
+        import sys
+        plan.update(storage=workspace.identity(authorized(args.gpus)), files=source_files(),
+                    argv=sys.argv, config_sha256=sha(args.config), python=sys.executable)
+        require(plan["source"] == identifier(plan["files"]) and plan["branch"]=="main", "wrong source")
+        matrix(plan)
+    return plan
 
 
-def load_plan(batch, *, delivery=False):
+def check_revision(plan, repair_from=None):
+    """Keep the original plan. Explicit repairs can change only infrastructure."""
+    from .workspace import check, remote
+    check(plan)
+    require(read(remote(plan)/"plan.json")==plan, "CPU2 plan mismatch")
+    require(sha(CONFIG/"reconstruction_train5.json")==plan["config_sha256"], "changed training recipe")
+    files = source_files()
+    source = identifier(files)
+    if plan["source"] == source:
+        return
+    allowed = {"MSTT/reconstruction/"+n+".py" for n in
+               ("scheduler","storage","workspace","devices","delivery","report","transfer","workflow")}
+    changed = sorted(n for n in files.keys() | plan["files"].keys() if files.get(n)!=plan["files"].get(n))
+    path = control(plan["batch"])/"repairs"/(source+".json")
+    preflight = "MSTT/reconstruction/data.py" in changed
+    if preflight:
+        allowed.add("MSTT/reconstruction/data.py")
+    require(set(changed) <= allowed, f"changed scientific dependencies {changed}")
+    if not path.exists():
+        require(repair_from == plan["code"], "review and supply the original --repair-from SHA")
+        if preflight:
+            state = control(plan["batch"])
+            require(not any((state/name).exists() for name in ("dispatch.json","pending","done","exposed.json"))
+                    and not (remote(plan)/"training").exists() and not product(plan,"seal").exists()
+                    and not product(plan,"test").exists(), "data repair after dispatch")
+        subprocess.run(["git","merge-base","--is-ancestor",repair_from,"HEAD"],check=True)
+        subprocess.run(["git","diff","--quiet","HEAD","--",*changed],check=True)
+        immutable(path,dict(parent=repair_from,code=index.head(),plan=identifier(plan),source=source,
+                            files=files,changed=changed,scope="preflight only" if preflight else "infrastructure only"))
+    check_fields(read(path),dict(plan=identifier(plan),source=source,files=files,changed=changed),path)
+    immutable(remote(plan)/"repairs"/path.name,read(path))
+
+
+def load_plan(batch, *, delivery=False, repair_from=None):
     plan = read(control(batch)/"plan.json")
     require(plan["batch"] == batch and plan["host"] == socket.gethostname()
             and plan["branch"] == index.ref() and plan["roots"] == dr.runtime_roots()
             and plan["lock_dir"] == str(rt.gpu_lock_dir()) and plan["cpu_root"] == str(ar.cpu_root()),
             "batch location changed")
     require(identifier(plan) == read(control(batch)/"identity.json")["plan"], "edited batch plan")
-    if not delivery:
+    if "storage" in plan:
+        require(plan["version"] == VERSION, "protocol change")
+        check_revision(plan,repair_from)
+    elif not delivery:
         require(plan["source"] == source_id() and plan["version"] == VERSION,
                 "scientific code changed, use a new batch or restore the recorded source")
     return plan
@@ -206,7 +302,7 @@ def native_scope(cfg, plan, stage):
     sealed = None
     if stage in ("finish", "publish"):
         from .bundle import verify_opening
-        opening = verify_opening(plan)
+        opening = verify_opening(plan,case)
         sealed = read(product(plan,"seal")/case["key"]/(role+".json"))
         check_fields(sealed, dict(role=role, job=case["jobs"][role], fit_id=cfg["reconstruction"]["fit_id"]), role)
         stage = "finish"

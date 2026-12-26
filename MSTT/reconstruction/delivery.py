@@ -24,12 +24,20 @@ def update(plan, stage, *, receipt=None, failure=None, detail=""):
     conditions = plan["config"]
     names = [f"{c['key']} {j['role']} {'新训练' if j['train'] else '复用'} {j['run_id']}"
              for c in plan["cases"].values() for j in c["jobs"].values()]
+    interval = conditions.get("observation_keys") or [conditions.get("observation_key")]
     item.update(identity=f"{MODULE} / {plan['generation']} / {stage}", code=plan["code"], time=idx.timestamp(),
                 runs=" · ".join(names), inputs=runs(plan),
-                conditions=(f"{conditions['observation_key']} 日程 {conditions['schedule_seed']} "
+                conditions=(f"{','.join(interval)} 日程 {conditions['schedule_seed']} "
                             f"验证 {conditions['validation_sampling_seeds']} 测试 {conditions['test_sampling_seeds']} "
                             f"{conditions['variants']}"),
                 scope=delivery.public(detail or stage))
+    if "storage" in plan:
+        item["runs"] = "160 条新训 · 详见同代次 validation/plan.json"
+        item["conditions"] = ("independent_fcd_v1 · AllSpC2All · p5_p15/p5_p35 · 30min/1h/2h/day "
+                              "· m42 · s/e42–46 · THLR · four")
+        item["inputs"] = []
+        if failure is not None:
+            item = dict(item,key=ar.identifier([item["key"],"failure",idx.timestamp()]))
     item.pop("failure",None)
     if failure is not None:
         item["failure"] = delivery.public(str(failure))[:600]
@@ -54,7 +62,7 @@ def freeze(plan, stage):
     receipt = retry(ar.archive,root,root.relative_to(ar.cpu_root()),info)
     ar.require(ar.verify(receipt)==root, stage)
     immutable(control(plan["batch"])/(stage+"_archive.json"),receipt)
-    hashes = " ".join(k+"="+ar.sha(root/k/"manifest.json") for k in plan["cases"]) if stage=="seal" else ""
+    hashes = " ".join(k+"="+ar.sha(root/k/"manifest.json") for k in plan["cases"]) if stage=="seal" and "storage" not in plan else ""
     update(plan,stage,receipt=receipt,detail=f"完整验收 {receipt['sha256']} {hashes}")
     return receipt
 
@@ -72,6 +80,9 @@ def _label(name):
 
 
 def report(plan):
+    if "storage" in plan:
+        from .report import generalization
+        return generalization(plan)
     lines = ["# TimeE 四态重建", "", f"批次 {plan['batch']}，代码 {plan['code']}。", "",
              "单位为辆/路/5 分钟。流入 MAE 保留真零。标准差按评估采样计算，单采样不定义。"
              "验证行包含标定样本，测试行使用封存参数。不同采样共享真值。", "",
@@ -159,6 +170,17 @@ def verify_complete(plan, result):
     from .bundle import package, verify_opening
     verify_opening(plan)
     test = product(plan,"test")
+    if "storage" in plan:
+        from . import transfer, workflow
+        transfer.verify_all(plan)
+        state = control(plan["batch"])
+        expected = {j["name"] for stage in ("train","base","replay","finish","predictions")
+                    for j in workflow.jobs(plan,stage)}
+        ar.require(len(expected)==440 and expected=={p.stem for p in (state/"done").glob("*.json")}
+                   and {p.stem for p in (state/"published").glob("*.json")}==
+                   {n for n in expected if n.startswith("finish_")}, "stage coverage")
+        ar.require(len(ar.read(test/"transfers.json"))==160 and
+                   ar.read(test/"plan.json")==plan, "incomplete run ledger")
     item = ar.read(idx.control()/(result["key"]+".json"))
     ar.require(item["archive"] == result["receipt"] and item["reports"] == result["reports"]
                and delivery.accepted(item), "report or index mismatch, use deliver")
@@ -171,3 +193,10 @@ def verify_complete(plan, result):
             else:
                 receipt = ar.read(package(plan,case)/(role+".json"))["receipt"]
             ar.require(ar.verify(receipt) == ar.cpu_root()/job["result_rel"], job)
+            if "storage" in plan:
+                from . import roles, panels
+                roles.verify_published(plan,case,panels.metadata(plan,case),role,receipt)
+                event = delivery.training_event(job["result_rel"],plan["batch"])
+                ar.require(event["index"]=="written" and event["archive"]==receipt and
+                           idx.merge(text := (dr.code_root()/idx.INDEX).read_text(encoding="utf-8"),
+                                     event["key"],idx.describe(event))==text, "training index")

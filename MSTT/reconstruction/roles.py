@@ -61,6 +61,10 @@ def train(plan, case, info, role):
         for path in dr.training_candidates(root/job["result_rel"]):
             require(not path.exists(), f"training collision {path}")
     cfg = configuration(case, info, role)
+    if "storage" in plan:
+        from .transfer import receipt_dir, snapshot
+        require(not snapshot(plan,job).exists() and not (receipt_dir(plan,job)/"accepted.json").exists(),
+                "training already transferred")
     base = rt.begin_task(job["run_id"])
     relative = dr.xuancheng26_model_results_3s_dir("MSTT").relative_to(dr.output_root())
     cfg["official_output_root"] = cfg["output_root"] = str(relative)
@@ -236,11 +240,16 @@ def _identity(root, cfg, expected, job, info, selection):
     return sha(root/"initialization.json")
 
 
-def qualify(case, info, role):
+def qualify(case, info, role, *, plan=None, source=None):
     from .bundle import restore_model, verified_graph
 
     job = case["jobs"][role]
-    root, receipt = (work(job), None) if job["train"] else receipt_for(job)
+    if job["train"]:
+        from .transfer import resolve
+        root = source if source is not None else resolve(plan,case,job)
+        receipt = None
+    else:
+        root, receipt = receipt_for(job)
     cfg = read(root/"resolved_config.json")
     expected = configuration(case, info, role)
     selection = history(root, case, info, role, native="reconstruction" in cfg)
@@ -257,6 +266,10 @@ def qualify(case, info, role):
                   input_channels=6, output_channels=4, n_his=info["history"], output_steps=1,
                   physical_definition_version=info["version"], definition_sha256=info["definition_sha"])
     check_fields(cfg, fields, role)
+    if job["train"] and rt.private_batch() is not None:
+        check_fields(cfg,dict(result_rel=job["result_rel"],monitor_enabled=True,
+                     data_root=str(Path(expected["data_root"]).relative_to(dr.data_root())),
+                     sampling_root=str(Path(expected["sampling_root"]).relative_to(dr.data_root()))),root)
     calendar = {s:data.digest(np.repeat([info["calendar"][d]["arranged_rest"] for d in info["days"][s]],
                                          info["windows"]).astype(np.int64)) for s in ("train","validation")}
     check_fields(cfg["day_type_sha256"], calendar, role)
@@ -323,13 +336,40 @@ def finish(plan, case, info, role, publish=False):
     require(job["train"], job)
     token = native_scope(cfg, plan, "publish" if publish else "finish")
     try:
-        root = work(job)
+        from . import transfer
+        mounted = "storage" in plan
+        root = transfer.staging(plan,job)
+        if mounted and not publish:
+            root = transfer.start_finalization(plan,case,job)
         check_native_result(rt.official_result(job["result_rel"]) if publish and not root.exists() else root, cfg)
         if not publish:
             return trainer.finalize_run(root, device="cuda:0")
-        rt.publish_result(job["run_id"], job["result_rel"], contract=_mstt_contract, cleanup=False)
+        rt.publish_result(job["run_id"], job["result_rel"], contract=_mstt_contract, cleanup=False,
+                          mounted_source=root if mounted else None)
         receipt = rt.read_publish_status(job["run_id"])["training_archive"]
         verify_published(plan, case, info, role, receipt)
         return receipt
+    finally:
+        reset_scope(token)
+
+
+def native_evidence(plan, case, role):
+    """The completion contract examines both winners, captures and monitoring."""
+    from .transfer import result
+    from MSTT.run_contract import assess_run
+    job = case["jobs"][role]
+    path = result(plan,job)
+    if not path.exists():
+        return None
+    cfg = read(path/"resolved_config.json")
+    token = native_scope(cfg,plan,"finish")
+    try:
+        verdict = assess_run(path)
+        if verdict["phase"]=="finish" and path != rt.official_result(job["result_rel"]):
+            return None
+        require(verdict["phase"]=="complete", (path,verdict))
+        return {name:sha(path/name) for name in ("selection.json","archive_acceptance.json",
+                "checkpoint_comparison.json","test_sampling_metrics.json","validation_sampling_metrics.json",
+                "by_loss/test_sampling_metrics.json","monitoring/summary.json","run_metadata.json")}
     finally:
         reset_scope(token)

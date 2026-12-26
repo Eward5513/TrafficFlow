@@ -42,7 +42,7 @@ def snapshots(plan, case, info, *, verify_only=False):
         ar.atomic(folder/"graph.npz", graph.read_bytes())
     require(sha(folder/"graph.npz") == info["graph_sha"], graph)
     for role in case["jobs"]:
-        provenance, state = roles.qualify(case, info, role)
+        provenance, state = roles.qualify(case, info, role, plan=plan)
         if not case["jobs"][role]["train"]:
             source = product(plan,"validation")/case["key"]/"sources"/(role+".json")
             require(read(source) == provenance, f"changed reuse source {source}")
@@ -222,9 +222,10 @@ class Method:
         return result
 
 
-def opening_records(plan):
+def opening_records(plan, selected=None):
     records = {}
-    for key, case in plan["cases"].items():
+    cases = plan["cases"] if selected is None else {selected["key"]:selected}
+    for key, case in cases.items():
         folder = package(plan, case)
         manifest = read(folder/"manifest.json")
         check_fields(manifest, dict(plan=identifier(plan), version=VERSION, case=case,
@@ -258,10 +259,19 @@ def _match(record, manifest, folder):
             "invalid opening")
 
 
-def verify_opening(plan):
+def verify_opening(plan, case=None):
     path = product(plan,"test")/"opening.json"
-    body = opening_body(plan)
-    require(read(path) == body, "batch opening differs from verified inputs")
+    body = read(path)
+    if case is None or "storage" not in plan:
+        require(body == opening_body(plan), "batch opening differs from verified inputs")
+    else:
+        # The controller rehashes every case at the stage barrier. Workers rebind
+        # the whole opening to that decision and rehash their own current bytes.
+        require(body==read(control(plan["batch"])/"exposed.json") and body["plan"]==identifier(plan)
+                and body["cases"].keys()==plan["cases"].keys() and plan["cases"][case["key"]]==case
+                and body["cases"][case["key"]]==opening_records(plan,case)[case["key"]], "stale opening")
+        folder = package(plan,case)
+        _match(body,read(folder/"manifest.json"),folder)
     for stage, receipt in body["receipts"].items():
         require(ar.cpu_root()/receipt["path"] == product(plan,stage)
                 and sha(ar.safe(ar.cpu_root(), receipt["receipt"])) == receipt["sha256"], stage)
@@ -271,7 +281,7 @@ def verify_opening(plan):
 class _Access:
     def __init__(self, plan, case, info):
         self.path = product(plan,"test")/"opening.json"
-        self.sha = verify_opening(plan)
+        self.sha = verify_opening(plan,case)
         self.case = plan["cases"][case["key"]]
         self.info = read(product(plan,"validation")/case["key"]/"data.json")
         require_access(self, case, info)

@@ -119,7 +119,23 @@ def tasks_root() -> Path:
     if socket.gethostname().split(".")[0].lower() == "gpu4":
         from experiment_archive import cpu_root
         return cpu_root() / ".trafficflow-scratch" / "gpu4" / "tasks"
+    if private_batch() is not None:
+        return private_batch() / "tasks"
     return tmp_root() / "trafficflow" / "tasks"
+
+
+def private_batch() -> Path | None:
+    """Opt-in process-local working area. Control and UUID locks never use it."""
+    raw = os.environ.get("MSTT_RECONSTRUCTION_WORK")
+    if not raw:
+        return None
+    base = Path(raw)
+    if (not base.is_absolute() or base.resolve() != base or not base.is_dir()
+            or base.name != validate_task_id(os.environ["TRAFFICFLOW_BATCH_ID"])
+            or base.stat().st_uid != os.getuid() or base.is_relative_to(code_root())
+            or base.is_relative_to(output_root()) or base.is_relative_to(data_root())):
+        raise PathLayoutError(f"invalid private batch workspace {base}")
+    return base
 
 
 def task_dir(task_id: str) -> Path:
@@ -172,7 +188,7 @@ def official_result(result_rel: Path | str) -> Path:
 
 
 def _status_path(task_id: str) -> Path:
-    directory = control_dir() / "publish-status"
+    directory = (private_batch() or control_dir()) / "publish-status"
     directory.mkdir(parents=True, exist_ok=True)
     return directory / f"{validate_task_id(task_id)}.json"
 
@@ -253,7 +269,8 @@ def cleanup_task(task_id: str) -> None:
     shutil.rmtree(resolved)
 
 
-def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, cleanup: bool = True) -> Path:
+def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, cleanup: bool = True,
+                   mounted_source: Path | None = None) -> Path:
     """Copy one completed result onto the output disk and then remove its temp directory.
 
     The copy lands in a unique staging directory on the output filesystem. The
@@ -265,8 +282,15 @@ def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, 
     rel = _result_rel(result_rel)
     source = working_result(task_id, rel)
     final = official_result(rel)
+    if mounted_source is not None:
+        from experiment_archive import cpu_root, safe, require
+        cpu = cpu_root()
+        require(private_batch() and not cleanup and cpu == output_root() and task_id == rel.name,
+                "invalid mounted publication")
+        source = safe(cpu, Path(".trafficflow-finalize") / private_batch().name / rel)
+        require(source == mounted_source and not source.is_symlink(), "foreign publication source")
     status = read_publish_status(task_id) or {}
-    if not source.exists():
+    if mounted_source is None and not source.exists():
         if final.exists():
             contract(final)
             from experiment_delivery import register_training
@@ -275,7 +299,7 @@ def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, 
                 status.update(training_archive=delivery["archive"], experiment_index=delivery["index"],
                               delivery_key=delivery["key"])
                 status.pop("delivery_error", None)
-            if task_dir(task_id).exists() and status.get("cleanup") != "done":
+            if cleanup and task_dir(task_id).exists() and status.get("cleanup") != "done":
                 try:
                     cleanup_task(task_id)
                 except OSError as exc:
@@ -297,6 +321,22 @@ def publish_result(task_id: str, result_rel: Path | str, *, contract: Contract, 
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
+            if mounted_source is not None:
+                # The verified CPU2 finalization tree already is the private staging copy.
+                # Never relocate sealed JSON or touch the read-only training snapshot.
+                require(cpu_root() == cpu and (source.exists() != final.exists()), "publication collision")
+                if source.exists():
+                    contract(source)
+                    final.parent.mkdir(parents=True, exist_ok=True)
+                    require(source.stat().st_dev == cpu_root().stat().st_dev == final.parent.stat().st_dev
+                            and not final.exists(), "publication mount changed")
+                    os.rename(source, final)
+                contract(final)
+                _finish_cleanup(task_id, rel, final, cleanup=False)
+                status = read_publish_status(task_id)
+                status.update(cleanup="snapshot_released", mounted_publication=True)
+                _write_status(task_id, status)
+                return final
             return _publish_locked(task_id, rel, source, final, contract, cleanup=cleanup)
         except Exception as exc:
             status = read_publish_status(task_id) or {}

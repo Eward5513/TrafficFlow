@@ -11,11 +11,16 @@ from MSTT.reconstruction.protocol import CONFIG, VARIANTS
 def parser():
     root = argparse.ArgumentParser(description=__doc__)
     sub = root.add_subparsers(dest="command",required=True)
-    for name in ("run","resume","calibrate","score","deliver","status","_worker"):
+    for name in ("run","resume","calibrate","score","deliver","status","_worker","retire"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--batch",required=True)
+        cmd.add_argument("--scratch-root", type=Path, help="private local root for the GPU1 streaming policy")
+        if name in ("resume","score","deliver"):
+            cmd.add_argument("--repair-from", help="authorize a committed infrastructure-only revision of this HEAD")
         if name == "_worker":
             cmd.add_argument("--attempt",required=True)
+        elif name == "retire":
+            cmd.add_argument("--delivery-commit",required=True)
         elif name != "status":
             cmd.add_argument("--gpus",nargs="+",default=[],help="authorized physical indices or full GPU UUIDs")
             cmd.add_argument("--limit",type=int)
@@ -96,7 +101,13 @@ def standalone(args):
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if args.command in ("predict","score-file"):
+    if getattr(args, "scratch_root", None) is not None:
+        from MSTT.reconstruction.workspace import activate
+        activate(args.batch, args.scratch_root, args.command)
+    if args.command=="retire":
+        from MSTT.reconstruction.transfer import retire
+        result = retire(args.batch,args.delivery_commit)
+    elif args.command in ("predict","score-file"):
         result = standalone(args)
     elif args.command=="status":
         from MSTT.reconstruction.scheduler import status
@@ -113,4 +124,4 @@ def main(argv=None):
 
 
 if __name__=="__main__":
-    main()
+    raise SystemExit(main())

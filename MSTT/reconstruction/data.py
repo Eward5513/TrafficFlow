@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import hashlib
+from functools import lru_cache
 import json
 from pathlib import Path
 
@@ -18,6 +19,23 @@ from MSTT.data.graph import load_r_graph
 from MSTT.time_calendar import calendar_sha256, load_calendar
 from .preprocessing import digest, zscore
 from .protocol import PARENT, TASK, check_fields
+
+
+@lru_cache(maxsize=4096)
+def _digest_file(path, identity):
+    value = sha(path)
+    require(identity == _stat(path), f"input changed while reading {path}")
+    return value
+
+
+def _stat(path):
+    s = path.stat()
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def file_digest(path):
+    # Only immutable source digests are cached. Opening starts a new scan.
+    return _digest_file(path, _stat(path))
 
 
 def parent(case):
@@ -86,7 +104,7 @@ def directory(case, key):
 
 
 def fingerprints(folder):
-    return {k: sha(folder/(k+".npz")) for k in ("all_sp_c", "all")}
+    return {k: file_digest(folder/(k+".npz")) for k in ("all_sp_c", "all")}
 
 
 def _axes(z, key, info):
@@ -113,7 +131,7 @@ def _checked(case, info, key, access):
 def observations(case, info, key, access=None):
     folder, files = _checked(case, info, key, access)
     source = folder/"all_sp_c.npz"
-    require(sha(source) == files["all_sp_c"], source)
+    require(file_digest(source) == files["all_sp_c"], source)
     with np.load(source, allow_pickle=False) as z:
         _axes(z, key, info)
         fields = dict(dataset_id=case["dataset_id"], sampling_seed=key["seed"], date=key["date"],
@@ -168,6 +186,16 @@ def _inspect_inputs(case):
     n, history, slots = cfg["num_nodes"], cfg["input_window"], cfg["steps_per_day"]
     package = validate_state_package(window, num_nodes=n, n_his=history)
     days = package["days"]
+    if case["key"].startswith("p5_"):
+        require(window == dr.sampling_window_root(spec["sampling_root"],case["train_sampling_seed"])
+                and (n,history,slots)==(1406,12,288), "training seed path or geometry")
+        dates = [f"2023_04_{i:02}" for i in range(1,31) if i != 9]
+        require(days == dict(train=dates[:20],validation=dates[20:24],test=dates[24:]), "April split")
+        recipe = read(dr.code_root()/"dataset/xuancheng26/model_prep/configs"/f"variable_{obs}.json")
+        check_fields(manifest,{k:v for k,v in recipe.items() if k!="datasets"},obs)
+        check_fields(manifest,next(v for v in recipe["datasets"] if v["dataset_id"]==case["dataset_id"]),obs)
+        require(manifest["fit_sampling_seed"]==42 and manifest["sampling_seeds"]==list(dr.SAMPLING_SEEDS),
+                "published sampling panel")
     all_days = sum((days[k] for k in ("train","validation","test")), [])
     require(all_days == sorted(set(all_days)) == schedule["dates"] and all(days.values())
             and package["split_manifest_sha256"] == sha(shared/"split_manifest.json"), "split")
@@ -209,6 +237,9 @@ def _inspect_inputs(case):
     edges = graph["node_ids"]
     require(len(set(edges)) == n and all(isinstance(v,str) and v for v in edges), "road IDs")
     table, cube = groups(case, days["train"], edges, slots)
+    if case["key"].startswith("p5_"):
+        require(table["means"].count(0.) == 254 and np.array_equal(
+            roads.flow_deciles(np.asarray(table["means"])),table["deciles"]), "zero roads or unstable ties")
     calendar = load_calendar()
     dates = {day: {k: int(calendar[day][k]) for k in ("dow","arranged_rest")} for day in all_days}
     require(all(v["dow"] == datetime.strptime(day, "%Y_%m_%d").weekday()
@@ -232,6 +263,9 @@ def _inspect_inputs(case):
         for key in panel(case,info,split):
             folder = directory(case,key)
             path = folder/"day_identity.json"
+            if case["key"].startswith("p5_"):
+                members = dr.sampled_vehicle_root(spec["sampling_root"],key["seed"])/obs/(key["date"]+".csv")
+                require(file_digest(members)==read(path)["vehicle_list_sha256"], members)
             check_fields(read(path), dict(dataset_id=case["dataset_id"], split=split, sampling_seed=key["seed"],
                          date=key["date"], observation_key=obs, schedule_sha256=schedule_sha,
                          physical_definition_version=version, definition_sha256=info["definition_sha"],
@@ -276,3 +310,25 @@ def prepare(case):
                                  "day_id": {k:v for k,v in info["identities"].items() if not k.startswith("test_")},
                                  "model_seed": case["model_seed"], "validation": case["validation_sampling_seeds"]})
     return info
+
+
+def compare_inputs(plan, records):
+    """Compare training draws separately from the common evaluation panel."""
+    require(records.keys()==plan["cases"].keys(), "input coverage")
+    shared, by_dataset, seen = {}, {}, set()
+    for key,info in records.items():
+        case = plan["cases"][key]
+        seed = case["train_sampling_seed"]
+        require(info["training"]["seed"]==seed and info["fit_seed"]==42 and
+                info["counts"]==dict(train=5540,validation=1108,test=1385), key)
+        fixed = identifier([info[k] for k in ("graph_sha","calendar_sha","edges","groups","days",
+                            "target_sha","validation_truth","target_scaler","definition_sha")] +
+                           [[d["Y"] for d in info["training"]["rows"]]])
+        require(shared.setdefault("truth",fixed)==fixed, f"different shared inputs {key}")
+        common = identifier([info["normalization_sha"],info["extra_sha"],info["schedule_sha"],
+                             {k:v for k,v in info["files"].items() if not k.startswith("train_")}])
+        require(by_dataset.setdefault(case["dataset_id"],common)==common, f"panel changed {key}")
+        draw = (case["dataset_id"],identifier([d["X"] for d in info["training"]["rows"]]))
+        require(draw not in seen, f"duplicate training observations {key}")
+        seen.add(draw)
+    require(len(seen)==40 and len(by_dataset)==8 and len(set(by_dataset.values()))==8,"draw matrix")

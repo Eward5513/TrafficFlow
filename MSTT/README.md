@@ -5,6 +5,62 @@
 [Temporal Mix E](configs/time_decomposition/tod_jointhour.json) 是四角色的共同父配置和单模型对照。
 [default.json](configs/default.json) 仍供原生单模型命令使用。
 
+## GPU1 双区间五训练采样
+
+[reconstruction_train5.json](configs/reconstruction_train5.json) 单独启用
+`gpu1_stream_v1`。以下为授权运行的入口。B 是已核实的 GPU1 专用本地挂载目录下的
+`trafficflow-main_exp`，batch 是未使用的短标识。先设置四个仓库根、CPU2 的 NFS
+导出源和输出根。为启动进程创建私有 `$B/$batch/runtime`，将 TMPDIR、TEMP、TMP
+与各类运行缓存指向该目录，关闭字节码写入，控制器日志写入同批目录。
+共享的 TRAFFICFLOW_TMP_ROOT 保持原值。下文单区间示例和首批限制只适用于原策略。
+
+```bash
+python -B -u -m MSTT.reconstruct run --batch "$batch" --scratch-root "$B" \
+  --config MSTT/configs/reconstruction_train5.json --gpus 0 1 2 3 4 5 6 7
+python -B -m MSTT.reconstruct status --batch "$batch" --scratch-root "$B"
+```
+
+仅在控制器及继承锁的 worker 均已离开时用同批、同根和同授权设备 `resume`。
+缺评分用 `score`，缺交付用 `deliver`，均指定同一 `--scratch-root`。经审查的基础设施修改
+须先提交，再加 `--repair-from` 和计划中完整的原提交号。计划不动，另记 repairs。
+预检器变更只允许首次派发前建立衔接。若原科学依赖或封存推理发生变化，停止接续，
+保留既有暴露记录与原件。开测后不再标定。自动交付只写报告和索引。
+人工审阅交付提交后，在独立终端从同一环境执行
+`python -B -m MSTT.reconstruct retire --batch "$batch" --scratch-root "$B" --delivery-commit "$commit"`。
+收尾进程的输出不能重定向到正在归档的目录。
+
+每个 batch 只允许一个 generation。B 下的批次目录按 tasks、control、runtime、delivery
+和 publish-status 隔离。GPU1 只保有活动角色与窗口。CPU2 输出根下
+`.trafficflow-snapshots/<batch>/<generation>/` 保存 plan.json、training/<result_rel>、
+receipts/<run>、repairs 和最终 controller。CPU2 上的 `.trafficflow-finalize/<batch>/<result_rel>`
+承接终评，发布锁内原子改名至正式 result_rel。快照独立且只读。联合产物仍用下文规定的
+seal、validation、test 三代次目录。transfers.json 对账两类回执和各阶段时刻。
+generalization.json 保留各数据集的验证与测试 s×e 表、未舍入差值和明细。
+
+### 双区间静态复核记录
+
+下表记录调用路径与预期证据。实际通过情况以对应批次的原件与回执为准。
+
+| 项 | 要求与处理 | 复核入口和证据 |
+|---|---|---|
+| A | p5_p15 与 p5_p35 同频同 s 分开，固定 m42，四频各五个 s，THLR 全新训 | protocol.build_plan、matrix 将 160 个显式 result_rel 反解析，plan.json 绑定路径、配置、身份与源码 |
+| A | s≠42 的训练数据和 SX 来自 s，验证和测试 e 各遍历 42–46，scaler 固定 | data.prepare、compare_inputs 比车辆、日历、字节摘要、训练真值与抽样差异。data.json 分开记录 288 槽道路分组与 277 窗末片统计 |
+| B | 首扫和恢复均用完整授权集合，单物理卡同一把锁，竞争退避 | Queue.stream、launch、worker、devices.watch 复查 UUID、inode、显存增长及预算。admission.jsonl、dispatch.json、workers 和 peaks 关联 PID、时刻、首个前向与实际峰值 |
+| C | 只算 four。训练抽样和评估抽样波动分开，按同 s 聚合四频和八格 | metrics.score、report.collect 校验 T→P、P→Q、T→Q 的逐块分层贡献、日均值与去日结果。按同一划分的 200 格对账 |
+| D | 角色各自更新。HL 在 raw 和 final 监督 703 路，R 截末片后补 Value32 | trainer.train_task、protocol.supervised、bundle.Method.isolate 检查参数、门控、时间表、样本排列、真实分母与干预。原生保留全网预测 |
+| D | 首轮中断只恢复本批。已提交却缺 last 则保护现场。主副同轮核对权重，异轮都严格加载 | checkpoints.resume_checkpoint、recovery_record、roles.qualify 比对 owner、RNG、优化器、历史与 earliest winner，按提交边界恢复监控和 JSONL |
+| D | 验证写完仍须核对全部来源和回放才可开测。开测后中断仅沿原封存恢复 | Controller.before_test 验收 160 条交接及 40 套包，复评逐 e，封存两份归档再写一次 opening.json。panels.evaluate 先落预测再按键读取 Y 和原生主轮 |
+| D | 终评与发布分开，归档后缺报告和索引只补交付 | roles.native_evidence 和 assess_run 重新判断 finish。保留原生恢复证据，挂载发布不做 JSON 路径替换。delivery.verify_complete 对账真实回执、440 个作业和索引 |
+| E | 锁内不遍历前序条件 | workflow.jobs 按阶段整体验证，check_dependency 按目标生成签名，verify_opening 绑定整批记录及当前包和回放字节 |
+| F | 逐模型验收即释放，传输中断续传，远端已验或部分清理只补差额 | transfer.pending、handoff、resolve 核对完整清单与 SHA-256，重载主副及 last，写 accepted 和来源，再按文件身份释放并写 released，最后写 done。后续从 CPU2 读取 |
+| F | 挂载异常停止危险操作，磁盘不足时优先回收空闲窗口，共享读者退出前不得删除 | workspace.check、storage.rolling、mapped_windows 按真实挂载和设备复查。space.json 记录预留、读者、剩余和峰值。缓存构建和回收同时受键锁及读者租约保护 |
+
+第一轮核对旧入口、配置与路径，补齐区间键、显式路径、全卡策略和逐模型交接。
+第二轮沿训练、断点与开测分支检查，补上主副验证、远端来源、终评凭据与配对复算。
+第三轮从命令到交付重读，收紧中断缓存、未知文件和发布状态检查，分开控制归档与联合产物。
+末轮按上表复核静态分支。运行时仍需跟查首批真实更新、首个远端回读及整条件释放。
+外部显存突增、共享盘余量和 NFS 可用性取决于现场，退避和断点不能保证永无故障。
+
 ## 运行示例
 
 以下命令只供另行获得执行授权后使用。进入对应 Git 工作树，按根目录

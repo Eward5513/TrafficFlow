@@ -43,7 +43,7 @@ def verify_panel(plan, case, mode):
     """Check durable receipts before skipping a finished stage. Never decode a test array."""
     split = "test" if mode == "predictions" else "validation"
     if split == "test":
-        bundle.verify_opening(plan)
+        bundle.verify_opening(plan,case)
     info = metadata(plan, case)
     path = area(plan, case, split)/(mode+".json")
     panel = read(path)
@@ -101,7 +101,7 @@ def _target_binding(info, key):
 def verify_targets(plan, case, split):
     """Rebuild the ordered list of scoring originals from the declared panel, not a directory scan."""
     if split == "test":
-        bundle.verify_opening(plan)
+        bundle.verify_opening(plan,case)
     root = area(plan,case,split)
     info = metadata(plan,case)
     entries, truth = [], {}
@@ -169,6 +169,11 @@ def accepted_validation(plan, case):
     if not marker.is_file():
         return False
     require(read(marker) == _validation_receipt(plan, case), f"validation receipt mismatch {marker}")
+    if "storage" in plan:
+        info = metadata(plan,case)
+        current = metrics.score(case,info,"validation",_scored(plan,case,info,"replay",None))
+        saved = read(marker.parent/"scores.json")
+        require(all(saved[k]==v for k,v in current.items()),f"validation rescore mismatch {marker}")
     return True
 
 
@@ -201,7 +206,7 @@ def load_block(plan, case, info, key, mode, access=None):
 def _independent(block, method):
     # Use weighted sums and the two linear coefficients instead of the production expression.
     classes, p = method.classes, method.params
-    index = slice(None,None,19)
+    index = slice(None)
     t, r, x = (block[k][index].astype("f8") for k in "TRX")
     for v in method.case["variants"]:
         name = v.split("_")[0]
@@ -274,6 +279,7 @@ def _scored(plan, case, info, mode, access):
     keys = list(data.panel(case,info,split))
     require(len(entries) == len(keys) == len({k["name"] for k in keys}), "panel coverage")
     labels = []
+    native = {}
     locked = (root/"targets.json").exists()
     for key in keys:
         path = _path(plan,case,key,mode)
@@ -283,6 +289,15 @@ def _scored(plan, case, info, mode, access):
         require(np.array_equal(block["X"],observed), f"observation mismatch {key}")
         del observed
         truth = data.targets(case,info,key,access)
+        if split=="test" and "storage" in plan:
+            if not key["offset"]:
+                native = _native_predictions(plan,case,info,key["seed"])
+            start = key["offset"]
+            take = slice(start,start+info["windows"])
+            for role,arrays in native.items():
+                require(np.array_equal(arrays["y_raw"][take],truth), f"native truth {role} {key}")
+                close(arrays["pred_raw"][take],block[role],role,2e-4)
+                close(arrays["raw_pred_physical"][take],block[role+"_raw"],role+" raw",2e-4)
         label = root/"targets"/(key["name"]+".npz")
         sidecar = label.with_suffix(".json")
         if not locked and not label.is_file() and not sidecar.exists():
@@ -306,6 +321,35 @@ def _scored(plan, case, info, mode, access):
             require(digest == info["validation_truth"][key["date"]], key)
         yield key,block,truth,digest
     immutable(root/"targets.json",dict(plan=identifier(plan), split=split, blocks=labels))
+
+
+def _native_predictions(plan,case,info,seed):
+    import data_root as dr
+    count = info["counts"]["test"]
+    starts = np.arange(count)%info["windows"]
+    days = np.repeat([info["calendar"][d]["dow"] for d in info["days"]["test"]],info["windows"])
+    result = {}
+    for role,job in case["jobs"].items():
+        receipt = read(control(plan["batch"])/"published"/f"finish_{case['key']}_{role}.json")
+        folder = dr.output_root()/job["result_rel"]
+        member = f"predictions/seed_{seed}/test.npz"
+        path = folder/member
+        marker = dr.output_root()/receipt["receipt"]
+        require(receipt["path"]==job["result_rel"] and sha(marker)==receipt["sha256"]
+                and sha(path)==read(marker)["files"][member]["sha256"],path)
+        primary = read(bundle.package(plan,case)/(role+".json"))["checkpoint"]
+        check_fields(read(path.with_suffix(".identity.json")),dict(checkpoint_sha256=primary,checkpoint_role="inflow",
+                     seed=seed,run_id=job["run_id"],split="test",sample_count=count),path)
+        with np.load(path,allow_pickle=False) as z:
+            for name,expected in (("sample_index",np.arange(count)),("window_start_slot",starts),
+                                  ("target_slot",starts+11),("day_index",days)):
+                require(np.array_equal(z[name].reshape(-1),expected), (name,path))
+            result[role] = {}
+            for name in ("y_raw","pred_raw","raw_pred_physical"):
+                a = z[name]
+                require(a.shape==(count,1,len(info["edges"]),4) and np.isfinite(a).all(),(name,path))
+                result[role][name] = a[:,0]
+    return result
 
 
 def calibrate(plan, case):
@@ -346,6 +390,18 @@ def evaluate(plan, case, split):
         if (root/"scores.json").exists():
             verify_targets(plan,case,split)
         scores = metrics.score(case,info,split,_scored(plan,case,info,mode,access))
+        if "storage" in plan and split=="test":
+            import data_root as dr
+            for role,job in case["jobs"].items():
+                native = read(dr.output_root()/job["result_rel"]/"test_sampling_metrics.json")
+                require(native["per_seed"].keys()==scores["per_seed"].keys(),role)
+                for seed,values in native["per_seed"].items():
+                    row = scores["per_seed"][seed]
+                    final = row[role+"_supervised"]
+                    check = final["all_mae"]+.5*row[role+"_raw_supervised"]["all_mae"]
+                    require(abs(check-values["objective_loss"])<=2e-5 and
+                            abs(final["I_mae"]-values["inflow_mae"])<=2e-5,(role,seed))
+            scores["native_primary_checked"] = True
         scores.update(predictions=sha(root/(mode+".json")),targets=sha(root/"targets.json"),
                       inference_sha256=read(folder/"manifest.json")["inference_sha256"])
         immutable(root/"scores.json",scores)

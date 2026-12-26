@@ -8,18 +8,20 @@ import traceback
 
 import experiment_archive as ar
 from experiment_archive import identifier, read, record, require, sha
-from . import bundle, data, delivery, panels, roles, scheduler, storage
-from .protocol import build_plan, control, immutable, load_plan, product
+from . import bundle, data, delivery, panels, roles, scheduler, storage, transfer, workspace
+from .protocol import build_plan, control, immutable, load_plan, product, matrix
 
 
-def jobs(plan, stage):
-    for name,case in plan["cases"].items():
+def jobs(plan, stage, target=None):
+    opening = bundle.verify_opening(plan,plan["cases"][target] if target else None) if stage in ("finish","predictions") else None
+    cases = plan["cases"] if not target else {target:plan["cases"][target]}
+    for name,case in cases.items():
         folder = bundle.package(plan,case)
         digest = sha(panels.area(plan,case,"validation")/"data.json")
         if stage=="base":
             dependency = bundle.contents(folder,case)
         elif stage in ("finish","predictions"):
-            dependency = bundle.verify_opening(plan)
+            dependency = opening
         elif stage=="replay":
             dependency = sha(folder/"manifest.json")
         else:
@@ -55,7 +57,7 @@ class Controller:
     def prepare(self):
         plan = self.plan
         self.progress("prepare",str(plan["counts"]))
-        for case in self.cases:
+        def inspect(case):
             root = panels.area(plan,case,"validation")
             sealed = (bundle.package(plan,case)/"manifest.json").is_file()
             require(sealed or not any((root/name).exists() for name in ("replay.json","verified.json")),
@@ -81,7 +83,19 @@ class Controller:
                 delivery.update(plan,"reuse_"+case["key"]+"_"+role,
                                 detail=job["result_rel"]+" · "+provenance["receipt"]["receipt"]+
                                 " · 主权重 "+provenance["checkpoint"])
-            self.progress("prepare",case["key"]+" 训练统计、面板和指定来源已复核")
+            return case["key"],info
+        records = {}
+        with ThreadPoolExecutor(max_workers=8 if "storage" in plan else 1) as pool:
+            tasks = [pool.submit(inspect,case) for case in self.cases]
+            for task in tasks:
+                if task.exception():
+                    for future in tasks:
+                        future.cancel()
+                name,info = task.result()
+                records[name] = info
+                self.progress("prepare",name+" 训练统计、面板和指定来源已复核")
+        if "storage" in plan:
+            data.compare_inputs(plan,records)
         storage.check(plan)
         immutable(product(plan,"validation")/"plan.json",plan)
 
@@ -90,6 +104,8 @@ class Controller:
         panels.closed(plan)
         self.prepare()
         self.gpu("train")
+        if "storage" in plan:
+            transfer.verify_all(plan)
         self.progress("weights","独立核验选轮与可移植权重")
         for case in self.cases:
             bundle.snapshots(plan,case,panels.metadata(plan,case))
@@ -110,6 +126,10 @@ class Controller:
             self.assemble()
         # A job marker cannot stand in for source qualification or full on-disk verification.
         self.progress("accept_validation","开测前逐条件复查原件、来源、标定、回放和评分")
+        data._digest_file.cache_clear()
+        if "storage" in plan:
+            transfer.verify_all(plan)
+            data.compare_inputs(plan,{c["key"]:panels.metadata(plan,c) for c in self.cases})
         require(read(product(plan,"validation")/"plan.json") == plan, "changed archived plan")
         for stage in ("train","base","replay"):
             require(all(scheduler._done(plan,j) for j in jobs(plan,stage)), f"incomplete {stage}")
@@ -141,24 +161,30 @@ class Controller:
             archived = ar.verify(read(path))
             require(archived == ar.cpu_root()/case["jobs"][role]["result_rel"], "training receipt")
             verify_selected(archived,read(bundle.package(self.plan,case)/(role+".json")))
-            return
-        result = delivery.retry(roles.finish,self.plan,case,panels.metadata(self.plan,case),role,publish=True)
-        immutable(path,result)
+            roles.verify_published(self.plan,case,panels.metadata(self.plan,case),role,read(path))
+            result = read(path)
+        else:
+            result = delivery.retry(roles.finish,self.plan,case,panels.metadata(self.plan,case),role,publish=True)
+            immutable(path,result)
+        if "storage" in self.plan:
+            target = transfer.receipt_dir(self.plan,case["jobs"][role])/"published.json"
+            if not target.exists():
+                immutable(target,dict(time=time.time(),receipt=result))
+            require(read(target)["receipt"]==result,"mismatched CPU2 publication")
 
     def finish(self, delivery_only):
         self.progress("finish","原生终评、逐运行发布与 CPU2 验收")
         todo = list(jobs(self.plan,"finish"))
-        if delivery_only:
-            require(all(scheduler._done(self.plan,j) for j in todo),
-                    "native evaluation not complete")
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        missing = [job for job in todo if not scheduler._done(self.plan,job)]
+        require(not delivery_only or not missing,"native evaluation incomplete, resume the batch")
+        with ThreadPoolExecutor(max_workers=3 if "storage" in self.plan else 1) as pool:
             publications = []
             def publish_now(job):
                 publications.append(pool.submit(self.publish,job))
             for job in todo:
-                if scheduler._done(self.plan,job):
+                if job not in missing:
                     publish_now(job)
-            self.queue.run(todo,on_exit=publish_now)
+            self.queue.run(missing,on_exit=publish_now)
             for future in publications:
                 future.result()
         require(len(publications)==len(todo), "partial publication")
@@ -205,8 +231,11 @@ class Controller:
             require(read(self.root/"scores"/(case["key"]+".json")) == read(area/"scored.json") ==
                     panels.score_receipt(plan,case,"test"),
                     "score receipt")
+        if "storage" in plan:
+            storage.rolling(plan,[],evict=True)
         self.progress("delivery","联合产物验收与报告")
         result = delivery.conclude(plan)
+        delivery.verify_complete(plan,result)
         self.progress("delivery","报告、索引和联合产物已验收")
         immutable(self.root/"complete.json",result)
         return result
@@ -216,6 +245,9 @@ def run(args):
     root = control(args.batch)
     lock = scheduler.lease(root/"controller.lock")
     require(lock is not None, "live controller or worker owns the batch, inspect status")
+    if args.scratch_root is not None:
+        require(not (ar.cpu_root()/".trafficflow-snapshots"/args.batch/"retiring.json").exists(),
+                "retired controller")
     with lock, scheduler.heartbeat(root/"controller.json",dict(start=time.time(),command=args.command)):
         os.environ["TRAFFICFLOW_BATCH_ID"] = args.batch
         if args.command == "run":
@@ -223,12 +255,21 @@ def run(args):
             plan = build_plan(args)
             for stage in ("seal","validation","test"):
                 require(not product(plan,stage).exists(),"generation collision")
+            if "storage" in plan:
+                workspace.reserve(plan)
             immutable(root/"identity.json",dict(plan=identifier(plan)))
             immutable(root/"plan.json",plan)
-        plan = load_plan(args.batch,delivery=args.command=="deliver")
+        plan = load_plan(args.batch,delivery=args.command=="deliver",repair_from=getattr(args,"repair_from",None))
+        matrix(plan)
         print(plan["counts"],flush=True)
         runner = Controller(plan,lock,args)
         try:
+            if "storage" in plan:
+                require(args.limit is None, "matrix does not accept a card limit")
+                from .devices import authorized
+                if args.gpus:
+                    require(set(authorized(args.gpus))==set(plan["storage"]["devices"]), "changed GPU authorization")
+                storage.preflight(plan)
             return runner.execute(args.command)
         except BaseException as exc:
             failure = dict(error=traceback.format_exc(),stage=runner.stage,time=time.time())

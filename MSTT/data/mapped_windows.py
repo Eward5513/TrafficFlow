@@ -48,6 +48,37 @@ def cache_root() -> Path:
     return task_dir("mstt_mapped_windows") / "window_cache"
 
 
+# Keep the shared lease for the worker lifetime, including views retained by a
+# DataLoader or a NumPy slice after the original Dataset object was collected.
+_READERS = {}
+
+
+def _private_open(root, tag, split, input_type, target_type, days, n_his, nodes, steps, count):
+    import experiment_archive as ar
+    ticket = json.loads(os.environ["MSTT_WINDOW_TICKETS"])[str(root/tag/split)]
+    key = ticket["key"]
+    folder = cache_root()
+    folder.mkdir(exist_ok=True, parents=True)
+    ready = ar.safe(folder,key)
+    manifest = ready/"manifest.json"
+    if key not in _READERS:
+        with ar.locked(folder/(key+".build")):
+            lease = (folder/(key+".readers")).open("a")
+            fcntl.flock(lease,fcntl.LOCK_SH)
+            if not manifest.exists():
+                _build(ready, root, tag, split, input_type, target_type, days, key, n_his, nodes, steps, count)
+            _READERS[key] = lease
+            ar.record(Path(os.environ["MSTT_READER_RECORD"]),sorted(_READERS))
+            os.utime(ready,None)
+    meta = ar.read(manifest)
+    ar.require(meta["fingerprint"]==key and meta["days"]==days and meta["directory"]==str(ready)
+               and _manifest_fresh(meta,root) and meta["split"]==split and meta["rate"]==tag,
+               "stale private window")
+    dataset = MappedStateWindows(ready,meta)
+    _spot_check(dataset,n_his,nodes,steps,count)
+    return dataset
+
+
 class MappedStateWindows(Dataset):
     def __init__(self, directory: Path, manifest: dict):
         self.directory = Path(directory)
@@ -120,6 +151,9 @@ def open_mapped_split(
     root = Path(data_root_path)
     tag = rate_tag(rate)
     manifest_days = [str(day) for day in load_json(root / "split_manifest.json")[split]]
+    if os.environ.get("MSTT_RECONSTRUCTION_WORK"):
+        return _private_open(root,tag,split,input_type,target_type,manifest_days,n_his,num_nodes,
+                             output_steps,expected_count)
     fingerprint = _fingerprint(root, tag, split, input_type, target_type, manifest_days, n_his, num_nodes, output_steps)
     ready = cache_root() / fingerprint
     manifest_path = ready / "manifest.json"
@@ -187,7 +221,8 @@ def _npy_header(npz_path: Path, key: str) -> tuple[tuple[int, ...], str]:
 
 def _build(ready, root, rate, split, input_type, target_type, days, fingerprint, n_his, num_nodes, output_steps, expected_count):
     partial = ready.with_name(ready.name + f".partial-{os.getpid()}")
-    if partial.exists():
+    private = bool(os.environ.get("MSTT_RECONSTRUCTION_WORK"))
+    if partial.exists() and not private:
         shutil.rmtree(partial)
     partial.mkdir(parents=True)
     try:
@@ -196,7 +231,10 @@ def _build(ready, root, rate, split, input_type, target_type, days, fingerprint,
             n_his, num_nodes, output_steps, expected_count,
         )
     except Exception:
-        shutil.rmtree(partial, ignore_errors=True)
+        # A private build can only be reclaimed under both leases by the
+        # controller, after checking its location and every remaining member.
+        if not private:
+            shutil.rmtree(partial, ignore_errors=True)
         raise
     dataset.manifest["directory"] = ready.as_posix()
     dataset.manifest["arrays"] = {name: sha256_file(partial / f"{name}.npy") for name in FIELDS}

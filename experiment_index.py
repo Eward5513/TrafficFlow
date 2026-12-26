@@ -37,6 +37,9 @@ def head():
 
 
 def control():
+    from task_runtime import private_batch
+    if private_batch() is not None:
+        return safe(private_batch(), "delivery")
     return safe(dr.tmp_root(), Path("trafficflow/control/delivery") / identifier(str(dr.code_root())))
 
 

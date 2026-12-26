@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from collections import Counter
+import os
+import re
 from pathlib import Path
 import shutil
+import time
 
 import numpy as np
 
@@ -78,6 +81,8 @@ def _training(case, info, job, finished):
 
 
 def check(plan):
+    if "storage" in plan:
+        return preflight(plan)
     cpu, output, scratch = ar.cpu_root(), dr.output_root(), rt.tasks_root()
     paths = {stage:product(plan,stage) for stage in ("seal","validation","test")}
     local, joint, official = Counter(), Counter(), Counter()
@@ -134,3 +139,166 @@ def check(plan):
     ar.record(state/"space.json",list(devices.values()))
     for dev in devices.values():
         ar.require(dev["free"] >= dev["required"], f"insufficient storage (bytes): {dev}")
+
+
+# The private workspace has a single controller. Each reservation is made in
+# dispatch.json before a worker receives the keys it is allowed to build.
+GIB = 1024*MIB
+TRAIN_BYTES = 768*MIB
+POINTS = 1406*277
+NATIVE = 4*45*(POINTS*5*4*FP32+277*4*INDEX) + TRAIN_BYTES
+JOINT = POINTS*(20*448+25*304)+128*MIB
+_TICKETS = {}
+
+
+def tickets(plan,job):
+    stage = job["stage"]
+    if stage not in ("train","finish"):
+        return {}
+    case = plan["cases"][job["case"]]
+    cache = (plan["batch"],case["key"],stage)
+    if cache not in _TICKETS:
+        from .panels import metadata
+        info = metadata(plan,case)
+        spec = dr.resolve_xuancheng_dataset(dataset_id=case["dataset_id"])
+        result = {}
+        for split in (("train","validation") if stage=="train" else ("train","validation","test")):
+            seeds = [case["train_sampling_seed"]] if split=="train" else case[split+"_sampling_seeds"]
+            for seed in seeds:
+                root = dr.sampling_window_root(spec["sampling_root"],seed)/case["observation_key"]/split
+                files = [info["files"][f"{split}_{seed}_{d}"] for d in info["days"][split]]
+                key = ar.identifier([str(root),files,info["node_sha"],info["normalization_sha"],info["extra_sha"],
+                                     info["inputs"],info["outputs"],info["history"],mapped_windows.SCHEMA])
+                result[str(root)] = dict(key=key,bytes=info["counts"][split]*(1406*76*8+24)+MIB)
+        _TICKETS[cache] = result
+    return _TICKETS[cache]
+
+
+def _size(folder):
+    total = 0
+    for path, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += (Path(path)/name).stat().st_blocks * 512
+            except FileNotFoundError:
+                pass
+    return total
+
+
+def reclaim(keep):
+    """Remove only private, unleased arrays. Partial builds use the same key lock."""
+    from .scheduler import lease
+    from .transfer import private_tree
+    cache = mapped_windows.cache_root()
+    ar.require(cache==rt.private_batch()/"tasks/mstt_mapped_windows/window_cache",cache)
+    if not cache.exists():
+        return
+    allowed = {"manifest.json",*(f+".npy" for f in mapped_windows.FIELDS)}
+    def modified(p):
+        try:
+            return p.stat().st_mtime_ns
+        except FileNotFoundError:
+            return 0
+    for folder in sorted(cache.iterdir(),key=modified):
+        if not re.fullmatch(r"[a-f0-9]{64}(?:\.partial-\d+)?",folder.name):
+            continue
+        key = folder.name[:64]
+        if key in keep and key==folder.name:
+            continue
+        writer = lease(cache/(key+".build"))
+        if not writer:
+            continue
+        with writer:
+            reader = lease(cache/(key+".readers"))
+            if not reader:
+                continue
+            with reader:
+                if folder.exists():
+                    entries = private_tree(folder,allow_empty=True)
+                    ar.require(entries.keys()<=allowed and folder.parent==cache, "unknown cache members")
+                    for name in entries:
+                        ar.safe(folder,name).unlink()
+                    folder.rmdir()
+
+
+def _device(path,prior,used,remaining,margin):
+    stat = os.statvfs(path)
+    free = stat.f_bavail * stat.f_frsize
+    return dict(path=str(path),device=path.stat().st_dev,free=free,inodes=stat.f_favail,
+                minimum_free=min(prior.get("minimum_free",free),free),used=used,
+                peak=max(prior.get("peak",0),used),remaining=remaining,margin=margin,
+                required=sum(remaining.values())+margin,
+                quota="statvfs available to caller, no separate quota utility" if not shutil.which("quota")
+                      else "statvfs available to caller")
+
+
+def rolling(plan,active,*,evict=False,probe=False):
+    from .workspace import check as check_mount
+    check_mount(plan)
+    state = control(plan["batch"])
+    path = state/"space.json"
+    prior = ar.read(path) if path.exists() else {}
+    work = rt.private_batch()
+    cache = mapped_windows.cache_root()
+    reserved, refs = {}, Counter()
+    active_runs = []
+    for task in active:
+        for item in tickets(plan,task).values():
+            reserved[item["key"]] = item["bytes"]
+            refs[item["key"]] += 1
+        if task["stage"]=="train":
+            active_runs.append(plan["cases"][task["case"]]["jobs"][task["role"]])
+    if evict:
+        reclaim(set(reserved))
+    local = Counter(runtime_and_logs=max(256*MIB,2*GIB-_size(work/"runtime")-_size(state)))
+    for k,size in reserved.items():
+        installed = _size(cache/k)
+        # The partial files are part of the same reservation. Never deduct
+        # unallocated holes in a newly sized mmap from the outstanding bytes.
+        parts = [_size(p) for p in cache.glob(k+".partial-*")]
+        local["windows"] += max(0,size-installed-max(parts,default=0))
+    for job in active_runs:
+        used = _size(roles.work(job))
+        local["training"] += max(TRAIN_BYTES-used,128*MIB,used//3)
+    if probe:
+        local.update(first_job=TRAIN_BYTES, first_window_set=10*GIB)
+    releases = [ar.read(p) for p in (state/"released").glob("*.json")]
+    publications = [ar.read(p) for p in (state/"published").glob("*.json")]
+    transferred = sum(row["bytes"] for row in releases)
+    published = sum(row["bytes"] for row in publications)
+    # CPU2 stages by rename. Count the private finalization copy once per
+    # outstanding role, with headroom for the concurrent capture writers.
+    remote = Counter(snapshots=(160-len(releases))*TRAIN_BYTES, native=(160-len(publications))*NATIVE,
+                     joint=40*JOINT,logs=4*GIB, concurrent_writes=len(active)*256*MIB)
+    evidence = transferred+published
+    for stage in ("seal","validation","test"):
+        marker = state/(stage+"_archive.json")
+        if marker.exists():
+            count = ar.read(marker)["bytes"]
+            evidence += count
+            remote["joint"] = max(0,remote["joint"]-count)
+    local_dev = _device(work,prior.get("local",{}),_size(work),local,mapped_windows.DISK_MARGIN)
+    cpu_dev = _device(ar.cpu_root(),prior.get("cpu2",{}),evidence,remote,max(16*GIB,sum(remote.values())//10))
+    valid = all(d["free"]>=d["required"] and d["inodes"]>4096 for d in (local_dev,cpu_dev))
+    pending = len(list((state/"pending").glob("*.json")))-len(releases)
+    readers = Counter()
+    for task in active:
+        if task.get("attempt"):
+            marker = state/"workers"/task["attempt"]/"readers.json"
+            if marker.exists():
+                readers.update(ar.read(marker))
+    row = dict(time=time.time(),local=local_dev,cpu2=cpu_dev,reservations=refs,readers=readers,released_bytes=transferred,
+               released=len(releases),pending=pending,published=len(publications),safe=valid)
+    ar.record(path,row)
+    return row
+
+
+def preflight(plan):
+    import subprocess
+    work = rt.private_batch()
+    if shutil.which("quota"):
+        subprocess.run(["quota","-s"],timeout=30,check=False)
+    row = rolling(plan,[],evict=True,probe=not (control(plan["batch"])/"exposed.json").exists())
+    print("space",row,flush=True)
+    ar.require(row["safe"], f"insufficient space for first working set {work}: {row}")
+    return row

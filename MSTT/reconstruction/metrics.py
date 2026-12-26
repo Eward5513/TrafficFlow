@@ -10,6 +10,7 @@ from MSTT.model.reconstruction import residual
 from MSTT.utils.conservation_evaluation import _RunningMoments
 
 CHANNELS = ("I","O","N0","N1","all")
+CHAIN = (("T","four_P"),("four_P","four"),("T","four"))
 
 
 class Traffic:
@@ -38,7 +39,7 @@ class Traffic:
         return values
 
 
-def paired(block, y, groups, variants):
+def paired(block, y, groups, variants, *, chain=False):
     truth, x = y[...,0], block["X"][...,0]
     require(np.all(x <= truth), "observed inflow exceeds truth")
     layers = dict(zero=truth == 0, missed=(truth > 0) & (x == 0), observed=x > 0)
@@ -46,10 +47,13 @@ def paired(block, y, groups, variants):
     regions = dict(network=np.ones(len(groups),bool), high=groups >= 2, low=groups < 2,
                    **{f"C{i}":groups == i for i in range(4)})
     pairs = {}
-    for base, new in (("three","four"), ("three","three_r2"), ("four","four_r2"), ("three_r2","four_r2")):
+    comparisons = (("three","four"), ("three","three_r2"), ("four","four_r2"), ("three_r2","four_r2"))
+    if chain:
+        comparisons, variants = CHAIN, ("T","four_P","four")
+    for base, new in comparisons:
         if not {base,new} <= set(variants):
             continue
-        gain = np.abs(block[base][...,0]-truth)-np.abs(block[new][...,0]-truth)
+        gain = np.abs(block[base][...,0].astype("f8")-truth)-np.abs(block[new][...,0].astype("f8")-truth)
         rows = pairs[new+" vs "+base] = {}
         for region, mask in regions.items():
             scores = rows[region] = {}
@@ -83,6 +87,7 @@ def score(case, info, split, blocks):
     daily, truth_hashes = [], {}
     totals = defaultdict(lambda: defaultdict(Traffic))
     stages = None
+    chain = case["key"].startswith("p5_") and case["variants"]==["four"]
     for key, block, truth, digest in blocks:
         require(key["split"] == split and key["case"] == case["key"] and
                 truth_hashes.setdefault(key["date"], digest) == digest, key)
@@ -103,8 +108,13 @@ def score(case, info, split, blocks):
             meter.add(prediction, y)
             row["metrics"][stage] = meter.result()
             totals[str(key["seed"])][stage].add(prediction, y)
-        if len(case["variants"]) > 1:
-            row["pairs"] = paired(block,truth,groups,case["variants"])
+        if len(case["variants"]) > 1 or chain:
+            row["pairs"] = paired(block,truth,groups,case["variants"],chain=chain)
+            if chain:
+                for base,new in CHAIN:
+                    value = row["pairs"][new+" vs "+base]["network"]["all"]["gain"]
+                    require(abs(value-(row["metrics"][base]["I_mae"]-row["metrics"][new]["I_mae"]))<1e-10,
+                            "daily paired sum")
         daily.append(row)
     seeds = {s:{name:t.result() for name,t in stages.items()} for s,stages in totals.items()}
     expected = [(s,d) for s in case[split+"_sampling_seeds"] for d in info["days"][split]]
@@ -133,7 +143,13 @@ def score(case, info, split, blocks):
                            losses=int((gains<0).sum()), ties=int((gains==0).sum()), layers=totals_by_layer,
                            leave_one_out={d:float((gains.sum()-v)/(len(days)-1)) for d,v in days.items()}
                            if len(days)>1 else {})
-    return dict(case=case["key"], split=split, daily=daily, per_seed=seeds, summary=summarize(seeds), pairs=pairs)
+    summary = summarize(seeds)
+    if chain:
+        for base,new in CHAIN:
+            value = pairs[new+" vs "+base]["gain"]
+            require(abs(value-(summary[base]["I_mae"]["mean"]-summary[new]["I_mae"]["mean"]))<1e-10,
+                    "paired score check")
+    return dict(case=case["key"], split=split, daily=daily, per_seed=seeds, summary=summary, pairs=pairs)
 
 
 def replay_selection(report, role, selection):
