@@ -12,19 +12,20 @@ from reimplementation.common.data.sampling_seeds import is_sampling_loader, iter
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_npz
 
 
-def aggregate_sampling_metrics(per_seed: dict) -> dict:
-    if tuple(int(s) for s in per_seed) != SAMPLING_SEEDS:
-        raise ValueError("evaluation must contain seeds 42–46 in order")
+def aggregate_sampling_metrics(per_seed: dict, *, seeds=SAMPLING_SEEDS) -> dict:
+    if (not seeds or len(set(seeds)) != len(seeds) or not set(seeds) <= set(SAMPLING_SEEDS)
+            or tuple(int(s) for s in per_seed) != tuple(seeds)):
+        raise ValueError(f"evaluation must match the declared sampling panel in order: {seeds}")
     common = set.intersection(*(set(m) for m in per_seed.values()))
     keys = sorted(k for k in common if all(isinstance(m[k], Real) for m in per_seed.values()))
     mean, std = {}, {}
     for key in keys:
         values = np.asarray([m[key] for m in per_seed.values()], dtype=np.float64)
         mean[key] = float(values.mean())
-        std[key] = float(values.std(ddof=1))
+        std[key] = float(values.std(ddof=1)) if len(seeds) > 1 else None
     if not np.isfinite(mean.get("mae", np.nan)):
         raise ValueError("validation/test MAE must be finite")
-    return dict(sampling_seeds=list(SAMPLING_SEEDS), aggregation="unweighted_mean_of_per_seed_metrics",
+    return dict(sampling_seeds=list(seeds), aggregation="unweighted_mean_of_per_seed_metrics",
                 std_ddof=1, per_seed=per_seed, mean=mean, std=std)
 
 
@@ -33,21 +34,21 @@ def sampling_history(report: dict) -> dict:
             **{f"validation_seed_{s}_mae": m["mae"] for s, m in report["per_seed"].items()}}
 
 
-def evaluate_sampling(loader, evaluate_one, *, output_dir=None, split=None):
+def evaluate_sampling(loader, evaluate_one, *, output_dir=None, split=None, seeds=SAMPLING_SEEDS):
     """Callback owns prediction/loss math. Datasets are evaluated sequentially on CPU-backed loaders.
 
     Keep prediction arrays only when requested by a legacy model-specific output writer.
     """
     per_seed, predictions = {}, {}
     first = None
-    for seed, single in iter_sampling_loaders(loader):
+    for seed, single in iter_sampling_loaders(loader, seeds=seeds):
         packed = evaluate_one(single)
         metrics = packed["metrics"]
         per_seed[str(seed)] = metrics
         if first is None:
             first = packed
         predictions[str(seed)] = packed
-    report = aggregate_sampling_metrics(per_seed)
+    report = aggregate_sampling_metrics(per_seed, seeds=seeds)
     result = dict(first)
     result["metrics"] = {**first["metrics"], **report["mean"]}
     result["sampling_metrics"] = report

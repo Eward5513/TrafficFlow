@@ -38,6 +38,7 @@ from MSTT.data.input_normalization import (
 )
 from MSTT.model.auxiliary_gate import AuxiliaryStateGate, IndependentAuxiliaryStateGate
 from MSTT.model.conservation import conservation_residual
+from MSTT.reconstruction import protocol as reconstruction
 from MSTT.update_monitor import (
     DEFAULT_MAX_WINDOWS,
     DEFAULT_SAMPLE_INTERVAL,
@@ -70,7 +71,6 @@ GATE_HIGH = 1.95
 TOPK = 3
 QUERY_ROADS = 16
 QUERY_TIMES = (0, 3, 7, 11)
-VAL_PROBE_SEED = 42
 SPEED_EDGES = (20.0, 40.0, 60.0)
 SILU_DERIVATIVE_NOTE = (
     "SiLU derivative statistics describe this probe only. "
@@ -156,7 +156,6 @@ def _jsonl_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
     )
     kind = row.get("kind")
     if kind == "ffn_capacity":
-        # Shared rows leave branch empty. Parallel rows keep flow and stock apart.
         key = key + (row.get("branch"), row.get("block"))
     if kind in {"train_step", "update_sample"}:
         key = key + (row.get("step_index"),)
@@ -477,19 +476,11 @@ def _logical_module(name: str) -> str:
         "blocks.0.ffn.experts.2",
         "blocks.0.ffn.experts.3",
         "blocks.0.ffn",
-        "blocks.1.temporal",
-        "blocks.1.spatial",
-        "blocks.1.ffn.experts.0",
-        "blocks.1.ffn.experts.1",
-        "blocks.1.ffn.experts.2",
-        "blocks.1.ffn.experts.3",
-        "blocks.1.ffn",
         "head.expert_proj.experts.0",
         "head.expert_proj.experts.1",
         "head.expert_proj.experts.2",
         "head.expert_proj.experts.3",
         "head.expert_proj",
-        "stock_head",
         "head",
         "projection",
         "io_gate",
@@ -1062,7 +1053,7 @@ class RunMonitor:
         removed = 0
         for name in (
             "health.jsonl", "module_stats.jsonl", "mechanisms.jsonl", "steps.jsonl",
-            UPDATE_SAMPLES_JSONL, MOMENT_LAGS_JSONL,
+            UPDATE_SAMPLES_JSONL, MOMENT_LAGS_JSONL, "ffn_capacity.jsonl",
         ):
             removed += _truncate_jsonl(self.directory / name, committed_epoch_index)
         if self._tracker is not None:
@@ -1326,6 +1317,8 @@ class RunMonitor:
             return
         self.model = model
         self._mechanisms(epoch_index=None, phase="best")
+        if reconstruction.active(self.run.config):
+            return
         try:
             self._write_best_interventions()
         except Exception as exc:
@@ -1335,16 +1328,17 @@ class RunMonitor:
         if self.level < 4:
             return
         self.model = model
+        reconstruction.guard(self.run.config, test=True)
         self._write_associations(model)
         self.associations_written = True
 
-    def finish(self, *, replay: bool = False) -> None:
+    def finish(self, *, replay: bool = False, weights_ready: bool = False) -> None:
         if not replay and self._tracker is not None:
             for row in self._tracker.finish():
                 _append_jsonl(self.directory / MOMENT_LAGS_JSONL, row)
             self._rewrite_update_tables()
         self._reload_coverage()
-        self._summary("completed", replay=replay)
+        self._summary("weights_ready" if weights_ready else "completed", replay=replay)
         if self.road_experts is not None:
             self.road_experts.finish()
 
@@ -1542,7 +1536,7 @@ class RunMonitor:
         train_spans = self._observation_spans(train_root, "train")
         if "train" in self.run.datasets and sum(span["count"] for span in train_spans) != len(self.run.datasets["train"]):
             raise RuntimeError("training probe day spans do not match the open training dataset")
-        val_root = sampling_window_root(sampling_root, VAL_PROBE_SEED)
+        val_root = sampling_window_root(sampling_root, reconstruction.seeds(self.run.config, "validation")[0])
         val_spans = self._observation_spans(val_root, "validation")
         self.probes = {
             "train": _choose_probes(
@@ -1555,7 +1549,7 @@ class RunMonitor:
                 val_spans,
                 self.probe_size,
                 split="validation",
-                sampling_seed=VAL_PROBE_SEED,
+                sampling_seed=reconstruction.seeds(self.run.config, "validation")[0],
             ),
         }
         self._val_root = val_root
@@ -1605,10 +1599,6 @@ class RunMonitor:
             "blocks.0.ffn.experts.1": any(name.startswith("blocks.0.ffn.experts.1") for name in present),
             "blocks.0.ffn.experts.2": any(name.startswith("blocks.0.ffn.experts.2") for name in present),
             "blocks.0.ffn.experts.3": any(name.startswith("blocks.0.ffn.experts.3") for name in present),
-            "blocks.1.temporal": any(name.startswith("blocks.1.temporal") for name in present),
-            "blocks.1.spatial": any(name.startswith("blocks.1.spatial") for name in present),
-            "blocks.1.ffn": any(name.startswith("blocks.1.ffn") for name in present),
-            "stock_head": any(name == "stock_head" or name.startswith("stock_head.") for name in present),
             "embedding.value_experts": any(name.startswith("embedding.value_experts") for name in present),
             "head.expert_proj": any(name.startswith("head.expert_proj") for name in present),
             "head": any(name.startswith("head") for name in present),
@@ -1685,16 +1675,8 @@ class RunMonitor:
                 for index in self.road_index
             ],
             "probes": self.probes,
-            "validation_probe_sampling_seed": VAL_PROBE_SEED,
-            "task_gradient_parameter": (
-                {
-                    "flow": "blocks.0.ffn.w_out.weight",
-                    "stock": "blocks.1.ffn.w_out.weight",
-                    "note": "separate branch output projections, not one shared backbone",
-                }
-                if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel"
-                else "blocks.0.ffn.w_out.weight"
-            ),
+            "validation_probe_sampling_seed": reconstruction.seeds(self.run.config, "validation")[0],
+            "task_gradient_parameter": "blocks.0.ffn.w_out.weight",
             "levels": {
                 "1": "every epoch health record",
                 "2": "epoch 1 and every monitor_module_interval: one real train step plus fixed eval probes",
@@ -1951,6 +1933,7 @@ class RunMonitor:
         )
 
     def _observation_spans(self, window_root: Path, split: str) -> list[dict[str, Any]]:
+        reconstruction.guard(self.run.config, test=split == "test")
         if int(self.run.config.get("forecast_horizon") or 0) == 1:
             from MSTT.data.forecast import forecast_index_spans
 
@@ -1964,6 +1947,7 @@ class RunMonitor:
         if inline is not None:
             return {key: value.clone() if torch.is_tensor(value) else value for key, value in inline.items()}
         split = str(probe["split"])
+        reconstruction.guard(self.run.config, test=split == "test")
         forecast = int(self.run.config.get("forecast_horizon") or 0) == 1
         if split == "train" or (forecast and split in getattr(self.run, "datasets", {})):
             item = self.run.datasets[split][int(probe["sample_index"])]
@@ -2024,10 +2008,6 @@ class RunMonitor:
             "blocks.0.temporal",
             "blocks.0.spatial",
             "blocks.0.ffn",
-            "blocks.1.temporal",
-            "blocks.1.spatial",
-            "blocks.1.ffn",
-            "stock_head",
             "head",
             "head.expert_proj",
             "embedding.value_experts",
@@ -2083,17 +2063,6 @@ class RunMonitor:
 
     def _write_ffn_capacity(self, epoch_index: int | None, details: list[dict]) -> None:
         for detail in details:
-            if detail.get("tsf_mode") == "flow_stock_parallel":
-                branches = detail.get("branches") or {}
-                for label in ("flow", "stock"):
-                    record = branches.get(label) or {}
-                    stats = record.get("ffn_capacity")
-                    if not isinstance(stats, dict):
-                        continue
-                    self._append_ffn_capacity(
-                        epoch_index, detail, stats, branch=label, block=record.get("block"),
-                    )
-                continue
             stats = detail.get("ffn_capacity")
             if not isinstance(stats, dict):
                 continue
@@ -2104,9 +2073,6 @@ class RunMonitor:
         epoch_index: int | None,
         detail: Mapping[str, Any],
         stats: Mapping[str, Any],
-        *,
-        branch: str | None = None,
-        block: str | None = None,
     ) -> None:
         row = {
             "kind": "ffn_capacity",
@@ -2119,168 +2085,9 @@ class RunMonitor:
             "sampling_seed": detail.get("sampling_seed"),
             **stats,
         }
-        if branch is not None:
-            row["branch"] = branch
-            row["block"] = block
         _append_jsonl(self.directory / "ffn_capacity.jsonl", row)
 
-    def _capture_parallel_passes(self) -> tuple[dict[str, dict[str, torch.Tensor]], list[Any]]:
-        """Read each branch's tensors from the one real forward. These hooks are not activation logs."""
-        captured: dict[str, dict[str, torch.Tensor]] = {"flow": {}, "stock": {}}
-        handles = []
-
-        def pre(bucket, key):
-            def hook(_module, inputs):
-                bucket[key] = inputs[0].detach()
-
-            return hook
-
-        def post(bucket, key):
-            def hook(_module, _inputs, output):
-                if torch.is_tensor(output):
-                    bucket[key] = output.detach()
-
-            return hook
-
-        for label, block in (("flow", self.model.blocks[0]), ("stock", self.model.blocks[1])):
-            bucket = captured[label]
-            handles.extend((
-                block.temporal.register_forward_pre_hook(pre(bucket, "temporal_in")),
-                block.spatial.register_forward_pre_hook(pre(bucket, "spatial_in")),
-                block.ffn_norm.register_forward_pre_hook(pre(bucket, "ffn_before")),
-                block.ffn_norm.register_forward_hook(post(bucket, "ffn_in")),
-                block.ffn.register_forward_hook(post(bucket, "ffn_out")),
-                block.register_forward_hook(post(bucket, "block_output")),
-            ))
-        return captured, handles
-
-    def _one_probe_parallel(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
-        """Merged four-state probe. Branch statistics stay labeled flow or stock."""
-        batch = self._probe_batch(probe)
-        device = self._device()
-        moved = {key: value.to(device) for key, value in batch.items()}
-        tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
-        from MSTT.trainer import _day_type
-
-        day_type = _day_type(self.model, moved)
-        passes = None
-        self._accept_hooks = True
-        handles: list[Any] = []
-        try:
-            passes, handles = self._capture_parallel_passes()
-            branch = self.model.parallel_branch_forward(
-                moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=day_type,
-            )
-            embedded = branch["embedded"]
-            outputs = branch["outputs"]
-        finally:
-            for handle in handles:
-                handle.remove()
-            self._accept_hooks = False
-        if passes is None:
-            raise RuntimeError("parallel probe did not capture branch tensors")
-        missing = [
-            f"{label}.{key}"
-            for label, bucket in passes.items()
-            for key in ("temporal_in", "spatial_in", "ffn_before", "ffn_in", "ffn_out", "block_output")
-            if key not in bucket
-        ]
-        if missing:
-            raise RuntimeError(f"parallel probe missed tensors from the real forward: {missing}")
-        detail = {
-            "probe_id": probe["probe_id"],
-            "split": probe["split"],
-            "sampling_seed": probe["sampling_seed"],
-            "date": probe["date"],
-            "sample_index": probe["sample_index"],
-            "target_slot": probe["target_slot"],
-            "tsf_mode": "flow_stock_parallel",
-            "embedding_parts": _embedding_part_report(self.model, embedded),
-            "projection_feature_source": "blocks.0 last hidden step",
-            "raw_channel_order": ["inflow", "outflow", "accumulation_start", "accumulation_end"],
-        }
-        branches = {}
-        for label, block_index, outputs_named in (
-            ("flow", 0, ["inflow", "outflow"]),
-            ("stock", 1, ["accumulation_start", "accumulation_end"]),
-        ):
-            passed = passes[label]
-            block = self.model.blocks[block_index]
-            record = {
-                "role": label,
-                "block": f"blocks.{block_index}",
-                "head": "head" if label == "flow" else "stock_head",
-                "outputs": outputs_named,
-            }
-            try:
-                from MSTT.monitor_ffn_capacity import summarize_ffn_capacity
-
-                record["ffn_capacity"] = summarize_ffn_capacity(
-                    block.ffn, passed["ffn_in"], passed["ffn_out"], passed["ffn_before"], passed["block_output"],
-                )
-            except Exception as exc:
-                record["ffn_capacity"] = {"applicable": False, "reason": repr(exc)}
-                self.anomalies.append(f"ffn_capacity {label} probe: {exc!r}")
-            if mechanisms or return_arrays:
-                record.update(
-                    temporal=_temporal_attention(block.temporal, passed["temporal_in"], self.road_index),
-                    spatial=_spatial_attention(block.spatial, passed["spatial_in"], self.road_index, QUERY_TIMES),
-                    response=self._response_report(passed["ffn_in"], moved, ffn=block.ffn),
-                )
-            branches[label] = record
-        detail["branches"] = branches
-        detail["ffn_capacity"] = {
-            "applicable": False,
-            "reason": "flow and stock FFN statistics are under branches.flow and branches.stock",
-        }
-        if mechanisms or return_arrays:
-            detail.update(
-                gate=self._gate_report(moved, outputs),
-                projection=self._projection_report(moved, outputs),
-                response={"applicable": False, "reason": "per-branch response is under branches.flow.response and branches.stock.response"},
-                tsf_io_gate={"applicable": False, "field": "tsf_io_gate", "reason": "flow_stock_parallel does not combine with tsf_io_gate"},
-                joint_projection={"applicable": False, "field": "joint_obs_lower_bound", "reason": "flow_stock_parallel does not combine with joint_obs_lower_bound"},
-            )
-        if return_arrays:
-            final = self.run.criterion.denormalize(outputs["final_pred"]).detach()
-            raw_physical = self.run.criterion.denormalize(outputs["raw_pred"]).detach()
-            observed = moved["x_raw"][:, -1].detach()
-            gate_mean = None
-            gate_abs_deviation = None
-            gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6:
-                gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
-                gate_mean = gate_values.mean(axis=-1)
-                gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
-            detail["_arrays"] = {
-                "pred": final[0].float().cpu().numpy(),
-                "true": moved["y_raw"][:, -1].detach().float().cpu().numpy(),
-                "correction": (final - raw_physical)[0].float().cpu().numpy(),
-                "count": None if observed.shape[-1] < 6 else observed[0, :, 5].float().cpu().numpy(),
-                "speed": None if observed.shape[-1] < 6 else observed[0, :, 4].float().cpu().numpy(),
-                "gate_mean": gate_mean,
-                "gate_abs_deviation": gate_abs_deviation,
-            }
-        if self._mixed_input() or self._fixed_input():
-            values = moved["x"].detach().float()
-            detail["model_input"] = {
-                "source": "tensor_passed_to_model",
-                "channels": [
-                    {
-                        "channel": name,
-                        "mean": float(values[..., index].mean()),
-                        "std": float(values[..., index].std(unbiased=False)),
-                        "min": float(values[..., index].min()),
-                        "max": float(values[..., index].max()),
-                    }
-                    for index, name in enumerate(self.run.task.input_channels)
-                ],
-            }
-        return detail
-
     def _one_probe(self, probe: Mapping[str, Any], *, return_arrays: bool = False, mechanisms: bool = False) -> dict[str, Any]:
-        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
-            return self._one_probe_parallel(probe, return_arrays=return_arrays, mechanisms=mechanisms)
         batch = self._probe_batch(probe)
         device = self._device()
         moved = {key: value.to(device) for key, value in batch.items()}
@@ -2305,9 +2112,11 @@ class RunMonitor:
             block_output = hidden + block.dropout(ffn_out)
             hidden, tsf_gate = self.model.apply_io_gate(embedded, block_output)
             raw = self.model.head(hidden)
+            reconstruction.mark_forward(device)
             outputs = {"raw_pred": raw, "final_pred": raw}
             if self.model.projection is not None:
-                outputs = self.model.projection(hidden, raw, observed_raw=moved.get("x_raw"))
+                current = None if self.run.config.get("observation_mode") == "prior" else moved.get("x_raw")
+                outputs = self.model.projection(hidden, raw, observed_raw=current)
         finally:
             self._accept_hooks = False
         detail = {
@@ -2353,7 +2162,8 @@ class RunMonitor:
             gate_mean = None
             gate_abs_deviation = None
             gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6:
+            if (gate is not None and int(moved["x"].shape[-1]) >= 6
+                    and self.run.config.get("observation_mode") != "prior"):
                 gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
                 gate_mean = gate_values.mean(axis=-1)
                 gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
@@ -2443,6 +2253,8 @@ class RunMonitor:
         return summarize_joint_projection(projection, hidden[:, -1], raw, batch["x_raw"], batch["y_raw"][:, -1])
 
     def _write_switch_epoch(self, epoch_index: int) -> None:
+        if reconstruction.active(self.run.config):
+            return
         gate_on = self.model.io_gate is not None
         joint_on = self.model.projection is not None and self.model.projection.joint_obs_lower_bound
         if not gate_on and not joint_on:
@@ -2514,6 +2326,8 @@ class RunMonitor:
             self.model.load_state_dict(current)
 
     def _switch_module_gradients(self, probe: Mapping[str, Any]) -> dict[str, Any]:
+        if reconstruction.active(self.run.config):
+            return {"applicable": False}
         from MSTT.monitor_io_joint import module_grad_norms
 
         try:
@@ -2523,6 +2337,8 @@ class RunMonitor:
 
     def _gate_report(self, batch, outputs) -> dict[str, Any]:
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
+        if self.run.config.get("observation_mode") == "prior":
+            return {"applicable": False, "reason": "prior has no current gate"}
         if gate is None or batch["x"].shape[-1] < 6:
             return {"applicable": False, "reason": "no auxiliary gate"}
         aux = batch["x"][..., 4:6]
@@ -2627,7 +2443,8 @@ class RunMonitor:
             }
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
-            logits = gate.compute_logits(batch["x"][..., 4:6])
+            values = batch["x"][:, :-1] if self.run.config.get("observation_mode") == "prior" else batch["x"]
+            logits = gate.compute_logits(values[..., 4:6])
             gate_sigmoid = torch.sigmoid(logits)
             derivative = gate_sigmoid * (1.0 - gate_sigmoid)
             report["gate_sigmoid_derivative_mean"] = float(derivative.mean())
@@ -2665,179 +2482,7 @@ class RunMonitor:
             self.mechanism_epochs_done.append(int(epoch_index))
         self.monitor_seconds += self._clock() - started
 
-    def _parallel_task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
-        """Per-branch FFN output gradients. The cosine is not a shared-backbone conflict."""
-        channels = tuple(self.run.channel_names)
-        if channels != STATE_CHANNELS:
-            return {
-                "applicable": False,
-                "reason": "four-task gradient comparison applies only to the four output states",
-                "output_channels": list(channels),
-            }
-        params = dict(self.model.named_parameters())
-        branch_names = {
-            "flow": "blocks.0.ffn.w_out.weight",
-            "stock": "blocks.1.ffn.w_out.weight",
-        }
-        missing = [name for name in branch_names.values() if name not in params]
-        if missing:
-            return {"applicable": False, "reason": f"missing branch parameters {missing}"}
-        branch_params = {label: params[name] for label, name in branch_names.items()}
-        witnesses = {
-            label: None if param.grad is None else param.grad.detach().flatten()[:8].cpu().clone()
-            for label, param in branch_params.items()
-        }
-        was_training = self.model.training
-        batch = self._probe_batch(probe)
-        device = self._device()
-        moved = {key: value.to(device) for key, value in batch.items()}
-        coefficient = float(self.run.config.get("projection_raw_loss_weight", 0.5))
-        try:
-            self.model.eval()
-            with torch.enable_grad():
-                tod, dow = time_features(moved, self.model.config.input_window, steps_per_day=self.model.config.steps_per_day)
-                from MSTT.trainer import _day_type
-
-                outputs = self.model.forward_with_aux(
-                    moved["x"], tod, dow, observed_raw=moved.get("x_raw"), day_type=_day_type(self.model, moved),
-                )
-                final = self.run.criterion.denormalize(outputs["final_pred"])
-                raw = self.run.criterion.denormalize(outputs["raw_pred"])
-                truth = moved["y_raw"][:, -1].float()
-                losses = []
-                combined = {label: [] for label in branch_names}
-                stage_grads = {
-                    stage: {label: [] for label in branch_names} for stage in ("raw", "final")
-                }
-                targets = [branch_params[label] for label in branch_names]
-                widths = {label: int(param.numel()) for label, param in branch_params.items()}
-                for index in range(4):
-                    raw_loss = (raw[..., index] - truth[..., index]).abs().mean()
-                    final_loss = (final[..., index] - truth[..., index]).abs().mean()
-                    losses.append(float((final_loss + coefficient * raw_loss).detach()))
-                    raw_differentiated = torch.autograd.grad(
-                        raw_loss, targets, retain_graph=True, allow_unused=True,
-                    )
-                    final_differentiated = torch.autograd.grad(
-                        final_loss, targets, retain_graph=index < 3, allow_unused=True,
-                    )
-                    for label, raw_grad, final_grad in zip(branch_names, raw_differentiated, final_differentiated):
-                        stage_grads["raw"][label].append(self._flat_grad(raw_grad, widths[label]))
-                        stage_grads["final"][label].append(self._flat_grad(final_grad, widths[label]))
-                        combined[label].append(self._combine_branch_grad(raw_grad, final_grad, coefficient, widths[label]))
-                    del raw_differentiated, final_differentiated, raw_loss, final_loss
-                del outputs, final, raw
-        finally:
-            self.model.train(was_training)
-        for label, param in branch_params.items():
-            after = None if param.grad is None else param.grad.detach().flatten()[:8].cpu()
-            witness = witnesses[label]
-            if witness is None:
-                unchanged = after is None
-            else:
-                unchanged = after is not None and torch.equal(witness, after)
-            if not unchanged:
-                raise RuntimeError("diagnostic task gradient wrote into parameter.grad")
-        branches = {}
-        for label, name in branch_names.items():
-            vectors = combined[label]
-            norms = [None if grad is None else float(grad.norm()) for grad in vectors]
-            pairs = []
-            nulls = 0
-            for left in range(4):
-                for right in range(left + 1, 4):
-                    first, second = vectors[left], vectors[right]
-                    if first is None or second is None or float(first.norm()) == 0.0 or float(second.norm()) == 0.0:
-                        pairs.append({"states": [STATE_CHANNELS[left], STATE_CHANNELS[right]], "cosine": None})
-                        nulls += 1
-                    else:
-                        pairs.append({
-                            "states": [STATE_CHANNELS[left], STATE_CHANNELS[right]],
-                            "cosine": float(torch.dot(first, second) / (first.norm() * second.norm())),
-                        })
-            branches[label] = {
-                "parameter": name,
-                "grad_norms": {STATE_CHANNELS[index]: norms[index] for index in range(4)},
-                "cosines": pairs,
-                "null_cosine_count": nulls,
-            }
-        return {
-            "applicable": True,
-            "scope": "flow_stock_parallel",
-            "units": "probe MAE",
-            "probe_id": probe["probe_id"],
-            "coefficient": coefficient,
-            "task_losses": {STATE_CHANNELS[index]: losses[index] for index in range(4)},
-            "task_loss_mean": float(np.mean(losses)),
-            "branches": branches,
-            "gradient_by_stage": self._gradient_by_stage(stage_grads, branch_names, widths),
-            "switch_modules": {
-                "applicable": False,
-                "reason": "tsf_io_gate and the joint lower bound are not part of flow_stock_parallel",
-            },
-            "note": (
-                "probe MAE on one fixed training probe, even when training uses MSE. "
-                "blocks.0 is the flow TSF and blocks.1 is the stock TSF. "
-                "Each cosine is inside that branch's FFN output projection, not a shared-backbone conflict. "
-                "gradient_by_stage averages the two state gradients in a loss group before the L2 norm. "
-                "Those tables use physical MAE and do not multiply the raw term by projection_raw_loss_weight. "
-                "The combined branch cosines use g_final + coefficient * g_raw."
-            ),
-        }
-
-    @staticmethod
-    def _flat_grad(grad: torch.Tensor | None, width: int) -> torch.Tensor:
-        if grad is None:
-            return torch.zeros(width)
-        return grad.detach().float().reshape(-1).cpu()
-
-    @staticmethod
-    def _combine_branch_grad(
-        raw_grad: torch.Tensor | None,
-        final_grad: torch.Tensor | None,
-        coefficient: float,
-        width: int,
-    ) -> torch.Tensor | None:
-        if raw_grad is None and final_grad is None:
-            return None
-        total = torch.zeros(width)
-        if final_grad is not None:
-            total = total + final_grad.detach().float().reshape(-1).cpu()
-        if raw_grad is not None:
-            total = total + float(coefficient) * raw_grad.detach().float().reshape(-1).cpu()
-        return total
-
-    @staticmethod
-    def _gradient_by_stage(
-        stage_grads: Mapping[str, Mapping[str, list[torch.Tensor]]],
-        branch_names: Mapping[str, str],
-        widths: Mapping[str, int],
-    ) -> dict[str, Any]:
-        """2×2 norms: loss group, then the FFN branch that received the gradient."""
-        groups = {"flow": (0, 1), "stock": (2, 3)}
-        stages = {}
-        for stage, by_branch in stage_grads.items():
-            table = {}
-            for loss_group, indices in groups.items():
-                table[loss_group] = {}
-                for param_branch in branch_names:
-                    vectors = [by_branch[param_branch][index] for index in indices]
-                    width = widths[param_branch]
-                    total = torch.zeros(width)
-                    for vector in vectors:
-                        total = total + (torch.zeros(width) if vector is None else vector)
-                    table[loss_group][param_branch] = float((total / len(indices)).norm())
-            stages[stage] = {"grad_norm_by_loss_group": table}
-        return {
-            "parameters": dict(branch_names),
-            "reduction": "mean of the two state gradients in the loss group, then L2",
-            "raw_scale": "physical MAE, not multiplied by projection_raw_loss_weight",
-            **stages,
-        }
-
     def _task_gradient(self, probe: Mapping[str, Any]) -> dict[str, Any]:
-        if str(getattr(self.model.config, "tsf_mode", "shared")) == "flow_stock_parallel":
-            return self._parallel_task_gradient(probe)
         channels = tuple(self.run.channel_names)
         if channels != STATE_CHANNELS:
             return {
@@ -2883,6 +2528,8 @@ class RunMonitor:
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
+                masked, truth = reconstruction.supervised(dict(final_pred=final, raw_pred=raw), truth, self.run.config)
+                final, raw = masked["final_pred"], masked["raw_pred"]
                 grads = []
                 statistic_grads = []
                 losses = []
@@ -2958,6 +2605,7 @@ class RunMonitor:
         }
 
     def _write_associations(self, model: nn.Module) -> None:
+        reconstruction.guard(self.run.config, test=True)
         started = self._clock()
         directory = self.directory / "associations"
         directory.mkdir(parents=True, exist_ok=True)
@@ -2966,7 +2614,7 @@ class RunMonitor:
         for split in ("validation", "test"):
             per_seed_tables = {}
             coverage = {}
-            for seed in self.run.config.get("evaluation_sampling_seeds", [42, 43, 44, 45, 46]):
+            for seed in reconstruction.seeds(self.run.config, split):
                 path = Path(self.run.run_dir) / "predictions" / f"seed_{int(seed)}" / f"{split}.npz"
                 associated = self._associate_seed(int(seed), split, path, partial=partial)
                 per_seed_tables[int(seed)] = associated["tables"]
@@ -3006,8 +2654,8 @@ class RunMonitor:
                     "full_predictions": full,
                     "probe_replay": {
                         "scope": "fixed subsample replay of the best checkpoint",
-                        "validation_sampling_seed": VAL_PROBE_SEED,
-                        "test_sampling_seed": VAL_PROBE_SEED,
+                        "validation_sampling_seed": reconstruction.seeds(self.run.config, "validation")[0],
+                        "test_sampling_seed": reconstruction.seeds(self.run.config, "test")[0],
                         "probe_count": probe_report.get("probe_count"),
                         "validation_probe_count": probe_report.get("validation", {}).get("probe_count"),
                         "test_probe_count": probe_report.get("test", {}).get("probe_count"),
@@ -3022,6 +2670,7 @@ class RunMonitor:
         self.monitor_seconds += self._clock() - started
 
     def _associate_seed(self, seed: int, split: str, path: Path, *, partial: bool = False) -> dict[str, Any]:
+        reconstruction.guard(self.run.config, test=split == "test")
         from data_root import sampling_root_from_window, sampling_window_root
 
         packed = _load_prediction(path)
@@ -3113,11 +2762,12 @@ class RunMonitor:
         return {"tables": _export_tables(tables), "coverage": coverage}
 
     def _replay_probe_associations(self, model: nn.Module) -> dict[str, Any]:
+        reconstruction.guard(self.run.config, test=True)
         from data_root import sampling_root_from_window, sampling_window_root
 
-        test_root = sampling_window_root(sampling_root_from_window(self.run.data_root), VAL_PROBE_SEED)
+        test_root = sampling_window_root(sampling_root_from_window(self.run.data_root), reconstruction.seeds(self.run.config, "test")[0])
         test_spans = self._observation_spans(test_root, "test")
-        test_probes = _choose_probes(test_spans, self.probe_size, split="test", sampling_seed=VAL_PROBE_SEED)
+        test_probes = _choose_probes(test_spans, self.probe_size, split="test", sampling_seed=reconstruction.seeds(self.run.config, "test")[0])
         selected = list(self.probes.get("validation", [])) + test_probes
         was_training = model.training
         rows = {"validation": [], "test": []}
@@ -3184,7 +2834,7 @@ class RunMonitor:
             model.train(was_training)
         return {
             "scope": "probe_subsample",
-            "sampling_seed": VAL_PROBE_SEED,
+            "sampling_seed": reconstruction.seeds(self.run.config, "validation")[0],
             "validation": {
                 "tables": _export_tables(tables.get("validation", {})),
                 "records": rows.get("validation", []),
@@ -3274,10 +2924,14 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     from data_root import parse_canonical_run
 
     raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    reconstruction.guard(raw, test=True)
     saved = with_legacy_defaults(raw)
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
+    if reconstruction.active(raw):
+        from data_root import bind_runtime_config
+        config = bind_runtime_config(dict(raw))
     if device is not None:
         config["device"] = device
     identity = parse_canonical_run(run_dir)
@@ -3288,7 +2942,8 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
-    model.load_state_dict(checkpoint["model_state_dict"])
+    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    model.eval().requires_grad_(False)
     monitor = RunMonitor(run, model, train_data_sha256=checkpoint.get("data_file_sha256"))
     monitor.level = max(monitor.level, 4)
     manifest_path = run_dir / "monitoring" / "manifest.json"
@@ -3304,7 +2959,7 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
         ]
         from data_root import sampling_root_from_window, sampling_window_root
 
-        monitor._val_root = sampling_window_root(sampling_root_from_window(run.data_root), VAL_PROBE_SEED)
+        monitor._val_root = sampling_window_root(sampling_root_from_window(run.data_root), reconstruction.seeds(run.config, "validation")[0])
     else:
         monitor.prepare(snapshot_init=False)
     if summary_path.is_file():

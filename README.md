@@ -202,7 +202,9 @@ python3 analysis/graph/build_r_graph.py
 
 ## 8. reimplementation/
 
-这里放各模型的 PyTorch 复现：层、损失、训练和评测。其中包括 `s2s_gcn_lstm`（Abdelraouf et al., 2023 的 12→1 适配，不是官方代码）和项目自己的 `MSTT/`。窗口 NPZ、normalization、节点表和模型图不在这里生成。3 秒相位的宣城数据在 `xuancheng26/training_data_3s/sampling_seeds/`，配置在 `training_data_3s/config/<model>/`。更早一批仍在 `xuancheng26/training_data/`。
+宣城 3 秒相位的首选重建入口为 `python -m MSTT.reconstruct`，默认采用 TimeE 通用模型、高低半专家和历史先验。训练、复用、方法包和交付说明见 [MSTT/README.md](MSTT/README.md)。
+
+这里放各模型的 PyTorch 复现：层、损失、训练和评测。其中包括 `s2s_gcn_lstm`（Abdelraouf et al., 2023 的 12→1 适配，不是官方代码）和项目自己的 `MSTT/`。窗口 NPZ、normalization、节点表和模型图不在这里生成。3 秒相位的宣城采样数据在 `xuancheng26/training_data_3s/datasets/<dataset_id>/sampling_seeds/`。
 
 公共张量格式为 `[B,T,V,C]`。STGCN 读入已经算好的加权邻接，训练时再构造拉普拉斯 / Chebyshev。
 

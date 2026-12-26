@@ -156,6 +156,8 @@ def main(argv: list[str] | None = None) -> dict:
     apply_thread_cap()
     args = build_parser().parse_args(argv)
     config = apply_explicit_run_id(overlay_args(load_config(args.config), args), args)
+    from MSTT.reconstruction.protocol import guard
+    guard(config, test=True)
     if args.gpu is not None:
         config["device"] = f"cuda:{args.gpu}"
     validate_config(config)

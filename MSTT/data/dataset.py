@@ -116,6 +116,10 @@ def open_task_datasets(
     normalization=None,
     storage: str = "ram",
 ) -> dict[str, Dataset]:
+    from MSTT.reconstruction.protocol import guard_split
+
+    for split in splits:
+        guard_split(split)
     tag = rate_tag(rate)
     selector = {"input_type": task.input_type, "target_type": task.target_type, "num_nodes": num_nodes}
     in_mean, in_std = input_scaler(data_root, tag, task)

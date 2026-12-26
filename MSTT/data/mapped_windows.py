@@ -35,7 +35,7 @@ from reimplementation.common.data.state_windows import (
 from reimplementation.common.errors import ReimplementationError
 from reimplementation.common.utils.hashing import sha256_file
 
-SCHEMA = 1
+SCHEMA = 3
 FIELDS = ("x", "x_raw", "y", "y_raw", "day_index", "window_start_slot", "target_slot")
 BIG = ("x", "x_raw", "y", "y_raw")
 INDEX = ("day_index", "window_start_slot", "target_slot")
@@ -43,9 +43,9 @@ DISK_MARGIN = 20 * (1024 ** 3)
 
 
 def cache_root() -> Path:
-    from task_runtime import scheduler_dir
+    from task_runtime import task_dir
 
-    return scheduler_dir("mstt_time_decomposition") / "window_cache"
+    return task_dir("mstt_mapped_windows") / "window_cache"
 
 
 class MappedStateWindows(Dataset):
@@ -112,6 +112,9 @@ def open_mapped_split(
     output_steps: int,
     expected_count: int | None,
 ) -> MappedStateWindows:
+    from MSTT.reconstruction.protocol import guard_split
+
+    guard_split(split)
     if split not in SPLITS:
         raise ReimplementationError(f"unknown split {split}")
     root = Path(data_root_path)
@@ -149,6 +152,9 @@ def _fingerprint(root, rate, split, input_type, target_type, days, n_his, num_no
     digest.update(f"{SCHEMA}|{root}|{rate}|{split}|{input_type}|{target_type}|{n_his}|{num_nodes}|{output_steps}".encode())
     for day in days:
         digest.update(day.encode())
+        for kind in (input_type, target_type):
+            stat = (root / rate / split / day / (kind + ".npz")).stat()
+            digest.update(f"|{stat.st_size}|{stat.st_mtime_ns}".encode())
     return digest.hexdigest()[:24]
 
 
@@ -192,12 +198,12 @@ def _build(ready, root, rate, split, input_type, target_type, days, fingerprint,
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)
         raise
-    if ready.exists():
-        shutil.rmtree(ready)
-    os.replace(partial, ready)
-    dataset.directory = ready
     dataset.manifest["directory"] = ready.as_posix()
-    (ready / "manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
+    dataset.manifest["arrays"] = {name: sha256_file(partial / f"{name}.npy") for name in FIELDS}
+    (partial / "manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
+    if ready.exists():
+        raise ReimplementationError(f"invalid existing mapped cache {ready}")
+    os.replace(partial, ready)
     return MappedStateWindows(ready, json.loads((ready / "manifest.json").read_text(encoding="utf-8")))
 
 
@@ -223,7 +229,7 @@ def _fill(partial, root, rate, split, input_type, target_type, days, fingerprint
         count = int(x_shape[0])
         per_day.append((day, incoming_path, outgoing_path, count))
         total += count
-        for path in {incoming_path, outgoing_path}:
+        for path in sorted({incoming_path, outgoing_path}):
             sources.append({"path": path.as_posix(), "size": path.stat().st_size, "sha256": sha256_file(path)})
         shapes["x"] = (total, *x_shape[1:])
         shapes["y"] = (total, *y_shape[1:])

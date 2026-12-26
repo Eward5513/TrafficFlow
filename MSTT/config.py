@@ -164,6 +164,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
     "road_class_expert_ffn": False,
     "road_class_expert_head": False,
     "tsf_mode": "shared",
+    "observation_mode": "full",
 }
 
 # Meaning of keys that older run directories never stored: v0.1 predates
@@ -203,6 +204,7 @@ LEGACY_DEFAULTS: dict[str, Any] = {
     "fixed_zero_tail_dim": 0,
     "time_layout": "tod_dow",
     "tsf_mode": "shared",
+    "observation_mode": "full",
 }
 
 TRAIN_DEFAULTS: dict[str, Any] = {
@@ -280,11 +282,6 @@ DATA_DEFAULTS: dict[str, Any] = {
     "forecast_input_source": "",
     "reconstructor_run_id": "",
     "reference_config_path": "",
-    # Stage B of the staged NID -> TID run starts from stage A's selected checkpoint.
-    "staged_parent_checkpoint": "",
-    "staged_parent_sha256": "",
-    "staged_parent_run_dir": "",
-    "staged_parent_run_id": "",
 }
 
 
@@ -384,7 +381,7 @@ _CHOICES = {
     "attention_order": ("TS",),
     "attention_layout": ("factorized_ts",),
     "adaptive_embedding_fusion": ("add", "concat"),
-    "adaptive_embedding_index_mode": ("relative_position", "road_dow_tod", "road_tod"),
+    "adaptive_embedding_index_mode": ("relative_position",),
     "time_layout": ("tod_dow", "tod_daytype", "hour_daytype", "joint_slot", "joint_hour", "tod_jointhour"),
     "ffn_placement": ("after_spatial",),
     "conservation_mode": ("none", "soft", "projected"),
@@ -400,15 +397,15 @@ _CHOICES = {
         "state_aux_gate_independent_mlp",
     ),
     "embedding_dropout_scope": ("base", "value_only", "full"),
-    "pretrain_id_axis": ("none", "week", "road", "staged_nid_tid", "road_week"),
-    "staged_id_stage": ("none", "nid", "tid"),
+    "pretrain_id_axis": ("none",),
+    "staged_id_stage": ("none",),
     "input_normalization_mode": ("zscore", "mixed_sqrt_log_zscore", "fixed_divisor"),
     "loss": ("mae_raw", "huber_raw", "mse_raw"),
     "channel_balance": ("none", "target_std"),
     "selection_metric": ("mean_validation_mae",),
     "amp": ("none", "bf16", "fp16"),
     "lr_scheduler": ("cosine", "none"),
-    "tsf_mode": ("shared", "flow_stock_parallel"),
+    "tsf_mode": ("shared",),
 }
 
 
@@ -492,295 +489,6 @@ def _statistics_extra_dim(config: Mapping[str, Any]) -> int:
     return daily + hourly
 
 
-IDENTITY_FFN_WIDTHS = (64, 96)
-STAGED_D_MODEL = 80
-STAGED_FFN_WIDTH = 160
-
-
-def _validate_staged_identity(config: Mapping[str, Any], base_dim: int) -> None:
-    """Fixed 80-d staged layout: value 32 | NID 16 | TID 16 | STID 16, d_model=80, FFN 160."""
-    from MSTT.model.embedding import STAGED_AXIS, embedding_widths
-
-    if str(config.get("pretrain_id_axis")) != STAGED_AXIS:
-        raise ValueError(f"pretrain_id_axis must be {STAGED_AXIS}")
-    stage = str(config.get("staged_id_stage") or "none")
-    if stage not in {"nid", "tid"}:
-        raise ValueError(f"staged_id_stage must be nid or tid, got {stage!r}")
-    if stage == "nid" and any(
-        str(config.get(key) or "") for key in (
-            "staged_parent_checkpoint", "staged_parent_sha256", "staged_parent_run_dir", "staged_parent_run_id",
-        )
-    ):
-        raise ValueError("stage nid trains from scratch and carries no parent checkpoint")
-    seed = config.get("identity_init_seed", 42)
-    if isinstance(seed, bool) or int(seed) < 0:
-        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
-    if str(config.get("embedding_fusion")) != "concat":
-        raise ValueError("staged identity requires embedding_fusion=concat")
-    if str(config.get("value_embedding_mode")) != "state_aux_gate":
-        raise ValueError("staged identity requires value_embedding_mode=state_aux_gate")
-    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
-        raise ValueError("staged identity requires value_embedding_dim=32 and node_embedding_dim=16")
-    if int(config["d_model"]) != STAGED_D_MODEL or int(base_dim) != STAGED_D_MODEL:
-        raise ValueError(
-            f"staged identity requires d_model=base_embedding_dim={STAGED_D_MODEL}, got {config['d_model']} / {base_dim}"
-        )
-    if config.get("ffn_hidden_dim") is None or int(config["ffn_hidden_dim"]) != STAGED_FFN_WIDTH:
-        raise ValueError(
-            f"staged identity requires an explicit ffn_hidden_dim={STAGED_FFN_WIDTH}, got {config.get('ffn_hidden_dim')!r}"
-        )
-    if int(config.get("num_heads", 0)) != 4:
-        raise ValueError("staged identity requires num_heads=4")
-    head_dim = config.get("attention_head_dim")
-    if head_dim is not None and int(head_dim) != 20:
-        raise ValueError("staged identity uses 4 heads of dimension 20; leave attention_head_dim null or set 20")
-    for key in ("temporal_num_heads", "spatial_num_heads"):
-        if config.get(key) is not None and int(config[key]) != 4:
-            raise ValueError(f"{key} must stay null or 4 for the staged layout")
-    if bool(config.get("use_adaptive_embedding", False)):
-        raise ValueError("staged identity disables the adaptive table")
-    if int(config.get("adaptive_embedding_dim") or 0) < 1:
-        raise ValueError("disabled adaptive_embedding_dim must stay a positive unused placeholder")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("staged identity disables inflow statistics")
-    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
-        raise ValueError("staged identity disables the TSF gate and the joint lower bound")
-    if bool(config.get("road_class_routing_enabled", False)) or any(
-        bool(config.get(key, False)) for key in (
-            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
-        )
-    ):
-        raise ValueError("staged identity disables road-class experts")
-    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
-        raise ValueError("staged identity disables the separate TOD and DOW tables")
-    if not bool(config.get("use_node_embedding", True)):
-        raise ValueError("staged identity keeps the road table")
-    if str(config.get("embedding_dropout_scope", "base")) != "base":
-        raise ValueError("staged identity drops the 80-d concatenation once (scope=base)")
-    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
-        raise ValueError("staged identity keeps global spatial attention and temporal RoPE")
-    if not bool(config.get("use_qk_norm", False)):
-        raise ValueError("staged identity keeps QK-Norm")
-    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
-        raise ValueError("staged identity keeps the equality projection 84->32->4")
-    if int(config.get("input_window", 0)) != 12:
-        raise ValueError("staged identity reads 12 history steps")
-    if int(config.get("steps_per_day", 288)) != 288:
-        raise ValueError("staged identity expects 288 steps per day")
-    embedding_widths(
-        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
-        identity_axis=STAGED_AXIS, identity_dim=16,
-    )
-
-
-JOINT_D_MODEL = 64
-JOINT_FFN_WIDTH = 176
-
-
-def _validate_joint_identity(config: Mapping[str, Any], base_dim: int) -> None:
-    """Free joint layout this round: Value32 | NID16 | TOW16 = 64 on the Adaptive0 backbone, Adaptive off.
-
-    The embedding itself only needs value + NID + TOW to equal the base width, so a later
-    Value32 + NID16 + TOW16 + Adaptive32 model (base 64, d_model 96) is a different config, not a
-    different embedding. This round's validator pins the Adaptive0 backbone and refuses Adaptive.
-    """
-    from MSTT.model.embedding import JOINT_AXIS, embedding_widths
-
-    if str(config.get("pretrain_id_axis")) != JOINT_AXIS:
-        raise ValueError(f"pretrain_id_axis must be {JOINT_AXIS}")
-    if str(config.get("staged_id_stage") or "none") != "none":
-        raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
-    if any(str(config.get(key) or "") for key in (
-        "staged_parent_checkpoint", "staged_parent_sha256", "staged_parent_run_dir", "staged_parent_run_id",
-    )):
-        raise ValueError("joint identity trains from scratch and carries no parent checkpoint")
-    seed = config.get("identity_init_seed", 42)
-    if isinstance(seed, bool) or int(seed) < 0:
-        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
-    if str(config.get("embedding_fusion")) != "concat":
-        raise ValueError("joint identity requires embedding_fusion=concat")
-    if str(config.get("value_embedding_mode")) != "state_aux_gate":
-        raise ValueError("joint identity keeps the Adaptive0 value_embedding_mode=state_aux_gate")
-    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
-        raise ValueError("joint identity requires value_embedding_dim=32 and node_embedding_dim=16")
-    if int(base_dim) != JOINT_D_MODEL or int(config["d_model"]) != JOINT_D_MODEL:
-        raise ValueError(f"joint identity needs base width = d_model = {JOINT_D_MODEL}, got {base_dim} / {config['d_model']}")
-    if config.get("ffn_hidden_dim") is None or int(config["ffn_hidden_dim"]) != JOINT_FFN_WIDTH:
-        raise ValueError(f"joint identity requires an explicit ffn_hidden_dim={JOINT_FFN_WIDTH}, got {config.get('ffn_hidden_dim')!r}")
-    if int(config.get("num_heads", 0)) != 4 or config.get("attention_head_dim") is not None:
-        raise ValueError("joint identity keeps 4 heads of dimension 16 (attention_head_dim null)")
-    for key in ("temporal_num_heads", "spatial_num_heads"):
-        if config.get(key) is not None and int(config[key]) != 4:
-            raise ValueError(f"{key} must stay null or 4")
-    if bool(config.get("use_adaptive_embedding", False)):
-        raise ValueError("this joint round forbids the adaptive embedding")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("joint identity disables inflow statistics")
-    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
-        raise ValueError("joint identity disables the TSF gate and the joint lower bound")
-    if bool(config.get("road_class_routing_enabled", False)) or any(
-        bool(config.get(key, False)) for key in ("road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head")
-    ):
-        raise ValueError("joint identity disables road-class experts")
-    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
-        raise ValueError("joint identity disables the separate TOD and DOW tables")
-    if not bool(config.get("use_node_embedding", True)):
-        raise ValueError("joint identity keeps the road table")
-    if str(config.get("embedding_dropout_scope", "base")) != "base":
-        raise ValueError("joint identity drops the 64-d concatenation once (scope=base)")
-    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
-        raise ValueError("joint identity keeps global spatial attention and temporal RoPE")
-    if not bool(config.get("use_qk_norm", False)):
-        raise ValueError("joint identity keeps QK-Norm")
-    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
-        raise ValueError("joint identity keeps the equality projection (hidden 32)")
-    if int(config.get("input_window", 0)) != 12:
-        raise ValueError("joint identity reads 12 history steps")
-    if int(config.get("steps_per_day", 288)) != 288:
-        raise ValueError("joint identity expects 288 steps per day")
-    embedding_widths(
-        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
-        identity_axis=JOINT_AXIS, identity_dim=16,
-    )
-
-
-def _validate_identity_pretrain(config: Mapping[str, Any], base_dim: int) -> None:
-    """Week/road pretraining is Value32 + one ID16 table, with the D gates kept and the other tables off."""
-    from MSTT.model.embedding import embedding_widths
-
-    axis = str(config.get("pretrain_id_axis") or "none")
-    if axis not in {"week", "road"}:
-        raise ValueError(f"pretrain_id_axis must be week or road, got {axis!r}")
-    seed = config.get("identity_init_seed", 42)
-    if isinstance(seed, bool) or int(seed) < 0:
-        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
-    if str(config.get("embedding_fusion")) != "concat":
-        raise ValueError("identity pretraining requires embedding_fusion=concat")
-    if str(config.get("value_embedding_mode")) != "state_aux_gate":
-        raise ValueError("identity pretraining requires value_embedding_mode=state_aux_gate")
-    if int(config.get("value_embedding_dim", 0)) != 32 or int(config.get("node_embedding_dim", 0)) != 16:
-        raise ValueError("identity pretraining requires value_embedding_dim=32 and node_embedding_dim=16")
-    if int(config["d_model"]) != 48 or int(base_dim) != 48:
-        raise ValueError(f"identity pretraining requires d_model=base_embedding_dim=48, got {config['d_model']} / {base_dim}")
-    if int(config.get("ffn_hidden_dim") or 0) not in IDENTITY_FFN_WIDTHS:
-        raise ValueError(
-            f"identity pretraining requires an explicit ffn_hidden_dim in {IDENTITY_FFN_WIDTHS}, "
-            f"got {config.get('ffn_hidden_dim')!r}"
-        )
-    if int(config.get("num_heads", 0)) != 4:
-        raise ValueError("identity pretraining requires num_heads=4")
-    head_dim = config.get("attention_head_dim")
-    if head_dim is not None and int(head_dim) != 12:
-        raise ValueError("identity pretraining uses 4 heads of dimension 12; leave attention_head_dim null or set 12")
-    if bool(config.get("use_adaptive_embedding", False)):
-        raise ValueError("identity pretraining disables the adaptive table")
-    if int(config.get("adaptive_embedding_dim") or 0) < 1:
-        raise ValueError("disabled adaptive_embedding_dim must stay a positive unused placeholder")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("identity pretraining disables inflow statistics")
-    if bool(config.get("tsf_io_gate", False)) or bool(config.get("joint_obs_lower_bound", False)):
-        raise ValueError("identity pretraining disables the TSF gate and the joint lower bound")
-    if bool(config.get("road_class_routing_enabled", False)) or any(
-        bool(config.get(key, False)) for key in (
-            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
-        )
-    ):
-        raise ValueError("identity pretraining disables road-class experts")
-    if bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
-        raise ValueError("identity pretraining disables the separate TOD and DOW tables")
-    if axis == "week" and bool(config.get("use_node_embedding", False)):
-        raise ValueError("week pretraining disables the node table")
-    if axis == "road" and not bool(config.get("use_node_embedding", True)):
-        raise ValueError("road pretraining keeps the node table as its only identity")
-    if str(config.get("embedding_dropout_scope", "base")) != "base":
-        raise ValueError("identity pretraining drops the value+id concatenation once (scope=base)")
-    if str(config.get("spatial_attention")) != "global" or not bool(config.get("use_rope", False)):
-        raise ValueError("identity pretraining keeps global spatial attention and temporal RoPE")
-    if not bool(config.get("use_qk_norm", False)):
-        raise ValueError("identity pretraining keeps QK-Norm")
-    if str(config.get("conservation_mode")) != "projected" or int(config.get("projection_mlp_hidden_dim", 0)) != 32:
-        raise ValueError("identity pretraining keeps the equality projection 52→32→4")
-    embedding_widths(
-        "concat", base_dim, 32, 16, config.get("tod_embedding_dim"), config.get("dow_embedding_dim"),
-        identity_axis=axis, identity_dim=16,
-    )
-
-
-def _validate_road_dow_tod(config: Mapping[str, Any]) -> None:
-    """Free road x day-of-week x time-of-day Adaptive32 table: only the index mode and table size change."""
-    if str(config.get("adaptive_embedding_index_mode", "relative_position")) != "road_dow_tod":
-        return
-    if not bool(config.get("use_adaptive_embedding", False)) or str(config.get("adaptive_embedding_fusion")) != "concat":
-        raise ValueError("road_dow_tod needs a concatenated adaptive embedding")
-    if str(config.get("pretrain_id_axis") or "none") != "none":
-        raise ValueError("road_dow_tod is a separate-TOD/DOW Adaptive32 variant; pretrain_id_axis must be none")
-    if not bool(config.get("use_tod", False)) or not bool(config.get("use_dow", False)):
-        raise ValueError("road_dow_tod keeps the independent TOD and DOW tables")
-    if not bool(config.get("use_node_embedding", False)):
-        raise ValueError("road_dow_tod keeps the independent road table")
-    if int(config.get("steps_per_day", 288)) != 288 or int(config.get("input_window", 0)) != 12:
-        raise ValueError("road_dow_tod expects 288 steps per day and a 12-step window")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("road_dow_tod does not combine with the inflow statistics embedding")
-    seed = config.get("identity_init_seed", 42)
-    if isinstance(seed, bool) or int(seed) < 0:
-        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
-
-
-def _validate_road_tod(config: Mapping[str, Any]) -> None:
-    """Value32 | NID16 | TOD16 | RoadTOD32, d_model 96, no day-of-week parameter or placeholder channel."""
-    if str(config.get("adaptive_embedding_index_mode", "relative_position")) != "road_tod":
-        return
-    expected = {
-        "d_model": 96, "base_embedding_dim": 64, "adaptive_embedding_dim": 32, "value_embedding_dim": 32,
-        "node_embedding_dim": 16, "tod_embedding_dim": 16, "dow_embedding_dim": 0,
-        "steps_per_day": 288, "input_window": 12, "fixed_zero_tail_dim": 0,
-    }
-    wrong = {key: (config.get(key, MODEL_DEFAULTS.get(key)), value) for key, value in expected.items()
-             if int(config.get(key, MODEL_DEFAULTS.get(key)) or 0) != value}
-    if wrong:
-        raise ValueError(f"road_tod layout mismatch (got, expected): {wrong}")
-    if not bool(config.get("use_adaptive_embedding", False)) or str(config.get("adaptive_embedding_fusion")) != "concat":
-        raise ValueError("road_tod needs a concatenated adaptive embedding")
-    if str(config.get("pretrain_id_axis") or "none") != "none":
-        raise ValueError("road_tod is a separate-NID/TOD Adaptive variant; pretrain_id_axis must be none")
-    if not bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)) or not bool(config.get("use_node_embedding", False)):
-        raise ValueError("road_tod keeps the NID and TOD tables and removes the explicit DOW table (use_dow=false)")
-    if str(config.get("embedding_fusion")) != "concat" or str(config.get("embedding_dropout_scope", "base")) != "base":
-        raise ValueError("road_tod needs concat fusion and base-scope embedding dropout")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("road_tod does not combine with the inflow statistics embedding")
-    seed = config.get("identity_init_seed", 42)
-    if isinstance(seed, bool) or int(seed) < 0:
-        raise ValueError(f"identity_init_seed must be a non-negative integer, got {seed!r}")
-
-
-def _validate_zero_tail(config: Mapping[str, Any]) -> None:
-    """Independent NID32 layout: Value32 | NID32 | fixed zero 32. Only NID is learnable identity."""
-    tail = int(config.get("fixed_zero_tail_dim", 0) or 0)
-    if tail == 0:
-        return
-    expected = {
-        "d_model": 96, "base_embedding_dim": 64, "value_embedding_dim": 32, "node_embedding_dim": 32,
-        "tod_embedding_dim": 0, "dow_embedding_dim": 0, "fixed_zero_tail_dim": 32,
-        "steps_per_day": 288, "input_window": 12,
-    }
-    wrong = {key: (config.get(key, MODEL_DEFAULTS.get(key)), value) for key, value in expected.items()
-             if int(config.get(key, MODEL_DEFAULTS.get(key)) or 0) != value}
-    if wrong:
-        raise ValueError(f"fixed zero tail layout mismatch (got, expected): {wrong}")
-    if bool(config.get("use_adaptive_embedding", False)) or bool(config.get("use_tod", False)) or bool(config.get("use_dow", False)):
-        raise ValueError("a fixed zero tail replaces the adaptive, TOD and DOW tables; they must be disabled")
-    if not bool(config.get("use_node_embedding", False)):
-        raise ValueError("a fixed zero tail keeps the road (NID) table")
-    if str(config.get("pretrain_id_axis") or "none") != "none":
-        raise ValueError("fixed_zero_tail_dim needs pretrain_id_axis=none")
-    if str(config.get("embedding_fusion")) != "concat" or str(config.get("embedding_dropout_scope", "base")) != "base":
-        raise ValueError("a fixed zero tail needs concat fusion and base-scope embedding dropout")
-    if bool(config.get("use_inflow_statistics_embedding", False)):
-        raise ValueError("a fixed zero tail does not combine with the inflow statistics embedding")
-
-
 def _validate_time_layout(config: Mapping[str, Any]) -> None:
     """A–E replace the 16-d TOD+DOW block. ``tod_dow`` is the historical layout and is not checked here."""
     layout = str(config.get("time_layout") or "tod_dow")
@@ -807,9 +515,6 @@ def _validate_time_layout(config: Mapping[str, Any]) -> None:
 
 def validate_config(config: Mapping[str, Any]) -> None:
     reject_retired_config(config)
-    _validate_road_dow_tod(config)
-    _validate_road_tod(config)
-    _validate_zero_tail(config)
     _validate_time_layout(config)
     if int(config["num_layers"]) != 1:
         raise ValueError("MSTT has exactly one block")
@@ -918,33 +623,15 @@ def validate_config(config: Mapping[str, Any]) -> None:
     if str(config["embedding_fusion"]) == "concat":
         from MSTT.model.embedding import embedding_widths
 
-        axis = str(config.get("pretrain_id_axis") or "none")
-        if axis == "none":
-            if str(config.get("staged_id_stage") or "none") != "none":
-                raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
-            embedding_widths(
-                "concat",
-                base_dim,
-                config["value_embedding_dim"],
-                config["node_embedding_dim"],
-                config["tod_embedding_dim"],
-                config["dow_embedding_dim"],
-                time_dim=16 if str(config.get("time_layout") or "tod_dow") != "tod_dow" else 0,
-            )
-        elif axis == "staged_nid_tid":
-            _validate_staged_identity(config, base_dim)
-        elif axis == "road_week":
-            _validate_joint_identity(config, base_dim)
-        else:
-            if str(config.get("staged_id_stage") or "none") != "none":
-                raise ValueError("staged_id_stage requires pretrain_id_axis=staged_nid_tid")
-            _validate_identity_pretrain(config, base_dim)
-    elif str(config.get("pretrain_id_axis") or "none") == "staged_nid_tid":
-        _validate_staged_identity(config, base_dim)
-    elif str(config.get("pretrain_id_axis") or "none") == "road_week":
-        raise ValueError("road_week requires embedding_fusion=concat")
-    elif str(config.get("pretrain_id_axis") or "none") != "none":
-        _validate_identity_pretrain(config, base_dim)
+        embedding_widths(
+            "concat",
+            base_dim,
+            config["value_embedding_dim"],
+            config["node_embedding_dim"],
+            config["tod_embedding_dim"],
+            config["dow_embedding_dim"],
+            time_dim=16 if str(config.get("time_layout") or "tod_dow") != "tod_dow" else 0,
+        )
     level = config.get("monitor_level", 0)
     if isinstance(level, bool) or int(level) not in (0, 4):
         raise ValueError(f"resolved monitor_level must be 0 or 4, got {level!r}")
@@ -1004,47 +691,8 @@ _CONSERVATION_TASKS = frozenset({"All2All", "AllSpC2All"})
 
 
 def validate_tsf_mode(config: Mapping[str, Any], task: TaskSpec | None = None) -> None:
-    """``flow_stock_parallel`` is the 12→1 four-state projected reconstruction only.
-
-    Without ``task``, the checks are the ones stored on the flat config. ``train.py``
-    passes the task before it claims a GPU.
-    """
-    mode = str(config.get("tsf_mode") or "shared")
-    if mode not in {"shared", "flow_stock_parallel"}:
-        raise ValueError(f"tsf_mode must be 'shared' or 'flow_stock_parallel', got {mode!r}")
-    if mode == "shared":
-        return
-    reasons = []
-    if int(config.get("input_window") or 0) != 12:
-        reasons.append(f"input_window={config.get('input_window')!r}, need 12")
-    if str(config.get("target_mode") or "last-observed-step") != "last-observed-step":
-        reasons.append(f"target_mode={config.get('target_mode')!r}, need 'last-observed-step'")
-    if int(config.get("forecast_horizon") or 0) != 0:
-        reasons.append("forecast_horizon must stay 0")
-    if str(config.get("conservation_mode") or "none") != "projected":
-        reasons.append(f"conservation_mode={config.get('conservation_mode')!r}, need 'projected'")
-    if bool(config.get("joint_obs_lower_bound", False)):
-        reasons.append("joint_obs_lower_bound")
-    if bool(config.get("tsf_io_gate", False)):
-        reasons.append("tsf_io_gate")
-    if bool(config.get("road_class_routing_enabled", False)) or any(
-        bool(config.get(key, False)) for key in (
-            "road_class_expert_value", "road_class_expert_ffn", "road_class_expert_head",
-        )
-    ):
-        reasons.append("road-class experts")
-    if str(config.get("pretrain_id_axis") or "none") != "none" or str(config.get("staged_id_stage") or "none") != "none":
-        reasons.append("identity pretraining or staged training")
-    if task is not None:
-        if task.name not in {"All2All", "AllSpC2All"}:
-            reasons.append(f"task {task.name}, need All2All or AllSpC2All")
-        if task.output_channels != STATE_CHANNELS:
-            reasons.append(f"outputs {list(task.output_channels)}, need {list(STATE_CHANNELS)}")
-    if reasons:
-        raise ValueError(
-            "flow_stock_parallel only supports All2All/AllSpC2All 12→1 four-state projected reconstruction; "
-            "refusing " + ", ".join(reasons)
-        )
+    if config.get("tsf_mode", "shared") != "shared":
+        raise ValueError("only the shared TSF remains supported")
 
 
 def validate_conservation_task(config: Mapping[str, Any], task: TaskSpec) -> None:
@@ -1182,6 +830,13 @@ def reject_retired_config(saved: Mapping[str, Any]) -> None:
             if isinstance(inner, Mapping):
                 sources.append(inner)
     for source in sources:
+        for key, value in (("pretrain_id_axis", "none"), ("staged_id_stage", "none"),
+                           ("tsf_mode", "shared"), ("fixed_zero_tail_dim", 0),
+                           ("adaptive_embedding_index_mode", "relative_position")):
+            if source.get(key, value) != value:
+                raise ValueError(f"retired layout {key}={source[key]!r}")
+        if source.get("observation_mode", "full") not in ("full", "prior"):
+            raise ValueError("unsupported observation mode")
         layout = source.get("attention_layout")
         if layout is not None and str(layout) != "factorized_ts":
             raise ValueError(

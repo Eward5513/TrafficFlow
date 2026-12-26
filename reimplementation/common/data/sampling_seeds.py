@@ -127,13 +127,13 @@ def _equal_in_chunks(left, right, rows: int = 256) -> bool:
     return True
 
 
-def iter_sampling_loaders(loader):
+def iter_sampling_loaders(loader, *, seeds=SAMPLING_SEEDS):
     """Retain the seed42 loader; create and release each additional CPU dataset."""
     from reimplementation.common.data.state_windows import AlignedStateWindowDataset
     base = loader.dataset
     root = sampling_root_from_window(base.data_root)
     import numpy as np
-    for seed in SAMPLING_SEEDS:
+    for seed in seeds:
         path = sampling_window_root(root, seed)
         if path.absolute() == Path(base.data_root).absolute():
             yield seed, loader

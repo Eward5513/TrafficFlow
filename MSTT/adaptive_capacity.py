@@ -1,19 +1,13 @@
-"""Adaptive-capacity and inflow-heterogeneity experiment matrix.
-
-Twenty-four runs: six structures times four fluctuation frequencies. The 64-d
-adaptive control is the finished reference and is not trained again.
-"""
+"""Read-only group and reference helpers for the historical capacity audit and its callers."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 REFERENCE_EXPERIMENT = "state_aux_gate_d128_projected_all"
 REFERENCE_CONFIG = Path(__file__).resolve().parent / "configs" / "all_sp_c_state_aux_gate_d128_projected_all.json"
-CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "adaptive_capacity_heterogeneity"
 REFERENCE_RUNS = {
     "30min": "20261117T144759_1e0955e2",
     "1h": "20261117T144759_4361df93",
@@ -161,23 +155,6 @@ def build_group_config(group: str, *, statistics_path: str = "", statistics_sha2
     return config
 
 
-def config_sha256(config: dict[str, Any]) -> str:
-    body = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
-
-
-def write_configs(directory: Path | None = None, *, statistics_path: str = "", statistics_sha256: str = "") -> list[Path]:
-    destination = Path(directory or CONFIG_DIR)
-    destination.mkdir(parents=True, exist_ok=True)
-    written = []
-    for group in ("A", "B", "C", "D", "E", "F"):
-        config = build_group_config(group, statistics_path=statistics_path, statistics_sha256=statistics_sha256)
-        path = destination / GROUPS[group]["config_name"]
-        path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        written.append(path)
-    return written
-
-
 def unauthorized_changes(reference: dict[str, Any], config: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
     """Keys whose values differ and were not part of the capacity design."""
     changes = {}
@@ -210,7 +187,3 @@ def build_jobs() -> list[dict[str, str]]:
     if len(jobs) != 24 or len({job["job_key"] for job in jobs}) != 24:
         raise RuntimeError("the capacity queue must contain 24 distinct jobs")
     return jobs
-
-
-def job_key(experiment_id: str, dataset_id: str, model_seed: int = 42, sampling_seed: int = 42) -> str:
-    return f"{experiment_id}|{dataset_id}|{int(model_seed)}|{int(sampling_seed)}"

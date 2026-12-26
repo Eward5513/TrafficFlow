@@ -14,6 +14,8 @@ from typing import Mapping
 
 import numpy as np
 
+from MSTT.reconstruction.protocol import guard_archive
+
 ARCHIVE_PROTOCOL = "chunked_monitor_v1"
 REQUIRED_FIELDS = (
     "pred_raw",
@@ -92,6 +94,8 @@ def _row_count(array) -> int:
 
 def verify_npz(path: Path, *, seed: int, count: int, day_index: np.ndarray | None = None) -> None:
     path = Path(path)
+    if path.name == "test.npz":
+        guard_archive(path)
     if not path.is_file() or path.stat().st_size == 0:
         raise ArchiveError(f"seed {seed} archive is missing or empty: {path}")
     with np.load(path) as payload:
@@ -147,6 +151,7 @@ def monitor_archives_ok(
     checkpoint_sha: str,
     counts: Mapping[str, int] | None = None,
     allow_legacy: bool = False,
+    test_seeds: list[int] | None = None,
 ) -> tuple[bool, str]:
     """True only when validation and test each have every seed, with fields, counts, and this checkpoint.
 
@@ -154,10 +159,11 @@ def monitor_archives_ok(
     and window indexes are still checked; only the checkpoint identity is unavailable.
     """
     run_dir = Path(run_dir)
+    guard_archive(run_dir)
     try:
         for split in ("validation", "test"):
             found: list[int] = []
-            for seed in seeds:
+            for seed in (test_seeds if split == "test" and test_seeds else seeds):
                 path = run_dir / "predictions" / f"seed_{int(seed)}" / f"{split}.npz"
                 if not path.is_file() or path.stat().st_size == 0:
                     return False, f"{split} seed {seed} archive is missing or empty"

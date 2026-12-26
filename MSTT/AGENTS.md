@@ -14,12 +14,17 @@ disagree, follow the code and this file.
 
 ## Current research baseline
 
-The default research parent and control is Temporal Mix E, time-decomposition
-group E. The label `E` in `MSTT/run_time_decomposition.py` means this layout.
-It is not a road-class expert (`configs/road_class_experts/`), not the
-mixed-normalization config `..._mixed_norm_e.json`, and not an expert arm in a
-later specialization audit. Match `experiment_id` before treating another "E"
-result as this control.
+The formal reconstruction entry is `python -m MSTT.reconstruct`. Its only
+default endpoint is four frozen TimeE roles T/H/L/R, followed by per-half
+validation fusion and a shared synchronous observation correction. See
+[README.md](README.md) and `configs/reconstruction.json`. Only explicit
+ablations may omit L or add R2. Never use an old audit score as a selector.
+Treat the whole batch as closed to test until the joint opening has been
+persisted after verified validation replay.
+
+Temporal Mix E is the parent for all four roles and the single-model
+control T. Match the full experiment identity. The remaining
+`run_time_decomposition.py` contains historical group names only.
 
 - Parent config: `MSTT/configs/time_decomposition/tod_jointhour.json`.
 - `experiment_id=state_aux_gate_tod8_jointhour8_projected_all`.
@@ -27,18 +32,13 @@ result as this control.
   reconstruction. History length 12. Node count 1406.
 - This is the research parent, not the CLI default. `configs/default.json`
   remains the program default (`d_model=128`, adaptive width 64). Do not
-  replace that file, and do not change model defaults, to make E the CLI default.
+  replace that file, and do not change model defaults, to make E the legacy CLI default.
 
-Unless the user asks for another model, dataset, or control, start a new
-experiment from this config and change only the factor under test and the
-dependencies that factor requires. Keep the rest of the structure, data
-definition, normalization, optimizer, training budget, and evaluation protocol.
-Give the new experiment its own config, experiment id, and run id. Do not edit
-the E config or overwrite an existing E result. Compare against the real E run
-on the same data, frequency, sampling seed, model seed, and metric. If that
-paired result does not exist, say so. Do not treat a different condition as
-the baseline, and do not start a replacement run. A later method that beats E
-does not replace this baseline unless the user explicitly updates this section.
+Start a new reconstruction condition from the method configuration. Preserve
+the TimeE parent, optimization and split unless the requested experiment
+explicitly changes them. Use new run and batch identities. Compare against
+T on the same dataset, frequency, sampling seeds, model seed and metric.
+Report missing controls. Do not overwrite results or start unrelated runs.
 
 `use_tod` and `use_dow` are false, and the old TOD/DOW widths are 0. Time is
 still represented by `time_layout`. E is not independent TOD8+DOW8 and not
@@ -129,7 +129,7 @@ reading and they are not the current experiment spec.
   schedulers, monitoring, and compatibility.
 - [TRAINING_RESULTS.md](TRAINING_RESULTS.md) — finished runs that are no longer
   a training path. It does not currently record Temporal Mix E metrics.
-- [README.md](README.md) — entry points. Its "default" is `configs/default.json`.
+- [README.md](README.md) — formal entry point, use and recovery.
 - Parent config `configs/time_decomposition/tod_jointhour.json`, plus
   `MSTT/time_tables.py`, `MSTT/model/embedding.py`, and `MSTT/trainer.py`.
 

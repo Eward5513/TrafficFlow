@@ -16,12 +16,14 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from MSTT.prediction_archive import ARCHIVE_PROTOCOL, ArchiveError, monitor_archives_ok, verify_npz
+from MSTT.reconstruction.protocol import active, guard, guard_archive
 
 BEST = "best_checkpoint.pt"
 LOSS = "best_by_loss_checkpoint.pt"
 LAST = "last_checkpoint.pt"
 PENDING = ("best_checkpoint.pending.pt", "best_by_loss_checkpoint.pending.pt")
 FINISHED = "training_finished.json"
+
 SEEDS = (42, 43, 44, 45, 46)
 SPLITS = ("validation", "test")
 METRIC_FILES = (
@@ -176,14 +178,14 @@ def monitoring_ok(directory: Path, config: Mapping, run_id: str | None) -> tuple
     return True, "monitoring completed"
 
 
-def _metrics_ok(base: Path, seeds: list[int]) -> tuple[bool, str]:
+def _metrics_ok(base: Path, seeds: list[int], test_seeds) -> tuple[bool, str]:
     for name in METRIC_FILES:
         body = read_object(Path(base) / name)
         if not body:
             return False, f"{base.name}/{name} is missing or empty"
         if name.endswith("_sampling_metrics.json"):
             per_seed = body.get("per_seed")
-            if not isinstance(per_seed, Mapping) or sorted(int(key) for key in per_seed) != sorted(int(s) for s in seeds):
+            if not isinstance(per_seed, Mapping) or sorted(int(key) for key in per_seed) != sorted(int(s) for s in (test_seeds if name.startswith("test_") else seeds)):
                 return False, f"{base.name}/{name} does not cover seeds {seeds}"
     return True, "ok"
 
@@ -210,6 +212,7 @@ def installable_captures(
     directory: Path, *, role: str, checkpoint_sha: str, seeds: list[int], counts: Mapping[str, int] | None,
 ) -> tuple[dict[tuple[str, int], Path], str]:
     """Same-weight captures that can be installed without a model. Empty when any seed is unusable."""
+    guard_archive(directory)
     base = Path(directory) / "_capture" / role / checkpoint_sha
     found: dict[tuple[str, int], Path] = {}
     for split in SPLITS:
@@ -249,13 +252,16 @@ def final_status(
 ) -> dict[str, Any]:
     """Missing final artifacts for a run whose training has reached its end."""
     directory = Path(directory)
+    guard_archive(directory)
+    guard(config, test=True)
     missing: dict[str, str] = {}
     stages: dict[str, str] = {}
     seeds = [int(item) for item in (meta.get("evaluation_sampling_seeds") or config.get("evaluation_sampling_seeds") or SEEDS)]
+    test_seeds = config.get("reconstruction", {}).get("panels", {}).get("test", seeds)
     chunked = uses_chunked_protocol(config)
     counts = _counts(meta, directory)
     result: dict[str, Any] = {
-        "missing": missing, "stages": stages, "seeds": seeds, "counts": counts,
+        "missing": missing, "stages": stages, "seeds": seeds, "test_seeds": test_seeds, "counts": counts,
         "checkpoint_sha": None, "loss_sha": None, "same_epoch": None, "chunked": chunked,
     }
     if not rows or not continuous(rows):
@@ -290,11 +296,11 @@ def final_status(
     sha = sha256_file(best)
     loss_sha = sha256_file(loss)
     result.update(checkpoint_sha=sha, loss_sha=loss_sha, same_epoch=same_epoch, inflow_epoch=inflow_epoch, loss_epoch=loss_epoch)
-    ok, detail = _metrics_ok(directory, seeds)
+    ok, detail = _metrics_ok(directory, seeds, test_seeds)
     stages["root_metrics"] = "ok" if ok else "missing"
     if not ok:
         missing["root_metrics"] = detail
-    ok, detail = _metrics_ok(directory / "by_loss", seeds)
+    ok, detail = _metrics_ok(directory / "by_loss", seeds, test_seeds)
     stages["loss_metrics"] = "ok" if ok else "missing"
     if not ok:
         missing["loss_metrics"] = detail
@@ -302,12 +308,12 @@ def final_status(
     stages["comparison"] = "ok" if ok else "missing"
     if not ok:
         missing["comparison"] = detail
-    ok, detail = monitor_archives_ok(directory, seeds=seeds, checkpoint_sha=sha, counts=counts, allow_legacy=not chunked)
+    ok, detail = monitor_archives_ok(directory, seeds=seeds, test_seeds=test_seeds, checkpoint_sha=sha, counts=counts, allow_legacy=not chunked)
     stages["archives_root"] = "ok" if ok else "missing"
     if not ok:
         missing["archives_root"] = detail
     if chunked and not same_epoch:
-        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, checkpoint_sha=loss_sha, counts=counts)
+        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, test_seeds=test_seeds, checkpoint_sha=loss_sha, counts=counts)
         stages["archives_loss"] = "ok" if ok else "missing"
         if not ok:
             missing["archives_loss"] = detail
@@ -347,13 +353,13 @@ def plan_steps(directory: Path, status: Mapping[str, Any]) -> dict[str, bool]:
             directory, role="inflow", checkpoint_sha=str(status["checkpoint_sha"]),
             seeds=status["seeds"], counts=status["counts"],
         )
-        steps["install_root"] = bool(found)
+        steps["install_root"] = bool(found) and status.get("test_seeds", status["seeds"]) == status["seeds"]
     if "archives_loss" in need:
         found, _detail = installable_captures(
             directory, role="by_loss", checkpoint_sha=str(status["loss_sha"]),
             seeds=status["seeds"], counts=status["counts"],
         )
-        steps["install_loss"] = bool(found)
+        steps["install_loss"] = bool(found) and status.get("test_seeds", status["seeds"]) == status["seeds"]
     steps["eval_inflow"] = "root_metrics" in need or ("archives_root" in need and not steps["install_root"])
     if same_epoch:
         steps["copy_loss"] = "loss_metrics" in need and not steps["eval_inflow"]
@@ -425,7 +431,9 @@ def assess_run(
     if directory is None or not Path(directory).exists():
         return {"phase": "absent", "reason": "run directory is absent", "missing": {}, "stages": {}}
     directory = Path(directory)
+    guard_archive(directory)
     config = read_object(directory / "resolved_config.json")
+    guard(config, test=True)
     meta = read_object(directory / "run_metadata.json")
     run_id = run_id or config.get("run_id") or meta.get("run_id")
     required = int(epochs or config.get("epochs") or meta.get("max_epochs") or 0)
@@ -448,7 +456,7 @@ def assess_run(
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
         return {
-            **base, "phase": "resume", "next_epoch": required, "missing": status["missing"],
+            **base, "phase": "finish" if active(config) else "resume", "next_epoch": required, "missing": status["missing"],
             "reason": "last checkpoint is at the final epoch; the formal final phase must run",
         }
     rows = history_rows(directory)
@@ -476,7 +484,9 @@ def accept_run(directory: Path, *, config: Mapping, rows: list[Mapping], status:
     """Write acceptance after every stage passed. Acceptance is the last write; ``completed`` follows it."""
     from reimplementation.common.utils.atomic_io import atomic_write_json
 
+    guard(config, test=True)
     directory = Path(directory)
+    guard_archive(directory)
     meta = read_object(directory / "run_metadata.json")
     sha = str(status["checkpoint_sha"])
     seeds = list(status["seeds"])
@@ -484,6 +494,7 @@ def accept_run(directory: Path, *, config: Mapping, rows: list[Mapping], status:
     if status.get("chunked"):
         atomic_write_json(directory / "archive_acceptance.json", {
             "status": "ok", "protocol": ARCHIVE_PROTOCOL, "checkpoint_sha256": sha, "seeds": seeds,
+            "test_seeds": status.get("test_seeds", seeds),
         })
         meta["archive_protocol"] = ARCHIVE_PROTOCOL
     meta.update({

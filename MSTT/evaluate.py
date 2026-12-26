@@ -57,6 +57,8 @@ def main(argv=None) -> dict:
         run_dir = run_directory(root, rate_tag(args.penetration), args.task, args.seed, load_config(None))
     run_dir = Path(run_dir).resolve()
     raw = json.loads((run_dir / "resolved_config.json").read_text(encoding="utf-8"))
+    from MSTT.reconstruction.protocol import guard
+    guard(raw, test=True)
     saved = with_legacy_defaults(raw)
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})

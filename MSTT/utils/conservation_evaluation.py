@@ -188,6 +188,11 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             raise ValueError(f"prediction {tuple(final.shape)} != target {tuple(batch['y'].shape)}")
         physical = criterion.denormalize(final)
         target = batch["y_raw"].float()
+        full = (physical, target, final, outputs.get("raw_pred"))
+        from MSTT.reconstruction.protocol import supervised
+        outputs, target = supervised(outputs, target, config)
+        final = outputs["final_pred"].float()
+        physical = criterion.denormalize(final)
         element = criterion.elementwise(final, target)
         loss_sum += float(element.double().sum())
         elements += int(element.numel())
@@ -232,6 +237,9 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             correction_count += int(correction.numel())
         samples += int(final.shape[0])
         if capture_path is not None:
+            physical, target, final, full_raw = full
+            if full_raw is not None:
+                raw_physical = criterion.denormalize(full_raw.float())
             captured["pred_raw"].append(physical.detach().float().cpu().numpy())
             captured["y_raw"].append(target.detach().float().cpu().numpy())
             captured["y_pred_normalized"].append(final.detach().float().cpu().numpy())

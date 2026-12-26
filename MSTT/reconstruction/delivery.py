@@ -1,0 +1,159 @@
+"""Training and joint products have distinct receipts. No automatic Git commits."""
+from __future__ import annotations
+
+from collections import defaultdict
+import shutil
+import time
+
+import numpy as np
+
+import data_root as dr
+import experiment_archive as ar
+import experiment_delivery as delivery
+import experiment_index as idx
+from .protocol import MODULE, control, immutable, product
+from .scheduler import log_root
+
+
+def runs(plan):
+    return [job["result_rel"] for case in plan["cases"].values() for job in case["jobs"].values()]
+
+
+def update(plan, stage, *, receipt=None, failure=None, detail=""):
+    item = idx.event("audit",[MODULE,plan["generation"],stage],plan["batch"])
+    conditions = plan["config"]
+    names = [f"{c['key']} {j['role']} {'新训练' if j['train'] else '复用'} {j['run_id']}"
+             for c in plan["cases"].values() for j in c["jobs"].values()]
+    item.update(identity=f"{MODULE} / {plan['generation']} / {stage}", code=plan["code"], time=idx.timestamp(),
+                runs=" · ".join(names), inputs=runs(plan),
+                conditions=(f"{conditions['observation_key']} 日程 {conditions['schedule_seed']} "
+                            f"验证 {conditions['validation_sampling_seeds']} 测试 {conditions['test_sampling_seeds']} "
+                            f"{conditions['variants']}"),
+                scope=delivery.public(detail or stage))
+    item.pop("failure",None)
+    if failure is not None:
+        item["failure"] = delivery.public(str(failure))[:600]
+    if receipt:
+        item["archive"] = receipt
+    idx.update(item,commit=False)
+
+
+def retry(operation, *args, **kwargs):
+    for attempt in range(3):
+        try:
+            return operation(*args,**kwargs)
+        except (TimeoutError, ConnectionError, BlockingIOError):
+            if attempt == 2:
+                raise
+            time.sleep(10*(attempt+1))
+
+
+def freeze(plan, stage):
+    root = product(plan,stage)
+    info = dict(plan=ar.identifier(plan),runs=runs(plan),stage=stage,code=plan["code"])
+    receipt = retry(ar.archive,root,root.relative_to(ar.cpu_root()),info)
+    ar.require(ar.verify(receipt)==root, stage)
+    immutable(control(plan["batch"])/(stage+"_archive.json"),receipt)
+    hashes = " ".join(k+"="+ar.sha(root/k/"manifest.json") for k in plan["cases"]) if stage=="seal" else ""
+    update(plan,stage,receipt=receipt,detail=f"完整验收 {receipt['sha256']} {hashes}")
+    return receipt
+
+
+def _fmt(value):
+    return "—" if value is None else f"{value:.7f}"
+
+
+def report(plan):
+    lines = ["# TimeE 四态重建", "", f"批次 {plan['batch']}，代码 {plan['code']}。", "",
+             "单位为辆/路/5 分钟。流入 MAE 保留真零。标准差按评估采样计算，单采样不定义。"
+             "验证行包含标定样本，测试行使用封存参数。不同采样共享真值。", "",
+             "默认终点 four 采用高低半专家与双路同步增量。带 r2 的输出只用于对照。"
+             "原生投影和同步增量保留浮点残差，R2 还可能改变净流量。"]
+    totals = defaultdict(list)
+    for key,case in plan["cases"].items():
+        folder = product(plan,"seal")/key
+        manifest = ar.read(folder/"manifest.json")
+        lines.extend(["",f"## {case['dataset_id']} · 模型 {case['model_seed']} · 训练采样 {case['train_sampling_seed']}",
+                      "",f"包 {key}，摘要 {ar.sha(folder/'manifest.json')}。", "",
+                      " | ".join(f"{k} = {v}" for k,v in manifest["params"].items()), "",
+                      "| 角色 | 训练来源 | 主轮 | 副轮 | 历史测试文件 |","|---|---|---:|---:|---|"])
+        for role,job in case["jobs"].items():
+            body = ar.read(folder/(role+".json"))
+            w = body["selection"]["winners"]
+            lines.append(f"| {role} | {job['run_id']} | {w['I']['number']} | {w['J']['number']} | "
+                         f"{'有' if body['prior_test_artifacts'] else '未见'} |")
+        for split in ("validation","test"):
+            results = ar.read(product(plan,split)/key/"scores.json")
+            lines += ["","### "+("验证拟合" if split=="validation" else "测试"), "",
+                      "| 输出 | 流入 MAE ± s | 流出 | 期初 | 期末 | 四态 | 流入 RMSE | MAPE % | WAPE % | 残差均值 | 最大 |",
+                      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+            for name, values in results["summary"].items():
+                if name.endswith(("_supervised","_raw","_Q")):
+                    continue
+                m = values["I_mae"]
+                row = [_fmt(values[k]["mean"]) for k in ("O_mae","N0_mae","N1_mae","all_mae","I_rmse",
+                                                          "I_mape_nonzero","I_wape","residual_mae")]
+                row.append(_fmt(max(v[name]["residual_max"] for v in results["per_seed"].values())))
+                lines.append(f"| {name} | {_fmt(m['mean'])} ± {_fmt(m['std'])} | "+" | ".join(row)+" |")
+                totals[(case["model_seed"],case["train_sampling_seed"],split,name)].append(m["mean"])
+            seeds = list(results["per_seed"])
+            lines += ["","| 流入 MAE | "+" | ".join(seeds)+" |","|---|"+"---:|"*len(seeds)]
+            for name in [*case["jobs"],*case["variants"]]:
+                lines.append(f"| {name} | "+" | ".join(_fmt(results["per_seed"][s][name]["I_mae"]) for s in seeds)+" |")
+            for pair,row in results["pairs"].items():
+                lines += ["",f"**{pair}** 的平均改善为 {_fmt(row['gain'])}，逐日胜平负为 "
+                          f"{row['wins']}/{row['ties']}/{row['losses']}。","",
+                          "| 日期 | 改善 | 留一日 |","|---|---:|---:|"]
+                for d,v in row["days"].items():
+                    lines.append(f"| {d} | {_fmt(v)} | {_fmt(row['leave_one_out'].get(d))} |")
+                lines += ["","| 贡献 | 全部 | 真零 | 漏观 | 已观测 |","|---|---:|---:|---:|---:|"]
+                for region, cells in row["layers"].items():
+                    lines.append(f"| {region} | "+" | ".join(_fmt(cells[k]["contribution"])
+                                 for k in ("all","zero","missed","observed"))+" |")
+    lines += ["","## 各频等权流入 MAE","","| 模型种子 | 训练采样 | 划分 | 输出 | 均值 |","|---|---|---|---|---:|"]
+    for (m,s,split,name),values in sorted(totals.items()):
+        ar.require(len(values)==len(plan["config"]["frequencies"]),name)
+        lines.append(f"| {m} | {s} | {split} | {name} | {_fmt(np.mean(values))} |")
+    lines += ["","各日道路窗点数、四态逐通道指标、配对分层分母及留日结果见各条件 scores.json。"
+              "历史对账限同源同口径的 FIX/QC，带 R2 的四模型对应 RC。未据测试成绩选型。",""]
+    return "\n".join(lines)
+
+
+def conclude(plan):
+    root = product(plan,"test")
+    batch = plan["batch"]
+    if not (root/"REPORT.md").exists():
+        immutable(root/"plan.json",plan)
+        for name in ("dispatch.json","progress.json"):
+            path = control(batch)/name
+            if path.exists():
+                shutil.copyfile(path,root/name)
+        for source in (control(batch)/"workers",log_root(batch),control(batch)/"published"):
+            if source.exists():
+                shutil.copytree(source,root/source.name,dirs_exist_ok=True)
+        ar.atomic(root/"REPORT.md",report(plan).encode())
+    manifest = ar.read(root/"opening.json")
+    item = retry(delivery.deliver,root,dr.code_root()/"analysis"/MODULE/"report"/batch/root.name,
+                 batch=batch,generation=root.name,runs=runs(plan),module=MODULE,reports=["REPORT.md"],
+                 scope="验证与测试完成，方法包 "+manifest["receipts"]["seal"]["path"]+
+                       "，开放记录 "+ar.sha(root/"opening.json"),commit=False)
+    ar.require(item["index"]=="written" and item["reports"] and ar.verify(item["archive"]) == root, item["key"])
+    return dict(key=item["key"],receipt=item["archive"],reports=item["reports"],index=item["index"])
+
+
+def verify_complete(plan, result):
+    from .bundle import package, verify_opening
+    verify_opening(plan)
+    test = product(plan,"test")
+    item = ar.read(idx.control()/(result["key"]+".json"))
+    ar.require(item["archive"] == result["receipt"] and item["reports"] == result["reports"]
+               and delivery.accepted(item), "report or index mismatch, use deliver")
+    for stage, receipt in ar.read(test/"opening.json")["receipts"].items():
+        ar.require(ar.verify(receipt) == product(plan,stage), stage)
+    for key, case in plan["cases"].items():
+        for role, job in case["jobs"].items():
+            if job["train"]:
+                receipt = ar.read(control(plan["batch"])/"published"/f"finish_{key}_{role}.json")
+            else:
+                receipt = ar.read(package(plan,case)/(role+".json"))["receipt"]
+            ar.require(ar.verify(receipt) == ar.cpu_root()/job["result_rel"], job)
