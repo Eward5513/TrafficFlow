@@ -154,7 +154,12 @@ def report(plan, scores, models, reviews, attempts, qc):
         lines.append("工作进程无失败。")
     first = next(v for v in attempts if v["ran"])
     lines += ["", f"首次完成前向并退出的是 {first['key']}，于 {first['ended']} 释放 `{first['uuid']}`，"
-              f"整批随即解除四卡限制。共 {len(reviews)} 份单模审计回执，全部通过。"]
+              "初始四卡限制随即解除。"]
+    if "gpu_limit" in qc:
+        limit = qc["gpu_limit"]
+        lines.append(f"按后续调度要求，{limit['at']} 持久登记整批并发上限 4 卡，"
+                     f"保留当时已启动的 {len(limit['retained'])} 项。此后每次新派发均核对并发数。")
+    lines.append(f"共 {len(reviews)} 份单模审计回执，全部通过。")
     return "\n".join(lines)+"\n"
 
 
@@ -215,6 +220,18 @@ def deliver(plan):
               native_residual=max(v["residual"]["maximum"] for v in native_rows),
               fusion_residual=max(r["residual"]["maximum"] for v in scores.values()
                                   for s in fusion.POINTS for r in v[s]))
+    if (root/"gpu_limit.json").exists():
+        limit = read(root/"gpu_limit.json")
+        require(limit["plan"] == identifier(plan) and limit["max_gpus"] == 4, "GPU limit identity")
+        gpu = [e for e in dispatch["exits"] if e["uuid"]]
+        require(limit["retained"] == {e["attempt"]: e["uuid"] for e in gpu
+                                      if e["started"] <= limit["at"] < e["ended"]}, "original GPU reservations")
+        for e in gpu:
+            if e["started"] > limit["at"]:
+                cards = [a["uuid"] for a in gpu if a["started"] <= e["started"] < a["ended"]]
+                require(len(cards) == len(set(cards)) <= limit["max_gpus"], "dispatch after GPU limit")
+        qc["gpu_limit"] = limit
+        immutable(source/"gpu_limit.json", limit)
     immutable(source/"summary.json", dict(plan=plan, inputs=inputs, models=models, reviews=reviews, qc=qc))
     immutable(source/"groups.json", read(work/"groups.json"))
     table(source, flat)

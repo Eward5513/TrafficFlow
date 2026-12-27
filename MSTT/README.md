@@ -189,6 +189,11 @@ python -u -m MSTT.run_h1_layer --batch "$BATCH"
 本机 `trafficflow/control/mstt_h1_layer1/<batch>/` 下的 `plan.json` 锁定输入、身份和路径。
 先核对 `controller.json`、`dispatch.json`、`progress.json`、`attempts/` 和实际进程。
 每个用卡进程继承共享物理锁。整批初始最多四卡，首次真实前向的用卡进程退出后解除上限。
+若后续要求整批最多四卡，在同一批次执行
+`python -u -m MSTT.run_h1_layer --batch "$BATCH" --limit-four`。
+该命令仅为已有批次写入 `gpu_limit.json`。已启动的任务继续运行，占卡数降至四以下才补位。
+这一上限独立于首批退出标记 `lifted`，同批重启仍有效。旧版存活控制器按主线程可用
+逻辑 CPU 数除以 4 限流，需同时将该控制器主线程限制在原有范围内的 16 个逻辑 CPU。
 检查失败日志、单独提交必要修复后，活跃控制器可通过同一命令附加 `--retry <失败尝试号>`
 解除对应隔离。若已全部退出，重新执行上述命令。按原生检查点、选轮、发布和各阶段回执续跑。
 已封存系数只读，禁止改动计划、删除共享锁或用新运行号补发布。

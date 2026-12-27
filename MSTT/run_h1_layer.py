@@ -28,6 +28,29 @@ def marker(base, stage, key):
     return base/stage/(key+".json")
 
 
+def four_card_limit(base, plan_id):
+    path = base/"gpu_limit.json"
+    if not path.exists():
+        return None
+    limit = read(path)
+    require(limit["plan"] == plan_id and limit["max_gpus"] == 4, path)
+    return limit
+
+
+def limit_four(plan):
+    """Persist a lower dispatch ceiling without changing any existing reservation or training ID."""
+    base = layer.control(plan["batch"])
+    pin = identifier(plan)
+    with ar.locked(base/"gpu_limit.lock"):
+        limit = four_card_limit(base, pin)
+        if limit is None:
+            active = read(base/"dispatch.json")["active"]
+            limit = dict(plan=pin, max_gpus=4, at=idx.timestamp(), code=idx.head(),
+                         retained={v["attempt"]: v["uuid"] for v in active.values() if v["uuid"]})
+            immutable(base/"gpu_limit.json", limit)
+    print("batch GPU ceiling", limit, flush=True)
+
+
 def check_lease(var, path):
     fd = int(os.environ[var])
     require(not path.is_symlink() and os.path.samestat(os.fstat(fd), path.stat()), path)
@@ -106,7 +129,12 @@ def worker(plan, attempt):
     key, stage = item["key"], item["stage"]
     job = plan["jobs"].get(key)
     require(item["attempt"] == attempt and item["plan"] == identifier(plan) and item["code"] == idx.head(), attempt)
-    require(read(base/"dispatch.json")["active"][key]["attempt"] == attempt, "reservation changed")
+    active = read(base/"dispatch.json")["active"]
+    require(active[key]["attempt"] == attempt, "reservation changed")
+    if stage in GPU:
+        limit = four_card_limit(base, item["plan"])
+        if limit and attempt not in limit["retained"]:
+            require(sum(bool(v["uuid"]) for v in active.values()) <= limit["max_gpus"], "GPU ceiling")
 
     def progress():
         if stage == "train":
@@ -139,6 +167,11 @@ class Queue:
         record(self.path, self.state)
 
     def release(self, key, code):
+        # Serialize both ends of the reservation interval with the live limit snapshot.
+        with ar.locked(self.base/"gpu_limit.lock"):
+            self._release(key, code)
+
+    def _release(self, key, code):
         item = self.state["active"].pop(key)
         attempt = self.base/"attempts"/item["attempt"]
         started = attempt/"started.json"
@@ -215,6 +248,12 @@ class Queue:
                     cpu.append((dataset, "test"))
         return cpu, sorted(gpu, key=lambda x: self.plan["queue"].index(x[0]))
 
+    def capacity(self):
+        cap = len(os.sched_getaffinity(0))//4
+        if not self.state["lifted"] or four_card_limit(self.base, identifier(self.plan)):
+            cap = min(cap, 4)
+        return cap
+
     def launch(self, key, stage, physical="", index="", lock=None):
         batch = self.plan["batch"]
         active = self.state["active"]
@@ -222,7 +261,7 @@ class Queue:
         if physical:
             busy = [v["uuid"] for v in active.values() if v["uuid"]]
             require(len(set(busy)) == len(busy) and physical not in busy
-                    and (self.state["lifted"] or len(busy) < 4), busy)
+                    and len(busy) < self.capacity(), busy)
         attempt = uuid.uuid4().hex
         state = self.base/"attempts"/attempt
         log = self.work/"logs"/f"{key}_{stage}_{attempt}.log"
@@ -254,9 +293,7 @@ class Queue:
         if not pending:
             return
         busy = {v["uuid"] for v in self.state["active"].values() if v["uuid"]}
-        cap = len(os.sched_getaffinity(0))//4
-        if not self.state["lifted"]:
-            cap = min(cap, 4)
+        cap = self.capacity()
         if len(busy) >= cap:
             return
         for card, info in native.devices().items():
@@ -283,7 +320,10 @@ class Queue:
                 current = native.devices()[card]
                 if not current["idle"] or current["index"] != info["index"]:
                     continue
-                self.launch(key, stage, card, info["index"], lock)
+                with ar.locked(self.base/"gpu_limit.lock"):
+                    if len(busy) >= self.capacity():
+                        return
+                    self.launch(key, stage, card, info["index"], lock)
                 busy.add(card)
                 pending.pop(0)
 
@@ -304,7 +344,7 @@ class Queue:
             done = {stage: len(list((self.base/stage).glob("*.json"))) for stage in
                     ("accepted", "published", "models", "opening", "scored", "audited")}
             record(self.base/"progress.json", dict(at=idx.timestamp(), active=list(self.live), pending_gpu=gpu,
-                   failed=self.failed, lifted=self.state["lifted"], done=done))
+                   failed=self.failed, lifted=self.state["lifted"], gpu_capacity=self.capacity(), done=done))
             if not (self.live or cpu or gpu):
                 require(not self.failed and done == dict(accepted=8, published=20, models=24, opening=8,
                         scored=8, audited=24), (self.failed, done))
@@ -339,13 +379,16 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--worker")
     group.add_argument("--retry", help="Release one diagnosed failed attempt on a live controller")
+    group.add_argument("--limit-four", action="store_true", help="Cap all further GPU launches in this batch at four")
     args = parser.parse_args()
     batch = rt.validate_task_id(args.batch)
     os.environ["TRAFFICFLOW_BATCH_ID"] = batch
     os.environ[dr.ENV_DATA_ROOT] = str(ar.cpu_root())
     layer.location(batch)
     rt.begin_task("layer1_"+batch)
-    if args.retry:
+    if args.limit_four:
+        limit_four(layer.plan_for(batch))
+    elif args.retry:
         plan = layer.plan_for(batch)
         base = layer.control(batch)
         attempt = rt.validate_task_id(args.retry)
