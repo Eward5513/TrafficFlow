@@ -167,3 +167,35 @@ python -u -m MSTT.run_timee_forecast --batch "$BATCH"
 训练采样和模型种子各为 42，验证和测试各用 42–46。训练 100 轮后先锁定两组验证赢家，
 再原生终评。训练结果逐项按原路径发布并核验，复核直接读归档的物理投影后预测。
 联合报告在 `analysis/mstt_timee_forecast/report/<batch>/v1/REPORT.md`。控制器只更新报告和索引，不提交。
+
+### GPU4 的下一片预测与第一层融合
+
+在 `exp/mstt-forecast` 工作树核对解释器、环境、CPU2 挂载源和授权设备。将
+`TRAFFICFLOW_CPU2_MOUNT_SOURCE` 设为核实过的 NFS 导出源。首次启动使用唯一的短 `BATCH`，
+恢复时沿用同一批次。入口在进程内将输入根指向 CPU2 挂载，保持本机的调度和物理 UUID 锁目录。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+python -u -m MSTT.run_h1_layer --batch "$BATCH"
+```
+
+固定复用 `v1_timeeh1_20261226T1616_55ff3d21a` 的八套已发布 base_h1 视图和
+5%–15% 的四个 T。按原交付索引和 CPU2 回执验收，不重新备数。两个区间、每个频率独立训练
+`timee_forecast_h1_high703`、`timee_forecast_h1_low703`，5%–35% 还要训练
+`timee_forecast_h1_direct`。三者整网前向并保存完整预测。H/L 在训练期道路分组的高/低半区
+计算目标与选轮指标。每条件锁定主权重后，以五次验证采样分别标定高低半区两个流入系数。
+验证回放通过后才允许读取对应的测试预测。四态共用各自半区系数，止于线性融合。
+
+本机 `trafficflow/control/mstt_h1_layer1/<batch>/` 下的 `plan.json` 锁定输入、身份和路径。
+先核对 `controller.json`、`dispatch.json`、`progress.json`、`attempts/` 和实际进程。
+每个用卡进程继承共享物理锁。整批初始最多四卡，首次真实前向的用卡进程退出后解除上限。
+检查失败日志、单独提交必要修复后，活跃控制器可通过同一命令附加 `--retry <失败尝试号>`
+解除对应隔离。若已全部退出，重新执行上述命令。按原生检查点、选轮、发布和各阶段回执续跑。
+已封存系数只读，禁止改动计划、删除共享锁或用新运行号补发布。
+
+CPU2 暂存由 `task_runtime.task_dir("layer1_"+BATCH)` 定位，含 `logs/`、`inputs/`、
+`models/`、`joint/`。训练单独以各自 run_id 暂存、发布、原位校验。输入验收与单模审计
+分别位于对应实验的 `audit/mstt_h1_layer1_data/`、`audit/mstt_h1_layer1_native/`。
+联合原件位于结果根的 `audits/mstt_h1_layer1/<batch>/products/report/all/v1/`。
+核对 `complete.json`、回执、索引和 `analysis/mstt_h1_layer1/report/<batch>/v1/REPORT.md`。
+控制器不提交，复审后仅单独提交本批 Markdown 交付。

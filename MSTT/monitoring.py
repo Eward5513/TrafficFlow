@@ -2945,6 +2945,9 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     run = TaskRun(config, task=saved["task"], rate=saved["penetration"], output_root=output_root, splits=("train", "validation"))
     run.run_dir = run_dir
     checkpoint = load_checkpoint(run_dir / "best_checkpoint.pt", map_location=run.device)
+    if "forecast_data" in raw:
+        from MSTT.data.base_h1 import check_checkpoint
+        check_checkpoint(checkpoint, run.config)
     assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
     model = run.build_model()
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)

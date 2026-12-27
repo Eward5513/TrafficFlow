@@ -13,9 +13,16 @@ PROGRESS = "committed_epoch.json"
 BEST = {"I": "best_checkpoint.pt", "J": "best_by_loss_checkpoint.pt"}
 
 
+def _records(cfg):
+    if "forecast_supervision" in cfg:
+        return "forecast_owner.json", "forecast_init.json", "forecast_selection.json"
+    return "owner.json", "initialization.json", "selection.json"
+
+
 def progress(root, payload):
+    owner, init, _ = _records(payload["config"])
     return dict(run_id=payload["config"]["run_id"], epoch=payload["epoch"],
-                owner=sha(root/"owner.json"), initialization=sha(root/"initialization.json"),
+                owner=sha(root/owner), initialization=sha(root/init),
                 history=identifier(payload["history"]), last=sha(root/LAST))
 
 
@@ -27,13 +34,23 @@ def mark_committed(root, payload):
 def _validate_last(root, cfg, payload):
     rows = payload["history"]
     epoch = payload["epoch"]
+    forecast = "forecast_supervision" in cfg
+    identity = "forecast_supervision" if forecast else "reconstruction"
     check_fields(payload["config"], {k:cfg[k] for k in (
-        "run_id", "result_rel", "experiment_id", "reconstruction", "model_seed", "train_sampling_seed",
+        "run_id", "result_rel", "experiment_id", identity, "model_seed", "train_sampling_seed",
         "evaluation_sampling_seeds", "epochs")}, root/LAST)
-    tag = cfg["reconstruction"]
+    if forecast:
+        from MSTT.data.base_h1 import check_checkpoint, manifest
+        check_checkpoint(payload, cfg)
+        graph = manifest(cfg["forecast_data"])["graph_sha"]
+        data = identifier(cfg["forecast_data"])
+        panel = cfg["evaluation_sampling_seeds"]
+    else:
+        tag = cfg["reconstruction"]
+        graph, data, panel = tag["graph"], tag["data"], tag["panels"]["validation"]
     check_fields(payload, dict(task=TASK, seed=cfg["model_seed"], model_seed=cfg["model_seed"],
-                 train_sampling_seed=cfg["train_sampling_seed"], evaluation_sampling_seeds=tag["panels"]["validation"],
-                 graph_sha256=tag["graph"], data_file_sha256=tag["data"],
+                 train_sampling_seed=cfg["train_sampling_seed"], evaluation_sampling_seeds=panel,
+                 graph_sha256=graph, data_file_sha256=data,
                  normalization_sha256=cfg["normalization_sha256"]), root/LAST)
     require(0 <= epoch < cfg["epochs"] and [r["epoch"] for r in rows] == list(range(epoch+1)),
             f"invalid committed history {root}")
@@ -54,12 +71,16 @@ def _validate_last(root, cfg, payload):
         candidate = installed
         if pending.is_file():
             staged = load_checkpoint(pending)
+            if forecast:
+                check_checkpoint(staged, cfg)
             if staged["epoch"] == index:
                 candidate = pending
         ck = load_checkpoint(candidate)
+        if forecast:
+            check_checkpoint(ck, cfg)
         check_fields(ck, dict(epoch=index, selection_metric_value=winner[field],
                      selection_rule="best_by_inflow" if role == "I" else "best_by_loss"), candidate)
-        check_fields(ck["config"], {k:cfg[k] for k in ("run_id","reconstruction")}, candidate)
+        check_fields(ck["config"], {k:cfg[k] for k in ("run_id", identity)}, candidate)
         require(identifier(ck["history"]) == identifier(rows[:index+1]), f"winner history mismatch {candidate}")
         weights = payload["model_state_dict"]
         require(weights.keys() == ck["model_state_dict"].keys() and
@@ -72,7 +93,8 @@ def resume_checkpoint(root, cfg):
     """Distinguish a fresh/unfinished first epoch from lost committed work before any writes."""
     meta = read(root/"run_metadata.json") if (root/"run_metadata.json").exists() else {}
     committed = int(meta.get("committed_epoch", -1))
-    require(not (root/"selection.json").exists(), f"selection already locked {root}")
+    owner, init, selection = _records(cfg)
+    require(not (root/selection).exists(), f"selection already locked {root}")
     if not (root/LAST).exists():
         evidence = [name for name in (*BEST.values(), PROGRESS, "training_finished.json",
                     "training_history.json", "training_history.csv") if (root/name).exists()]
@@ -91,7 +113,7 @@ def resume_checkpoint(root, cfg):
 
     payload = load_checkpoint(root/LAST)
     rows = _validate_last(root, cfg, payload)
-    require((root/"initialization.json").is_file() and (root/"resolved_config.json").is_file()
+    require((root/init).is_file() and (root/"resolved_config.json").is_file()
             and committed <= payload["epoch"], f"missing provenance or rolled back last {root}")
     if (root/"training_history.json").exists():
         history = read(root/"training_history.json")
@@ -105,7 +127,7 @@ def resume_checkpoint(root, cfg):
             require(old == progress(root, payload), f"changed last {root}")
         else:
             check_fields(old, dict(run_id=cfg["run_id"], epoch=payload["epoch"]-1,
-                                   initialization=sha(root/"initialization.json"), owner=sha(root/"owner.json"),
+                                   initialization=sha(root/init), owner=sha(root/owner),
                                    history=identifier(rows[:-1])), root/PROGRESS)
     else:
         require(payload["epoch"] == 0, f"missing commit receipt {root}")
@@ -127,8 +149,9 @@ def recovery_record(root, cfg, rows):
         logged = [json.loads(line) for line in stream]
     expected = [dict(stage="epoch", task=cfg["task"], rate=cfg["penetration"], **row) for row in rows]
     require(identifier(logged) == identifier(expected), f"epoch log differs from committed history {root}")
-    return {name:sha(root/name) for name in (LAST, PROGRESS, "initialization.json",
-            "training_finished.json", "training_log.jsonl", "training_history.csv", "owner.json")}
+    owner, init, _ = _records(cfg)
+    return {name:sha(root/name) for name in (LAST, PROGRESS, init,
+            "training_finished.json", "training_log.jsonl", "training_history.csv", owner)}
 
 
 def verify_selected(root, sealed):

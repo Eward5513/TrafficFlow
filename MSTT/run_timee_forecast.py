@@ -148,19 +148,28 @@ def gate(plan):
     return ready["datasets"]
 
 
-def configuration(plan, job):
-    binding = gate(plan)[job["dataset_id"]]["binding"]
-    h1.manifest(binding)
+def configuration(plan, job, *, binding=None):
+    if binding is None:
+        binding = gate(plan)[job["dataset_id"]]["binding"]
+    info = h1.manifest(binding)
+    check_fields(info, {k: job[k] for k in ("dataset_id", "frequency", "observation_key")}, "H1 view")
+    experiment = job.get("experiment_id", h1.EXPERIMENT)
     parent = load_config(PARENT)
     cfg = overlay_args(dict(parent), argparse.Namespace(**h1.MODE, dataset_id=job["dataset_id"],
-                       experiment_id=h1.EXPERIMENT, reference_config_path=str(PARENT.relative_to(dr.code_root()))))
+                       experiment_id=experiment, reference_config_path=str(PARENT.relative_to(dr.code_root()))))
     cfg.update(run_id=job["run_id"], result_rel=job["result_rel"], forecast_data=binding,
                batch_id=plan["batch"], schedule_seed=42, fit_sampling_seed=42, forecast_code=plan["code"])
+    if "role" in job:
+        require(experiment == h1.EXPERIMENTS[job["role"]], experiment)
+        if job["train"]:
+            cfg["forecast_supervision"] = plan["masks"][job["role"]]
+        else:
+            cfg.update(batch_id=plan["source_batch"], forecast_code=plan["source_code"])
     validate_config(cfg)
     check_fields(cfg, {k: v for k, v in parent.items() if k not in
                  {"dataset_id", "sampling_root", "data_root", "experiment_id", "reference_config_path", *h1.MODE}}, PARENT)
     check_fields(cfg, dict(**h1.MODE, model_seed=42, train_sampling_seed=42, evaluation_sampling_seeds=h1.SEEDS,
-                 observation_keys=["p5_p15"], observation_mode="full", identity_init_seed=42,
+                 observation_keys=[job["observation_key"]], observation_mode="full", identity_init_seed=42,
                  adaptive_embedding_index_mode="relative_position", monitor_level=4, joint_obs_lower_bound=False,
                  road_class_routing_enabled=False), "effective TimeE config")
     require("reconstruction" not in cfg and task_spec(TASK).baseline_leaf == "in_all_sp_c__out_all", TASK)
@@ -193,10 +202,10 @@ def phase(plan, job):
     return "train"
 
 
-def native(plan, job, stage):
+def native(plan, job, stage, *, cfg=None):
     from MSTT.trainer import train_task, finalize_run
     from MSTT.train import mstt_locations, resolve_output_root
-    cfg = configuration(plan, job)
+    cfg = configuration(plan, job) if cfg is None else cfg
     tag = job["observation_key"]
     places = mstt_locations(cfg, TASK, tag, resolve_output_root(cfg))
     require(places["temp_run"] == temp(job) and not places["official_run"].exists()
@@ -209,19 +218,22 @@ def native(plan, job, stage):
         train_task(cfg, task=TASK, rate=tag, output_root=places["write_base"])
     else:
         saved = read(temp(job)/"resolved_config.json")
-        check_fields(saved, {k: cfg[k] for k in ("run_id", "forecast_data", "batch_id", "result_rel", *h1.MODE)}, job)
+        check_fields(saved, {k: cfg[k] for k in ("run_id", "forecast_data", "batch_id", "result_rel",
+                                                 "dataset_id", "experiment_id", "observation_keys", *h1.MODE)}, job)
+        require(saved.get("forecast_supervision") == cfg.get("forecast_supervision"), "finish mask changed")
         finalize_run(temp(job), device="cpu" if stage == "finish_cpu" else "cuda:0")
 
 
-def publish(plan, job):
+def publish(plan, job, *, logs=None):
     from MSTT.train import _mstt_contract
     batch, rel = plan["batch"], job["result_rel"]
     final = rt.official_result(rel)
     if not final.exists():
         _mstt_contract(temp(job))
-        logs = work(batch)/"logs"
-        for path in sorted(logs.glob(job["frequency"]+"_*.log")):
-            if not path.name.startswith(job["frequency"]+"_publish_"):
+        logs = logs or work(batch)/"logs"
+        key = job.get("key", job["frequency"])
+        for path in sorted(logs.glob(key+"_*.log")):
+            if not path.name.startswith(key+"_publish_"):
                 ar.atomic(temp(job)/"process_logs"/path.name, path.read_bytes())
         rt.publish_result(job["run_id"], rel, contract=_mstt_contract, cleanup=False)
         receipt = rt.read_publish_status(job["run_id"])["training_archive"]
@@ -229,8 +241,10 @@ def publish(plan, job):
         _mstt_contract(final)
         receipt = delivery.register_training(final, batch)["archive"]
     require(ar.verify(receipt) == final, rel)
-    immutable(control(batch)/"published"/(job["frequency"]+".json"), receipt)
+    if "role" not in job:
+        immutable(control(batch)/"published"/(job["frequency"]+".json"), receipt)
     print("published and verified", receipt, flush=True)
+    return receipt
 
 
 def worker(plan, attempt):

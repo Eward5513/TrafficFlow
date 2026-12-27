@@ -19,6 +19,7 @@ from MSTT.reconstruction.protocol import check_fields
 from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels, load_calendar
 
 EXPERIMENT = "timee_forecast_h1_direct"
+EXPERIMENTS = dict(T=EXPERIMENT, H="timee_forecast_h1_high703", L="timee_forecast_h1_low703")
 MODE = dict(target_mode="next-observed-step", forecast_horizon=1, forecast_sample_protocol=BASE_PROTOCOL,
             forecast_input_source=PARTIAL_SOURCE, reconstructor_run_id="")
 FREQUENCIES = ("30min", "1h", "2h", "day")
@@ -86,15 +87,55 @@ def manifest(binding):
     return info
 
 
+def supervision(role, edges, classes, table_sha):
+    """Keep the training role separate from the shared, published data binding."""
+    from MSTT.data.road_flow_classes import DEFINITION
+
+    classes = np.asarray(classes, dtype="<i2")
+    require(len(set(edges)) == 1406 and classes.shape == (1406,)
+            and np.bincount(classes).tolist() == [421, 282, 281, 422], "road axis")
+    mask = {"H": classes >= 2, "L": classes < 2, "T": np.ones(1406, bool)}[role]
+    return dict(role=role, definition=DEFINITION, table_sha256=table_sha,
+                edge_ids_sha256=identifier(edges), class_sha256=digest(classes),
+                mask_sha256=digest(mask), indices=np.flatnonzero(mask).tolist())
+
+
+def supervised_roads(cfg):
+    tag = cfg.get("forecast_supervision")
+    return len(tag["indices"]) if tag else cfg["num_nodes"]
+
+
+def completion_metadata(cfg):
+    """Override the common metadata writer's current-step default, also on finish-only recovery."""
+    info = manifest(cfg["forecast_data"])
+    return dict(**MODE, forecast_data=cfg["forecast_data"], source_sample_counts=info["counts"],
+                data_file_sha256=identifier(cfg["forecast_data"]), state_normalization_sha256=info["normalization_sha"],
+                split_manifest_sha256=info["metadata"]["shared/split_manifest.json"],
+                **{k: cfg[k] for k in ("dataset_id", "experiment_id", "model_seed", "train_sampling_seed",
+                                       "forecast_supervision", "physical_definition_version")})
+
+
 def bind(run):
     cfg = run.config
     binding = cfg["forecast_data"]
-    check_fields(cfg, dict(**MODE, experiment_id=EXPERIMENT, dataset_id=binding["dataset_id"],
+    tag = cfg.get("forecast_supervision")
+    role = tag["role"] if tag else "T"
+    check_fields(cfg, dict(**MODE, experiment_id=EXPERIMENTS[role], dataset_id=binding["dataset_id"],
+                           observation_keys=[run.rate], observation_mode="full", chunked_eval=True,
+                           conservation_mode="projected", projection_supervision="all",
                            train_sampling_seed=42, model_seed=42, evaluation_sampling_seeds=SEEDS,
                            time_layout="tod_jointhour", window_storage="mapped",
                            input_normalization_mode="zscore"), "TimeE forecast")
-    require(run.task.name == "AllSpC2All" and run.rate == KEYS[0] and "reconstruction" not in cfg, run.task)
+    require(run.task.name == "AllSpC2All" and run.rate in KEYS and "reconstruction" not in cfg, run.task)
     info = manifest(binding)
+    require(info["dataset_id"] == f"variable_{info['frequency']}_{run.rate}", binding)
+    if tag:
+        from MSTT.data.road_flow_classes import default_class_path, load_road_classes
+
+        table = load_road_classes(default_class_path(), expected_sha256=tag["table_sha256"])
+        require(table["road_ids"] == info["edges"]
+                and tag == supervision(role, info["edges"], table["road_class_id"], table["sha256"]),
+                "H1 training mask changed")
     check_fields(info, dict(days=run.package["days"], counts=run.package["sample_counts"],
                             normalization_sha=run.package["state_normalization_sha256"],
                             graph_sha=run.graph_info["graph_sha256"], edges=run.graph_info["node_ids"],
@@ -113,10 +154,18 @@ def check_checkpoint(payload, config):
         return
     fields = ("forecast_data", "forecast_sample_counts", "dataset_id", "run_id", "result_rel",
               "experiment_id", "model_seed", "train_sampling_seed", "evaluation_sampling_seeds",
-              "calendar_sha256", "day_type_sha256", *MODE)
+              "calendar_sha256", "day_type_sha256", "observation_keys", "batch_id",
+              "schedule_sha256", "normalization_sha256", "forecast_code", *MODE)
+    require(config.get("forecast_supervision") == payload["config"].get("forecast_supervision"),
+            "H1 checkpoint supervision mismatch")
     check_fields(payload["config"], {k: config[k] for k in fields}, "forecast checkpoint")
+    rate, = config["observation_keys"]
+    role = config.get("forecast_supervision", {}).get("role", "T")
+    require(rate in KEYS and config["dataset_id"].endswith("_"+rate)
+            and config["experiment_id"] == EXPERIMENTS[role], "H1 checkpoint role")
     check_fields(payload, dict(data_file_sha256=identifier(config["forecast_data"]), task="AllSpC2All",
-                               model_parameter_count=699464, penetration_rate=KEYS[0]), "forecast identity")
+                               model_parameter_count=699464, penetration_rate=rate,
+                               normalization_sha256=config["normalization_sha256"]), "forecast identity")
 
 
 def _mapped_input(path, key):
@@ -255,7 +304,9 @@ def record_initialization(run, model):
     require(model.parameter_count() == 699464 and tables == shapes("tod_jointhour"), tables)
     immutable(run.run_dir/"forecast_init.json", dict(
         run_id=run.config["run_id"], model_seed=run.seed, identity_init_seed=run.config["identity_init_seed"],
-        parameter_count=model.parameter_count(), tables=tables, supervised_roads=run.num_nodes,
+        parameter_count=model.parameter_count(), tables=tables, supervised_roads=supervised_roads(run.config),
+        **(dict(forward_roads=run.num_nodes, supervision=run.config["forecast_supervision"])
+           if "forecast_supervision" in run.config else {}),
         train_data=run.data_file_sha256, from_scratch=True,
         parameters={k: digest(v.detach().cpu().numpy()) for k, v in model.named_parameters()}))
 
@@ -290,6 +341,11 @@ def lock_selection(directory, cfg, history, inflow, loss):
 
     require([r["epoch"] for r in history] == list(range(100)), "incomplete H1 training")
     selected = dict(run_id=cfg["run_id"], forecast_sha256=identifier(cfg["forecast_data"]))
+    if "forecast_supervision" in cfg:
+        from MSTT.reconstruction.checkpoints import recovery_record
+
+        selected.update(supervision_sha256=identifier(cfg["forecast_supervision"]),
+                        recovery=recovery_record(directory, read(directory/"resolved_config.json"), history))
     for name, checkpoint, field in (("best_checkpoint.pt", inflow, "selection_value"),
                                     ("best_by_loss_checkpoint.pt", loss, "val_objective_loss")):
         check_checkpoint(checkpoint, cfg)

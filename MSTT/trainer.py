@@ -307,6 +307,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         diff["inflow_statistics_sha256"] = (stored_stats_sha, requested_stats_sha)
     if stored.get("forecast_data") != config.get("forecast_data"):
         raise ReimplementationError("forecast data binding changed")
+    if stored.get("forecast_supervision") != config.get("forecast_supervision"):
+        raise ReimplementationError("forecast responsibility changed")
     for key in ("forecast_horizon", "forecast_sample_protocol", "forecast_input_source", "reconstructor_run_id"):
         stored_value = stored.get(key, 0 if key == "forecast_horizon" else "")
         requested_value = config.get(key, 0 if key == "forecast_horizon" else "")
@@ -757,6 +759,10 @@ class TaskRun:
                 }
                 if "forecast_data" in self.config:
                     identity["forecast_sha256"] = base_h1.identifier(self.config["forecast_data"])
+                if "forecast_supervision" in self.config:
+                    identity.update(supervision_sha256=base_h1.identifier(self.config["forecast_supervision"]),
+                                    dataset_id=self.config["dataset_id"], observation_key=self.rate,
+                                    role=self.config["forecast_supervision"]["role"])
                 write_identity(capture, identity)
                 packed.update(identity)
             metrics["loss_name"] = self.criterion.describe()
@@ -883,7 +889,27 @@ def validation_seed_report(packed: Mapping[str, Any]) -> dict[str, dict[str, Any
             "inflow_mae": None if inflow is None else float(inflow),
             "sample_count": None if count is None else int(count),
         }
+        if "supervised_inflow_count" in metrics:
+            extracted[str(seed)]["supervised_inflow_count"] = int(metrics["supervised_inflow_count"])
     return extracted
+
+
+def _check_winner_panel(packed, row, role, cfg):
+    seeds = validation_seed_report(packed)
+    if "forecast_data" in cfg:
+        if set(seeds) != set(map(str, base_h1.SEEDS)):
+            raise ReimplementationError(f"incomplete {role} validation panel")
+        for values in seeds.values():
+            if values["sample_count"] != base_h1.COUNTS["validation"] or (
+                "forecast_supervision" in cfg and
+                values.get("supervised_inflow_count") != values["sample_count"] * base_h1.supervised_roads(cfg)
+            ):
+                raise ReimplementationError(f"{role} validation denominator changed")
+    for seed, values in seeds.items():
+        for key in ("inflow_mae", "objective_loss"):
+            gap = abs(values[key] - row[f"validation_seed_{seed}_{key}"])
+            if not math.isfinite(gap) or gap > 2e-5:
+                raise ReimplementationError(f"{role} seed {seed} {key} gap {gap}")
 
 
 def commit_epoch_checkpoints(
@@ -910,7 +936,7 @@ def commit_epoch_checkpoints(
     for path, body in staged:
         save_checkpoint(path, body)
     save_checkpoint(run_dir / "last_checkpoint.pt", payload)
-    if reconstruction.active(payload.get("config", {})):
+    if reconstruction.active(payload.get("config", {})) or "forecast_supervision" in payload["config"]:
         from MSTT.reconstruction.checkpoints import mark_committed
         mark_committed(run_dir, payload)
     if inflow_payload is not None:
@@ -966,7 +992,8 @@ def _check_reloaded_metric(name: str, observed: float, expected: float) -> None:
 
 def release_resume_files(run_dir: Path) -> None:
     """A finished format-2 directory keeps the two winners and drops the resume file."""
-    if reconstruction.active(_read_json_object(run_dir / "resolved_config.json")):
+    config = _read_json_object(run_dir / "resolved_config.json")
+    if reconstruction.active(config) or "forecast_supervision" in config:
         return
     for name in ("last_checkpoint.pt", PENDING_INFLOW_FILE, PENDING_LOSS_FILE):
         path = Path(run_dir) / name
@@ -1163,7 +1190,7 @@ def train_step(
             monitor.hold_road_expert_preclip(model)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
-            if reconstruction.active(run.config) and not math.isfinite(norm):
+            if (reconstruction.active(run.config) or "forecast_supervision" in run.config) and not math.isfinite(norm):
                 raise ReimplementationError("non-finite role gradient")
             if math.isfinite(norm) and norm > 0.0:
                 scale = min(1.0, float(clip) / (norm + 1e-6))
@@ -1474,11 +1501,7 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
             if reconstruction.active(cfg) or "forecast_data" in cfg:
                 row = expected_inflow if role == "inflow" else expected_loss
-                for seed, values in validation_seed_report(validation_packed).items():
-                    for key in ("inflow_mae","objective_loss"):
-                        gap = abs(values[key] - row[f"validation_seed_{seed}_{key}"])
-                        if not math.isfinite(gap) or gap > 2e-5:
-                            raise ReimplementationError(f"{role} seed {seed} {key} gap {gap}")
+                _check_winner_panel(validation_packed, row, role, cfg)
             if role == "inflow" and applicable:
                 _check_reloaded_metric("inflow_mae", float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
             if role == "by_loss":
@@ -1580,9 +1603,10 @@ def train_task(
 ) -> dict[str, Any]:
     reconstruction.guard(config, train=True)
     formal = reconstruction.active(config)
+    guarded = formal or "forecast_supervision" in config
     if not formal and config.get("observation_mode") == "prior":
         raise ReimplementationError("history prior training requires MSTT.reconstruct")
-    if formal and (overwrite or resume is not None):
+    if guarded and (overwrite or resume is not None):
         raise ReimplementationError("formal training resumes only its own last checkpoint")
     config = canonical_normalization_config(dict(config))
     validate_config(config)
@@ -1605,11 +1629,7 @@ def train_task(
             raise ReimplementationError("cannot overwrite a different conservation mode; use an independent output root")
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
-    if formal:
-        from MSTT.reconstruction.checkpoints import resume_checkpoint, mark_committed
-        # Decide before writing normalization, initialization, history or monitor files.
-        committed = resume_checkpoint(planned_dir, config)
-    if not formal and run_is_complete(planned_dir) and not overwrite and resume is None:
+    if not guarded and run_is_complete(planned_dir) and not overwrite and resume is None:
         release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -1622,6 +1642,10 @@ def train_task(
     run_dir = run.run_dir
     run_dir.mkdir(parents=True, exist_ok=True)
     cfg = run.config
+    if guarded:
+        from MSTT.reconstruction.checkpoints import resume_checkpoint, mark_committed
+        # Validate both winners, mask, optimizer and RNG before any recovery writes.
+        committed = resume_checkpoint(planned_dir, cfg)
     normalization_record = run.input_normalization.record()
     if run.input_normalization.mode != ZSCORE_MODE:
         normalization_record["model_input_distribution"] = {
@@ -1650,7 +1674,7 @@ def train_task(
             identity=tag, supervised=tag["indices"], from_scratch=True, model_seed=run.seed,
             parameters={k: digest(t.detach().cpu().numpy()) for k, t in model.named_parameters()}))
     resume_path = resume
-    if formal:
+    if guarded:
         if run_dir != planned_dir:
             raise ReimplementationError(f"training location changed from {planned_dir} to {run_dir}")
         resume_path = run_dir / "last_checkpoint.pt" if committed is not None else None
@@ -1700,7 +1724,7 @@ def train_task(
     best_loss_value, best_loss_epoch = float("inf"), -1
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
-        payload = committed if formal else load_checkpoint(Path(resume_path), map_location="cpu")
+        payload = committed if guarded else load_checkpoint(Path(resume_path), map_location="cpu")
         base_h1.check_checkpoint(payload, cfg)
         reconstruction.guard(payload["config"], train=True)
         if payload["config"].get("reconstruction") != cfg.get("reconstruction"):
@@ -1755,7 +1779,7 @@ def train_task(
         history = list(payload.get("history", []))
         previous_wall_seconds = float(payload.get("cumulative_wall_seconds", sum(row["epoch_total_seconds"] for row in history)))
         _restore_rng(payload["rng_state"], train_loader)
-        if formal:
+        if guarded:
             mark_committed(run_dir, payload)
         print(f"[MSTT] resume {resume_path} at epoch {start_epoch}", flush=True)
         _write_history(run_dir, history)
@@ -1943,7 +1967,8 @@ def train_task(
 
                 if sorted(order) != list(range(len(train_loader.dataset))):
                     raise ReimplementationError("invalid training permutation")
-                expected_count = train_samples * (run.num_nodes if published_h1 else len(cfg["reconstruction"]["indices"]))
+                expected_count = train_samples * (base_h1.supervised_roads(cfg) if published_h1
+                                                  else len(cfg["reconstruction"]["indices"]))
                 if online_inflow_count != expected_count or not np.isfinite(grad_norm_max):
                     raise ReimplementationError("invalid specialist denominator or gradient")
                 if published_h1:
@@ -1963,7 +1988,7 @@ def train_task(
                     train_samples=int(train_samples),
                     validation_seeds=validation_seeds,
                 )
-            if not formal:
+            if not guarded:
                 _write_history(run_dir, history)
                 logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             inflow_text = f" val_inflow={row['val_inflow_mae']:.5f}" if "val_inflow_mae" in row else ""
@@ -1995,7 +2020,7 @@ def train_task(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
             committed_epoch = int(epoch)
-            if formal:
+            if guarded:
                 _write_history(run_dir, history)
                 logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             if patience is not None and wait >= int(patience):
@@ -2067,6 +2092,8 @@ def train_task(
         run.inflow_capture_sha = inflow_sha
         model.load_state_dict(inflow_ckpt["model_state_dict"])
         val_metrics, val_packed = run.evaluate(model, "validation", limit)
+        if published_h1:
+            _check_winner_panel(val_packed, expected_inflow, "inflow", cfg)
         if inflow_applicable:
             _check_reloaded_metric(
                 "inflow_mae", float(val_metrics["inflow_mae"]), float(expected_inflow["selection_value"]),
@@ -2091,6 +2118,8 @@ def train_task(
             run.capture_sha = _file_sha256(run_dir / BEST_BY_LOSS_FILE)
             model.load_state_dict(loss_ckpt["model_state_dict"])
             loss_val_metrics, loss_val_packed = run.evaluate(model, "validation", limit)
+            if published_h1:
+                _check_winner_panel(loss_val_packed, expected_loss, "by_loss", cfg)
             _check_reloaded_metric(
                 "objective_loss", float(loss_val_metrics["objective_loss"]),
                 float(expected_loss["val_objective_loss"]),
@@ -2176,6 +2205,8 @@ def train_task(
                 **model_reports(model),
             },
         )
+        if "forecast_supervision" in cfg:
+            metadata.update(base_h1.completion_metadata(cfg))
         metadata["total_epochs_executed"] = len(history)
         metadata["total_experiment_wall_time_sec"] += previous_wall_seconds
         for key in ("peak_gpu_memory_allocated_mb", "peak_gpu_memory_reserved_mb"):

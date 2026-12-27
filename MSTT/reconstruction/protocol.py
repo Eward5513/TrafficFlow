@@ -252,7 +252,7 @@ def guard_archive(path):
 
 
 def supervised(outputs, target, cfg):
-    tag = cfg.get("reconstruction")
+    tag = cfg.get("forecast_supervision") or cfg.get("reconstruction")
     if not tag or tag["role"] not in ("H", "L"):
         return outputs, target
     import torch

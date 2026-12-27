@@ -265,6 +265,12 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     metrics["scaled_mae"] = float(np.mean([metrics[f"{name}_mae"] / float(std[index]) for index, name in enumerate(names)]))
     metrics["mean_channel_wape"] = float(np.mean([metrics[f"{name}_wape"] for name in names]))
     metrics["sample_count"] = samples
+    if "forecast_supervision" in config:
+        from MSTT.data.base_h1 import supervised_roads
+        expected = samples * supervised_roads(config)
+        if channels[0].count != expected or elements != 4 * expected:
+            raise ValueError("H1 evaluation denominator mismatch")
+        metrics["supervised_inflow_count"] = channels[0].count
     metrics["loss"] = loss_sum / elements
     metrics["objective_loss"] = objective_sum / elements
     metrics["objective_final"] = final_sum / elements

@@ -159,6 +159,7 @@ def monitor_archives_ok(
     counts: Mapping[str, int] | None = None,
     allow_legacy: bool = False,
     test_seeds: list[int] | None = None,
+    forecast_identity: Mapping | None = None,
 ) -> tuple[bool, str]:
     """True only when validation and test each have every seed, with fields, counts, and this checkpoint.
 
@@ -187,6 +188,17 @@ def monitor_archives_ok(
                     found.append(count)
                     continue
                 identity = json.loads(identity_path.read_text(encoding="utf-8"))
+                if forecast_identity:
+                    role = "by_loss" if run_dir.name == "by_loss" else "inflow"
+                    expected = dict(forecast_identity, checkpoint_role=role)
+                    if any(identity.get(k) != v for k, v in expected.items()):
+                        return False, f"{split} seed {seed} H1 role mismatch"
+                    with np.load(path, allow_pickle=False) as z:
+                        shape = (counts[split], 1, 1406, 4)
+                        if ("history_end_slot" not in z or "day_type" not in z
+                                or any(k not in z or z[k].shape != shape for k in
+                                       ("pred_raw", "y_raw", "y_pred_normalized", "raw_pred_physical"))):
+                            return False, f"{split} seed {seed} incomplete full-road archive"
                 if str(identity.get("checkpoint_sha256")) != str(checkpoint_sha):
                     return False, f"{split} seed {seed} archive is from checkpoint {identity.get('checkpoint_sha256')}"
                 if int(identity.get("seed")) != int(seed) or str(identity.get("split")) != str(split):

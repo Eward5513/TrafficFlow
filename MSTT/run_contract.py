@@ -301,6 +301,7 @@ def final_status(
     same_epoch = int(inflow_epoch) == int(loss_epoch)
     sha = sha256_file(best)
     loss_sha = sha256_file(loss)
+    forecast_identity = None
     if "forecast_data" in config:
         from experiment_archive import identifier
         selection = read_object(directory / "forecast_selection.json")
@@ -308,6 +309,19 @@ def final_status(
                 or selection.get("forecast_sha256") != identifier(config["forecast_data"])
                 or selection.get(BEST, {}).get("sha256") != sha or selection.get(LOSS, {}).get("sha256") != loss_sha):
             raise ArchiveError("H1 checkpoint selection changed")
+        if "forecast_supervision" in config:
+            from MSTT.reconstruction.checkpoints import recovery_record
+            saved = read_object(directory/"resolved_config.json")
+            tag = config["forecast_supervision"]
+            if (saved.get("forecast_supervision") != tag or saved["run_id"] != run_id
+                    or selection.get("supervision_sha256") != identifier(tag)
+                    or selection.get("recovery") != recovery_record(directory, saved, rows)
+                    or history_rows(directory) != rows):
+                raise ArchiveError("H1 training identity or evidence changed")
+            forecast_identity = dict(run_id=run_id, dataset_id=config["dataset_id"], role=tag["role"],
+                                     observation_key=config["observation_keys"][0],
+                                     forecast_sha256=identifier(config["forecast_data"]),
+                                     supervision_sha256=identifier(tag))
     result.update(checkpoint_sha=sha, loss_sha=loss_sha, same_epoch=same_epoch, inflow_epoch=inflow_epoch, loss_epoch=loss_epoch)
     ok, detail = _metrics_ok(directory, seeds, test_seeds)
     stages["root_metrics"] = "ok" if ok else "missing"
@@ -321,12 +335,14 @@ def final_status(
     stages["comparison"] = "ok" if ok else "missing"
     if not ok:
         missing["comparison"] = detail
-    ok, detail = monitor_archives_ok(directory, seeds=seeds, test_seeds=test_seeds, checkpoint_sha=sha, counts=counts, allow_legacy=not chunked)
+    ok, detail = monitor_archives_ok(directory, seeds=seeds, test_seeds=test_seeds, checkpoint_sha=sha,
+                                     counts=counts, allow_legacy=not chunked, forecast_identity=forecast_identity)
     stages["archives_root"] = "ok" if ok else "missing"
     if not ok:
         missing["archives_root"] = detail
     if chunked and not same_epoch:
-        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, test_seeds=test_seeds, checkpoint_sha=loss_sha, counts=counts)
+        ok, detail = monitor_archives_ok(directory / "by_loss", seeds=seeds, test_seeds=test_seeds,
+                                         checkpoint_sha=loss_sha, counts=counts, forecast_identity=forecast_identity)
         stages["archives_loss"] = "ok" if ok else "missing"
         if not ok:
             missing["archives_loss"] = detail
@@ -529,4 +545,7 @@ def accept_run(directory: Path, *, config: Mapping, rows: list[Mapping], status:
     meta.pop("stage", None)
     if counts is not None:
         meta["sample_counts"] = dict(config.get("forecast_sample_counts", counts))
+    if "forecast_supervision" in config:
+        from MSTT.data.base_h1 import completion_metadata
+        meta.update(completion_metadata(config))
     atomic_write_json(directory / "run_metadata.json", meta)
