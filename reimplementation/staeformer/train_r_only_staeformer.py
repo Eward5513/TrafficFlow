@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ from reimplementation.common.evaluation import upsert_overall_summary
 from reimplementation.common.utils.atomic_io import atomic_write_json
 from reimplementation.common.utils.hashing import sha256_file
 from reimplementation.common.utils.structured_logging import JsonlLogger
-from data_root import runtime_roots, xuancheng26_model_config
+from data_root import assert_training_results_output, runtime_roots, xuancheng26_model_config
 from reimplementation.stgcn.engine import resolve_path, resolve_training_output
 from reimplementation.staeformer.engine import collect_data_info, collect_smoke_data_info, run_all_rates, run_p70_smoke
 from reimplementation.staeformer.model.staeformer import CODE_VERSION
@@ -71,6 +72,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--optimizer", type=str, default=None)
     parser.add_argument("--weight-decay", dest="weight_decay", type=float, default=None)
     parser.add_argument("--resume", type=Path, default=None)
+    parser.add_argument("--defer-publication", action="store_true",
+                        help="Leave one locked run for the controller to publish after GPU exit")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--smoke-test-only", action="store_true")
     parser.add_argument("--input-embedding-dim", dest="input_embedding_dim", type=int, default=None)
@@ -220,6 +223,25 @@ def original_hashes(project_root: Path) -> dict[str, str]:
     return {name: sha256_file(project_root / name) for name in files if (project_root / name).is_file()}
 
 
+def _controller_output(config: dict[str, Any], args: argparse.Namespace) -> Path:
+    from reimplementation.common.data.sampling_seeds import sampling_rate_dir
+    from task_runtime import mirror_official_output, official_result
+
+    locked = os.environ.get("TRAFFICFLOW_RESULT_REL")
+    if not locked or args.smoke_test_only or len(config["rates"]) != 1 or config.get("result_rel") != locked:
+        raise ReimplementationError("controller publication requires one locked official run")
+    final = sampling_rate_dir(config["output_root"], config, config["rates"][0])
+    assert_training_results_output(final, model_name="staeformer")
+    if final != official_result(locked) or final.exists():
+        raise ReimplementationError(f"refusing conflicting or published run: {final}")
+    work = mirror_official_output(final, publish=False)
+    if args.resume is not None and args.resume.resolve() != work / "last_checkpoint.pt":
+        raise ReimplementationError("resume must point to this run's last checkpoint")
+    if (work / "last_checkpoint.pt").exists() and args.resume is None:
+        raise ReimplementationError(f"existing training state requires --resume: {work}")
+    return work
+
+
 def main() -> None:
     args = parse_args()
     config = overlay(load_config(args.config), args)
@@ -230,7 +252,18 @@ def main() -> None:
         config["out_steps"] = int(config.get("output_window", 1))
     _assert_task(config)
     data_root = resolve_path(PROJECT_ROOT, config["data_root"])
-    output_root = resolve_training_output(PROJECT_ROOT, config["output_root"], model_name="staeformer")
+    if args.defer_publication:
+        output_root = _controller_output(config, args)
+        config["state_normalization"] = config["normalization"]
+        config["dataset_metadata"] = str(data_root / "state_window_manifest.json")
+        config["r_nodes"] = str(resolve_path(PROJECT_ROOT, config["r_nodes"]))
+        if config["input_type"] == "all_sp_c":
+            from reimplementation.common.data.state_windows import all_sp_c_normalization_file
+            scaler = all_sp_c_normalization_file(data_root)
+            config["all_sp_c_normalization"] = str(scaler)
+            config["all_sp_c_normalization_sha256"] = sha256_file(scaler)
+    else:
+        output_root = resolve_training_output(PROJECT_ROOT, config["output_root"], model_name="staeformer")
     protected_dirs = [
         PROJECT_ROOT / "reimplementation" / "dcrnn",
         PROJECT_ROOT / "reimplementation" / "graph_wavenet",
@@ -263,6 +296,11 @@ def main() -> None:
     data_info = collect_data_info(data_root, config, project_root=PROJECT_ROOT)
     from reimplementation.common.data.sampling_seeds import task_metadata_dir
     metadata_root = task_metadata_dir(output_root, config)
+    if args.defer_publication and metadata_root != output_root:
+        raise ReimplementationError("temporary mirror diverged from the locked run")
+    if args.resume and (metadata_root / "resolved_config.json").exists():
+        if load_config(metadata_root / "resolved_config.json") != config:
+            raise ReimplementationError("resolved config changed since the checkpoint")
     metadata_root.mkdir(parents=True, exist_ok=True)
     atomic_write_json(metadata_root / "resolved_config.json", config)
     atomic_write_json(metadata_root / "environment.json", {"code_version": CODE_VERSION, **runtime_roots()})

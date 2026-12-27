@@ -745,9 +745,8 @@ def sampling_run_results_dir(
                 return item
         raise PathLayoutError(f"result_rel conflicts with {candidate}: {rel}")
     # Include any pre-existing official leaf when the writer uses a temporary mirror.
-    if "training_results_3s" in candidate.parts and "xuancheng26" in candidate.parts:
-        start = candidate.parts.index("training_results_3s") - 1
-        absolute = output_root() / Path(*candidate.parts[start:])
+    if base.parts[-2:] == ("xuancheng26", "training_results_3s"):
+        absolute = xuancheng26_training_results_3s_root() / candidate.relative_to(base)
         if absolute != candidate and parse_canonical_run(absolute):
             choices = [(tmp, final) for tmp, final in zip(training_candidates(candidate), training_candidates(absolute))
                        if tmp.exists() or final.exists()]

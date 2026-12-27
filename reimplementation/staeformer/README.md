@@ -3,7 +3,21 @@
 PyTorch port of [STAEformer](https://github.com/XDZhelheim/STAEformer)
 (Liu et al., CIKM 2023) for the TrafficFlow R-only reconstruction task:
 
-12 five-minute observed inflow windows → full inflow at the last observed slot.
+12 five-minute observed slots → full states at the last observed slot.
+For `all_sp_c → all`, six observed channels precede TOD and DOW in the
+eight-wide projection input. The output has four states. Keep the published
+Xuancheng batch size from `xuancheng26_model_config("staeformer")`.
+The earliest minimum of the five per-sampling validation MAEs averaged
+over all states selects the checkpoint.
+
+For one controller-managed run, lock its canonical `TRAFFICFLOW_RESULT_REL`
+and pass `--defer-publication`. The worker writes a private mirror of that
+leaf. After GPU exit the controller calls `task_runtime.publish_result`
+with `mirror_task_id(official_leaf)` and the locked relative path.
+To resume training, use the same arguments and the mirror's
+`--resume .../last_checkpoint.pt`. The checkpoint stores the history,
+patience, optimizer, scheduler and random states including loader shuffle.
+Retry publication directly for completed runs.
 
 The original model concatenates feature, periodicity, and spatio-temporal
 adaptive embeddings, then runs all temporal Transformer layers before all

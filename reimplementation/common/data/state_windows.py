@@ -475,6 +475,10 @@ class AlignedStateWindowDataset(Dataset):
                     raise ReimplementationError(
                         f"{directory / input_type}.npz channels {names} != {ALL_SP_C_CHANNELS}"
                     )
+                if target_type == "all":
+                    for field in ("x", "x_raw"):
+                        if not np.array_equal(incoming[field][..., :len(CHANNELS)], outgoing[field]):
+                            raise ReimplementationError(f"{directory} {field} differs from four-state observations")
             if int(incoming["x"].shape[-1]) != input_channels:
                 raise ReimplementationError(
                     f"{directory / input_type}.npz x channels {incoming['x'].shape[-1]} != {input_channels}"

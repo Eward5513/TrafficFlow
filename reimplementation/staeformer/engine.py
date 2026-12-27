@@ -8,6 +8,7 @@ validation checkpoint, then runs official raw-scale test evaluation through
 from __future__ import annotations
 
 import hashlib
+import random
 import sys
 import time
 from reimplementation.common.data.sampling_seeds import sampling_rate_dir
@@ -55,7 +56,7 @@ from reimplementation.common.utils.checkpoint import (
     load_checkpoint,
     save_checkpoint,
 )
-from reimplementation.common.utils.hashing import sha256_file
+from reimplementation.common.utils.hashing import sha256_file, sha256_numpy
 from reimplementation.common.utils.reproducibility import seed_everything
 from reimplementation.common.utils.structured_logging import JsonlLogger
 from reimplementation.stgcn.engine import resolve_device, resolve_path
@@ -485,6 +486,12 @@ def run_single_rate(
     )
     start_epoch = 0
     best_mae = float("inf")
+    best_epoch = -1
+    best_hash = None
+    init_hash = parameter_sha256(model)
+    history: list[dict[str, Any]] = []
+    train_generator = loaders_pack["loaders"]["train"].generator
+    elapsed = 0.0
     wait = 0
     early_stop = int(config.get("early_stop", 20))
     train_hash = data_info["file_hashes"][f"{tag}/train.npz"]
@@ -504,18 +511,64 @@ def run_single_rate(
             input_channels=int(config.get("input_channels", 1)),
             output_channels=int(config.get("output_channels", 1)),
         )
+        if (payload["config"] != config or payload["normalization_sha256"] != data_info["normalization_sha256"]
+                or payload["code_version"] != CODE_VERSION or "rng" not in payload):
+            raise ReimplementationError("incompatible or incomplete STAEformer training state")
+        start_epoch = int(payload["epoch"]) + 1
+        history = payload["history"]
+        best_epoch = int(payload["best_epoch"])
+        best_mae = float(payload["best_metric"])
+        best_hash = payload["best_parameter_sha256"]
+        wait = int(payload["wait"])
+        if (not history or [row["epoch"] for row in history] != list(range(start_epoch))
+                or min(history, key=lambda row: row["val_mae"])["epoch"] != best_epoch
+                or history[best_epoch]["val_mae"] != best_mae or wait != start_epoch - 1 - best_epoch):
+            raise ReimplementationError("checkpoint history, selection or patience mismatch")
+        if best_epoch == start_epoch - 1:
+            # The last checkpoint is committed first. A crash may predate the best-file update.
+            save_checkpoint(rate_dir / "best_checkpoint.pt", payload)
+        best = load_checkpoint(rate_dir / "best_checkpoint.pt")
+        if best["epoch"] != best_epoch or best["config"] != config or best["best_metric"] != best_mae:
+            raise ReimplementationError("missing or inconsistent best checkpoint")
+        model.load_state_dict(best["model_state_dict"])
+        if parameter_sha256(model) != best_hash:
+            raise ReimplementationError("best checkpoint weights changed")
         model.load_state_dict(payload["model_state_dict"])
         optimizer.load_state_dict(payload["optimizer_state_dict"])
-        start_epoch = int(payload.get("epoch", -1)) + 1
-        best_mae = float(payload.get("best_metric", best_mae))
+        if scheduler is not None:
+            scheduler.load_state_dict(payload["scheduler_state_dict"])
+        init_hash = payload["init_parameter_sha256"]
+        elapsed = float(payload["train_wall_time_sec"])
+        rng = payload["rng"]
+        random.setstate(rng["python"])
+        np.random.set_state(rng["numpy"])
+        torch.set_rng_state(rng["torch"])
+        train_generator.set_state(rng["shuffle"])
+        if device.type == "cuda":
+            torch.cuda.set_rng_state(rng["cuda"], device)
+        del best, payload
 
-    def checkpoint_payload(epoch: int, metric: float) -> dict[str, Any]:
+    def checkpoint_payload(epoch: int) -> dict[str, Any]:
+        algo, keys, *position = np.random.get_state()
         return {
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": None if scheduler is None else scheduler.state_dict(),
             "epoch": epoch,
-            "best_metric": metric,
+            "best_metric": best_mae,
+            "best_epoch": best_epoch,
+            "wait": wait,
+            "history": history,
+            "init_parameter_sha256": init_hash,
+            "best_parameter_sha256": best_hash,
+            "train_wall_time_sec": time.perf_counter() - clock.train_start,
+            "rng": {
+                "python": random.getstate(),
+                "numpy": (algo, keys.tolist(), *position),
+                "torch": torch.get_rng_state(),
+                "shuffle": train_generator.get_state(),
+                "cuda": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+            },
             "config": dict(config),
             "penetration_rate": tag,
             "seed": seed,
@@ -526,23 +579,35 @@ def run_single_rate(
             "code_version": CODE_VERSION,
         }
 
-    history: list[dict[str, Any]] = []
     epochs = int(config.get("epochs", 300))
-    stopped_epoch = start_epoch
-    best_epoch = -1
-    init_hash = parameter_sha256(model)
+    stopped_epoch = start_epoch - 1
     param_count = trainable_parameter_count(model)
-    early_stopped = False
+    early_stopped = bool(history) and wait >= early_stop
     reset_peak_memory(device)
     clock.mark_train_start()
-    for epoch in range(start_epoch, epochs):
+    clock.train_start -= elapsed
+    clock.experiment_start -= elapsed
+    for epoch in range(start_epoch, start_epoch if early_stopped else epochs):
         stopped_epoch = epoch
         model.train()
         train_losses = []
         for batch in loaders_pack["loaders"]["train"]:
             batch = _move_batch(batch, device)
             packed = assemble_batch_payload(batch, config, **day)
-            pred = model(packed["history"].to(device), **model_kwargs_from_payload(packed, device))
+            if not history and not train_losses and config.get("input_type") == "all_sp_c":
+                def check_projection(layer, inputs):
+                    features = inputs[0]
+                    if not torch.equal(features[..., :6], batch["x"]) or features.shape[-1] != layer.in_features:
+                        raise ReimplementationError("six observed channels did not reach input_proj intact")
+                    logger.log(dict(stage="input_proj", sample_index=batch["sample_index"].tolist(),
+                                    input_shape=list(batch["x"].shape), target_shape=list(batch["y"].shape),
+                                    projected_from=list(features.shape), weight_shape=list(layer.weight.shape),
+                                    features_sha256=sha256_numpy(features.detach().cpu().numpy())))
+
+                with model.input_proj.register_forward_pre_hook(check_projection):
+                    pred = model(packed["history"].to(device), **model_kwargs_from_payload(packed, device))
+            else:
+                pred = model(packed["history"].to(device), **model_kwargs_from_payload(packed, device))
             if pred.shape != batch["y"].shape:
                 raise ReimplementationError("prediction/target shape mismatch")
             loss = criterion(pred, batch["y_raw"])
@@ -580,14 +645,20 @@ def run_single_rate(
                 "val_huber": val_huber,
             }
         )
-        save_checkpoint(rate_dir / "last_checkpoint.pt", checkpoint_payload(epoch, best_mae))
-        if val_mae < best_mae:
+        improved = val_mae < best_mae
+        if improved:
             best_mae = val_mae
             best_epoch = epoch
+            best_hash = parameter_sha256(model)
             wait = 0
-            save_checkpoint(rate_dir / "best_checkpoint.pt", checkpoint_payload(epoch, best_mae))
         else:
             wait += 1
+        state = checkpoint_payload(epoch)
+        save_checkpoint(rate_dir / "last_checkpoint.pt", state)
+        if improved:
+            save_checkpoint(rate_dir / "best_checkpoint.pt", state)
+        del state
+        atomic_write_json(rate_dir / "training_history.json", history)
         logger.log(
             {
                 "stage": "train_epoch",
@@ -613,6 +684,8 @@ def run_single_rate(
             f"best checkpoint epoch {ckpt['epoch']} != history min-val epoch {hist_best['epoch']}"
         )
     best_epoch = int(ckpt["epoch"])
+    if parameter_sha256(model) != best_hash:
+        raise ReimplementationError("reloaded parameters differ from the selected weights")
     mean_y = loss_scale(data_info["mean_y_full"])
     std_y = loss_scale(data_info["std_y_full"])
     n_his = int(config.get("in_steps", config.get("n_his", 12)))
@@ -675,6 +748,8 @@ def run_single_rate(
         clock=clock,
         extra={
             "init_parameter_sha256": init_hash,
+            "best_parameter_sha256": best_hash,
+            "best_checkpoint_sha256": sha256_file(rate_dir / "best_checkpoint.pt"),
             "code_version": CODE_VERSION,
             "data_file_sha256": train_hash,
             "normalization_sha256": data_info["normalization_sha256"],
