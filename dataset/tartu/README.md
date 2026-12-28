@@ -33,3 +33,16 @@ CPU2 原件，写入 `source.json` 和本批 `network_status.json`、`manifest.j
 `receipt.json`。回执的 `partial` 表示仍缺原网，不能据此认定 SUMO 可用。
 恢复时保留本批，设置新批次号并只运行上方标定包下载命令。按实际包内配置、
 网络和逐车记录接续 XML 核查，另行核验和登记新结果。
+
+## 8125656 v1 恢复核查
+
+补传包已在原件目录时，`acquire` 原位校验并记录复用。新批次指定首次部分交付的
+批次号，核对旧清单并保存当时的 `source.json`。仅提取三个输入、附加文件及带有
+配置注释的统计输出，保留原始相对路径。其余大文件从 ZIP 流式读取。路线比较用
+完整有序路段元组作为键，统计两侧重复次数，未完成车辆另列。
+
+```bash
+export TRAFFICFLOW_BATCH_ID=20261228T1600Z_resume
+python -B -m dataset.tartu.acquire calibration_tartu_2023-06-01.zip
+python -B -m dataset.tartu.calibration 20261228T1600Z
+```
