@@ -46,3 +46,11 @@ export TRAFFICFLOW_BATCH_ID=20261228T1600Z_resume
 python -B -m dataset.tartu.acquire calibration_tartu_2023-06-01.zip
 python -B -m dataset.tartu.calibration 20261228T1600Z
 ```
+
+`python -B -m dataset.tartu.match "$CALIBRATION"` 的参数为本批 `calibration/`
+下实际选定的代次名。结果写入新 `network/` 子目录。先核对唯一的原网成员。
+用本机 PROJ 正投影 WKT 后加网络偏移，逐点按路网厘米精度比较有序道路形状。
+无显式 shape 时用起终路口连线，另行统计车道中心线偏移。按 XML 的车道索引和
+完整 via 车道 ID 递归追踪内部连接，必须到达原指定目标车道。一种转向至少要有
+一条完整允许路径。未确认对应关系的车辆保留原车型未知，单列 passenger 条件。
+每趟按原始记录重读并复核上批行号、次数与逐日去重覆盖。明细不输出车辆编号。
