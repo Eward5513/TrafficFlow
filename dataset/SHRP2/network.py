@@ -15,7 +15,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .common import (BLOCK, CFG, atomic, check_external, csvout, describe, distribution, fetch,
-                     log, read, record, require, safe, sha, timestamp)
+                     log, read, record, require, safe, sha, snapshot, timestamp)
 
 BASE = "Chicago RDE/03 Scenarios/BasicInput/NetworkFiles/"
 GIS = "Chicago RDE/01 Clustering Analysis/Incident Data/"

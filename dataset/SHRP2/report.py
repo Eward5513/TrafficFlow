@@ -1,5 +1,5 @@
 """Chinese narrative built from the same counts as the archived tables."""
-from .common import CFG, STATES
+from .common import CFG, STATES, read
 
 
 def pct(v):
@@ -22,6 +22,7 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     all_days = groups["all"]
     blocks = []
     add = blocks.append
+    history = read(root / "recovery_history.json")
     add(f'# SHRP2 Chicago 场景 {days[0]}–{days[-1]} 的轨迹、路网与五分钟四态审计')
     add(f'批次 `{p["batch"]}`，代次 `{p["generation"]}`。{p["start"]} 至 {qc["finished"]}（UTC，科学计算）。'
         f'执行状态 **{qc["execution"]}**，完成 {len(days)}/{len(qc["planned"])} 个场景，'
@@ -44,18 +45,28 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         '提供仿真车辆的路段区间。按 CSV 逻辑记录计数，表头不占序号，首条数据为 1。每个源都读到 gzip EOF 并检查 CRC，'
         '核对压缩包处理前后摘要、解压流和落盘 CSV 的字节摘要。表中历史数来自 rowsUpdatedAt=1752008232 的先前快照。'
         '独立计数要求同版元数据和按场景分组的官方查询均成功。空缺以 — 标记。')
-    add(table(["场景", "gzip 字节", "CSV 字节", "动作", "下载日志", "历史数", "独立计数", "隔离", "完整重复", "表头异常"],
-              ((d, x["gzip"]["bytes"], x["csv"]["bytes"], x["action"], x["row_comparisons"]["log"] or "—",
+    add(table(["场景", "gzip 字节", "CSV 字节", "本代动作", "下载日志", "历史数", "独立计数", "隔离", "完整重复", "表头"],
+              ((d, x["gzip"]["bytes"], x["csv"]["bytes"], "复用" if x["action"] == "reused" else x["action"], x["row_comparisons"]["log"] or "—",
                 x["row_comparisons"]["historical"] or "—", api["counts"].get(d, "—"), stats[d]["quarantined"],
-                stats[d]["anomalies"]["duplicate"]["rows"], stats[d]["schema"]["order_changed"])
+                stats[d]["anomalies"]["duplicate"]["rows"], "异" if stats[d]["schema"]["order_changed"] else "同")
                for d, x in sorted(extracts.items()) if d in stats)))
-    if api["errors"]:
-        add("官方计数未独立完成，错误见 official.json。下载日志只能证明与本地下载记录一致。")
+    add(f'官方目录同版缓存覆盖 {len(api.get("catalog", {}))} 个场景，'
+        f'独立查询取得 {len(api["counts"])} 个场景的计数。'
+        '即使行数一致，也不能证明与服务器逐字节相同。')
+    if set(api["counts"]) != set(days):
+        add("缺少独立计数的场景为 " + "、".join(sorted(set(days)-api["counts"].keys())) +
+            "。错误见 official.json，下载日志只能证明与本地下载记录一致。")
     add(f'采用仿真分钟，出入时刻按 0.1 分钟刻度。最大偏差分别为 '
         f'{max(s["fields"]["start_time"]["0.1"]["deviation"]["max"] for s in stats.values()):.8g}、'
         f'{max(s["fields"]["end_time"]["0.1"]["deviation"]["max"] for s in stats.values()):.8g} 分钟。'
         f'舍入容差 {CFG["minute_tolerance"]} 分钟，超差原值保留并隔离。全程保留 link_tt 原精度。'
         '按时标跨度、行程时间差及模型长度交叉判断单位，公开表字段本身没有单位注释。')
+    speeds = [s["time_scale"]["kmh_if_minute"] for s in stats.values() if "time_scale" in s]
+    if speeds:
+        add(f'将每次经过对应的模型长度求和，再除以所有记录的区间时长之和，各场景折算值为 '
+            f'{min(speeds):.1f}–{max(speeds):.1f} km/h。若时标为秒则为 '
+            f'{60*min(speeds):.0f}–{60*max(speeds):.0f} km/h。量级支持分钟口径，'
+            '这项诊断假定每条记录覆盖整条模型路段，不能代替测速。')
     add(table(["场景", "末入/min", "首出/min", "时长中位/min", "P99", "最大", "零时长", "其中 tt>0", "负时长",
                "差绝对值>0.1+容差", "tt 偏离 0.01"],
               ((d, s["last_start_tick"]/10, s["first_end_tick"]/10,
@@ -66,6 +77,18 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         '标记可重叠。每场景 audit.json 记录字段分布、异常分母、例子和隔离位组合，diagnostics/ 存全部命中记录号。'
         '车辆标识始终按原文建字典，路网标识另以十进制整数文本匹配。前导零和多对一分别检查。'
         '不能排除上游导出前已丢失的标识精度。')
+    issues = [v for s in stats.values() for k,v in s["anomalies"].items() if v["quarantine"]]
+    add(f'逐行身份、列宽、空值、数值和时间有效性合计命中 {sum(v["rows"] for v in issues):,} 次。'
+        f'各场景路网 ID 规范化多对一合计 {sum(s["fields"][k]["many_to_one"] for s in stats.values() for k in ("upnode","downnode","link_id"))} 个。'
+        f'共有 {sum(s["fields"]["link_tt"]["0.1"]["above_tolerance"] for s in stats.values()):,} 条 link_tt 偏离 0.1 刻度。'
+        f'区间时长与 link_tt 差的绝对值最大 {max(s["tt_abs_delta_min"]["max"] for s in stats.values()):.3f} 分钟，'
+        '超出一刻度的差异不能都归为浮点误差。四态只取区间端点。')
+    for label, name in [("zero_with_positive_tt","零时长且 tt 为正"),("tt_discrepancy_gt_tick","差异超过一刻度及容差")]:
+        cases = [(d, s["anomalies"][label]["examples"][0]) for d,s in stats.items() if s["anomalies"][label]["examples"]]
+        if cases:
+            d, case = cases[0]
+            row = case["fields"]
+            add(f'{name}的例子见 {d} 第 {case["record"]} 条。进入 {row[4]}，退出 {row[5]}，link_tt 为 {row[6]}。')
     add("## 车辆路径")
     add('按场景和 vehid 在全文件归并。对照文件原序与按进入、退出、原序号稳定排序的结果。异常对为前终点与后起点不一致或后进入减前退出非零的并集。'
         '正时长交叠用历史最晚退出筛选并枚举全部相交对，含嵌套区间。完全同刻的先后可能有歧义。重访、原路返回和零时长单独计数，不因这些现象删除行。')
@@ -79,6 +102,18 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add(f'{sum(v["shared_ids"]>0 for v in pairs)} 对场景有完全相同的 ID 文本，单对最多 '
         f'{max((v["shared_ids"] for v in pairs), default=0):,} 个。跨场景不连接路径。'
         'vehicles.csv 提供逐车标记，positive_overlaps.csv 和 gaps_sorted.csv 可定位交叠和时间差。')
+    add(f'原始文件次序下共 {sum(s["original"]["abnormal"]["pairs"] for s in stats.values()):,} 个异常对。'
+        f'重排涉及 {sum(s["reordered_vehicles"] for s in stats.values()):,} 辆车。排序后共 '
+        f'{sum(s["pairs"] for s in stats.values()):,} 对，其中进入时刻并列 '
+        f'{sum(s["sorted"]["tied_start"]["pairs"] for s in stats.values()):,} 对，'
+        f'连续零时长 {sum(s["sorted"]["zero_chain"]["pairs"] for s in stats.values())} 对。'
+        '时间差和空间连接的结果只适用于这种稳定排序。')
+    for d, s in stats.items():
+        for kind, v in s["id_forms"].items():
+            if kind != "digit_underscore_digit":
+                add(f'{d} 的 {kind} 形式有 {v["vehicles"]:,} 个 ID，涉及 {v["rows"]:,} 条，'
+                    f'其中路径异常车 {v["abnormal"]}。逐个原文见 unusual_ids.csv。'
+                    '外观异常提示可能截断，不能据此推断原始编号。')
     for d, s in stats.items():
         if s["sorted"]["abnormal"]["examples"]:
             add(f'{d} 的异常相邻记录号样例为 {s["sorted"]["abnormal"]["examples"]}。')
@@ -99,6 +134,10 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         gis = n["geometry"]
         add((f'几何共 {gis["shapes"]} 条，两端都在 0.0001 度内的有 {gis["within_1e_4_deg"]} 条，'
              f'最近节点按正向命中 {gis["forward"]} 条。') if gis["available"] else "缺少 GIS 折线，几何仅核到节点及有向端点。")
+        add(f'network.dat 路段块从 1 起数第 1、2 列为上下游，第 5、6、9 列为长度、车道和标示速度。'
+            f'全网有 {n["topology"]:,} 对可接，movement.dat 每行前两列定义入路段，'
+            f'余列非零节点给出 {n["movements"]:,} 对参考转向。全网保留 {len(union["missing"])} 条从未出现的路段，'
+            f'其 ID 为 {", ".join(union["missing"][:20])}。逐场景未覆盖表见 unobserved.csv。')
     else:
         add("AMS 尚未核验。此版用观测子图，未列转向与零流量覆盖均无法据此判定。")
     add('物理图以端点为顶点，有向路段为边。路段图以有向路段为顶点，仅当前路终点等于后路起点时连边。'
@@ -126,6 +165,13 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
               ((d,s["full"]["runs"],s["initial"]["inflow"],s["before"]["inflow"],s["cross_1080"],
                 s["tail"]["inflow"],s["tail"]["outflow"],s["tail"]["active_links"],s["tail"]["first"],
                 s["last_new_vehicle"]) for d,s in stats.items())))
+    add(f'完整段共 {all_days["full_windows"]:,} 个候选窗口，建议段共 {all_days["core_windows"]:,} 个。'
+        f'建议段有 {sum(s["loading"]["no_entries_core"] for s in stats.values())} 个零流入片。'
+        f'全部场景最后一批首次出现的车最迟在第 {max(s["last_new_vehicle"] for s in stats.values())} 分钟开始的片进入。'
+        f'1080 分钟以后仍有 {sum(s["tail"]["inflow"] for s in stats.values()):,} 次路段进入，'
+        f'其中新车仅 {sum(s["tail"]["first"] for s in stats.values()):,} 辆。'
+        '尾段表现为已有车辆陆续离开。建议段末部也包含部分收尾，分析加载期和收尾时应分别看首次和末次事件。'
+        '末次离开只表明记录停止，不能排除仿真截断。')
     add("## 需求与天气假设")
     add('按共同有效片和固定路序穷举全部无序对。流入相关取逐片全网总量的 Pearson 系数，总量差取后者减前者。'
         '天气差为两者都有进入事件的同一刻度上 (vis,snow,prec) 原值集合不一致的刻度数。'
@@ -144,14 +190,48 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add(f'重点以外 {sum(not v["hypothesis"] and v["identical"]["windows"]>0 for v in pairs)} 对也有完整重复窗口。'
         '高相关不能证明 OD 相同。建议按候选需求组整组留出，并额外排查完全相同片段的泄漏。'
         '不据场景号赋予日期或星期，也不将天气字段赋予未经核实的单位。')
+    for v in pairs:
+        for u in v["duplicate_detail"]:
+            add(f'{v["day1"]}/{v["day2"]} 在 [{u["start"]},{u["end"]}) 分钟逐路四态完全一致。'
+                f'四通道沿时间和路段求和为 {u["sums"]}，涉及 {len(u["active_links"])} 条活跃路段'
+                f'（前十条 ID 为 {", ".join(u["active_links"][:10])}）。')
+    add(f'建议时段全部配对累计 {sum(v["identical_core"]["windows"] for v in pairs)} 个同刻重复窗口。'
+        f'全部配对中有 {sum(v["first_in_equal"] for v in pairs)} 对首片逐路流入完全相同。')
+    if set(days) == {d for pair in CFG["hypotheses"].values() for d in pair}:
+        w1 = {a for a,b in CFG["hypotheses"].values()}
+        within = [v for v in pairs if (v["day1"] in w1) == (v["day2"] in w1)]
+        across = [v for v in pairs if v not in within]
+        add(f'W1 内和 W2 内共 {len(within)} 对，天气在共同有记录时刻出现分歧的有 '
+            f'{sum(v["weather_mismatch"]>0 for v in within)} 对。跨组 {len(across)} 对中有 '
+            f'{sum(v["weather_mismatch"]>0 for v in across)} 对存在差异。'
+            f'01 的起点 (vis,snow,prec) 为 {stats["01"]["weather_start"][0]}，'
+            f'06 的起点为 {stats["06"]["weather_start"][0]}，末次进入时为 {stats["06"]["weather_end"][0]}。'
+            '数据支持区分两组天气序列，不能仅按列名确定降水类型与演变方向。')
+        focus = [v["corr"] for v in pairs if v["hypothesis"] and v["corr"] is not None]
+        other = [v["corr"] for v in pairs if not v["hypothesis"] and v["corr"] is not None]
+        if focus and other:
+            add(f'五个候选对最小相关为 {min(focus):.6f}，其余对最大为 {max(other):.6f}。'
+                '逐路流入和活跃格对照可用来区分日内形状相似与逐格重复。')
     add('各区间列给出每场景平均流入及其在该场景建议时段总量中的占比均值。使用区间内全部有效片。')
     add(table(["视图","场景","记录","建议窗口","0–360","360–540","540–660","660–840","840–1080"],
               ((name,len(g["days"]),g["raw"],g["core_windows"],
                 *[f'{v["mean"]:,.0f} ({v["mean_share"]:.2%})' for v in g["periods"]]) for name,g in groups.items())))
     if "D" in groups:
-        add(f'04、09 在接入层保留，工作日候选视图单列 D 会少 {groups["D"]["core_windows"]} 个建议窗口，'
+        add(f'建议在接入层保留 04、09，工作日候选视图单列 D。单列会少 {groups["D"]["core_windows"]} 个建议窗口，'
             '完整十场景的候选需求组由五组降至四组。这是对照假设，不构成周末判定。')
+        if "candidate" in groups:
+            a, b = [groups[k]["periods"] for k in ("D","candidate")]
+            add(f'D 的 360–540 分钟流入占比相对其余场景相差 {(a[1]["mean_share"]-b[1]["mean_share"])*100:+.2f} 个百分点，'
+                f'660–840 分钟相差 {(a[3]["mean_share"]-b[3]["mean_share"])*100:+.2f} 个百分点。'
+                '组间差异包括日内分布和规模两个方面。')
     add("## 证据与复现")
+    for previous in history:
+        old = previous["qc"]
+        add(f'先前代次 {previous["generation"]} 为 {old["execution"]}，'
+            f'新提取 {sum(v=="new" for v in old["extraction"].values())} 份，'
+            f'异常阶段 {", ".join(old["failures"]) or "无"}。失败现场和原始版本见 recovery_history.json。')
+    add(f'本代复用 {sum(v=="reused" for v in qc["scan_actions"].values())} 份逐场景扫描。'
+        f'扫描提交为 {", ".join(sorted(set(qc["versions"].values())))}。')
     add(f'执行分支 `{p["branch"]}`，汇总代码 `{p["code"]}`。逐场景版本见 qc.json，原始回执记录首次提取版本。'
         f'源目录 `{p["source"]}`，解压见 extracted/manifest.json，路网见 network/manifest.json。'
         'CPU2 原件和回执分别位于下列位置。清单覆盖场景表、状态矩阵、有效掩码、日志、图和报告，并引用原位核验的输入。')

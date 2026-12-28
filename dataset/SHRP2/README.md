@@ -10,6 +10,10 @@ export TRAFFICFLOW_BATCH_ID=chicago_20261228_01_10
 cd "$TRAFFICFLOW_CODE_ROOT"
 python -B -u -m dataset.SHRP2 --source /data/tzhang174/SHRP2 --days 01-10 \
   --batch "$TRAFFICFLOW_BATCH_ID" --generation g01 --workers 8 --network auto
+
+# g01 的 AMS 清单缺少导入，g02 复用已核验的原始提取和逐车扫描
+python -B -u -m dataset.SHRP2 --source /data/tzhang174/SHRP2 --days 01-10 \
+  --batch "$TRAFFICFLOW_BATCH_ID" --generation g02 --workers 8 --network auto --resume --stage network
 ```
 
 长期运行时用独立 tmux 会话在相同环境和目录启动此命令。读取四根并检查 CPU2 主机、输出盘、工作树与临时盘。多进程每个最多 40 GiB 地址空间，数值库单线程。按剩余内存、可用核数及空间限流，最多八个场景并行。按 CSV 记录数估算每行 640 字节或 gzip 的 48 倍取大，加 16 GiB 余量。CSV 每 25 万条编码一块，所有场景内排序均使用完整的逐字段字典编码，按单场景在内存排序。磁盘编码、绘图缓存及工作文件只写入任务目录。
@@ -27,6 +31,8 @@ python -B -u -m dataset.SHRP2 --source /data/tzhang174/SHRP2 --days 01-10 \
 状态数组按 [片, 路段, 通道] 排列。五分钟片为左闭右开，整数 0.1 分钟刻度。前两通道按进、出事件计次数。后两通道逐条枚举 s < 边界 ≤ e 的区间，不由流量差递推。活跃车和路段按与片有正交集或片内零时长事件计去重数。加载初片允许 1 个刻度的延迟，末尾未覆盖整片和无支持片不计有效。完整观察与 1080 分钟内建议区间各自按连续有效段统计 12→1 末片重建数量。宣城按逐秒 FCD 在边界前一秒取占有快照，本入口只有区间，闭合不能验证物理真值。
 
 ## 交付与恢复
+
+批次首次尝试 USDOT 同版分组计数。分组查询超时时，优先对目录缓存未列出的场景作单场景计数，最多两个请求并发，前后核对 rowsUpdatedAt。旧代次的查询与失败证据见 recovery_history.json。unusual_ids.csv 按原文定位纯数字、尾部下划线等少见写法，保留其行数和路径异常状态。pairs.json 的 duplicate_detail 含完全相同的连续区间、通道总计和活跃路段。
 
 - 控制目录为 `$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/shrp2-<batch>/`。查看 `<generation>.log`、`<generation>.status.json`、各场景和子目录的 `progress.json`。锁只限同批控制器和共享提取目标。退出 0 表示流程完成，2 为部分交付，1 为中断。数据异常与流程成败分列。归档和索引验收后人工审阅并仅提交报告与该批索引。
 - CPU2 输出根下 `shrp2/audits/trajectory_network/<batch>/products/report/all/<generation>/` 存参数、日志、计数依据、原位文件引用、QC、报告、总表、图、45 对及重点配对。子目录 NN 的 `audit.json` 汇集异常分母及样例，`diagnostics/*.npy` 以原始行号或行号对定位，`vehicles.csv`、`triples.csv`、`observed_turns.csv`、`turn_join.csv`、`five_minutes.csv` 和 `weather.csv` 提供明细。以 `states.npz` 的固定路序、分钟轴、valid 和 recommended 为准，`intervals.npz` 是路网核验前的观测路段数据。清单不含自身，回执在同批 `receipts/<generation>/verified.json`。引用的输入只原位复核。

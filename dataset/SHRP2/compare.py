@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
+import re
 
 import networkx as nx
 import numpy as np
@@ -88,6 +89,28 @@ def turn_check(out, turns, topo, moves, endpoints):
     return stats
 
 
+def vehicle_forms(folder, stats):
+    """Audit the original spelling, without inferring an ID from its components."""
+    ids = set()
+    counts = defaultdict(Counter)
+    unusual = []
+    conventional = re.compile(r"[0-9]+_[0-9]+")
+    for row in csvin(folder / "vehicles.csv"):
+        key = row["vehid"]
+        ids.add(key)
+        kind = ("digit_underscore_digit" if conventional.fullmatch(key) else "digits" if key.isdecimal()
+                else "trailing_underscore" if key.endswith("_") else "other")
+        counts[kind].update(vehicles=1, rows=int(row["rows"]), abnormal=int(row["anomaly"]))
+        if kind != "digit_underscore_digit":
+            unusual.append((key, kind, row["rows"], row["first_tick"], row["last_tick"], row["anomaly"]))
+    csvout(folder / "unusual_ids.csv", ["vehid", "form", "rows", "first_tick", "last_tick", "anomaly"], unusual)
+    stats["id_forms"] = dict(counts)
+    stats["unusual_examples"] = unusual[:3]
+    require(len(ids) == stats["vehicles"] and sum(v["rows"] for v in counts.values()) == stats["valid"],
+            "vehicle table collision or missing rows")
+    return ids
+
+
 def align(folder, order, stats):
     with np.load(folder / "intervals.npz", allow_pickle=False) as data:
         raw = data["counts"]
@@ -105,15 +128,27 @@ def align(folder, order, stats):
     with np.load(path, allow_pickle=False) as data:
         require(data["link_ids"].tolist() == order and np.array_equal(data["counts"][:, cols], raw),
                 "matrix readback mismatch")
-    ids = {r["vehid"] for r in csvin(folder / "vehicles.csv")}
-    require(len(ids) == stats["vehicles"], "vehicle table collision")
+    ids = vehicle_forms(folder, stats)
     weather = defaultdict(set)
     for item in csvin(folder / "weather.csv"):
         weather[int(item["tick"])].add(tuple(item[k] for k in ("vis", "snow", "prec")))
+    stats["weather_start"] = sorted(weather[min(weather)])
+    stats["weather_end"] = sorted(weather[max(weather)])
+    stats["weather_positive"] = {}
+    for j, field in enumerate(("vis", "snow", "prec")):
+        ticks = [k for k, options in weather.items() if any(float(v[j]) > 0 for v in options)]
+        stats["weather_positive"][field] = dict(ticks=len(ticks), first=min(ticks, default=None),
+                                                last=max(ticks, default=None))
+    bins = list(csvin(folder / "five_minutes.csv"))
+    stats["loading"] = dict(last_first_vehicle_bin=max(int(r["minute"]) for r in bins if int(r["first"])),
+        first_bin_entries=int(bins[0]["inflow"]), final_bin_entries=int(bins[-1]["inflow"]),
+        final_bin_exits=int(bins[-1]["outflow"]), no_entries_core=sum(
+            r["recommended"] == "1" and r["inflow"] == "0" for r in bins),
+        no_entries_full=sum(r["valid"] == "1" and r["inflow"] == "0" for r in bins))
     return dict(cube=cube, mask=mask, core=core, ids=ids, weather=weather)
 
 
-def compare_pair(a, b, views):
+def compare_pair(a, b, views, order):
     left, right = views[a], views[b]
     n = min(len(left["mask"]), len(right["mask"]))
     mask = left["mask"][:n] & right["mask"][:n]
@@ -123,12 +158,21 @@ def compare_pair(a, b, views):
     used = (x != 0) | (y != 0)
     full = mask.copy()
     full[mask] = same.all(axis=(1, 2))
+    identical_runs = coverage(full)
+    duplicates = []
+    for start, end in identical_runs["runs"]:
+        if end-start < 60:
+            continue
+        segment = left["cube"][start//5:end//5]
+        duplicates.append(dict(start=start, end=end, sums=segment.sum(axis=(0, 1)).tolist(),
+                               active_links=[order[i] for i in np.flatnonzero(segment.any(axis=(0, 2)))]))
     group = next((k for k, v in CFG["hypotheses"].items() if v == [a, b]), "")
     weather_ticks = sorted(k for k in left["weather"].keys() & right["weather"].keys()
                            if k//50 < n and mask[k//50])
     mismatches = [k for k in weather_ticks if left["weather"][k] != right["weather"][k]]
     common_ids = left["ids"] & right["ids"]
-    row = dict(day1=a, day2=b, hypothesis=group, common=coverage(mask), identical=coverage(full),
+    row = dict(day1=a, day2=b, hypothesis=group, common=coverage(mask), identical=identical_runs,
+               identical_core=coverage(full & left["core"][:n] & right["core"][:n]), duplicate_detail=duplicates,
                corr=float(np.corrcoef(f, g)[0, 1]) if len(f) and f.std() and g.std() else None,
                in1=int(f.sum()), in2=int(g.sum()), diff=int(g.sum()-f.sum()),
                l1=int(np.abs(g-f).sum()), shared_ids=len(common_ids), id_examples=sorted(common_ids)[:3],
@@ -186,7 +230,9 @@ def summarize(root, days, network):
     unambiguous = {i: next(iter(p)) for i, p in observed.items() if i and len(p) == 1}
     if network:
         base = Path(network["root"])
-        reference = {r["link_id"]: (r["upnode"], r["downnode"]) for r in csvin(base / "links.csv")}
+        links = list(csvin(base / "links.csv"))
+        reference = {r["link_id"]: (r["upnode"], r["downnode"]) for r in links}
+        lengths = {r["link_id"]: float(r["length_m"]) for r in links}
         moves = {(r["from_link"], r["to_link"]) for r in csvin(base / "movement.csv")}
         roads = list(reference)
     else:
@@ -221,6 +267,12 @@ def summarize(root, days, network):
         log("align", d)
         st["network"] = network_check(folder, triples[d], reference, order, bool(network))
         require(st["network"]["rows"] == st["raw"], "triple count")
+        if network and st["raw"] == st["valid"] and st["network"]["row_rate"] == 1:
+            km = sum(n*lengths[k] for (k, _, _), n in triples[d].items())/1000
+            minutes = st["duration_min"]["mean"]*st["raw"]
+            if minutes > 0:
+                st["time_scale"] = dict(model_km=km, interval_minutes=minutes,
+                                        kmh_if_minute=60*km/minutes, kmh_if_second=3600*km/minutes)
         turns = Counter()
         for row in csvin(folder / "observed_turns.csv"):
             turns[row["from_link"], row["to_link"], row["connected"] == "1", row["time_contiguous"] == "1"] += int(row["n"])
@@ -229,7 +281,7 @@ def summarize(root, days, network):
         views[d] = align(folder, order, st)
         record(folder / "audit.json", st)
     overall["turns"] = turn_check(root, all_turns, topo, moves, reference)
-    pairs = [compare_pair(a, b, views) for a, b in combinations(days, 2)]
+    pairs = [compare_pair(a, b, views, order) for a, b in combinations(days, 2)]
     record(root / "pairs.json", pairs)
     record(root / "priority_pairs.json", [p for p in pairs if p["hypothesis"]])
     csvout(root / "pairs.csv", ["a", "b", "group", "bins", "correlation", "difference", "equal_bins",

@@ -6,8 +6,9 @@ for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEX
     os.environ[key] = "1"
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait, FIRST_COMPLETED
 import fcntl
+import json
 import multiprocessing
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import time
 import traceback
+from urllib.parse import urlencode
 
 import numpy as np
 import psutil
@@ -25,7 +27,7 @@ import psutil
 import data_root as dr
 import experiment_archive as ar
 import experiment_index as idx
-from .common import (CFG, check_external, describe, log, read, record, require, safe,
+from .common import (CFG, check_external, describe, fetch, log, norm, read, record, require, safe,
                      sha, snapshot, timestamp)
 from .compare import summarize
 from .extract import extract, inventory, official
@@ -103,6 +105,54 @@ def link_files(folder, dest, files):
         target.parent.mkdir(exist_ok=True, parents=True)
         os.link(safe(folder, name), target)
     require(snapshot(dest) == files, "cache changed")
+
+
+def verify_counts(days, history):
+    """Keep good catalog evidence. Use narrower Socrata counts after a failed grouped query."""
+    catalog_url = f'https://data.transportation.gov/api/views/{CFG["dataset"]}'
+    api = history[-1]["official"] if history else official(days)
+    if set(api["counts"]) == set(days):
+        return api
+    try:
+        before = fetch(catalog_url, json.load)
+        require(before["rowsUpdatedAt"] == CFG["rowsUpdatedAt"] and before["id"] == CFG["dataset"],
+                "USDOT version mismatch")
+        previous = api.pop("errors", [])
+        api.setdefault("previous_errors", []).extend(previous)
+        api.update(errors=[], rowsUpdatedAt=before["rowsUpdatedAt"])
+        top = next(c for c in before["columns"] if c["fieldName"] == "day_id")["cachedContents"]["top"]
+        counts = {norm(str(v["item"])).zfill(2): int(v["count"]) for v in top}
+        api["catalog"] = {d: counts[d] for d in days if d in counts}
+        missing = sorted(set(days)-api["counts"].keys(), key=lambda d: (d in counts, d))
+        queries = api.setdefault("per_day_queries", {})
+        for day in missing:
+            query = urlencode({"$select": "count(*) as n", "$where": "day_id="+norm(day)})
+            queries[day] = f'https://data.transportation.gov/resource/{CFG["dataset"]}.json?{query}'
+
+        def count(day):
+            log("USDOT count", day)
+            rows = fetch(queries[day], json.load, attempts=1, timeout=180)
+            require(len(rows) == 1 and int(rows[0]["n"]) > 0, "missing count")
+            return int(rows[0]["n"])
+
+        fresh = {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for i in range(0, len(missing), 2):
+                jobs = {day: pool.submit(count, day) for day in missing[i:i+2]}
+                for day, future in jobs.items():
+                    try:
+                        fresh[day] = future.result()
+                        log("USDOT count confirmed", day, fresh[day])
+                    except Exception as exc:
+                        api["errors"].append(f"{day}: {exc}")
+                if not any(d in fresh for d in jobs):
+                    break
+        after = fetch(catalog_url, json.load)
+        require(after["rowsUpdatedAt"] == before["rowsUpdatedAt"], "changed during count")
+        api["counts"].update(fresh)
+    except Exception as exc:
+        api.setdefault("errors", []).append(str(exc))
+    return api
 
 
 def update(item, status, failure=None, reports=None):
@@ -190,6 +240,12 @@ def run(args, work, dest, marker, item, report_name):
     start = timestamp()
     listings = inventory(src, args.days)
     record(work_dir / "inventory.json", listings)
+    history = []
+    for previous in sorted(dest.parent.glob("*/qc.json")):
+        folder = previous.parent
+        history.append(dict(generation=folder.name, qc=read(previous), official=read(folder/"official.json"),
+                            manifest=describe(folder/"manifest.json")))
+    record(work_dir / "recovery_history.json", history)
     limit = capacity(src, work, listings, args.workers)
     cache_key = {k: sha(MODULE/k) for k in ("protocol.json", "common.py", "scan.py", "states.py", "extract.py")}
     params = dict(batch=args.batch, generation=args.generation, days=args.days, host=socket.gethostname(),
@@ -213,14 +269,21 @@ def run(args, work, dest, marker, item, report_name):
                 network = derive(src, code)
                 record(work_dir / "ams_tables.json", network)
                 external.append(describe(src / "network/source.json"))
+                external.append(read(src / "network/manifest.json")["static"])
                 external += [m["file"] for m in evidence["members"]]
                 external += [dict(path=str(Path(network["root"])/name), **v) for name, v in network["files"].items()]
             log("AMS verified", network["checks"])
         except Exception:
             failures["network"] = traceback.format_exc()
             log("network unavailable", failures["network"])
-        api = official(args.days)
-        record(work_dir / "official.json", api)
+        with ThreadPoolExecutor(max_workers=1) as checks:
+            query = checks.submit(verify_counts, args.days, history)
+            while not wait([query], timeout=20).done:
+                record(status, dict(time=timestamp(), pid=os.getpid(), stage="USDOT counts",
+                                    individual_done=sorted(day for f, day in pending.items() if f.done())))
+                log("heartbeat", "USDOT counts", "individual jobs exited", sum(f.done() for f in pending))
+            api = query.result()
+            record(work_dir / "official.json", api)
         while pending:
             done, _ = wait(pending, timeout=20, return_when=FIRST_COMPLETED)
             for future in sorted(done, key=lambda f: pending[f]):
@@ -258,8 +321,10 @@ def run(args, work, dest, marker, item, report_name):
         require(previous.get("schema") == "shrp2_csv_v1", "foreign extraction manifest")
         previous["days"].update({k: read(Path(v["receipt"]["path"])) for k, v in extracts.items()
                                  if v["action"] != "review"})
-        record(extracted, previous)
+        if not extracted.exists() or read(extracted) != previous:
+            record(extracted, previous)
         record(work_dir / "extraction.json", dict(manifest=describe(extracted), days=extracts))
+        record(work_dir / "extraction_manifest.json", previous)
     record(work_dir / "failures.json", failures)
     days = sorted(accepted)
     require(days, "no complete scene, inspect failures.json")
