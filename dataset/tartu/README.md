@@ -147,6 +147,11 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 仅将 223138927#0 与 919352324 之间立即反向经过双向短边的片段改用现有
 直行通道，逐趟记录于 `edits`。计为实质改路，保留原始经过道路作参照。
 
+`python -B -m dataset.tartu.approaches C10` 以 C8 为父版。从
+`conversions/short` 的 netconvert 结果仅提取三个短出口的限速值。
+编译器产生的其他变化全部弃用，语义复核要求恰好六条外部车道限速改变。
+这是仿真导向的减速方案，未核实当地标志。
+
 ## 全天配套验收
 
 `python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加

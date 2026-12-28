@@ -19,7 +19,7 @@ from .common import context, log, now, part, write_json
 from .departures import read_input
 from .network import distribution, passenger, paths, read_net
 from .run_sumo import attempt_for, inputs, options
-from .reversal import EXPECTED_CHANGES, PARENTS, convert
+from .reversal import EXPECTED_CHANGES, REPAIRED, convert
 from .scan import require
 from .simulation import DAYS, HOT, filenames, locations, mutex, process, publish_dir, seal, verify
 
@@ -180,7 +180,7 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     source = demand/names["route"]
     actual = folder/names["route"]
     same = sha(source)==sha(actual)
-    repaired = report["revision"] in PARENTS
+    repaired = report["revision"] in REPAIRED
     edits = 0
     orig = itertools.repeat(None) if same else rows(source,"vehicle")
     last = -1
