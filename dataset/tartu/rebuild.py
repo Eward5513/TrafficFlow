@@ -154,7 +154,7 @@ def main():
     with mutex("rebuild"):
         require(not (root/"manifest.json").exists(), "Sealed batch")
         journal = root/"progress.jsonl"
-        log(journal, stage="start", args=vars(args), controller=process(os.getpid()), **context())
+        log(journal, stage="start", args=vars(args), controller=process(os.getpid()), execution=context())
         try:
             initialize(root)
             if args.action == "reference":
