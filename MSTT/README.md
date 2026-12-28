@@ -204,3 +204,24 @@ CPU2 暂存由 `task_runtime.task_dir("layer1_"+BATCH)` 定位，含 `logs/`、`
 联合原件位于结果根的 `audits/mstt_h1_layer1/<batch>/products/report/all/v1/`。
 核对 `complete.json`、回执、索引和 `analysis/mstt_h1_layer1/report/<batch>/v1/REPORT.md`。
 控制器不提交，复审后仅单独提交本批 Markdown 交付。
+
+### GPU4 完整 four 后接 JointHour 单步预测
+
+从本工作树运行 `python -u -m MSTT.four_forecast --batch "$BATCH"`，恢复沿用同一批次号。
+按 GPU4 规范设置 `TRAFFICFLOW_CODE_ROOT` 及已核实的 `TRAFFICFLOW_CPU2_MOUNT_SOURCE`。
+控制器和子进程校验挂载，将数据根限定在 CPU2，保留本机调度目录及共用的物理 UUID 锁。
+`control/mstt_four_h1/<批次>/` 下的 plan、dispatch、progress 和 complete 分别记录冻结方案、
+跨阶段持久预留及退出、当前进度和整批验收。全程最多同时占用四张物理卡。优先空卡，
+具备同型峰值证据后才允许稳定共卡，锁前、锁内、子进程与实际运行期均核对设备。
+原件及过程日志在 CPU2，批次暂存任务号为 `four_<批次>`，单项训练为 `<批次>_<频率>`。
+
+仅对 p5_p15 四频按 reconstruction_history 复用 16 个角色，在每日 277 窗上标定、封存与验证回放。
+上游开放只授权部署。将原尺度最终双路修正四态按日存入
+`training_data_3s/forecast_h1/paired_h1/v1_four_<批次>/<数据集>/<划分>/`，同时保留配对索引与来源。
+目标槽 23 至 287 取前 12 个 Q，原 base_h1 的第 u−12 行提供标签，每日 265 窗。
+四通道按共享目标尺度标准化，使用实际历史槽的 TOD 和 JointHour。
+每频独立新训一个 All2All 的 `timee_forecast_h1_from_four`，100 轮，保留原生监督与监控。
+双权重锁定并回放成功后才开放本频测试数据。主轮逐点对照直接预测与第一层融合的同目标槽。
+单项结果沿用规范实验目录，联合交付在 `audits/mstt_four_h1/<批次>/`，报告在
+`analysis/mstt_four_h1/report/<批次>/v1/REPORT.md`。恢复时按已验证的日块、选轮、开放、
+发布和审计标记衔接，失败证据留在批次暂存目录。

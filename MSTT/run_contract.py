@@ -261,9 +261,10 @@ def final_status(
     chunked = uses_chunked_protocol(config)
     counts = _counts(meta, directory)
     if "forecast_data" in config:
-        from MSTT.data.base_h1 import COUNTS
-        expected = {s: COUNTS[s] for s in SPLITS}
-        if config.get("forecast_sample_counts") != COUNTS or counts not in (None, expected):
+        from MSTT.data.base_h1 import sample_counts
+        view_counts = sample_counts(config)
+        expected = {s: view_counts[s] for s in SPLITS}
+        if config.get("forecast_sample_counts") != view_counts or counts not in (None, expected):
             raise ArchiveError("H1 sample counts disagree with the published view")
         counts = expected
     result: dict[str, Any] = {
@@ -313,6 +314,10 @@ def final_status(
             from MSTT.reconstruction.checkpoints import recovery_record
             saved = read_object(directory/"resolved_config.json")
             tag = config["forecast_supervision"]
+            if "four" in config["forecast_data"]:
+                from MSTT.data.four_h1 import verify_selection
+                verify_selection(directory, saved, selection, opened=include_acceptance and
+                                 meta.get("status") == "completed")
             if (saved.get("forecast_supervision") != tag or saved["run_id"] != run_id
                     or selection.get("supervision_sha256") != identifier(tag)
                     or selection.get("recovery") != recovery_record(directory, saved, rows)

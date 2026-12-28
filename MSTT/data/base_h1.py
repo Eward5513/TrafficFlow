@@ -105,10 +105,27 @@ def supervised_roads(cfg):
     return len(tag["indices"]) if tag else cfg["num_nodes"]
 
 
+def paired(cfg):
+    return "four" in cfg.get("forecast_data", {})
+
+
+def sample_counts(cfg):
+    if paired(cfg):
+        from .four_h1 import COUNTS as paired_counts
+        return paired_counts
+    return COUNTS
+
+
+def parameter_count(cfg):
+    # All2All drops the 2 -> 32 -> 32 gate, including both biases.
+    return 699464 - (3*32 + 33*32) if paired(cfg) else 699464
+
+
 def completion_metadata(cfg):
     """Override the common metadata writer's current-step default, also on finish-only recovery."""
     info = manifest(cfg["forecast_data"])
-    return dict(**MODE, forecast_data=cfg["forecast_data"], source_sample_counts=info["counts"],
+    mode = {k: cfg[k] for k in MODE} if paired(cfg) else MODE
+    return dict(**mode, forecast_data=cfg["forecast_data"], source_sample_counts=info["counts"],
                 data_file_sha256=identifier(cfg["forecast_data"]), state_normalization_sha256=info["normalization_sha"],
                 split_manifest_sha256=info["metadata"]["shared/split_manifest.json"],
                 **{k: cfg[k] for k in ("dataset_id", "experiment_id", "model_seed", "train_sampling_seed",
@@ -117,6 +134,9 @@ def completion_metadata(cfg):
 
 def bind(run):
     cfg = run.config
+    if paired(cfg):
+        from .four_h1 import bind as bind_four
+        return bind_four(run)
     binding = cfg["forecast_data"]
     tag = cfg.get("forecast_supervision")
     role = tag["role"] if tag else "T"
@@ -161,10 +181,16 @@ def check_checkpoint(payload, config):
     check_fields(payload["config"], {k: config[k] for k in fields}, "forecast checkpoint")
     rate, = config["observation_keys"]
     role = config.get("forecast_supervision", {}).get("role", "T")
-    require(rate in KEYS and config["dataset_id"].endswith("_"+rate)
-            and config["experiment_id"] == EXPERIMENTS[role], "H1 checkpoint role")
-    check_fields(payload, dict(data_file_sha256=identifier(config["forecast_data"]), task="AllSpC2All",
-                               model_parameter_count=699464, penetration_rate=rate,
+    task = "AllSpC2All"
+    if paired(config):
+        from .four_h1 import TASK, check_config
+        check_config(payload["config"])
+        task = TASK
+    else:
+        require(rate in KEYS and config["dataset_id"].endswith("_"+rate)
+                and config["experiment_id"] == EXPERIMENTS[role], "H1 checkpoint role")
+    check_fields(payload, dict(data_file_sha256=identifier(config["forecast_data"]), task=task,
+                               model_parameter_count=parameter_count(config), penetration_rate=rate,
                                normalization_sha256=config["normalization_sha256"]), "forecast identity")
 
 
@@ -190,11 +216,12 @@ class _Days:
     """Integer sample lookup for the loader and split-wide slices for monitoring."""
     def __init__(self, parts):
         self.parts = parts
-        self.shape = (len(parts)*BASE_PER_DAY, *parts[0].shape[1:])
+        self.per_day = len(parts[0])
+        self.shape = (len(parts)*self.per_day, *parts[0].shape[1:])
 
     def __getitem__(self, index):
         if isinstance(index, (int, np.integer)):
-            day, local = divmod(int(index), BASE_PER_DAY)
+            day, local = divmod(int(index), self.per_day)
             return self.parts[day][local]
         first, *rest = index if isinstance(index, tuple) else (index,)
         return np.concatenate([a[(slice(None), *rest)] for a in self.parts])[first]
@@ -245,6 +272,9 @@ class PublishedH1(NextStepForecastDataset):
 
 
 def open_split(window, split, info):
+    if "four" in info:
+        from .four_h1 import open_split as open_four
+        return open_four(window, split, info)
     dataset = attach(PublishedH1(window, split, info), split)
     require(digest_of_labels(dataset) == info["day_type_sha256"][split], split)
     return dataset
@@ -301,7 +331,10 @@ def record_initialization(run, model):
     from MSTT.time_tables import shapes
 
     tables = {k: tuple(v.shape) for k, v in model.embedding.time_tables.named_parameters()}
-    require(model.parameter_count() == 699464 and tables == shapes("tod_jointhour"), tables)
+    require(model.parameter_count() == parameter_count(run.config) and tables == shapes("tod_jointhour"), tables)
+    if paired(run.config):
+        require(len(model.embedding.value_mlps) == 4 and model.embedding.value_branch_dim == 8
+                and not hasattr(model.embedding, "auxiliary_gate"), "four-state Value32")
     immutable(run.run_dir/"forecast_init.json", dict(
         run_id=run.config["run_id"], model_seed=run.seed, identity_init_seed=run.config["identity_init_seed"],
         parameter_count=model.parameter_count(), tables=tables, supervised_roads=supervised_roads(run.config),
@@ -328,9 +361,9 @@ def check_first_batch(run, batch):
     immutable(run.run_dir/"first_batch.json", dict(sampling_seed=ds.seed, records=records))
 
 
-def check_validation(seeds, row):
+def check_validation(seeds, row, counts=COUNTS):
     require(set(seeds) == set(map(str, SEEDS))
-            and all(s["sample_count"] == COUNTS["validation"] for s in seeds.values()), seeds)
+            and all(s["sample_count"] == counts["validation"] for s in seeds.values()), seeds)
     for key, field in (("inflow_mae", "selection_value"), ("objective_loss", "val_objective_loss")):
         mean = np.mean([seeds[str(s)][key] for s in SEEDS])
         require(np.isfinite(mean) and mean == row[field], (mean, row[field]))
@@ -341,6 +374,9 @@ def lock_selection(directory, cfg, history, inflow, loss):
 
     require([r["epoch"] for r in history] == list(range(100)), "incomplete H1 training")
     selected = dict(run_id=cfg["run_id"], forecast_sha256=identifier(cfg["forecast_data"]))
+    if paired(cfg):
+        selected.update(config=sha(directory/"resolved_config.json"), history=sha(directory/"training_history.json"),
+                        first_batch=sha(directory/"first_batch.json"))
     if "forecast_supervision" in cfg:
         from MSTT.reconstruction.checkpoints import recovery_record
 

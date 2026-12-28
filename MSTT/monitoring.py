@@ -1555,6 +1555,8 @@ class RunMonitor:
         self._val_root = val_root
 
     def _input_scaler_note(self) -> dict[str, Any]:
+        if "four" in self.run.config.get("forecast_data", {}):
+            return self.run.config["input_normalization"]
         try:
             from reimplementation.common.data.state_windows import all_sp_c_normalization_file
 

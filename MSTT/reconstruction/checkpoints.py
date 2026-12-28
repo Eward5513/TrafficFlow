@@ -48,7 +48,10 @@ def _validate_last(root, cfg, payload):
     else:
         tag = cfg["reconstruction"]
         graph, data, panel = tag["graph"], tag["data"], tag["panels"]["validation"]
-    check_fields(payload, dict(task=TASK, seed=cfg["model_seed"], model_seed=cfg["model_seed"],
+    task = TASK
+    if forecast and "four" in cfg["forecast_data"]:
+        from MSTT.data.four_h1 import TASK as task
+    check_fields(payload, dict(task=task, seed=cfg["model_seed"], model_seed=cfg["model_seed"],
                  train_sampling_seed=cfg["train_sampling_seed"], evaluation_sampling_seeds=panel,
                  graph_sha256=graph, data_file_sha256=data,
                  normalization_sha256=cfg["normalization_sha256"]), root/LAST)

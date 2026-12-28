@@ -574,6 +574,9 @@ class TaskRun:
         self.config["input_normalization_mode"] = self.input_normalization.mode
         self.config["input_normalization_sha256"] = self.input_normalization.parameter_sha256 or ""
         self.config["input_normalization"] = self.input_normalization.record()
+        if base_h1.paired(self.config):
+            from MSTT.data.four_h1 import normalization
+            self.config["input_normalization"] = normalization(self.forecast_info)
         self.datasets = self._open_splits(tuple(splits))
         self.capture_predictions = False
         self.capture_root = None
@@ -704,7 +707,8 @@ class TaskRun:
         if split not in self.loaders:
             from MSTT.data.forecast import RECON_SOURCE, ensure_test_cache, forecast_enabled
 
-            if forecast_enabled(self.config) and split == "test" and str(self.config.get("forecast_input_source")) == RECON_SOURCE:
+            if (not base_h1.paired(self.config) and forecast_enabled(self.config) and split == "test"
+                    and str(self.config.get("forecast_input_source")) == RECON_SOURCE):
                 ensure_test_cache(self.config, self.device)
             datasets = self._open_splits((split,))
             self.datasets[split] = datasets[split]
@@ -900,7 +904,7 @@ def _check_winner_panel(packed, row, role, cfg):
         if set(seeds) != set(map(str, base_h1.SEEDS)):
             raise ReimplementationError(f"incomplete {role} validation panel")
         for values in seeds.values():
-            if values["sample_count"] != base_h1.COUNTS["validation"] or (
+            if values["sample_count"] != base_h1.sample_counts(cfg)["validation"] or (
                 "forecast_supervision" in cfg and
                 values.get("supervised_inflow_count") != values["sample_count"] * base_h1.supervised_roads(cfg)
             ):
@@ -1158,6 +1162,8 @@ def train_step(
         parts = {supervised_name: loss, "total_loss": loss}
     else:
         outputs = predict_with_aux(model, batch, amp=amp, device=run.device)
+        if base_h1.paired(run.config) and any(outputs[k].shape != target.shape for k in ("final_pred", "raw_pred")):
+            raise ReimplementationError("paired H1 prediction and target axes differ")
         outputs, target = reconstruction.supervised(outputs, target, run.config)
         loss, parts = conservation_objective(run.criterion, outputs, target, run.config)
     if not torch.isfinite(loss):
@@ -1436,6 +1442,9 @@ def finalize_run(run_dir: Path, *, device: str | None = None) -> dict[str, Any]:
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    if base_h1.paired(config):
+        from MSTT.data.four_h1 import verify_selection
+        verify_selection(run_dir, config, contract.read_object(run_dir/"forecast_selection.json"), opened=True)
     reconstruction.guard(config, test=True)
     verdict = contract.assess_run(run_dir)
     if verdict["phase"] == "complete":
@@ -1646,7 +1655,7 @@ def train_task(
         from MSTT.reconstruction.checkpoints import resume_checkpoint, mark_committed
         # Validate both winners, mask, optimizer and RNG before any recovery writes.
         committed = resume_checkpoint(planned_dir, cfg)
-    normalization_record = run.input_normalization.record()
+    normalization_record = cfg["input_normalization"] if base_h1.paired(cfg) else run.input_normalization.record()
     if run.input_normalization.mode != ZSCORE_MODE:
         normalization_record["model_input_distribution"] = {
             "source": f"dataset.x after {run.input_normalization.mode}; the training loader yields this tensor",
@@ -1972,7 +1981,9 @@ def train_task(
                 if online_inflow_count != expected_count or not np.isfinite(grad_norm_max):
                     raise ReimplementationError("invalid specialist denominator or gradient")
                 if published_h1:
-                    base_h1.check_validation(validation_seeds, row)
+                    base_h1.check_validation(validation_seeds, row, base_h1.sample_counts(cfg))
+                    if base_h1.paired(cfg) and (train_samples, loss_batches, batch_samples) != (5300, 332, 4):
+                        raise ReimplementationError("paired H1 training coverage or tail batch")
                 row.update(timestamp=utc_now(), order_sha256=digest(np.asarray(order, dtype="<i8")), train_samples=train_samples,
                            train_inflow_count=online_inflow_count)
                 for seed, values in validation_seeds.items():
@@ -2062,7 +2073,7 @@ def train_task(
             raise ReimplementationError(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
-        if formal:
+        if formal or base_h1.paired(cfg):
             reconstruction.guard(cfg, train=True)
             model.load_state_dict(loss_ckpt["model_state_dict"], strict=True)
             model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
