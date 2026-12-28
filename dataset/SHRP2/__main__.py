@@ -1,0 +1,345 @@
+"""CPU2 controller. One immutable publication per generation, independent row and join caches."""
+import os
+
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "BLIS_NUM_THREADS"):
+    os.environ[key] = "1"
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+import fcntl
+import multiprocessing
+from pathlib import Path
+import re
+import resource
+import shutil
+import socket
+import sys
+import tempfile
+import time
+import traceback
+
+import numpy as np
+import psutil
+
+import data_root as dr
+import experiment_archive as ar
+import experiment_index as idx
+from .common import (CFG, check_external, describe, log, read, record, require, safe,
+                     sha, snapshot, timestamp)
+from .compare import summarize
+from .extract import extract, inventory, official
+from .network import derive, obtain
+from .report import render
+from .scan import scan
+
+MODULE = Path(__file__).resolve().parent
+GIB = 1 << 30
+
+
+def parse():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--source", type=Path, required=True)
+    cli.add_argument("--days", default="01-10")
+    cli.add_argument("--network", default="auto", help="auto, official, local AMS directory or ZIP")
+    cli.add_argument("--workers", type=int, default=4, choices=range(1, 9))
+    cli.add_argument("--batch", required=True)
+    cli.add_argument("--generation", required=True)
+    cli.add_argument("--stage", choices=("all", "network", "deliver"), default="all")
+    cli.add_argument("--resume", action="store_true")
+    args = cli.parse_args()
+    require(all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}", v) for v in [args.batch, args.generation]), "bad id")
+    chosen = set()
+    for part in args.days.split(","):
+        require(re.fullmatch(r"\d{1,2}(-\d{1,2})?", part), part)
+        ends = part.split("-")
+        lo, hi = int(ends[0]), int(ends[-1])
+        require(1 <= lo <= hi <= 25, part)
+        chosen.update(f"{i:02d}" for i in range(lo, hi+1))
+    args.days = sorted(chosen)
+    args.source = args.source.resolve(strict=True)
+    return args
+
+
+def one_day(src, day, listing, work, code, cache_key, network_only):
+    resource.setrlimit(resource.RLIMIT_AS, (40*GIB, 40*GIB))
+    day_root = work / day
+    day_root.mkdir(exist_ok=True)
+    info = {}
+    try:
+        # Keep network-only recovery independent of the CSV interpreter and encoding scratch.
+        task = day_root / "receipt.json"
+        if network_only:
+            info = read(task)
+            require(str(info["gzip"]["path"]) == listing["path"], "source changed")
+            check_external([info[k] for k in ("csv", "gzip", "receipt")])
+            info["action"] = "reused"
+        else:
+            with ar.locked(safe(src, f"extracted/day{day}/extract.lock")):
+                info = extract(src, day, listing, day_root, code)
+                record(task, info)
+        identity = ar.identifier([cache_key, day, info["csv"]["sha256"]])
+        cache = day_root / (identity + ".json")
+        if cache.exists():
+            details = read(cache)
+            folder = safe(day_root, details["folder"])
+            if snapshot(folder) == details["files"]:
+                return info, details, "reused", None
+        require(not network_only, f"independent scan missing for {day}, resume all")
+        folder = Path(tempfile.mkdtemp(dir=day_root, prefix="scan-"))
+        stats = scan(day, day_root / "encoding", folder, code)
+        require(stats["raw"] == info["records"], "CSV count drift")
+        details = dict(folder=folder.name, code=code, files=snapshot(folder), identity=identity)
+        record(cache, details)
+        return info, details, "new", None
+    except Exception:
+        return info, None, "failed", traceback.format_exc()
+
+
+def link_files(folder, dest, files):
+    dest.mkdir()
+    for name in sorted(files):
+        target = safe(dest, name)
+        target.parent.mkdir(exist_ok=True, parents=True)
+        os.link(safe(folder, name), target)
+    require(snapshot(dest) == files, "cache changed")
+
+
+def update(item, status, failure=None, reports=None):
+    item.update(scope=status, time=timestamp())
+    if failure:
+        item["failure"] = failure
+    else:
+        item.pop("failure", None)
+    idx.update(item, reports)
+
+
+def seal(dest, marker, item, report_name):
+    manifest = dest / "manifest.json"
+    payload = read(manifest)
+    actual = snapshot(dest)
+    require(actual.pop("manifest.json")["sha256"] == sha(manifest) and actual == payload["files"],
+            "CPU2 file verification failed")
+    check_external(payload["external"])
+    root = ar.cpu_root()
+    require(dest.stat().st_dev == root.stat().st_dev and payload["path"] == str(dest.relative_to(root))
+            and payload["batch"] == item["batch"] and payload["generation"] == item["generation"],
+            "CPU2 path or task identity mismatch")
+    qc = read(dest / "qc.json")
+    receipt = dict(path=payload["path"], files=len(actual), bytes=sum(v["bytes"] for v in actual.values()),
+                   external=len(payload["external"]), manifest=describe(manifest), verified=True,
+                   code=payload["code"], training="not_applicable", qc=qc["execution"])
+    if marker.exists():
+        previous = read(marker)
+        require(all(previous.get(k) == v for k, v in receipt.items()), "receipt conflict")
+    else:
+        record(marker, dict(time=timestamp(), **receipt))
+    require(read(marker)["manifest"] == describe(manifest), "receipt readback")
+    item.update(archive=dict(path=receipt["path"], files=receipt["files"], bytes=receipt["bytes"],
+                             receipt=str(marker.relative_to(root)), sha256=sha(marker)),
+                code=payload["code"])
+    body = (dest / "report.md").read_bytes()
+    item["time"] = read(marker)["time"]
+    item["scope"] = (f'{qc["execution"]}，场景 {len(qc["days"])}/{len(qc["planned"])}，'
+                     f'{qc["pair_count"]} 对，路网 {qc["reference"]}。清单 {receipt["path"]}/manifest.json。'
+                     f'{qc["science"]}。开始 {payload["start"]}')
+    item.pop("failure", None)
+    idx.update(item, {report_name: body})
+    require(sha(dr.code_root()/report_name) == sha(dest/"report.md") and
+            idx.describe(item) in (dr.code_root()/idx.INDEX).read_text(encoding="utf-8"), "delivery readback")
+    log("CPU2 verified", marker, receipt, qc)
+    return 0 if qc["execution"] == "complete" else 2
+
+
+def capacity(src, work, planned, workers):
+    # Conservative headroom for decoded CSV, dictionary arrays, details, versioned products and merge.
+    rows = sum((item.get("download_rows") or item.get("historical_rows") or 20_000_000)
+               for item in planned.values())
+    need = max(rows*640, sum(i.get("bytes", 0) for i in planned.values())*48)+16*GIB
+    while True:
+        free = min(shutil.disk_usage(p).free for p in (src, work))
+        mem = psutil.virtual_memory().available
+        limit = min(workers, (mem-16*GIB)//(40*GIB), max(1, len(os.sched_getaffinity(0))//4))
+        log("resources", dict(free=free, required=need, available_ram=mem, workers=limit))
+        if limit > 0 and free > need and min(os.statvfs(p).f_favail for p in (src, work)) > 10000:
+            return limit
+        time.sleep(45)
+
+
+def run(args, work, dest, marker, item, report_name):
+    code = idx.head()
+    src = args.source
+    status = work / f"{args.generation}.status.json"
+    if dest.exists():
+        require(args.resume, "existing generation requires --resume")
+        return seal(dest, marker, item, report_name)
+    work_dir = work / "staging" / args.generation
+    if (work_dir / "manifest.json").is_file() and args.resume:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        work_dir.rename(dest)
+        return seal(dest, marker, item, report_name)
+    require(args.stage != "deliver", "no sealed generation for delivery")
+    if work_dir.exists():
+        require(args.resume, "incomplete generation requires --resume")
+        work_dir.rename(work_dir.with_name(f"{work_dir.name}.interrupted-{time.time_ns()}"))
+    work_dir.mkdir(parents=True)
+    os.environ["MPLCONFIGDIR"] = str(work / "mpl")
+    os.environ["TMPDIR"] = str(work / "tmp")
+    Path(os.environ["TMPDIR"]).mkdir(exist_ok=True)
+    tempfile.tempdir = os.environ["TMPDIR"]
+    start = timestamp()
+    listings = inventory(src, args.days)
+    record(work_dir / "inventory.json", listings)
+    limit = capacity(src, work, listings, args.workers)
+    cache_key = {k: sha(MODULE/k) for k in ("protocol.json", "common.py", "scan.py", "states.py", "extract.py")}
+    params = dict(batch=args.batch, generation=args.generation, days=args.days, host=socket.gethostname(),
+                  source=str(src), code=code, branch=idx.ref(), start=start, entry=sys.argv,
+                  python=sys.executable, version=sys.version, numpy=np.__version__, workers=limit,
+                  root=str(dr.code_root()), output=str(dr.output_root()), scratch=str(work), pid=os.getpid(),
+                  scan_key=cache_key, protocol=CFG, stage=args.stage, training="not_applicable")
+    record(work_dir / "parameters.json", params)
+    update(item, f"输入已清点，CPU 并发 {limit}，解压与逐场景核验中")
+    time.sleep(2)
+    failures, accepted, extracts, rebuilt, external = {}, {}, {}, {}, []
+    network = None
+    evidence = {}
+    with ProcessPoolExecutor(max_workers=limit, mp_context=multiprocessing.get_context("fork")) as pool:
+        pending = {pool.submit(one_day, src, d, listings[d], work, code, cache_key, args.stage == "network"): d
+                   for d in args.days}
+        try:
+            with ar.locked(safe(src, "network/ams.lock")):
+                evidence = obtain(src, args.network, code)
+                record(work_dir / "ams_source.json", evidence)
+                network = derive(src, code)
+                record(work_dir / "ams_tables.json", network)
+                external.append(describe(src / "network/source.json"))
+                external += [m["file"] for m in evidence["members"]]
+                external += [dict(path=str(Path(network["root"])/name), **v) for name, v in network["files"].items()]
+            log("AMS verified", network["checks"])
+        except Exception:
+            failures["network"] = traceback.format_exc()
+            log("network unavailable", failures["network"])
+        api = official(args.days)
+        record(work_dir / "official.json", api)
+        while pending:
+            done, _ = wait(pending, timeout=20, return_when=FIRST_COMPLETED)
+            for future in sorted(done, key=lambda f: pending[f]):
+                day = pending.pop(future)
+                try:
+                    info, details, rebuilt[day], failure = future.result()
+                    if info:
+                        extracts[day] = info
+                        external.extend(info[k] for k in ("gzip", "csv", "receipt"))
+                        comparisons = dict(log=listings[day]["download_rows"], historical=listings[day]["historical_rows"],
+                                           catalog=api.get("catalog", {}).get(day), official=api["counts"].get(day))
+                        info["row_comparisons"] = comparisons
+                        if info["action"] == "review" or any(
+                                n != info["records"] for n in comparisons.values() if n is not None):
+                            failures["review_"+day] = "source or count discrepancy"
+                    if failure:
+                        failures[day] = failure
+                        log("failed", day, failure)
+                    else:
+                        link_files(work / day / details["folder"], work_dir / day, details["files"])
+                        accepted[day] = details["code"]
+                        log("accepted", day, info["records"], rebuilt[day])
+                except Exception:
+                    failures[day] = traceback.format_exc()
+                    log(day, failures[day])
+            record(status, dict(time=timestamp(), pid=os.getpid(), pending=sorted(pending.values()),
+                                accepted=accepted, failures=failures, stage="individual"))
+            if done:
+                update(item, f"解压验收 {len(extracts)}，逐场景 {len(accepted)}/{len(args.days)}，异常 {len(failures)}")
+            else:
+                log("heartbeat", sorted(pending.values()), "accepted", sorted(accepted))
+    extracted = safe(src, "extracted/manifest.json")
+    with ar.locked(extracted.with_suffix(".lock")):
+        previous = read(extracted) if extracted.exists() else {"schema": "shrp2_csv_v1", "days": {}}
+        require(previous.get("schema") == "shrp2_csv_v1", "foreign extraction manifest")
+        previous["days"].update({k: read(Path(v["receipt"]["path"])) for k, v in extracts.items()
+                                 if v["action"] != "review"})
+        record(extracted, previous)
+        record(work_dir / "extraction.json", dict(manifest=describe(extracted), days=extracts))
+    record(work_dir / "failures.json", failures)
+    days = sorted(accepted)
+    require(days, "no complete scene, inspect failures.json")
+    update(item, f"已验收 {len(days)} 个场景，正在核对路网与全部无序对")
+    summary = summarize(work_dir, days, network)
+    stats, pairs, groups, overall, intersection = summary
+    require(len(pairs) == len(days)*(len(days)-1)//2 and
+            sum(bool(p["hypothesis"]) for p in pairs) ==
+            sum(set(v) <= set(days) for v in CFG["hypotheses"].values()), "comparison coverage")
+    qc = dict(planned=args.days, days=days, versions=accepted, scan_actions=rebuilt, failures=failures,
+              extraction={d: v["action"] for d, v in extracts.items()}, pair_count=len(pairs),
+              reference="AMS" if network else "未完成，观测子图", execution="partial" if failures else "complete",
+              science=f'有效记录 {groups["all"]["valid"]}/{groups["all"]["raw"]}，异常车 {groups["all"]["abnormal"]}，四态代数检查通过',
+              training="not_applicable", finished=timestamp())
+    record(work_dir / "qc.json", qc)
+    require(idx.head() == code and idx.ref() == params["branch"], "checkout changed during run")
+    report = render(params, qc, extracts, network, api, summary, dest, marker, work_dir)
+    ar.atomic(work_dir / "report.md", report.encode("utf-8"))
+    update(item, f'科学核对结束，{qc["execution"]}，CPU2 原位核验中')
+    log("sealing", qc)
+    shutil.copyfile(work / (args.generation+".log"), work_dir / "execution.log")
+    payload = dict(batch=args.batch, generation=args.generation, code=code, start=start,
+                   files=snapshot(work_dir), external=sorted(external, key=lambda v: v["path"]),
+                   path=str(dest.relative_to(dr.output_root())))
+    record(work_dir / "manifest.json", payload)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    require(not dest.exists() and dest.parent.stat().st_dev == work.stat().st_dev, dest)
+    work_dir.rename(dest)
+    return seal(dest, marker, item, report_name)
+
+
+def main():
+    args = parse()
+    dr.assert_code_and_data_separated()
+    root = ar.cpu_root()
+    require(socket.gethostname().split(".")[0].lower() == "cpu2" and root == dr.output_root(), "requires CPU2")
+    work = safe(dr.tmp_root(), "trafficflow/tasks/shrp2-"+args.batch)
+    for path in (args.source, root, work):
+        dr.assert_not_code_root_output(path)
+    require(root.stat().st_dev == dr.tmp_root().stat().st_dev == args.source.stat().st_dev, "verify CPU2 disk")
+    require(dr.code_root() == Path.cwd() and not idx.git("status", "--porcelain", "--", "dataset/SHRP2",
+                                                        "data_root.py", "experiment_archive.py", "experiment_index.py"),
+            "use committed checkout")
+    work.mkdir(parents=True, exist_ok=True)
+    base = safe(root, f"shrp2/audits/trajectory_network/{args.batch}")
+    dest = base / "products/report/all" / args.generation
+    marker = base / "receipts" / args.generation / "verified.json"
+    report_name = f"analysis/shrp2/{args.batch}/report.md"
+    with (work / "controller.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        identity = dict(source=str(args.source), days=args.days, output=str(base),
+                        branch=idx.ref(), checkout=str(dr.code_root()))
+        pin = work / "identity.json"
+        if pin.exists():
+            require(args.resume and read(pin) == identity, "batch exists or identity changed")
+        else:
+            record(pin, identity)
+        logfile = work / (args.generation+".log")
+        status = work / f"{args.generation}.status.json"
+        with logfile.open("a", encoding="utf-8") as handle:
+            os.dup2(handle.fileno(), 1)
+            os.dup2(handle.fileno(), 2)
+        log("start", idx.head(), identity, sys.argv)
+        item = idx.event("audit", ["shrp2/trajectory_network", args.batch], args.batch)
+        item.update(identity="SHRP2 Chicago / trajectory_network / "+args.generation, code=idx.head(),
+                    runs="训练不适用", conditions="USDOT 5js8-2ffg · AMS Chicago · 场景 "+",".join(args.days),
+                    generation=args.generation, commit="manual")
+        item.pop("archive", None)
+        rc = 1
+        try:
+            rc = run(args, work, dest, marker, item, report_name)
+        except Exception:
+            log(traceback.format_exc())
+            update(item, "中断，保留现场", f"见批次控制记录 {args.generation}.log")
+        finally:
+            record(status, dict(time=timestamp(), pid=os.getpid(), exit=rc, stage="exited",
+                                receipt=str(marker) if marker.exists() else None))
+            log("exit", rc)
+        return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
