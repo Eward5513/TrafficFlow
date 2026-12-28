@@ -138,3 +138,14 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 8538627061，分别使用 `traffic_light-sync` 的双节点分相与 `allway_stop-both`
 的双节点全向停车。C3 的 `sync.tll.xml` 也交由 netconvert 编译。
 逐秒检查保护绿无冲突，向中间短边放行时对端出口有绿灯。
+
+## 全天配套验收
+
+`python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加
+`--days 2023_06_05`。以原生逐秒 summary 的累计量和控制台结束汇总交叉
+核对，单份 console.log 负责事件和车辆归因。1.4 无独立统计 XML、
+分钟间隔与未出发 tripinfo 开关。保留原始逐秒 XML，另取 0、60、…、86340 秒，
+生成标有来源的统计 XML 和单独的 undeparted.json。传送越过终点时 tripinfo
+与退出时刻相同，vehroute 和 summary 的到达计入下一步，逐车核实这类例外。
+未完成行程只检查已离开前缀。所有压缩副本解压核对原文。
+配套通过不代表 FCD 已通过。失败记录保存在隔离暂存目录，修复后复用通过日。
