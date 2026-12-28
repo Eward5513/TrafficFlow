@@ -276,7 +276,10 @@ def verify_graph(out, net, selected, name):
                 require(succ[a]=={b} and pred[b]=={a}, (a, b))
     dump(out/"policy.json.gz", {" ".join(k): sorted(v) for k, v in pairs.items()})
     hidden = set().union(*inside.values())
-    tests = {}
+    tests, bypasses = {}, {}
+    # Some boundary lanes also connect directly without using a hidden
+    # road. The zero-hidden-step action is distinct from circling the site.
+    surface = {("o"+back[a], "i"+back[b]) for a, b, *_ in graph["direct"]+graph["continuation"]}
     for mode in (0, 1):
         ref = network(ext, legal, mode)
         model = network(actual, [r for r in compiled if "o"+r[0][0] not in hidden and "i"+r[0][-1] not in hidden], mode)
@@ -299,14 +302,16 @@ def verify_graph(out, net, selected, name):
             difference(exits, set(table["outputs"]), g)
             # Reverse flood from each output with entry and exit cuts. Never
             # allow the search to leave the site through another street.
-            expected = set()
+            expected, bypass = set(), set()
             for dest in exits:
                 stack = [dest]
                 seen = set()
                 while stack:
                     u = stack.pop()
                     for prev in ref.pred[u]:
-                        if prev in entries:
+                        if prev in entries and prev not in inner and u not in inner:
+                            bypass.add((prev, dest))
+                        elif prev in entries:
                             expected.add((prev, dest))
                         if prev in inner and prev not in seen:
                             stack.append(prev)
@@ -317,7 +322,14 @@ def verify_graph(out, net, selected, name):
                         and all(ref.has_edge(x, y) for x, y in zip(proof, proof[1:])), (g, proof))
                 got.add((src, dest))
                 model.add_edge("s"+src if src in inner else src, "d"+dest if dest in inner else dest)
-            difference(expected, got, g)
+            retained = {(a, b) for a in entries for b in exits if (a, b) in surface}
+            difference(bypass, retained, g+" direct")
+            difference(expected, got, g+" via")
+            difference(expected | bypass, got | retained, g+" combined")
+            bypasses[g] = sorted(retained)
+            check["bypass"] += len(retained)
+            check["dual"] += len(retained & got)
+            check["combined"] += len(retained | got)
             counts = Counter(("O" if a in sources else "I")+("D" if b in sinks else "E") for a, b in got)
             check.update(counts)
             check["ports"] += len(entries)+len(exits)
@@ -332,6 +344,7 @@ def verify_graph(out, net, selected, name):
                 raise ValueError(("reachability", labels[j], labels[(x^y).bit_length()-1], x.bit_count(), y.bit_count()))
         check.update(states=len(labels), compared=len(labels)**2, reachable=sum(x.bit_count() for x in left))
         tests["conditional" if mode else "fixed"] = dict(summary=check, sites=detail)
+    write_json(out/"bypass.json", bypasses)
     write_json(out/"equivalence.json", dict(plan=name, costs=costs, lanes=len(owner), actions=len(compiled),
                pairs=len(pairs), added=0, lost=0, reach_delta=0, od=len(pins), tests=tests, first_failure=None))
 
