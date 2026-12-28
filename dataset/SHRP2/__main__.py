@@ -47,9 +47,14 @@ def parse():
     cli.add_argument("--workers", type=int, default=4, choices=range(1, 9))
     cli.add_argument("--batch", required=True)
     cli.add_argument("--generation", required=True)
-    cli.add_argument("--stage", choices=("all", "network", "deliver"), default="all")
+    cli.add_argument("--stage", choices=("all", "network", "counts", "deliver"), default="all")
+    cli.add_argument("--from-generation", help="verified generation to supplement with official counts")
     cli.add_argument("--resume", action="store_true")
     args = cli.parse_args()
+    if args.stage == "counts":
+        require(args.resume and args.from_generation and args.from_generation != args.generation
+                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}", args.from_generation),
+                "counts needs --resume and a distinct --from-generation")
     require(all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}", v) for v in [args.batch, args.generation]), "bad id")
     chosen = set()
     for part in args.days.split(","):
@@ -216,6 +221,122 @@ def capacity(src, work, planned, workers):
         time.sleep(45)
 
 
+def supplement(args, work, stage, dest, marker, item, report_name):
+    """Reconcile a late count response without touching the previous scientific generation."""
+    prior = safe(dest.parent, args.from_generation)
+    receipt = safe(marker.parent.parent, args.from_generation+"/verified.json")
+    accepted = read(receipt)
+    require(accepted["verified"] and accepted["manifest"] == describe(prior/"manifest.json"), receipt)
+    manifest = read(prior/"manifest.json")
+    files = snapshot(prior)
+    files.pop("manifest.json")
+    require(files == manifest["files"] and manifest["batch"] == args.batch
+            and manifest["generation"] == args.from_generation, "unverified source")
+    params, qc = read(prior/"parameters.json"), read(prior/"qc.json")
+    require(qc["execution"] == "complete" and qc["days"] == args.days and params["source"] == str(args.source)
+            and params["protocol"] == CFG, "counts-only recovery requires a matching scientific QC")
+    update(item, f"已原位重核 {args.from_generation}，补交官方计数")
+    # All reused files remain immutable. Replace only metadata and narrative in this new stage.
+    skip = {"official.json", "report.md", "qc.json", "parameters.json", "recovery_history.json",
+            "extraction.json", "execution.log"}
+    for name in sorted(files):
+        if name in skip or name.startswith("official-group/"):
+            continue
+        path = safe(stage, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.link(safe(prior, name), path)
+    history = read(prior/"recovery_history.json")
+    history.append(dict(generation=args.from_generation, qc=read(prior/"qc.json"), official=read(prior/"official.json"),
+                        manifest=accepted["manifest"], receipt=describe(receipt)))
+    for run in history:
+        generation = dr.result_component(run["generation"])
+        archive = safe(dest.parent, generation)
+        old_receipt = safe(marker.parent.parent, generation+"/verified.json")
+        require(read(old_receipt)["manifest"] == run["manifest"] == describe(archive/"manifest.json"),
+                f"prior receipt mismatch: {generation}")
+        run["receipt"] = describe(old_receipt)
+        lineage = safe(stage, "history/"+generation)
+        lineage.mkdir(parents=True, exist_ok=True)
+        for name in ("execution.log", "parameters.json", "official.json", "qc.json"):
+            shutil.copyfile(safe(archive, name), lineage/name)
+        for suffix in ("status.json", "exit", "launch.log"):
+            path = safe(work, generation+"."+suffix)
+            if path.exists():
+                shutil.copyfile(path, lineage/path.name)
+    record(stage/"recovery_history.json", history)
+    api = read(prior/"official.json")
+    api.setdefault("previous_errors", []).extend(api.pop("errors", []))
+    api["errors"] = []
+    folder = safe(work, "official-group")
+    require(not folder.exists() or (folder/"exit").is_file(), "group query still pending")
+    if (folder/"exit").is_file():
+        target = stage/"official-group"
+        target.mkdir()
+        for name in ("before.json","after.json","counts.json","result.log","error.log","start","finish","exit","pid"):
+            if safe(folder, name).is_file():
+                shutil.copyfile(folder/name, target/name)
+        if (target/"exit").read_text().strip() == "0":
+            result = (target/"result.log").read_text().split()
+            require(result[:2] == ["200", api["query"]] and int(result[2]) == (target/"counts.json").stat().st_size,
+                    "unexpected count response")
+            for name in ("before.json", "after.json"):
+                meta = read(target/name)
+                require(meta["id"] == CFG["dataset"] and meta["rowsUpdatedAt"] == CFG["rowsUpdatedAt"],
+                        "wrong count snapshot")
+            rows = read(target/"counts.json")
+            counts = {norm(str(r["day_id"])).zfill(2): int(r["n"]) for r in rows}
+            require(len(rows) == len(args.days) and set(counts) == set(args.days)
+                    and all(counts[k] == v for k,v in api["counts"].items()), "inconsistent USDOT counts")
+            api.update(counts=counts, grouped=True)
+    # A missing entry in both the official catalog and API warrants a final focused retry.
+    missing = set(args.days)-api["counts"].keys()-api.get("catalog", {}).keys()
+    if missing:
+        catalog = f'https://data.transportation.gov/api/views/{CFG["dataset"]}'
+        for d in sorted(missing):
+            try:
+                before = fetch(catalog, json.load)
+                require(before["rowsUpdatedAt"] == CFG["rowsUpdatedAt"], "changed snapshot")
+                query = urlencode({"$select": "count(*) as n", "$where": "day_id="+norm(d)})
+                url = f'https://data.transportation.gov/resource/{CFG["dataset"]}.json?{query}'
+                log("late count", d, url)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    query_job = pool.submit(fetch, url, json.load, attempts=1, timeout=420)
+                    while not wait([query_job], timeout=20).done:
+                        record(work/f"{args.generation}.status.json",
+                               dict(time=timestamp(), pid=os.getpid(), stage="late count", day=d))
+                        log("heartbeat", "late count", d)
+                    rows = query_job.result()
+                after = fetch(catalog, json.load)
+                require(after["rowsUpdatedAt"] == before["rowsUpdatedAt"] and len(rows) == 1, "snapshot drift")
+                api["counts"][d] = int(rows[0]["n"])
+                api.setdefault("per_day_queries", {})[d] = url
+                record(stage/f"count_{d}.json", dict(rows=rows, version=after["rowsUpdatedAt"], url=url))
+            except Exception as exc:
+                api["errors"].append(f"{d}: {exc}")
+    extraction = read(prior/"extraction.json")
+    for day, info in extraction["days"].items():
+        info["row_comparisons"]["official"] = api["counts"].get(day)
+        info["action"] = "reused"
+        require(all(v is None or v == info["records"] for v in info["row_comparisons"].values()),
+                f"count discrepancy {day}")
+    record(stage/"extraction.json", extraction)
+    record(stage/"official.json", api)
+    combined = read(stage/"combined.json")
+    summary = ({d: read(stage/d/"audit.json") for d in args.days}, read(stage/"pairs.json"),
+               read(stage/"groups.json"), combined["union"], combined["intersection"])
+    qc.update(scan_actions=dict.fromkeys(args.days, "reused"), extraction=dict.fromkeys(args.days, "reused"),
+              official_counts=len(api["counts"]), supplied_by=args.from_generation,
+              science_code=manifest["code"], supplement_finished=timestamp())
+    catalog_only = set(api.get("catalog", {}))-api["counts"].keys()
+    qc["science"] += (f'，官方聚合计数 {len(api["counts"])}/{len(args.days)}，'
+                      f'另有 {len(catalog_only)} 个场景仅核到同版目录计数')
+    params.update(code=idx.head(), generation=args.generation, stage="counts", entry=sys.argv,
+                  science_code=manifest["code"], supplement_pid=os.getpid())
+    record(stage/"parameters.json", params)
+    return publish(args, work, stage, dest, marker, item, report_name, params, qc, extraction["days"],
+                   read(stage/"ams_tables.json"), api, summary, manifest["external"])
+
+
 def run(args, work, dest, marker, item, report_name):
     code = idx.head()
     src = args.source
@@ -233,6 +354,8 @@ def run(args, work, dest, marker, item, report_name):
         require(args.resume, "incomplete generation requires --resume")
         work_dir.rename(work_dir.with_name(f"{work_dir.name}.interrupted-{time.time_ns()}"))
     work_dir.mkdir(parents=True)
+    if args.stage == "counts":
+        return supplement(args, work, work_dir, dest, marker, item, report_name)
     os.environ["MPLCONFIGDIR"] = str(work / "mpl")
     os.environ["TMPDIR"] = str(work / "tmp")
     Path(os.environ["TMPDIR"]).mkdir(exist_ok=True)
@@ -339,6 +462,13 @@ def run(args, work, dest, marker, item, report_name):
               reference="AMS" if network else "未完成，观测子图", execution="partial" if failures else "complete",
               science=f'有效记录 {groups["all"]["valid"]}/{groups["all"]["raw"]}，异常车 {groups["all"]["abnormal"]}，四态代数检查通过',
               training="not_applicable", finished=timestamp())
+    return publish(args, work, work_dir, dest, marker, item, report_name, params, qc, extracts, network,
+                   api, summary, external)
+
+
+def publish(args, work, work_dir, dest, marker, item, report_name, params, qc, extracts, network, api,
+            summary, external):
+    code, start = params["code"], params["start"]
     record(work_dir / "qc.json", qc)
     require(idx.head() == code and idx.ref() == params["branch"], "checkout changed during run")
     report = render(params, qc, extracts, network, api, summary, dest, marker, work_dir)

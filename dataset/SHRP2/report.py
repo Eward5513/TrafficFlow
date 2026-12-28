@@ -27,6 +27,13 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add(f'批次 `{p["batch"]}`，代次 `{p["generation"]}`。{p["start"]} 至 {qc["finished"]}（UTC，科学计算）。'
         f'执行状态 **{qc["execution"]}**，完成 {len(days)}/{len(qc["planned"])} 个场景，'
         f'{len(pairs)} 对。{qc["science"]}。')
+    if len(days) == 10 and set(days) == {d for pair in CFG["hypotheses"].values() for d in pair}:
+        early = [groups[k]["periods"][1]["mean_share"] for k in ("D","candidate")]
+        midday = [groups[k]["periods"][3]["mean_share"] for k in ("D","candidate")]
+        add(f'建议优先比较 [0,1080) 分钟内的连续完整片，共 {all_days["core_windows"]:,} 个末片重建候选窗口。'
+            f'04 和 09 的早间占比与其他场景相差 {(early[0]-early[1])*100:+.2f} 个百分点，'
+            f'午间相差 {(midday[0]-midday[1])*100:+.2f} 个百分点，建议单列。'
+            '后续划分需检查候选需求组之间和组内的相似性。')
     add(table(["场景", "记录", "有效车 ID", "有向路段", "首入至末出/min", "异常车", "行匹配", "残差非零格",
                "全段片/窗口", "建议片/窗口"],
               ((d, f'{s["raw"]:,}', f'{s["vehicles"]:,}', s["network"]["links"],
@@ -44,7 +51,7 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add('[USDOT 轨迹表](https://data.transportation.gov/Automobiles/SHRP2-L38-Simulated-Vehicle-Trajectory-Data-for-th/5js8-2ffg)'
         '提供仿真车辆的路段区间。按 CSV 逻辑记录计数，表头不占序号，首条数据为 1。每个源都读到 gzip EOF 并检查 CRC，'
         '核对压缩包处理前后摘要、解压流和落盘 CSV 的字节摘要。表中历史数来自 rowsUpdatedAt=1752008232 的先前快照。'
-        '独立计数要求同版元数据和按场景分组的官方查询均成功。空缺以 — 标记。')
+        '独立计数要求同版元数据和官方分组或单场景计数查询均成功。空缺以 — 标记。')
     add(table(["场景", "gzip 字节", "CSV 字节", "本代动作", "下载日志", "历史数", "独立计数", "隔离", "完整重复", "表头"],
               ((d, x["gzip"]["bytes"], x["csv"]["bytes"], "复用" if x["action"] == "reused" else x["action"], x["row_comparisons"]["log"] or "—",
                 x["row_comparisons"]["historical"] or "—", api["counts"].get(d, "—"), stats[d]["quarantined"],
@@ -54,8 +61,13 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         f'独立查询取得 {len(api["counts"])} 个场景的计数。'
         '即使行数一致，也不能证明与服务器逐字节相同。')
     if set(api["counts"]) != set(days):
-        add("缺少独立计数的场景为 " + "、".join(sorted(set(days)-api["counts"].keys())) +
-            "。错误见 official.json，下载日志只能证明与本地下载记录一致。")
+        missing = sorted(set(days)-api["counts"].keys())
+        add("没有单独聚合查询结果的场景为 " + "、".join(missing) +
+            "。其中在同版官方目录有缓存计数的场景为 " +
+            ("、".join(d for d in missing if d in api.get("catalog", {})) or "无") +
+            "。缺少外部计数的场景为 " +
+            ("、".join(d for d in missing if d not in api.get("catalog", {})) or "无") +
+            "。下载日志只能证明与本地下载记录一致。")
     add(f'采用仿真分钟，出入时刻按 0.1 分钟刻度。最大偏差分别为 '
         f'{max(s["fields"]["start_time"]["0.1"]["deviation"]["max"] for s in stats.values()):.8g}、'
         f'{max(s["fields"]["end_time"]["0.1"]["deviation"]["max"] for s in stats.values()):.8g} 分钟。'
@@ -83,6 +95,11 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         f'共有 {sum(s["fields"]["link_tt"]["0.1"]["above_tolerance"] for s in stats.values()):,} 条 link_tt 偏离 0.1 刻度。'
         f'区间时长与 link_tt 差的绝对值最大 {max(s["tt_abs_delta_min"]["max"] for s in stats.values()):.3f} 分钟，'
         '超出一刻度的差异不能都归为浮点误差。四态只取区间端点。')
+    add(f'在 {all_days["raw"]:,} 条记录中，零时长且 link_tt 为正的有 '
+        f'{sum(s["anomalies"]["zero_with_positive_tt"]["rows"] for s in stats.values()):,} 条，'
+        f'时长差绝对值超过 0.1 分钟加容差的有 '
+        f'{sum(s["anomalies"]["tt_discrepancy_gt_tick"]["rows"] for s in stats.values()):,} 条。'
+        '上述标记不用于剔除车辆。')
     for label, name in [("zero_with_positive_tt","零时长且 tt 为正"),("tt_discrepancy_gt_tick","差异超过一刻度及容差")]:
         cases = [(d, s["anomalies"][label]["examples"][0]) for d,s in stats.items() if s["anomalies"][label]["examples"]]
         if cases:
@@ -111,9 +128,12 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     for d, s in stats.items():
         for kind, v in s["id_forms"].items():
             if kind != "digit_underscore_digit":
-                add(f'{d} 的 {kind} 形式有 {v["vehicles"]:,} 个 ID，涉及 {v["rows"]:,} 条，'
-                    f'其中路径异常车 {v["abnormal"]}。逐个原文见 unusual_ids.csv。'
-                    '外观异常提示可能截断，不能据此推断原始编号。')
+                label = {"digits":"纯数字","trailing_underscore":"以下划线结尾","other":"其他"}[kind]
+                add(f'{d} 的{label}形式有 {v["vehicles"]:,} 个 ID，涉及 {v["rows"]:,} 条，'
+                    f'其中路径异常车 {v["abnormal"]}。')
+    if any(len(s["id_forms"]) > 1 for s in stats.values()):
+        add('外观异常提示可能截断，不能据此推断原始编号。逐个原文见 unusual_ids.csv。'
+            '单段车无法做相邻路段核对，零异常率也没有消除这一限制。')
     for d, s in stats.items():
         if s["sorted"]["abnormal"]["examples"]:
             add(f'{d} 的异常相邻记录号样例为 {s["sorted"]["abnormal"]["examples"]}。')
@@ -138,6 +158,10 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
             f'全网有 {n["topology"]:,} 对可接，movement.dat 每行前两列定义入路段，'
             f'余列非零节点给出 {n["movements"]:,} 对参考转向。全网保留 {len(union["missing"])} 条从未出现的路段，'
             f'其 ID 为 {", ".join(union["missing"][:20])}。逐场景未覆盖表见 unobserved.csv。')
+        add(table(["静态图", "顶点", "有向边", "弱分量", "强分量", "孤立顶点"],
+                  ((label, v["vertices"], v["arcs"], v["weak"], v["strong"], len(v["isolates"]))
+                   for label,v in [("物理端点",union["ams_physical"]),("路段可接",union["topology"]),
+                                   ("路段参考转向",union["movement"])])))
     else:
         add("AMS 尚未核验。此版用观测子图，未列转向与零流量覆盖均无法据此判定。")
     add('物理图以端点为顶点，有向路段为边。路段图以有向路段为顶点，仅当前路终点等于后路起点时连边。'
@@ -152,6 +176,11 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add(table(["范围","相邻","拓扑可接","movement 列出","立即返回","其余未列"],
               ((d, *[turn(t,k) for k in ("all","topology","listed","reverse","other_unlisted")])
                for d,t in [(d,s["turns"]) for d,s in stats.items()]+[("并集",union["turns"])])))
+    if network:
+        t = union["turns"]
+        missing = t["all"]["occurrences"] - t.get("listed", {}).get("occurrences", 0)
+        add(f'仅按 movement 表约束会遗漏 {missing:,} 次观测转向。后续可用静态端点可接关系定义上下游，'
+            '把是否列入参考转向作为单独属性。涉及实测频率的特征应在将来的训练范围内重新统计。')
     add("## 五分钟数据与覆盖")
     add('每路每片 [a,b) 直接计进入、退出，含首次和末次事件。片首和片末分别数 s < a ≤ e、s < b ≤ e 的区间。'
         '零时长同片各进出一次，不占边界。宣城 independent_fcd_v1 另有逐秒 SUMO FCD 的边界前一秒实测快照。'
@@ -161,10 +190,14 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
     add('以首入至末出的观测包络为限，首片容许一个刻度的加载延迟，只计有区间活动且终点已覆盖的整片。'
         '最后的部分片和无支持片保留原始计数并屏蔽。低流量不能单独说明缺失，包络内也无法证明没有遗漏。'
         '建议先用 [0,1080) 内完整片对照，另列尾段。12→1 指以连续 12 片重建末片，每段 L 片贡献 max(0,L−11)，不跨场景。')
-    add(table(["场景","完整有效区间/min","首30分流入","1080 前流入","跨界存量","尾部流入","尾部流出","尾部活跃路","尾部首入车","末次新车片首"],
-              ((d,s["full"]["runs"],s["initial"]["inflow"],s["before"]["inflow"],s["cross_1080"],
+    add(table(["场景","完整有效区间/min","首30分流入","1080 前流入","前段活跃路","跨界存量","尾部流入","尾部流出","尾部活跃路","尾部首入车","末次新车片首"],
+              ((d,", ".join(f"[{a},{b})" for a,b in s["full"]["runs"]),s["initial"]["inflow"],
+                s["before"]["inflow"],s["before"]["active_links"],s["cross_1080"],
                 s["tail"]["inflow"],s["tail"]["outflow"],s["tail"]["active_links"],s["tail"]["first"],
                 s["last_new_vehicle"]) for d,s in stats.items())))
+    add(f'从首入到末出的时间轴中有 {sum(sum((b-a)//5 for a,b in s["unsupported"]) for s in stats.values())} 个无区间活动片。'
+        f'完整片中仍有 {sum(s["loading"]["no_entries_full"] for s in stats.values())} 个零流入片。'
+        '只要仍有跨片占用，就不能将这些片解释为全网空缺。末次退出所在片若不完整，保留其实际事件但不纳入窗口。')
     add(f'完整段共 {all_days["full_windows"]:,} 个候选窗口，建议段共 {all_days["core_windows"]:,} 个。'
         f'建议段有 {sum(s["loading"]["no_entries_core"] for s in stats.values())} 个零流入片。'
         f'全部场景最后一批首次出现的车最迟在第 {max(s["last_new_vehicle"] for s in stats.values())} 分钟开始的片进入。'
@@ -229,7 +262,12 @@ def render(p, qc, extracts, network, api, summary, dest, marker, root):
         old = previous["qc"]
         add(f'先前代次 {previous["generation"]} 为 {old["execution"]}，'
             f'新提取 {sum(v=="new" for v in old["extraction"].values())} 份，'
-            f'异常阶段 {", ".join(old["failures"]) or "无"}。失败现场和原始版本见 recovery_history.json。')
+            f'异常阶段 {", ".join(old["failures"]) or "无"}。')
+    if history:
+        add("历次清单、官方查询和失败记录见 recovery_history.json。")
+    if p.get("science_code"):
+        add(f'路网反查、四态对齐和跨场景比较来自 {qc["supplied_by"]}，代码为 {p["science_code"]}。'
+            f'本代在 {qc["supplement_finished"]} 完成计数补核并重新验收，沿用已核实的科学结果。')
     add(f'本代复用 {sum(v=="reused" for v in qc["scan_actions"].values())} 份逐场景扫描。'
         f'扫描提交为 {", ".join(sorted(set(qc["versions"].values())))}。')
     add(f'执行分支 `{p["branch"]}`，汇总代码 `{p["code"]}`。逐场景版本见 qc.json，原始回执记录首次提取版本。'
