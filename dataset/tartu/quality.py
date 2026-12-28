@@ -19,6 +19,7 @@ from .common import context, log, now, part, write_json
 from .departures import read_input
 from .network import distribution, passenger, paths, read_net
 from .run_sumo import attempt_for, inputs, options
+from .reversal import EXPECTED_CHANGES, PARENTS, convert
 from .scan import require
 from .simulation import DAYS, HOT, filenames, locations, mutex, process, publish_dir, seal, verify
 
@@ -179,6 +180,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     source = demand/names["route"]
     actual = folder/names["route"]
     same = sha(source)==sha(actual)
+    repaired = report["revision"] in PARENTS
+    edits = 0
     orig = itertools.repeat(None) if same else rows(source,"vehicle")
     last = -1
     with gzip.open(demand/names["plan"],"rt",encoding="utf-8") as f:
@@ -190,7 +193,10 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
             last = p
             if not same:
                 ref = next(orig)
-                require(ref.get("id")==i and el[0].attrib==ref[0].attrib and
+                old = ref[0].attrib["edges"]
+                new = convert(old) if repaired else old
+                edits += old!=new
+                require(ref.get("id")==i and el[0].attrib==dict(edges=new) and
                         all(el.get(k)==v for k,v in ref.attrib.items()),"Original route changed")
             plans[i] = p
             routes[i] = el[0].get("edges")
@@ -205,7 +211,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
                     if a in core:
                         movement[" ".join(seq[max(j-1,0):j+2])] += 1
             report["hours"][p//3600]["planned"] += 1
-    require(len(plans)==n and seen_pairs<=pairs and count_edges==read(demand/"manifest.json")["stats"]["events"],
+    require(edits==(EXPECTED_CHANGES.get(day[-2:],0) if repaired else 0),"Change audit")
+    require(len(plans)==n and seen_pairs<=pairs and count_edges+2*edits==read(demand/"manifest.json")["stats"]["events"],
             "Plan count or via permissions")
     write_json(stage/"movements.json",movement)
     dates = {}
@@ -319,8 +326,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     for metrics in zones.values():
         if metrics["reference"]:
             metrics["relative"] = metrics["absolute"]/metrics["reference"]
-    require(zones["all"]["reference"]==count_edges,"Reference sum")
-    report.update(planned=n,unchanged_routes=n,changed_OD=0,diversions=0,other_terminations=0,
+    require(zones["all"]["reference"]==count_edges+2*edits,"Reference sum")
+    report.update(planned=n,unchanged_routes=n-edits,changed_OD=0,diversions=edits,other_terminations=0,
                   identical_route_xml=same,events_input=count_edges,turn_pairs=len(seen_pairs),
                   hot_routes=len(hot),per_10k=10000*report["teleports"]/report["inserted"],
                   per_10k_planned=10000*report["teleports"]/n,distributions={k:distribution(v) for k,v in dist.items()},

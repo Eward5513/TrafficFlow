@@ -143,6 +143,10 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 错道重复出现的出口做提前选道对照，C7 的父版为 C5。仅按转向类别赋予车型，
 保持原 ID、发车和所有经过边。比较同一父版时可定位这一参数的净影响。
 
+`python -B -m dataset.tartu.reversal C8` 以 C3 为父版，C9 以 C6 为父版。
+仅将 223138927#0 与 919352324 之间立即反向经过双向短边的片段改用现有
+直行通道，逐趟记录于 `edits`。计为实质改路，保留原始经过道路作参照。
+
 ## 全天配套验收
 
 `python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加
