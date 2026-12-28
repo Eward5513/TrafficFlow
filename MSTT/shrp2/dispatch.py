@@ -25,8 +25,11 @@ from . import inputs
 from .protocol import BATCH, BRANCH, cache, control, matrix, work, final
 
 
-def log(name, **details):
-    row = dict(time=timestamp(), batch=BATCH, event=name, pid=os.getpid(), **details)
+def log(event, **details):
+    row = dict(time=timestamp(), batch=BATCH, event=event, pid=os.getpid())
+    if "pid" in details:
+        details["worker_pid"] = details.pop("pid")
+    row.update(details)
     print(json.dumps(row, ensure_ascii=False), flush=True)
     with (control()/"events.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False)+"\n")
@@ -187,7 +190,7 @@ def dispatch(n, job, plan, state, batch_fd):
         with (control()/attempt["log"]).open("xb") as out:
             proc = subprocess.Popen(command, cwd=dr.code_root(), env=runtime.runtime_env(task_id=run),
                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                    pass_fds=(lock.fileno(), batch_fd))
+                    start_new_session=True, pass_fds=(lock.fileno(), batch_fd))
     finally:
         # Never LOCK_UN the open description passed to the child.
         lock.close()
