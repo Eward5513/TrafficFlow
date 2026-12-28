@@ -250,6 +250,16 @@ def xuancheng26_training_root() -> Path:
     )
 
 
+def shrp2_training_root() -> Path:
+    """Chicago interval observations, independent of the Xuancheng package."""
+    return data_root() / "shrp2" / "training_data"
+
+
+def shrp2_results_root() -> Path:
+    """Reserved for future SHRP2 model runs."""
+    return output_root() / "shrp2" / "training_results"
+
+
 def xuancheng26_training_3s_root() -> Path:
     """Xuancheng26 3-second-phase package with the four-state windows."""
     return data_root() / "xuancheng26" / "training_data_3s"

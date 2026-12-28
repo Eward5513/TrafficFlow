@@ -313,3 +313,9 @@ datasets/variable_day_p10_p20/.../seed_42/20261110T210053_dceca753/
 另有 103 个中断 run 已删除：79 个随机森林、19 个 STAEformer、3 个 STFGNN、2 个 MSTT。它们有模型文件，没有测试指标，也没有完成状态。清单在 `operations/cleanup_20261109/removed_interrupted_runs.jsonl`。
 
 `operations/cleanup_20261109/` 只保存这次清理的迁移记录和从 `xuancheng26/` 根目录收进来的旧准备日志。`registry/runs.jsonl` 仍是这 631 条 legacy 运行的索引，波动渗透率的新 run 不在这个文件里。`reports/historical/` 是迁移时从旧模型根目录收来的 summary、日志和 loose 文件。
+
+## CPU2 的 SHRP2 Chicago
+
+[生成与读回说明](dataset/SHRP2/README.md)对应独立的 `shrp2/training_data/`。根目录 manifest.json 逐件记录字节数、SHA-256 和相对链接，verified.json 控制整批可读状态。graph、full_flow/r-level 和 shared 全批共用。datasets/ 下为 30min、1h、2h、day 与 p5_p15、p5_p35、p10_p30 的 12 种组合。每套有独立日程和 scaler，sampling_seeds/seed_42 至 seed_46 中依次存名单、四态、已完成经过速度、计数和六种窗口。全网 4805 路，200 片，189 窗。与宣城同名的 dataset 必须按数据源和物理版本隔离。
+
+`shrp2/audits/trajectory_network/` 保存既有来源，`shrp2/audits/training_data/` 保存独立质检。预留 `shrp2/training_results/`，未来训练目录约定为 `datasets/<dataset_id>/physical_<version>/<model>/in_<input>__out_<target>/<observation_key>/<experiment_id>/training/seed_<model_seed>/<run_id>/`。本次生成不在结果根写任何文件。

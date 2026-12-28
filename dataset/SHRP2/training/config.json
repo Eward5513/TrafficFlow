@@ -1,0 +1,21 @@
+{
+  "source": "shrp2",
+  "training_root": "shrp2/training_data",
+  "audit_batch": "chicago_20261228_01_10",
+  "audit_generation": "g03",
+  "audit_manifest_sha256": "e2b1849fedfc4198525c212f9a71b0f8358b5f086a0b2d3eed1f80d72b141527",
+  "physical_definition_version": "shrp2_interval_v1",
+  "feature_version": "shrp2_completed_speed_v1",
+  "algorithm_version": "shrp2_chicago_variable_v1",
+  "schema_version": "shrp2_windows_v1",
+  "schedule_seed": 42,
+  "sampling_seeds": [42, 43, 44, 45, 46],
+  "fit_sampling_seed": 42,
+  "ranges": [[0.05, 0.15], [0.05, 0.35], [0.10, 0.30]],
+  "segments": {"30min": 1800, "1h": 3600, "2h": 7200, "day": 86400},
+  "splits": {"train": ["01", "03", "06", "08"], "validation": ["02", "07"], "test": ["05", "10"]},
+  "time_seconds": [0, 60000],
+  "slot_seconds": 300,
+  "history": 12,
+  "num_nodes": 4805
+}
