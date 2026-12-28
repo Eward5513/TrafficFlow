@@ -222,3 +222,49 @@ paired 在 B0 和拟交付版本配套验收后运行。从逐车记录重新核
 ```bash
 python -B -c 'import json,os,pathlib; p=pathlib.Path(os.environ["TMPDIR"])/"manifest.json"; m=json.loads(p.read_text()); print(m["official_manifest"],m["FCD_ROOT"],m["NET_FILE"],m["ID_MAP_ROOT"],m["dates"])'
 ```
+
+## C12/F2 道路节点简化的独立静态审计
+
+仅在 CPU2 的 `exp/mstt-observation-model` 工作树执行。固定读取
+`20261228T1724Z_C12_F2_f27a7dc472_be0331760037`、来源清单指向的原网和十日 CSV。
+程序只处理 XML、归档及表格。没有仿真、补路、改网或训练入口。新批次另选唯一批号。
+
+```bash
+source ~/.bashrc
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=20261228T1918Z CUDA_VISIBLE_DEVICES=""
+export TMPDIR="$TRAFFICFLOW_DATA_ROOT/tartu/audits/network_simplification/$TRAFFICFLOW_BATCH_ID"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+umask 027
+python -B -m dataset.tartu.simplify g01
+python -B -m dataset.tartu.simplify g01 --verify
+```
+
+先核对数据根、挂载与负载。顶层非阻塞锁覆盖控制器和子进程。按
+`.g01.*.part/request.json`、`progress.jsonl` 及 `parts/` 内的 PID、开始时钟、日期进度、
+失败与回执判断状态。进程退出后重入同一命令即可复用摘要和依赖一致的已封存分片。
+未封存目录原样保留。修复时带 `--repair "原因和重算范围"`。已封存的代次永不覆盖，
+需重算时用新代次及 `--parent g01`。独立复核用上方末行，逐项重读输入和交付清单。
+程序在同一数据盘原子发布，复用仅发生于本批已封存的证据分片。
+
+`g01/evidence/` 下各分片都有独立清单，清单中的 path 指向同批 parts 的原始位置。
+`inputs` 给两级回执与实读文件的相对路径、大小和摘要。`network` 是全网结构和几何候选，
+`scan_日期` 按原始 CSV 首行定位每趟，与两套完整计划逐项核对。`select/plans.json`
+中的 canonical 指向实际验证的同一字典，direct 为同速同车道直连，chain 允许保留
+分段属性，rings 与 sites 分别为仅环岛和仅路口，joint 为联合，five 为五处复核。
+A 禁止合并 OD 原边，B 允许链中定位，C 增加路口内起终和车道状态。阈值为最长
+可用车道米数，空阈值为不限长。每个阈值只计算已选组中短段可贡献的净数，至少留一段
+代表一条链。候选几何条件、冲突和拒绝记录见 sites、seams、各 search 和 why 文件。
+
+压缩 JSON 用 Python 的 `json.load(gzip.open(path, "rt", encoding="utf-8"))` 读取。
+`graph_方案/graph.json.gz` 中 units 从道路组 R 或路口 J 指向原字符串边，index 反查组和
+零基下标。segments 的组/下标对应不含内部连接的车道最长长度累计偏移（米，路口为空）
+及车道列表，每项为端口、车道 ID、米、米每秒。anchors 标记原段是否允许本批起、终定位，
+定位保留原方向和原位置约定。direct、continuation、region_steps 各行保存两端车道端口、
+内部车道序列、连接属性和程序逐相位状态。tables 依次为不换道及显式允许相邻可行车道
+换道时的局部可达表，i/o 为到达/离开车道，s/d 为单向起终端口。每条动作附一条见证。
+路口多路径用首段、步数和分岔序号记录，不能丢弃重复经过。`equivalence.json` 为独立
+解析、区域和全网可达复验。`verify_日期/roundtrip.csv.gz` 的 cohort 0/1 是冻结原始和 F2，
+每方案 n、seams、H、visits、crossG、crossH 依次是道路事件、消去接缝、内部化边事件、
+穿越和两类跨五分钟片次数。跨片仅用 F2 已知出发及 exitTimes，未观测的时间不补。
+`summary` 汇总各分片，`quality.json`、`manifest.json` 和 `receipt.json` 在代次根。
