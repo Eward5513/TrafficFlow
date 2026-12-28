@@ -324,6 +324,10 @@ def build(root, revision):
 # Explicit right-to-left channels at rebuilt multi-lane approaches. Each pair
 # specifies a real receiving lane. Keep turns in angular order on each arm.
 CHANNELS = {
+    # On the rebuilt approaches the shallow left turns still have to
+    # depart from the leftmost lane, outside the path of through traffic.
+    ("300698760#0","29981177#0"):[(1,0)],
+    ("945674250#0","-29980916#3"):[(2,0)],
     ("29974098#0","688104669#0"):[(0,0)],
     ("203857383","688104669#0"):[(0,0),(1,1)],
     ("-997949105#2","601748718#0"):[(0,2)],
@@ -391,4 +395,20 @@ def programs(doc, stage):
         if all(ph.get("state")[j]=="G" for j in left) and float(ph.get("duration"))<13:
             ph.set("duration","13")
     record[kalda]["after"] = [p.attrib for p in signal]
+    # A permissive U-turn shared the 8 m receiving lane with fast opposing
+    # through traffic. Clear the junction and protect that approach separately.
+    river = "GS_cluster_9149543939_980433790"
+    signal = doc.find(f"tlLogic[@id='{river}']")
+    links = {int(e.get("linkIndex")):e for e in doc.findall("connection") if e.get("tl")==river}
+    require([links[i].get("from") for i in range(10)] ==
+            ["110043961#0"]*3+["990093508#0"]*4+["84306102#0"]*3 and
+            all(links[i].get("to")=="990100130#0" for i in (2,3,4,8)) and
+            links[2].get("dir")=="t", "Vabaduse movements")
+    record[river] = dict(before=[dict(p.attrib) for p in signal], previous_type=signal.get("type"))
+    signal.set("type","static")
+    signal[:] = []
+    for seconds,state,yellow in [(32,"GGrGGggrrr",5),(8,"GGGrrrrrrr",3),(32,"GrrrrrrGGg",5)]:
+        for duration,s in ((seconds,state),(yellow,state.replace("G","y").replace("g","y")),(2,"r"*10)):
+            ET.SubElement(signal,"phase",duration=str(duration),state=s)
+    record[river]["after"] = [p.attrib for p in signal]
     write_json(stage/"signals.json",record)

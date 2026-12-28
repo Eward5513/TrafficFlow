@@ -297,3 +297,18 @@ A 禁止合并 OD 原边，B 允许链中定位，C 增加路口内起终和车�
 再用 `screen --revision R3` 全天筛查。局部 FCD 含合并路口及其相邻道路。
 `final --revision R3` 和 `frames --revision R3` 分别运行全量仿真和验收，
 不传日期默认覆盖十日。修订、执行提交、命令和所有输入必须一致才能恢复原命名运行。
+
+完整批次以同一提交执行 `python -B -m dataset.tartu.rebuild final --revision R6`，
+先自动编译、冻结，再从首日实际推进补齐十日。全部日期已启动后可并行执行
+`python -B -m dataset.tartu.frames full_R6 --as-ready`，按日等待封存，做配套、
+原生逐秒和 gzip 核验。也可在十日完成后执行 `python -B -m dataset.tartu.rebuild frames --revision R6`。
+两者只需一种。随后执行 `python -B -m dataset.tartu.rebuild compare --revision R6`，
+检查 `diagnostics/` 和 `comparison/full_R6/` 的拒绝原因、极值、同车及同断面对比。
+共享方案变动必须换修订名再跑十日。确认选定后执行
+`python -B -m dataset.tartu.release_rebuild full_R6 --verdict '交通质量结论' --decision '选择理由'`，
+在同盘暂存新网、显式路线、相对配置、身份表及十日原生配套，独立回读后以不覆盖方式发布，
+对成品和审计树分别出具清单与回执。发布中断时保留原件，用同参数恢复。
+
+消费新版直接使用成品清单中的 `FCD_ROOT`、`NET_FILE`、`ROUTE_ROOT` 与 `CONFIG_ROOT`。
+复跑须复制 network、trip_data/refined、fcd_configs 到独立新根，创建空的 fcd_data/日期，
+从新根执行 `sumo -c fcd_configs/日期.sumocfg`。原件有硬链接，禁止在成品或封存目录写入。

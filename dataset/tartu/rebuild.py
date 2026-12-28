@@ -147,7 +147,7 @@ def reference(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["init", "reference", "network", "freeze", "probe", "screen", "final", "frames", "diagnose"])
+    parser.add_argument("action", choices=["init", "reference", "network", "freeze", "probe", "screen", "final", "frames", "diagnose", "compare"])
     parser.add_argument("--revision", type=result_component, default="R1")
     parser.add_argument("--name",type=result_component)
     parser.add_argument("--days", nargs="+", choices=DAYS)
@@ -163,15 +163,18 @@ def main():
         log(journal, stage="start", args=vars(args), controller=process(os.getpid()), execution=context())
         try:
             initialize(root)
+            if args.action == "compare":
+                from .compare_rebuild import compare
+                compare(root, args.name or "full_"+args.revision)
             if args.action == "diagnose":
                 from .diagnose import diagnose
                 diagnose(root)
             if args.action == "reference":
                 reference(root)
-            if args.action in ("network","freeze","probe","screen"):
+            if args.action in ("network","freeze","probe","screen","final"):
                 from .physical import build
                 build(root, args.revision)
-            if args.action in ("freeze","probe","screen"):
+            if args.action in ("freeze","probe","screen","final"):
                 from .rewire import freeze
                 freeze(root, args.revision)
             if args.action in ("probe","screen","final","frames"):

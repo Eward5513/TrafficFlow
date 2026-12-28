@@ -29,6 +29,7 @@ struct Vehicle {
 struct Lane {
     string edge;
     vector<pair<string,string>> movements;
+    double length = -1;
     long long observations = 0, halted = 0;
     int longest = 0, end = -1;
     string car, nextEdge;
@@ -72,6 +73,18 @@ static void load(Census& c, const string& folder) {
         row>>lane.edge;
         while (row>>a>>b) lane.movements.emplace_back(a,b);
     }
+    ifstream lengths(folder+"/lane_lengths.tsv");
+    if (lengths) {
+        double length;
+        size_t n=0;
+        while (lengths>>key>>length) {
+            auto& l=c.lanes.at(key);
+            check(length>0 && l.length<0,"invalid or repeated lane bound");
+            l.length=length;
+            ++n;
+        }
+        check(n==c.lanes.size(),"lane length coverage");
+    }
     while (getline(life,line)) {
         istringstream row(line);
         string gap, seq, times;
@@ -112,7 +125,7 @@ static int afterTeleport(const Vehicle& v,int t) {
 }
 static void observe(Census& c,const char** at) {
     string_view id, key, type;
-    double speed = -1;
+    double speed = -1, position = 0, angle = 0;
     unsigned fields=0;
     for (;*at;at+=2) {
         string_view attr=at[0],value=at[1];
@@ -124,10 +137,10 @@ static void observe(Census& c,const char** at) {
             check(speed>=0,"negative speed");
             if (speed==0) c.stopped++;
             fields|=1;
-        } else if (attr=="angle") { number(value); fields|=2; }
+        } else if (attr=="angle") { angle=number(value); fields|=2; }
         else if (attr=="x") { number(value); fields|=4; }
         else if (attr=="y") { number(value); fields|=8; }
-        else if (attr=="pos") { number(value); fields|=16; }
+        else if (attr=="pos") { position=number(value); fields|=16; }
     }
     check(fields==31 && !id.empty() && !key.empty() && !type.empty(),"missing vehicle field");
     auto car=c.fleet.find(string(id));
@@ -135,6 +148,9 @@ static void observe(Census& c,const char** at) {
     check(car!=c.fleet.end() && lane!=c.lanes.end(),"unknown daily vehicle or lane");
     auto& v=car->second;
     auto& l=lane->second;
+    if (l.length>=0 && (position<0 || position>l.length+0.011 || angle<0 || angle>360 ||
+                       type!="DEFAULT_VEHTYPE"))
+        c.issue("lane_value",car->first,string(key)+" "+to_string(position)+" "+to_string(angle)+" "+string(type));
     ++l.observations;
     if (v.last+1!=c.t || speed>=0.1 || key!=v.stoppedOn) v.stationary=0;
     check(c.t!=v.last,"duplicate vehicle");

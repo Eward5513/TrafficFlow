@@ -356,6 +356,12 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     special = Counter()
     # Persist a compact, date-local replay interface only for complete FCD runs.
     if fcd:
+        if physical:
+            with (stage/"lane_lengths.tsv").open("x") as lengths:
+                for _,el in ET.iterparse(folder/"network/osm.net.xml"):
+                    if el.tag=="lane":
+                        lengths.write(el.get("id")+"\t"+el.get("length")+"\n")
+                    el.clear()
         with (stage/"counts.txt").open("x") as f:
             f.writelines(f"{x}\n" for x in expected)
         with (stage/"lanes.tsv").open("x") as f:
