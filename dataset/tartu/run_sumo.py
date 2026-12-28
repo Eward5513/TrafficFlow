@@ -25,8 +25,8 @@ def set_gate(event):
     gate = event
 
 
-def probe_edges(net):
-    watched = HOT | {"248427959", "330043315", "329983478"}
+def probe_edges(net, extra=()):
+    watched = HOT | {"248427959", "330043315", "329983478"} | set(extra)
     edges = {}
     for _, el in ET.iterparse(net):
         if el.tag=="edge" and el.get("function","normal")=="normal":
@@ -69,6 +69,12 @@ def progress(out):
 
 
 def input_check(root, day, route, revision):
+    if read(root/"batch.json").get("task")=="physical_rebuild":
+        variant = root/"variants"/revision
+        frozen = read(variant/"manifest.json")
+        require(frozen["files"][filenames(day)["route"]]["sha256"]==sha(route) and
+                frozen["network"]==sha(variant/"network/osm.net.xml"), "Frozen input changed")
+        return sha(variant/"manifest.json")
     demand = root/"demand"/day
     manifest = verify(demand)
     require(manifest["source"]==sha(root/"batch.json"),"Source drift")
@@ -95,6 +101,9 @@ def input_check(root, day, route, revision):
 
 def inputs(root, revision, day):
     meta = read(root/"batch.json")
+    if meta.get("task")=="physical_rebuild":
+        folder = root/"variants"/result_component(revision)
+        return folder/"network/osm.net.xml", folder/filenames(day)["route"]
     route = root/"demand"/day/filenames(day)["route"]
     net = Path(meta["net"])
     if revision!="B0":
@@ -118,6 +127,13 @@ def task(root, name, revision, day, fcd, probe_end, meta):
         net, route = inputs(root,revision,day)
         key = dict(day=day,revision=revision,name=name,fcd=fcd,network=sha(net),route=sha(route),
                    options=options(day,fcd),demand=input_check(root,day,route,revision))
+        batch = read(root/"batch.json")
+        extra = []
+        if batch.get("task")=="physical_rebuild":
+            key.update(sumo=batch["tools"]["sumo"],execution=meta["code"])
+            key["options"]["routing"]={"device.rerouting.probability":"0"}
+            if probe_end:
+                extra = read(root/"variants"/revision/"graph.json")["junctions"]
         if probe_end:
             key["options"]["time"]["end"] = str(probe_end)
             key["options"]["output"]["fcd-output.filter-edges.input-file"] = "edges.txt"
@@ -139,7 +155,7 @@ def task(root, name, revision, day, fcd, probe_end, meta):
         cfg = folder/"fcd_configs"/(day+".sumocfg")
         cfg.parent.mkdir()
         if probe_end:
-            (cfg.parent/"edges.txt").write_text("\n".join(probe_edges(net))+"\n",encoding="utf-8")
+            (cfg.parent/"edges.txt").write_text("\n".join(probe_edges(net,extra))+"\n",encoding="utf-8")
         conf = ET.Element("configuration")
         for section, opts in key["options"].items():
             group = ET.SubElement(conf,section)
@@ -206,14 +222,20 @@ def run(args):
         binary = batch["tools"]["sumo"]
         require(sha(Path(binary["path"]))==binary["sha256"] and "Version 1.4.0" in binary["version"],
                 "Review simulator version")
-        require(sha(Path(batch["net"]))==read(project/"source.json")["network_sha256"],"Original net")
+        physical = batch.get("task")=="physical_rebuild"
+        if physical:
+            require(args.revision!="B0" and sha(Path(batch["net"]))==batch["source_network"],
+                    "Require sealed physical inputs")
+        else:
+            require(sha(Path(batch["net"]))==read(project/"source.json")["network_sha256"],"Original net")
         if args.revision!="B0":
             verify(root/"variants"/result_component(args.revision))
         meta = dict(**context(),controller=process(os.getpid()))
         require(meta["branch"]==batch["branch"],"Wrong branch")
         workers = min(args.workers,len(days),len(os.sched_getaffinity(0)))
         require(workers>0 and shutil.disk_usage(root).free > sum(
-            read(root/"demand"/d/"manifest.json")["stats"]["events"] for d in days) *
+            (read(root/"variants"/args.revision/"checks"/d/"result.json")["counts"]["events"]
+             if physical else read(root/"demand"/d/"manifest.json")["stats"]["events"]) for d in days) *
             (4500 if args.fcd else 200), "CPU or storage headroom")
         journal = root/"progress.jsonl"
         log(journal,stage="dispatch",name=name,dates=days,workers=workers,revision=args.revision,

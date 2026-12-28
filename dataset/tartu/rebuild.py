@@ -147,8 +147,12 @@ def reference(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["init", "reference", "network", "freeze"])
+    parser.add_argument("action", choices=["init", "reference", "network", "freeze", "probe", "screen", "final", "frames"])
     parser.add_argument("--revision", type=result_component, default="R1")
+    parser.add_argument("--name",type=result_component)
+    parser.add_argument("--days", nargs="+", choices=DAYS)
+    parser.add_argument("--until", type=int, default=32000)
+    parser.add_argument("--workers", type=int, default=10)
     args = parser.parse_args()
     root = locations()[2]
     require(context()["branch"] == "exp/mstt-observation-model" and not os.getenv("CUDA_VISIBLE_DEVICES"),
@@ -167,6 +171,18 @@ def main():
             if args.action == "freeze":
                 from .rewire import freeze
                 freeze(root, args.revision)
+            if args.action in ("probe","screen","final","frames"):
+                from . import run_sumo, frames
+                probe = args.action=="probe"
+                args.name = args.name or ("probe_" if probe else "screen_" if args.action=="screen" else "full_")+args.revision
+                args.days = args.days or (["2023_06_05"] if probe else [DAYS[i] for i in (2,8,0,6,7,1,3,4,5,9)])
+                args.fcd = args.action!="screen"
+                args.status = args.as_ready = args.build_only = False
+                args.probe_end = args.until if probe else None
+                if args.action=="frames":
+                    frames.run(args)
+                else:
+                    run_sumo.run(args)
         except Exception:
             log(journal, stage="failed", error=traceback.format_exc())
             raise
