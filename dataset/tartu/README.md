@@ -152,6 +152,10 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 编译器产生的其他变化全部弃用，语义复核要求恰好六条外部车道限速改变。
 这是仿真导向的减速方案，未核实当地标志。
 
+`python -B -m dataset.tartu.entry C11` 在 C8 原速基础上只调整三组入口。
+从短边下游合法转向反推唯一可达首车道，多解用 allowed，其他车辆保持 free。
+切换前后的类别与 ID 留在 `insertion/`，不改发车计划。
+
 ## 全天配套验收
 
 `python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加

@@ -17,6 +17,7 @@ from data_root import result_component
 from experiment_archive import read, sha
 from .common import context, log, now, part, write_json
 from .departures import read_input
+from .entry import lane_pairs, select
 from .network import distribution, passenger, paths, read_net
 from .run_sumo import attempt_for, inputs, options
 from .reversal import EXPECTED_CHANGES, REPAIRED, convert
@@ -181,6 +182,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     actual = folder/names["route"]
     same = sha(source)==sha(actual)
     repaired = report["revision"] in REPAIRED
+    entry = lane_pairs(base/"variants/C3") if report["revision"]=="C11" else None
+    policy = {}
     edits = 0
     orig = itertools.repeat(None) if same else rows(source,"vehicle")
     last = -1
@@ -196,6 +199,10 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
                 old = ref[0].attrib["edges"]
                 new = convert(old) if repaired else old
                 edits += old!=new
+                if entry:
+                    ref.set("departLane",select(new.split(),entry))
+                    if ref.get("departLane")!="free":
+                        policy[i] = ref.get("departLane")
                 require(ref.get("id")==i and el[0].attrib==dict(edges=new) and
                         all(el.get(k)==v for k,v in ref.attrib.items()),"Original route changed")
             plans[i] = p
@@ -230,6 +237,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
         if el.get("vaporized")=="0":
             tail["before_last_edge"] += 1
         dates[i] = d,a
+        if i in policy and policy[i]!="allowed":
+            require(lanes[el.get("departLane")][1]==policy[i],"Wrong insertion lane")
         starts[d] += 1
         report["hours"][d//3600]["departed"] += 1
         if a>=0:
@@ -328,6 +337,7 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
             metrics["relative"] = metrics["absolute"]/metrics["reference"]
     require(zones["all"]["reference"]==count_edges+2*edits,"Reference sum")
     report.update(planned=n,unchanged_routes=n-edits,changed_OD=0,diversions=edits,other_terminations=0,
+                  entry_policies=Counter(policy.values()),
                   identical_route_xml=same,events_input=count_edges,turn_pairs=len(seen_pairs),
                   hot_routes=len(hot),per_10k=10000*report["teleports"]/report["inserted"],
                   per_10k_planned=10000*report["teleports"]/n,distributions={k:distribution(v) for k,v in dist.items()},
