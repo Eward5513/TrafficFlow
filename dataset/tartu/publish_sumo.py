@@ -128,6 +128,14 @@ def row(cohort,r):
     for k in ZONES:
         item["relative_"+k] = r["zones"][k].get("relative")
     item.update({"peak_"+k:v for k,v in r["peak_hours"].items()})
+    entry = r["entry_policies"] if r["revision"] in {"C11","C12","C13"} else {}
+    item.update(unchanged_share=r["unchanged_routes"]/r["planned"],
+                equivalent=0,equivalent_share=0,diversion_share=r["diversions"]/r["planned"],
+                insertion_changes=sum(entry.values()),od_displacement_m=0,
+                running_peak=r["peak"]["running"],waiting_peak=r["peak"]["waiting"],
+                halting_peak=r["peak"]["halting"])
+    for k in ("departDelay","duration","waitingTime","timeLoss"):
+        item[k+"_over_600"] = r["day_end"].get(k+"_over_600",0)
     return item
 
 
@@ -281,6 +289,22 @@ def close(name,verdict,decision):
         counts[key] += 1
     require(counts["B0"]==counts[name]==10 and sum(v for k,v in counts.items() if k.startswith("probe_"))==11,
             "Job counts")
+    paired = root/"paired"/name
+    verify(paired)
+    for run,days in read(paired/"days.json").items():
+        require(set(days)==set(DAYS) and all(rec["quality_sha256"]==
+                sha(root/"quality"/run/d/"manifest.json") for d,rec in days.items()),"Pairing drift")
+    for run in counts:
+        if run.startswith("probe_"):
+            continue
+        sample = next((root/"quality"/run).glob("2023_*/quality.json"))
+        if read(sample)["inputs"]["fcd"]:
+            verify(root/"safety"/run)
+            for d in DAYS:
+                require(read(root/"frames"/run/d/"result.json")["verified"] and
+                        read(root/"safety"/run/(d+".json"))["raw_manifest"]==
+                        sha(attempt_for(root,run,d)/"manifest.json"),"FCD evidence")
+    bind_manifest(root,inventory(root))
     common,version,group = package(name,verdict,decision)
     reports = root/"comparison"
     if not reports.exists():
@@ -291,11 +315,9 @@ def close(name,verdict,decision):
         write_json(temp/"decision.json",dict(**common,job_counts=counts,
                    reuse="C8 uses C3 only where the network and input bytes are identical",
                    diagnostic_source="quality/<run>/<date>/quality.json, events.json, queues and native summary"))
-        seal(temp,release=sha(version/"manifest.json"))
+        seal(temp,release=sha(version/"manifest.json"),paired=sha(paired/"manifest.json"))
         publish_dir(temp,reports)
     require(verify(reports)["release"]==sha(version/"manifest.json"),"Selection drift")
-    checks = inventory(root)
-    bind_manifest(root,checks)
     meta = dict(**common,job_counts=counts,official_manifest=str(version/"manifest.json"),
                 official_sha256=sha(version/"manifest.json"),official_receipt_sha256=sha(version/"receipt.json"),
                 comparison_sha256=sha(reports/"manifest.json"))

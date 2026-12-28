@@ -201,6 +201,7 @@ python -B -m dataset.tartu.run_sumo F1 --revision C11 --fcd
 python -B -m dataset.tartu.run_sumo F1 --status
 python -B -m dataset.tartu.frames F1
 python -B -m dataset.tartu.local_safety F1
+python -B -m dataset.tartu.paired F1
 python -B -m dataset.tartu.queues
 python -B -m dataset.tartu.publish_sumo F1 --traffic-quality "${TRAFFIC_VERDICT:?}" --decision "${DECISION:?}"
 ```
@@ -212,6 +213,9 @@ python -B -m dataset.tartu.publish_sumo F1 --traffic-quality "${TRAFFIC_VERDICT:
 完整重跑以同样方式使用 `run_sumo F2 --revision C12 --fcd`，其余验收、
 局部复核和发布命令的运行名一并切换为 F2。local_safety 在十个原生日全部
 封存后读取，单列四处重点路口及相邻道路低于 0.1 m/s 的持续停车与碰撞快照。
+paired 在 B0 和拟交付版本配套验收后运行。从逐车记录重新核对分位数、尾部、
+逐小时变化以及两个原热点节点、上游、汇流、入口和其余道路的计数差。
+发布前要求两个全量 FCD 版本均完成逐秒与局部安全复核，选用版须有配对记录。
 
 ```bash
 python -B -c 'import json,os,pathlib; p=pathlib.Path(os.environ["TMPDIR"])/"manifest.json"; m=json.loads(p.read_text()); print(m["official_manifest"],m["FCD_ROOT"],m["NET_FILE"],m["ID_MAP_ROOT"],m["dates"])'
