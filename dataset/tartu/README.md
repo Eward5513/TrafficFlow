@@ -133,3 +133,8 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 要求全部外部车道转向集合相同、via 链完整，禁止直接使用全城重编译网。
 以 `run_sumo probe_C1 --revision C1 --fcd --probe-end 29000 --days 2023_06_05`
 为模块参数可从午夜重放热点。正式全量使用独立名字并省略 probe 参数。
+
+单点候选在相邻进口回溢。C3、C4 在同一原网上同时处理 330036700 与
+8538627061，分别使用 `traffic_light-sync` 的双节点分相与 `allway_stop-both`
+的双节点全向停车。C3 的 `sync.tll.xml` 也交由 netconvert 编译。
+逐秒检查保护绿无冲突，向中间短边放行时对端出口有绿灯。

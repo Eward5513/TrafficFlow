@@ -10,11 +10,13 @@ from experiment_archive import read, sha
 from .common import part, write_json
 from .network import connections, read_net
 from .scan import require
-from .simulation import locations, mutex, publish_dir, seal, verify
+from .simulation import HOT, locations, mutex, publish_dir, seal, verify
 
 PLANS = {
     "C1": ("priority_stop", "Stop minor streams before merging. Risk of extra side-road queues."),
     "C2": ("traffic_light", "Separate merging streams in time. Risk of queueing across the median."),
+    "C3": ("traffic_light-sync", "C2 spillback at 330036700. Coordinate both nodes, drain each direction before reversal. Extra red time."),
+    "C4": ("allway_stop-both", "Separate conflicts using stop order on both sides. Risk of main-road delays."),
 }
 NODE = "8538627061"
 
@@ -107,8 +109,9 @@ def apply(source, base, candidate, dest):
         k = key(el)
         if k not in edits:
             continue
-        require(el.get("id")==NODE or el.get("id","").startswith(":"+NODE+"_") or
-                el.get("via","").startswith(":"+NODE+"_") or el.get("from","").startswith(":"+NODE+"_"),
+        require(any(el.get("id")==node or el.get("id","").startswith(":"+node+"_") or
+                el.get("via","").startswith(":"+node+"_") or el.get("from","").startswith(":"+node+"_")
+                    for node in HOT),
                 "Offsite delta "+str(k))
         if k in ref:
             replace[k] = el
@@ -156,10 +159,32 @@ def build(rev):
     folder = root/"conversions"/kind
     for name in ("hotspot.nod.xml","command.txt","netconvert.log"):
         shutil.copyfile(folder/name,out/name)
+    if (folder/"sync.tll.xml").exists():
+        shutil.copyfile(folder/"sync.tll.xml",out/"sync.tll.xml")
     net = out/"osm.net.xml"
     rt, diff = apply(original,base,folder/"output.net.xml",net)
     write_json(out/"roundtrip.json",rt)
-    write_json(out/"changes.json",dict(parent="B0",reason=reason,node=NODE,
+    nodes = sorted(HOT) if rev in {"C3","C4"} else [NODE]
+    if rev=="C3":
+        signals = {el.get("id"):el for el in elements(net) if el.tag=="tlLogic" and el.get("id") in HOT}
+        junctions = {el.get("id"):el for el in elements(net) if el.tag=="junction" and el.get("id") in HOT}
+        timeline = {}
+        for node in nodes:
+            requests = junctions[node].findall("request")
+            states = []
+            for phase in signals[node].findall("phase"):
+                state = phase.get("state")
+                require(len(state)==len(requests) and set(state)<=set("Gyr"),"Unexpected signal")
+                active = [i for i,c in enumerate(state) if c=="G"]
+                require(all(requests[i].get("foes")[::-1][j]=="0" for i in active for j in active),
+                        "Conflicting protected movements")
+                states.extend([state]*int(phase.get("duration")))
+            timeline[node] = states
+        for a,b in zip(timeline["330036700"],timeline[NODE],strict=True):
+            require((a[7]=="r" or b[10:13]=="GGG") and
+                    (b[1]==b[6]=="r" or a[3:6]=="GGG"),"Median outlet not green")
+        write_json(out/"signal_seconds.json",timeline)
+    write_json(out/"changes.json",dict(parent="B0",reason=reason,nodes=nodes,
                cause="06-05 from step 25844 stopped merging into 919352324_1 despite space",
                identity="All external edges, junction IDs, lane IDs, turns, ODs and routes unchanged",
                rollback="B0",diff=diff))
