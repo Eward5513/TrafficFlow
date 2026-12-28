@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from data_root import result_component
 from experiment_archive import read, sha
 from .common import context, log, now, part, write_json
 from .frames import compiler
@@ -146,7 +147,8 @@ def reference(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["init", "reference"])
+    parser.add_argument("action", choices=["init", "reference", "network"])
+    parser.add_argument("--revision", type=result_component, default="R1")
     args = parser.parse_args()
     root = locations()[2]
     require(context()["branch"] == "exp/mstt-observation-model" and not os.getenv("CUDA_VISIBLE_DEVICES"),
@@ -159,6 +161,9 @@ def main():
             initialize(root)
             if args.action == "reference":
                 reference(root)
+            if args.action == "network":
+                from .physical import build
+                build(root, args.revision)
         except Exception:
             log(journal, stage="failed", error=traceback.format_exc())
             raise
