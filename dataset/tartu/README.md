@@ -22,6 +22,21 @@ python -B -m dataset.tartu.departures
 缺号不补车。末边视为可见目的边，最后 15 分钟仍有记录的行程另标截断风险。
 中断后复用通过清单核验的日期，临时目录留作故障证据。
 
+### 运行和接续
+
+```bash
+python -B -m dataset.tartu.run_sumo B0
+python -B -m dataset.tartu.run_sumo B0 --status
+python -B -m dataset.tartu.run_sumo B0 --days 2023_06_01
+```
+
+首日推进后自动补位。上面第三行仅用于恢复单日。先查看 `progress.jsonl`、
+`runs/运行名/日期/代次/` 的请求、PID、进程开始时钟、心跳、退出码和回执。
+控制器或同批工人仍活跃时继续监控。缺完整退出证据且进程已退出时以原参数重入，
+沿用已核验结果，未完成日写入新代次。子进程继承日期互斥锁。候选指定独立运行名与
+`--revision 版本名`，正式日另加 `--fcd`。所有路径相对日期配置，禁止原地复跑。
+本机 SUMO 1.4 先输出原生 XML 和逐秒 summary，完成后的文件核验与仿真退出分别记录。
+
 ## 原件和静态核查
 
 从 CPU2 指定工作树根目录执行，先检查数据盘挂载和四个环境根。原件位于
