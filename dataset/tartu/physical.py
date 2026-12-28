@@ -136,6 +136,16 @@ class StreetMap:
                 del chains[k]
         rename = {x:k for k,seq in chains.items() for x in seq}
         rename.update({x:x for x in self.e if x not in deleted and x not in rename})
+        # The two former one-way accesses at Aardla now share a centre line,
+        # as do both directions of the residential pair. Use one carriageway.
+        duplicate = {"731963611":"369601539", "29448473#0":"186692635#0",
+                     "-29448473#0":"-186692635#0"}
+        for x,y in list(duplicate.items()):
+            if (not simplify or x not in rename or y not in rename or
+                    (parent[self.a[x]],parent[self.b[x]]) != (parent[self.a[y]],parent[self.b[y]])):
+                del duplicate[x]
+            else:
+                rename[x] = y
         xy = dict(self.xy)
         rebuild_tls = set()
         for k,ns in groups.items():
@@ -180,7 +190,7 @@ class StreetMap:
             if k == WIDEN:
                 e.set("numLanes","2")
                 e.set("speed","13.89")
-            if w == CROSS:
+            if w in {CROSS,MERGE}:
                 e.set("speed",str(min(float(e.get("speed")),13.89)))
         nodes = xml("nodes",[deepcopy(self.geo)])
         for n in sorted(live):
@@ -237,6 +247,10 @@ class StreetMap:
                         a = 180
                     if x == WIDEN:
                         add(x,y,int(y != "-223572257#11"),0)
+                    elif (x,y) in CHANNELS:
+                        for i,j in CHANNELS[x,y]:
+                            require(i<m and j<capacity,"Receiving lanes "+x)
+                            add(x,y,i,j)
                     elif abs(a)<42 or len(targets)==1:
                         for j in range(min(m,capacity)):
                             add(x,y,j,j)
@@ -247,7 +261,7 @@ class StreetMap:
         for name,doc in [("nod",nodes),("edg",edge_doc),("con",con),("tll",tls)]:
             put(folder/f"city.{name}.xml",doc)
         shutil.copyfile(self.plain/"base.typ.xml",folder/"city.typ.xml")
-        change = dict(junctions=groups, deleted=sorted(deleted), chains=chains,
+        change = dict(junctions=groups, deleted=sorted(deleted), chains=chains, parallel=duplicate,
                       removed_signals=sorted(rebuild_tls), remaining_rings=len(edge_doc.findall("roundabout")),
                       edges=len(edges), connections=len(con), simplified=simplify)
         write_json(folder/"work.json",change)
@@ -286,9 +300,70 @@ def build(root, revision):
             for k in result["short"]:
                 deleted.update(change["chains"].get(k,[k]))
     (stage/"network").mkdir()
-    shutil.copyfile(folder/"city.net.xml",stage/NET)
+    document = ET.parse(folder/"city.net.xml")
+    document.find("location").attrib.update(city.geo.attrib)
+    programs(document, stage)
+    put(stage/NET, document.getroot())
+    require(lengths(stage/NET)["short_edges"] == 0, "Final network")
     write_json(stage/"work.json",change)
     write_json(stage/"history.json",history)
     write_json(stage/"delta.json",comparison(census(source/"plain/roundtrip.net.xml"),census(stage/NET)))
     seal(stage,revision=revision, source=sha(source/"manifest.json"), network=sha(stage/NET))
     publish_dir(stage,target)
+
+
+# Explicit right-to-left channels at rebuilt multi-lane approaches. Each pair
+# specifies a real receiving lane. Keep turns in angular order on each arm.
+CHANNELS = {
+    ("-975415113","750716318"):[(1,0)],
+    ("117178126","117178128#1"):[(1,0),(2,1)],
+    ("117178126","750803290#0"):[(3,1),(4,2)],
+    ("203857383","29974100"):[(1,0)],
+    ("223105071#0","300698760#0"):[(0,0),(1,1)],
+    ("223586488#0","29394275#0"):[(1,0),(2,1)],
+    ("223798871","601748717#0"):[(1,0)],
+    ("258375156","1033722536#1"):[(1,0),(2,1)],
+    ("688104675#0","29981306#0"):[(1,0)],
+    ("975401539","975401540#1"):[(1,0),(2,1)],
+    ("975401557#0","919352326#0"):[(0,0),(1,1)],
+    ("975415099","-126777051#3"):[(1,0)],
+    ("975415103","918401797#0"):[(1,0),(2,1)],
+    ("975415106#0","32119063#1"):[(1,0)],
+    ("990093507","82678899"):[(0,0),(1,1)],
+    ("996545975","223643149"):[(1,0),(2,1)],
+    ("997391288#0","-29980916#3"):[(1,0)],
+}
+
+
+def programs(doc, stage):
+    # For the former merge, run the two through streams together, and keep
+    # the two approaches that previously wove into 975415114 strictly apart.
+    schedules = {
+        MERGE: [(36, ["-975415113","299715509"]), (13, ["299715510#0"]),
+                (8, ["-32119058#2","32119061#0"])],
+        VORU: [(31, [WIDEN,"223572257#9"]), (10, [WIDEN]), (10, ["29981083#5"])],
+        MEDIAN: [(33, ["583358448#0","919352326#0"]), (13, ["-207110404#3","-29980174#6"]),
+                 (20, ["223138927#0"])],
+        CROSS: [(19, ["29394280","29977212#0"]), (24, ["203857391#0"]), (26, ["223586488#0"])],
+    }
+    record = {}
+    for node, phases in schedules.items():
+        signal = doc.find(f"tlLogic[@id='{node}']")
+        requests = doc.find(f"junction[@id='{node}']").findall("request")
+        links = {int(e.get("linkIndex")):e for e in doc.findall("connection") if e.get("tl")==node}
+        require(set(links)==set(range(len(requests))), "Control indexing "+node)
+        record[node] = dict(before=[p.attrib for p in signal], after=[])
+        signal[:] = []
+        for seconds, arms in phases:
+            active = {i for i,e in links.items() if e.get("from") in arms}
+            if node == VORU and len(arms)>1:
+                active = {i for i in active if links[i].get("dir")=="s"}
+            protected = set()
+            for i in sorted(active, key=lambda i:(links[i].get("dir") not in ("s","r"),i)):
+                if all(requests[i].get("foes")[::-1][j]=="0" for j in protected):
+                    protected.add(i)
+            state = "".join("G" if i in protected else "g" if i in active else "r" for i in range(len(links)))
+            for duration,s in ((seconds,state),(3,state.replace("G","y").replace("g","y")),(2,"r"*len(links))):
+                ET.SubElement(signal,"phase",duration=str(duration),state=s)
+        record[node]["after"] = [p.attrib for p in signal]
+    write_json(stage/"signals.json",record)
