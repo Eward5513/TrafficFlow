@@ -182,7 +182,7 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     actual = folder/names["route"]
     same = sha(source)==sha(actual)
     repaired = report["revision"] in REPAIRED
-    entry = lane_pairs(base/"variants/C3") if report["revision"]=="C11" else None
+    entry = lane_pairs(base/"variants/C3") if report["revision"] in {"C11","C12"} else None
     policy = {}
     edits = 0
     orig = itertools.repeat(None) if same else rows(source,"vehicle")

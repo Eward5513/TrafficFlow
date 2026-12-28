@@ -156,6 +156,10 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 从短边下游合法转向反推唯一可达首车道，多解用 allowed，其他车辆保持 free。
 切换前后的类别与 ID 留在 `insertion/`，不改发车计划。
 
+`python -B -m dataset.tartu.weave` 以 C11 为父版生成 C12。将
+`conversions/weave` 的双进口分时信号用于 3037609364。保留路口原始外形、
+长度和车道属性，新增控制器和两条受控连接，出入口转向不变。
+
 ## 全天配套验收
 
 `python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加
