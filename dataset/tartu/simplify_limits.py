@@ -17,7 +17,7 @@ def compressed(out, name, graph, ref, mode):
     Multiply the ordered segment relations in each road. H is accessed
     exclusively by its serialized port table, including virtual OD endpoints.
     """
-    taps, lanes, connections = {}, {}, defaultdict(set)
+    taps, lanes, connections, boundary = {}, {}, defaultdict(set), []
     model = nx.DiGraph()
     active = set()
     movements = {}
@@ -46,6 +46,16 @@ def compressed(out, name, graph, ref, mode):
             key = g+"/"+str(j)
             orig, dest = graph["anchors"].get(key, (0, 0))
             slots = {int(token.split("/")[-1]): lane for token, lane, *_ in graph["segments"][key][1]}
+            # Preserve coincidences at exposed ports as well as the full
+            # through relation. A departure on the first segment can reach
+            # its own arrival port before crossing even one segment.
+            for idx, lane in slots.items():
+                if orig and j==0:
+                    boundary.append(("S"+lane, "i"+lane))
+                if dest and j+1==len(members):
+                    boundary.append(("o"+lane, "D"+lane))
+                if mode and j==0:
+                    boundary.extend(("i"+lane, "i"+slots[t]) for t in (idx-1, idx+1) if t in slots)
             for lane in slots.values():
                 if j==0:
                     pending["i"+lane] = {lane}
@@ -72,6 +82,7 @@ def compressed(out, name, graph, ref, mode):
         if len(members)>1:
             movements[g] = {x: sorted(model[x]) for x in sorted(inputs)}
             taps[g] = [len(inputs), len(outputs), sum(len(row) for row in movements[g].values())]
+    model.add_edges_from(boundary)
     for a, b, *_ in graph["direct"]:
         model.add_edge("o"+lanes[a], "i"+lanes[b])
     labels = sorted(model)
@@ -80,7 +91,7 @@ def compressed(out, name, graph, ref, mode):
     if x != y:
         j = next(i for i, (a, b) in enumerate(zip(x, y)) if a!=b)
         raise ValueError((name, mode, labels[j], labels[(x[j]^y[j]).bit_length()-1]))
-    dump(out/f"{name}_{mode}.json.gz", dict(chain_tables=movements, dimensions=taps))
+    dump(out/f"{name}_{mode}.json.gz", dict(chain_tables=movements, dimensions=taps, boundary=boundary))
     return dict(ports=len(labels), actions=model.number_of_edges(), compared=len(labels)**2,
                 reachable=sum(b.bit_count() for b in x), added=0, lost=0,
                 OD_ports=sum(x.startswith(("S", "D")) for x in labels),
