@@ -218,7 +218,7 @@ def diagnose(road, counts, sites, seams, plan, why, tier, observed):
             k = c["id"]
             flags.extend(t.split()[0] for t in why[k]["excluded"].get(e, []))
             if not why[k]["reasons"] and k not in plan["areas"]:
-                flags.append("overlap" if plan["areas"].keys().intersection(c["conflicts"]) else "zero_gain")
+                flags.append("overlap" if plan["areas"].keys() & set(c["conflicts"]) else "zero_gain")
             if "signal" in why[k]["reasons"] or c["tls"]:
                 flags.append("control")
             if c["reasons"]:
