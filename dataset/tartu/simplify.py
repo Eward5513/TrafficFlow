@@ -89,7 +89,7 @@ def execute(root, generation, parent, repair):
                   source=VERSION, parent=parent, repair=repair, disk_free=shutil.disk_usage(root).free,
                   cpu=sorted(os.sched_getaffinity(0)), workers=10, threads=1, generation=generation.name)
     write_json(stage/"request.json", config)
-    log(journal, event="start", **config)
+    log(journal, event="start", request=config)
     parts, receipts, status = {}, {}, {}
 
     def run(jobs, code, depends, parallel=1, extra=""):
