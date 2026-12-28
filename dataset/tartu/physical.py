@@ -407,8 +407,15 @@ def programs(doc, stage):
     record[river] = dict(before=[dict(p.attrib) for p in signal], previous_type=signal.get("type"))
     signal.set("type","static")
     signal[:] = []
-    for seconds,state,yellow in [(32,"GGrGGggrrr",5),(8,"GGGrrrrrrr",3),(32,"GrrrrrrGGg",5)]:
-        for duration,s in ((seconds,state),(yellow,state.replace("G","y").replace("g","y")),(2,"r"*10)):
+    # One stopped U-turn fills the 10.87 m shared approach. Offer it service
+    # every 60 s. Keep the two continuing greens across the opposing clearance.
+    for seconds,state,yellow in [(18,"GGrGGggrrr",4),(8,"GGGrrrrrrr",3),(17,"GrrrrrrGGg",4)]:
+        amber = state.replace("G","y").replace("g","y")
+        clear = "r"*10
+        if state[3]=="G":
+            amber = "GG"+amber[2:]
+            clear = "GG"+clear[2:]
+        for duration,s in ((seconds,state),(yellow,amber),(2,clear)):
             ET.SubElement(signal,"phase",duration=str(duration),state=s)
     record[river]["after"] = [p.attrib for p in signal]
     write_json(stage/"signals.json",record)

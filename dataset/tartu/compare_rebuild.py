@@ -1,6 +1,8 @@
 """Match actual trip IDs and unchanged cross-sections; use exact FCD lane observations."""
 import csv
 import gzip
+import re
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -27,18 +29,21 @@ def summarize(values, keys):
             for i,k in enumerate(keys)}
 
 
-def lane_totals(file, n):
+def lane_totals(file, n, approaches=()):
     seen,stops = set(),[]
+    watched = {}
     total = 0
     with file.open() as f:
         for r in csv.DictReader(f,delimiter="\t"):
             total += int(r["records"])
+            if r["lane"] in approaches:
+                watched[r["lane"]] = {key:int(r[key]) for key in ("records","halted","longest")}
             if int(r["records"]) and not r["edge"].startswith(":"):
                 seen.add(r["edge"])
             if int(r["longest"]):
                 stops.append((int(r["longest"]),r["edge"],r["lane"],r["vehicle"],int(r["end"]),r["next"]))
-    require(total==n,"Observation balance")
-    return sorted(seen),sorted(stops,reverse=True)[:30]
+    require(total==n and set(watched)==set(approaches),"Observation balance")
+    return sorted(seen),sorted(stops,reverse=True)[:30],watched
 
 
 def daily(task):
@@ -83,7 +88,21 @@ def daily(task):
     tail = np.max(np.abs(offsets)/[40,40,200,20],axis=1)>1
     large = {ids[i]:offsets[i].tolist() for i in np.flatnonzero(tail)}
     # Every large change must have the exact retained corridor in both directions.
-    work = read(root/"physical"/q["revision"]/"work.json")
+    physical = root/"physical"/q["revision"]
+    work = read(physical/"work.json")
+    last = physical/read(physical/"history.json")[-1]["folder"]
+    warnings = re.findall(r"Lane '([^']+)' is not connected from any incoming edge",
+                          (last/"netconvert.log").read_text())
+    watched = {lane.rsplit("_",1)[0] for lane in warnings}
+    lengths = {}
+    with (quality/"lane_lengths.tsv").open() as f:
+        for line in f:
+            k,v = line.split()
+            if k.rsplit("_",1)[0] in watched:
+                lengths[k] = float(v)
+    require(set(warnings)<=lengths.keys(),"Warning lane identifiers")
+    changes,starts,ends,previous = Counter(), Counter(), Counter(), set()
+    short = set(read(root/"source/input_lengths.json")["short"])
     gone = set(work["deleted"])
     translate = {x:k for k,g in work["chains"].items() for x in g} | work["parallel"]
     with gzip.open(stage/(day+"_outliers.csv.gz"),"xt") as out:
@@ -95,9 +114,19 @@ def daily(task):
         for v,u in zip(src,rows(run/rel,"vehicle"),strict=True):
             i = v.get("id")
             require(i==u.get("id") and v.get("depart")==u.get("depart"),"Changed plan")
-            if i not in large:
-                continue
             old_seq,new_seq = v[0].get("edges").split(),u[0].get("edges").split()
+            previous.update(old_seq)
+            first,last_id = old_seq[0]!=new_seq[0],old_seq[-1]!=new_seq[-1]
+            p = first or u.get("departPos")!=v.get("departPos")
+            r = last_id or u.get("arrivalPos")!=v.get("arrivalPos")
+            changes.update(dict(start_id=first,end_id=last_id,either_id=first or last_id,origin=p,destination=r,
+                                changed_OD=p or r,short_trip=not short.isdisjoint(old_seq),
+                                one_edge=len(new_seq)==1,old_lane_revised=v.get("departLane")!="free"
+                                and v.get("departLane")!=u.get("departLane")))
+            if p:
+                starts[old_seq[0]+" "+new_seq[0]] += 1
+            if r:
+                ends[old_seq[-1]+" "+new_seq[-1]] += 1
             retained = []
             for e in old_seq:
                 if e in gone:
@@ -106,12 +135,19 @@ def daily(task):
                 if not retained or retained[-1]!=road:
                     retained.append(road)
             require(retained==new_seq,"Abnormal detour "+i)
+            if i not in large:
+                continue
             writer.writerow([i,*large[i],old_seq[0],old_seq[-1],new_seq[0],new_seq[-1],
                              " ".join(k for k in old_seq if k in gone)," ".join(k for k in old_seq if k in translate)])
             checked += 1
         require(checked==len(large),"Outlier coverage")
-    used,stops = lane_totals(frames/"lanes.tsv",counts["records"])
-    prior,old_stops = lane_totals(root/"reference"/day/"lanes.tsv",old_frames["records"])
+    require(changes["changed_OD"]==q["changed_OD"] and
+            all(changes[k]==source["counts"][k] for k in ("origin","destination")), "Endpoint audit")
+    used,stops,channels = lane_totals(frames/"lanes.tsv",counts["records"],lengths)
+    prior,old_stops,_ = lane_totals(root/"reference"/day/"lanes.tsv",old_frames["records"])
+    previous.update(e["edge"] for e in source["excluded"])
+    write_json(stage/(day+"_endpoints.json"),dict(counts=changes,starts=starts,ends=ends,
+               approach_warnings=warnings,lengths=lengths,lanes=channels))
     curves = []
     for i,(a,b) in enumerate(zip(old_stats["hours"],q["hours"],strict=True)):
         curves.append(dict(day=day,hour=i,**{prefix+k:r.get(k,0) for prefix,r in [("F2_",a),("new_",b)]
@@ -121,6 +157,7 @@ def daily(task):
     old_stats.setdefault("buffered_terminal",0)
     metrics = dict(day=day,F2={k:old_stats[k] for k in COUNTS},current={k:q[k] for k in COUNTS},
                    per_10k=q["per_10k"],frames=counts,changes=source["counts"],excluded=source["excluded"],
+                   endpoints=changes,source_roads=sorted(previous),
                    matched_F2=summarize(x,MEASURES),measures=summarize(y,MEASURES),delta=summarize(y-x,MEASURES),
                    shifts=summarize(abs(offsets),SHIFT),checked_outliers=checked,peak=q["peak"],tail=q["day_end"],
                    comparable=q["zones"],hours=curves,observed=used,previous=prior,route_edges=source["used"],
@@ -143,11 +180,11 @@ def compare(root,name):
     days = [q[0] for q in results]
     x,y,offsets = [np.concatenate([q[i] for q in results]) for i in (1,2,3)]
     sums = {}
-    for key in ["F2","current","changes","frames"]:
+    for key in ["F2","current","changes","frames","endpoints"]:
         sums[key] = {k:sum(q[key].get(k,0) for q in days)
                      for k in sorted(set.union(*(set(q[key]) for q in days)))
                      if k not in ("start","end","crc","xml_closed","first_count","last_count")}
-    for key in ["observed","previous","route_edges"]:
+    for key in ["observed","previous","route_edges","source_roads"]:
         sums[key] = len(set.union(*(set(q[key]) for q in days)))
     ref = sum(q["comparable"]["all"]["reference"] for q in days)
     diff = sum(q["comparable"]["all"]["absolute"] for q in days)

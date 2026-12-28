@@ -10,6 +10,7 @@ from data_root import result_component
 from experiment_archive import read, sha
 from .common import context, part, write_json
 from .publish_sumo import bind_manifest, finish, inventory, link
+from .quality import rows
 from .rebuild import NET
 from .rewire import Graph
 from .run_sumo import attempt_for, options
@@ -112,9 +113,12 @@ def reopen(stage, version, name):
         for file,tag in paths:
             with (gzip.open(file,"rb") if file.suffix==".gz" else file.open("rb")) as f:
                 require(next(ET.iterparse(f,events=("start",)))[1].tag==tag,str(file))
-        with gzip.open(stage/filenames(day)["mapping"],"rt") as f:
+        mapping = stage/filenames(day)["mapping"]
+        require(sha(mapping)==item["mapping_sha256"],"Identity file "+day)
+        with gzip.open(mapping,"rt") as f:
             mapped = [row["sumo_id"] for row in csv.DictReader(f)]
-        require(len(mapped)==len(set(mapped))==item["mapping_rows"]==item["counts"]["unique"]
+        require(all(i==v.get("id") for i,v in zip(mapped,rows(route,"vehicle"),strict=True))
+                and len(mapped)==len(set(mapped))==item["mapping_rows"]==item["counts"]["unique"]
                 and item["counts"]["frames"]==86400 and item["counts"]["errors"]==0
                 and read(dst/"undeparted.json")["waiting"]==[], "Vehicle coverage "+day)
     require(len(codes)==1,"Mixed simulator code")
@@ -225,6 +229,7 @@ if __name__=="__main__":
     args = parser.parse_args()
     with ExitStack() as locks:
         locks.enter_context(mutex("rebuild"))
+        locks.enter_context(mutex("frames_"+args.name))
         for day in DAYS:
             locks.enter_context(mutex(args.name+"_"+day))
         deliver(args.name,args.verdict,args.decision)
