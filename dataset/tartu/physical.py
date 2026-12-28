@@ -180,6 +180,18 @@ class StreetMap:
                         s.pop(1)
                     s[0] = xy[node]
                 s.reverse()
+            if k == "110043961#0":
+                # Two low-speed urban lanes between the existing Lai curb and
+                # median. Shift the approach 0.65 m left, perpendicular to its
+                # tangent. Leave the upstream junction at its real centre.
+                e.set("numLanes","2")
+                e.set("width","2.80")
+                ax,ay = s[-2]
+                bx,by = s[-1]
+                scale = 0.65/math.dist(s[-2],s[-1])
+                s[1:] = [(x+(ay-by)*scale,y+(bx-ax)*scale) for x,y in s[1:]]
+            if k == "990100130#0":
+                e.set("width","2.90")
             if len(seq)>1 or u in groups or w in groups:
                 e.set("shape"," ".join(f"{x:.2f},{y:.2f}" for x,y in s))
                 for lane in list(e.findall("lane")):
@@ -214,6 +226,8 @@ class StreetMap:
                 for k in ["from","to"]:
                     if k in item.attrib:
                         item.set(k,rename[item.get(k)])
+                if (item.get("from"),item.get("to")) == RIVER_TURN:
+                    item.set("fromLane","1")
                 tls.append(item)
         edge_doc = xml("edges", list(edges.values()))
         for ring in self.rings:
@@ -222,6 +236,8 @@ class StreetMap:
         con = ET.Element("connections")
         connections = set()
         def add(x,y,i,j):
+            if (x,y)==RIVER_TURN:
+                i = 1
             key = (rename[x],rename[y],str(i),str(j))
             if key not in connections:
                 connections.add(key)
@@ -323,7 +339,11 @@ def build(root, revision):
 
 # Explicit right-to-left channels at rebuilt multi-lane approaches. Each pair
 # specifies a real receiving lane. Keep turns in angular order on each arm.
+RIVER_TURN = ("110043961#0","990100130#0")
 CHANNELS = {
+    # Emajõe is the feeder for the protected return. Offer both the through
+    # and turn lanes at its first connection, with no last-second crossing.
+    ("-990093511#1","110043961#0"):[(0,0),(0,1)],
     # On the rebuilt approaches the shallow left turns still have to
     # depart from the leftmost lane, outside the path of through traffic.
     ("300698760#0","29981177#0"):[(1,0)],
@@ -403,18 +423,17 @@ def programs(doc, stage):
     require([links[i].get("from") for i in range(10)] ==
             ["110043961#0"]*3+["990093508#0"]*4+["84306102#0"]*3 and
             all(links[i].get("to")=="990100130#0" for i in (2,3,4,8)) and
-            links[2].get("dir")=="t", "Vabaduse movements")
+            links[2].get("dir")=="t" and links[2].get("fromLane")=="1" and
+            any(e.get("from")=="-990093511#1" and e.get("to")==RIVER_TURN[0] and e.get("toLane")=="1"
+                for e in doc.findall("connection")), "Vabaduse movements")
     record[river] = dict(before=[dict(p.attrib) for p in signal], previous_type=signal.get("type"))
     signal.set("type","static")
     signal[:] = []
-    # One stopped U-turn fills the 10.87 m shared approach. Offer it service
-    # every 60 s. Keep the two continuing greens across the opposing clearance.
-    for seconds,state,yellow in [(18,"GGrGGggrrr",4),(8,"GGGrrrrrrr",3),(17,"GrrrrrrGGg",4)]:
+    # Restore the full side-road service and clearance from R6. The return now
+    # waits in its own pocket without blocking vehicles headed along the river.
+    for seconds,state,yellow in [(32,"GGrGGggrrr",5),(8,"GGGrrrrrrr",3),(32,"GrrrrrrGGg",5)]:
         amber = state.replace("G","y").replace("g","y")
         clear = "r"*10
-        if state[3]=="G":
-            amber = "GG"+amber[2:]
-            clear = "GG"+clear[2:]
         for duration,s in ((seconds,state),(yellow,amber),(2,clear)):
             ET.SubElement(signal,"phase",duration=str(duration),state=s)
     record[river]["after"] = [p.attrib for p in signal]

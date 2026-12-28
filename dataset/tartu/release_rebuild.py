@@ -184,11 +184,24 @@ def deliver(name, verdict, decision):
                   traffic_quality=verdict,decision=decision,fcd_complete=True,
                   low_teleport_met=stats["per_10k"]<=0.5 and stats["worst"][1]<=1)
     require(all(p==version for p in versions.glob(root.name+"_*")), "Batch already published")
-    attempts = {}
+    attempts, rejected = {}, {}
     for file in sorted((root/"runs").glob("*/*/*/request.json")):
         run = file.parent
         if not (run/"receipt.json").exists():
             require((run/"exit.json").exists(),"Check unfinished attempt "+str(run))
+            key = read(file)["identity"]
+            failure = read(run/"exit.json")
+            item = dict(request=sha(file),worker=read(run/"process.json"),exit=failure)
+            if (run/"rejected.json").is_file():
+                stop = read(run/"rejected.json")
+                require(stop["request"]==sha(file) and stop["worker"]==item["worker"]
+                        and int(float(stop["last_summary"]["time"]))<=failure["last_step"]
+                        <int(key["options"]["time"]["end"])-1,"Invalid partial record")
+                item["decision"] = stop["reason"]
+            else:
+                require(failure["exit_code"]!=0 or
+                        failure["last_step"]!=int(key["options"]["time"]["end"])-1, "Unsealed result")
+            rejected[str(run.relative_to(root))] = item
             continue
         label,day = run.parents[1].name,run.parent.name
         diag = root/"diagnostics"/label/day
@@ -215,7 +228,8 @@ def deliver(name, verdict, decision):
     print("Verified version",version,sha(version/"manifest.json"),flush=True)
     originals(root,name,files,version,published["files"])
     extra = dict(**common,official_manifest=str(version/"manifest.json"),official_sha256=sha(version/"manifest.json"),
-                 official_receipt_sha256=sha(version/"receipt.json"),verified_attempts=attempts)
+                 official_receipt_sha256=sha(version/"receipt.json"),verified_attempts=attempts,
+                 incomplete_attempts=rejected)
     finish(root,extra)
     verify_release(root,extra)
     print("Verified audit",root,sha(root/"manifest.json"),flush=True)
