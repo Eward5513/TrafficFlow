@@ -201,6 +201,7 @@ def run(args):
     require(not args.probe_end or (name.startswith("probe_") and args.fcd and 600 < args.probe_end <= 86400),
             "Probes need isolated output and FCD")
     with mutex("dispatch_"+name):
+        require(not (root/"manifest.json").exists(),"Sealed batch. Use --status or a new batch.")
         batch = read(root/"batch.json")
         binary = batch["tools"]["sumo"]
         require(sha(Path(binary["path"]))==binary["sha256"] and "Version 1.4.0" in binary["version"],

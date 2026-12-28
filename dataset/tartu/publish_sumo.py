@@ -280,13 +280,24 @@ def close(name,verdict,decision):
             require((folder/"exit_code").read_text().strip()=="0","Check conversion")
             seal(folder,run_code=(folder/"start.log").read_text().splitlines()[1],purpose="signal index inspection")
     counts = Counter()
-    for folder in sorted((root/"runs").glob("*/*/*")):
-        key,day = folder.parent.parent.name,folder.parent.name
-        require(attempt_for(root,key,day)==folder and read(folder/"exit.json")["exit_code"]==0,
-                "Unsettled run "+str(folder))
-        if not key.startswith("probe_"):
-            require((root/"quality"/key/day/"receipt.json").exists(),"Missing QC "+str(folder))
-        counts[key] += 1
+    interrupted = []
+    for daily in sorted((root/"runs").glob("*/*")):
+        key,day = daily.parent.name,daily.name
+        # A killed controller may leave an unsealed attempt. Its child inherits this
+        # lock until exit. Keep such attempts as evidence, never count them as days.
+        with mutex(key+"_"+day):
+            folder = attempt_for(root,key,day)
+            require(folder is not None and read(folder/"exit.json")["exit_code"]==0,
+                    "Unsettled run "+str(daily))
+            for old in sorted(daily.iterdir()):
+                if old!=folder:
+                    require(old.is_dir() and old.name<folder.name and not (old/"receipt.json").exists(),
+                            "Unresolved attempt "+str(old))
+                    interrupted.append(str(old.relative_to(root)))
+            if not key.startswith("probe_"):
+                qc = read(root/"quality"/key/day/"manifest.json")
+                require(qc["run_sha256"]==sha(folder/"manifest.json"),"Stale QC "+str(folder))
+            counts[key] += 1
     require(counts["B0"]==counts[name]==10 and sum(v for k,v in counts.items() if k.startswith("probe_"))==11,
             "Job counts")
     paired = root/"paired"/name
@@ -318,7 +329,8 @@ def close(name,verdict,decision):
         seal(temp,release=sha(version/"manifest.json"),paired=sha(paired/"manifest.json"))
         publish_dir(temp,reports)
     require(verify(reports)["release"]==sha(version/"manifest.json"),"Selection drift")
-    meta = dict(**common,job_counts=counts,official_manifest=str(version/"manifest.json"),
+    meta = dict(**common,job_counts=counts,unsealed_prior_attempts=interrupted,
+                official_manifest=str(version/"manifest.json"),
                 official_sha256=sha(version/"manifest.json"),official_receipt_sha256=sha(version/"receipt.json"),
                 comparison_sha256=sha(reports/"manifest.json"))
     receipt = finish(root,meta)
