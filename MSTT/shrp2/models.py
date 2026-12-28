@@ -19,7 +19,7 @@ from reimplementation.staeformer import engine as stae
 from reimplementation.staeformer.losses import HuberRawLoss
 from reimplementation.stid import engine as stid
 from reimplementation.stid.losses import MAERawLoss
-from .inputs import Scenes, H, N, W, KEY, digest, p, scales
+from .inputs import Scenes, H, N, W, KEY, digest, exact, p, scales
 
 
 class ChicagoMonitor(RunMonitor):
@@ -118,7 +118,9 @@ def features(batch):
             and not bool(batch["day_type"].any()) and torch.equal(slot//12, batch["hour"].long())
             and torch.equal(slot, batch["window_start_slot"][:,None] + batch["relative_position"]),
             "scene time mismatch")
-    tod = slot.float()/288
+    # Compute the fraction before rounding to model precision. CUDA division
+    # by a scalar can otherwise multiply by a rounded float32 reciprocal.
+    tod = (slot.double()/288).float()
     require(torch.equal((tod*288).round().long(), slot), "TOD round trip")
     time = torch.stack((tod, torch.zeros_like(tod)), -1).unsqueeze(2).expand(-1,-1,N,-1)
     return torch.cat((batch["x"], time), -1), slot
@@ -179,16 +181,24 @@ def install_checks(run, b, stack, trace):
         history, _ = features(b)
         trace["projected_from"] = list(history.shape)
         trace["identity_slot"] = (slots if run.stae else slots[:,-1]).tolist()
+        # Preserve evidence of the original CPU/CUDA rounding discrepancy on
+        # the actual batch, independently of the strict projection check below.
+        delta = ((slots.float()/288) - (slots.to(run.device).float()/288).cpu()).abs()
+        positions = delta.nonzero()
+        trace["float32_tod_division"] = dict(
+            first=positions[0].tolist() if len(positions) else None, max_abs=float(delta.max()))
         seen = 0
 
         def check(layer, args):
             nonlocal seen
             x = args[0]
             actual = x if run.stae else x.squeeze(-1).transpose(1,2).reshape(len(x),N,H,8).transpose(1,2)
-            require(torch.equal(actual.cpu(), history[seen:seen+len(x)]), "traffic/TOD/DOW projection")
+            exact(actual.detach().cpu().numpy(), history[seen:seen+len(x)].numpy(),
+                  ("traffic/TOD/DOW projection", seen))
             seen += len(x)
             trace["projection_weight"] = list(layer.weight.shape)
             trace["checked"] = seen
+            trace["projection_check"] = dict(first=None, max_abs=0)
         layer = m.input_proj if run.stae else m.time_series_emb_layer
         stack.enter_context(layer.register_forward_pre_hook(check))
 
