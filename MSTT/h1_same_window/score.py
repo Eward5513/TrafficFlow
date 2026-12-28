@@ -33,31 +33,31 @@ def compare(actual, expected, keys, label, tolerance=2e-5):
     return gaps
 
 
-def axes(z, info, side, label):
+def axes(z, info, side, label, days=DAYS):
     first = 12 if side == "S" else 23
     size = 288-first
     dates, slots = z["date"], z["target_slot"]
-    require(dates.shape == slots.shape == (5*size,) and slots.dtype.kind in "iu", label)
+    require(dates.shape == slots.shape == (len(days)*size,) and slots.dtype.kind in "iu", label)
     # Check real dates independently of the repeating calendar attributes.
     unique = set(zip(dates.tolist(), slots.tolist()))
-    expected = {(d, u) for d in DAYS for u in range(first, 288)}
+    expected = {(d, u) for d in days for u in range(first, 288)}
     missing, duplicate = len(expected-unique), len(slots)-len(unique)
     require(not missing and not duplicate, (label, missing, duplicate, sorted(expected-unique)[:2]))
-    for d, day in enumerate(DAYS):
+    for d, day in enumerate(days):
         ix = np.flatnonzero(dates == day)
         require(np.array_equal(ix, d*size + np.arange(size)) and
                 np.array_equal(slots[ix], np.arange(first, 288)), (label, day, "slot order"))
-    dow = [date.fromisoformat(d.replace("_", "-")).weekday() for d in DAYS]
-    require(dow == [info["calendar"][d]["dow"] for d in DAYS], label)
+    dow = [date.fromisoformat(d.replace("_", "-")).weekday() for d in days]
+    require(dow == [info["calendar"][d]["dow"] for d in days], label)
     u = slots.astype(np.int64)
-    days = np.repeat(np.arange(5), size)
-    wanted = dict(sample_index=days*size+u-first, window_start_slot=u-12, history_end_slot=u-1,
+    ordinal = np.repeat(np.arange(len(days)), size)
+    wanted = dict(sample_index=ordinal*size+u-first, window_start_slot=u-12, history_end_slot=u-1,
                   day_index=np.repeat(dow, size),
-                  day_type=np.repeat([info["calendar"][d]["arranged_rest"] for d in DAYS], size))
+                  day_type=np.repeat([info["calendar"][d]["arranged_rest"] for d in days], size))
     if side == "S":
         wanted.update(input_row=u-12, forecast_target_slot=u)
     else:
-        wanted.update(base_sample_index=days*276+u-12)
+        wanted.update(base_sample_index=ordinal*276+u-12)
     for name, arr in wanted.items():
         actual = z[name]
         require(actual.dtype.kind in "iu" and np.array_equal(actual, arr), (label, name))
@@ -77,38 +77,40 @@ def arrays(z, fields, shape, dtype, label):
     return data
 
 
-def original_s(f, seed, run, info):
-    label = f"{f}/S/{seed}"
-    path = f"predictions/seed_{seed}/test"
-    rows = [r for r in info["rows"] if r["seed"] == seed and r["split"] == "test"]
-    require([r["date"] for r in rows] == DAYS, label)
+def original_s(f, seed, run, info, split="test"):
+    label = f"{f}/S/{split}/{seed}"
+    path = f"predictions/seed_{seed}/{split}"
+    days = {"test": DAYS, "validation": [f"2023_04_{d}" for d in range(22, 26)]}[split]
+    count = len(days)*276
+    rows = [r for r in info["rows"] if r["seed"] == seed and r["split"] == split]
+    require([r["date"] for r in rows] == days, label)
     for r in rows:
         check(r, label, count=276, first=12, last=287, missing=0, duplicate=0, invalid=0, label_max=0)
         require(r["source"]["path"] == f"datasets/{dataset(f)}/sampling_seeds/seed_{seed}/flow/window_data/"
-                f"{KEY}/test/{r['date']}/all_sp_c.npz", label)
+                f"{KEY}/{split}/{r['date']}/all_sp_c.npz", label)
     expected = dict(**S_MODE, model_name="staeformer", dataset_id=dataset(f), observation_key=KEY, batch_id=S,
                     run_id=run.cfg["run_id"], version=BASE, forecast_sha256=identifier(run.cfg["forecast_data"]),
-                    split="test", sampling_seed=seed, sample_count=1380, checkpoint_selection=PRIMARY,
+                    split=split, sampling_seed=seed, sample_count=count, checkpoint_selection=PRIMARY,
                     checkpoint_sha256=run.weight["sha256"], epoch=run.weight["epoch"], sources=identifier(rows))
     native = run.native["per_seed"][str(seed)]
     checksum = run.sha(path+".npz")
-    check(native, label, sample_count=1380)
+    check(native, label, sample_count=count)
     check(run.json(path+".identity.json"), label, **expected, prediction_sha256=checksum, metrics=native)
     with run.npz(path+".npz") as z:
         check({k: z[k].item() for k in expected}, label, **expected)
-        axis = axes(z, info, "S", label)
+        axis = axes(z, info, "S", label, days)
         for k in ("source", "index"):
             require(np.array_equal(z[k+"_sha256"], np.repeat([r[k]["sha256"] for r in rows], 276)), (label, k))
         pred, truth, norm, _ = arrays(z, ("pred_raw", "y_raw", "y_pred_normalized", "y_true_normalized"),
-                                      (1380, 1, 1406, 4), np.float32, label)
+                                      (count, 1, 1406, 4), np.float32, label)
         mean, std = np.asarray(info["target_scaler"], dtype=np.float32)
         norm_gap = float(np.max(np.abs(norm*std + mean - pred)))
         require(norm_gap < 2e-5, (label, norm_gap))
     score = metrics(pred, truth)
     old = run.scores[SEEDS.index(seed)]
     check(old, label, checkpoint_sha256=run.weight["sha256"], prediction_sha256=checksum,
-          pred_digest=digest(pred), points=1940280, zeros=score["zero"], negative_predictions=score["negative"])
-    require(score["points"] == 1940280, label)
+          pred_digest=digest(pred), points=count*1406, zeros=score["zero"], negative_predictions=score["negative"])
+    require(score["points"] == count*1406, label)
     gaps = compare(score, native, NATIVE, label)
     archive = compare(score, old, NATIVE, label, 1e-12)
     axis["qc"].update(normalized_max_gap=norm_gap, prediction=old["pred_digest"], truth=digest(truth))

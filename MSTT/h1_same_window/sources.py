@@ -87,7 +87,7 @@ def joint(side):
     return source
 
 
-def training(f, side, rel, parent):
+def training(f, side, rel, parent, *, metadata_only=False):
     link = parent.identity["runs"][rel]
     run = Evidence(rel, S_KEYS[f] if side == "S" else identifier(rel))
     parsed = dr.parse_canonical_run(rel)
@@ -104,8 +104,9 @@ def training(f, side, rel, parent):
     check(meta, rel, status="completed", run_id=cfg["run_id"])
     require(meta["sample_counts"]["test"] == (1380 if side == "S" else 1325), rel)
     run.cfg = cfg
-    run.native = run.json("test_sampling_metrics.json")
-    require(set(run.native["per_seed"]) == set(map(str, SEEDS)), rel)
+    if not metadata_only:
+        run.native = run.json("test_sampling_metrics.json")
+        require(set(run.native["per_seed"]) == set(map(str, SEEDS)), rel)
     history = run.json("training_history.json")
     require([r["epoch"] for r in history] == list(range(len(history))), rel)
     if side == "S":

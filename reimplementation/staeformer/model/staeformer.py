@@ -467,7 +467,11 @@ class STAEformer(nn.Module):
             hidden = attn(hidden, dim=1)
         temporal_out = hidden
         for attn in self.attn_layers_s:
-            hidden = attn(hidden, dim=2)
+            if self.training and getattr(self, "checkpoint_spatial", False):
+                from torch.utils.checkpoint import checkpoint
+                hidden = checkpoint(attn, hidden, dim=2, use_reentrant=False, preserve_rng_state=True)
+            else:
+                hidden = attn(hidden, dim=2)
         spatial_out = hidden
 
         if self.use_mixed_proj:

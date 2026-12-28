@@ -241,3 +241,25 @@ CPU2 上的 `task_runtime.task_dir(BATCH)` 保存 plan.json、run.log、逐对�
 恢复先核对来源和已有分数摘要，封存后只补交付。联合原件归档至结果根的
 `audits/mstt_h1_same_window/<批次>/products/report/all/v1/`，报告位于
 `analysis/mstt_h1_same_window/report/<批次>/v1/REPORT.md`。审读后另行本地提交报告和本批索引。
+
+### GPU4 四频下游 H1 对照
+
+在预测工作树按根目录规范核实 CPU2 输出根和实际 NFS 导出，设置
+`TRAFFICFLOW_CPU2_OUTPUT_ROOT`、`TRAFFICFLOW_CPU2_MOUNT_SOURCE` 和当前工作树代码根。
+授权后用 `python -u -m MSTT.downstream_h1 --batch "$BATCH"` 启动或恢复，批次须以
+`down265_` 开头。控制目录为本机 `trafficflow/control/mstt_downstream_h1/<批次>/`。
+先核对 controller、dispatch、progress 和 PID。控制器独占，子进程继承任务锁与物理 UUID 锁。
+整批任何时候最多四卡，缺相同输入形状与计算阶段的峰值证据先用空卡。
+调度器自动恢复退让。实际故障保留日志和检查点，排查并提交修复后原命令附加
+`--retry <尝试号> ...` 登记恢复，若控制器已经退出再运行原命令。不会自动提交或推送。
+
+CPU2 的 `task_runtime.task_dir(BATCH)` 保存冻结 plan、原始观测紧凑暂存、日志和各阶段审计。
+仅 p5_p15，四频每频六项。STID 接 O4、O6 和冻结 Q，STAEformer 与 TimeE 高低专家接 Q。
+STAEformer 保持原 H1 优化和批量，训练时只对空间注意力块做保留随机状态的激活重计算。
+日内目标槽 23–287，训练 5300 窗，验证及测试每采样 1060 和 1325 窗。周内索引用源日索引
+模 7。STID 的 TOD 查历史末槽，时间通道与整数索引独立校验。单模双选轮与验证回放先于
+测试开放。上游原始发布凭证与消费者开放记录分存。四态全网 B 复用原主轮，专家在全网
+前向后仅按各自 703 条道路监督。五采样验证汇集后每半拟合一个流入系数，四态共用。
+融合测试只读回放通过的固定系数。复核 S 的原 276 窗再逐日对齐，A/P/B 使用旧 265 窗联合原件。
+主结果在 `audits/mstt_downstream_h1/<批次>/products/report/all/v1/`，单模审计在各实验
+`audit/mstt_downstream_h1_native/<批次>/v1/`。完成后复核 complete.json、报告与实验索引。

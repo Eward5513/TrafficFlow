@@ -296,6 +296,21 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         payload = {key: np.concatenate(chunks, axis=0) for key, chunks in captured.items() if chunks}
         order = np.argsort(payload["sample_index"], kind="stable")
         payload = {key: value[order] for key, value in payload.items()}
+        if "consumer" in config.get("forecast_data", {}):
+            from MSTT.data import base_h1
+            from experiment_archive import require
+
+            info = base_h1.manifest(config["forecast_data"])
+            split = capture_path.stem
+            dates = np.repeat(base_h1.DAYS[split], 265)
+            rows = payload["sample_index"]
+            require(np.array_equal(rows, np.arange(len(dates)))
+                    and np.array_equal(payload["target_slot"], rows % 265 + 23), "consumer axes")
+            payload.update(date=dates, base_sample_index=rows//265*276+payload["target_slot"]-12,
+                           edge_ids=np.array(info["edges"]), channels=np.array(info["outputs"]),
+                           forecast_input_source=config["forecast_input_source"],
+                           sampling_seed=int(capture_path.parent.name.removeprefix("seed_")),
+                           dataset_id=info["dataset_id"], split=split)
         capture_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_npz(capture_path, **payload)
         prediction_file = capture_path.as_posix()

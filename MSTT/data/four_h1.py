@@ -13,6 +13,7 @@ from MSTT.reconstruction.protocol import check_fields
 from MSTT.time_calendar import attach, digest_of_labels
 
 EXPERIMENT = "timee_forecast_h1_from_four"
+EXPERTS = {"H": EXPERIMENT+"_high703", "L": EXPERIMENT+"_low703"}
 TASK = "All2All"
 COUNTS = {s: expected_count(s, PAIRED_PROTOCOL) for s in h1.DAYS}
 MODE = dict(target_mode="next-observed-step", forecast_horizon=1,
@@ -48,7 +49,23 @@ def normalization(info):
 def check_config(cfg):
     binding = cfg["forecast_data"]
     source = binding["four"]
-    check_fields(cfg, dict(**MODE, experiment_id=EXPERIMENT, dataset_id=binding["dataset_id"],
+    consumer = binding.get("consumer")
+    if consumer is not None:
+        from .road_flow_classes import default_class_path, load_road_classes
+        tag = cfg["forecast_supervision"]
+        role = tag["role"]
+        experiment = EXPERTS[role]
+        table = load_road_classes(default_class_path(), expected_sha256=tag["table_sha256"])
+        require(consumer["batch"] == cfg["batch_id"] != source["batch"] and consumer["role"] == role
+                and consumer["producer"] == source["batch"] and consumer["run"] == cfg["run_id"]
+                and identifier(table["road_ids"]) == source["edges"]
+                and tag == h1.supervision(role, table["road_ids"], table["road_class_id"], table["sha256"]),
+                "wrong Q consumer or half")
+    else:
+        experiment = EXPERIMENT
+        require(source["batch"] == cfg["batch_id"]
+                and cfg["forecast_supervision"] == dict(role="B", indices=list(range(1406))), "wrong B role")
+    check_fields(cfg, dict(**MODE, experiment_id=experiment, dataset_id=binding["dataset_id"],
                  reconstructor_run_id=source["batch"]+"_"+source["case"], observation_keys=["p5_p15"],
                  observation_mode="full", chunked_eval=True, train_sampling_seed=42, identity_init_seed=42,
                  model_seed=42, evaluation_sampling_seeds=h1.SEEDS, time_layout="tod_jointhour",
@@ -57,10 +74,8 @@ def check_config(cfg):
                  projection_raw_loss_weight=.5, projection_consistency_weight=0., amp="none", allow_tf32=False,
                  max_train_batches=None, max_eval_batches=None, epochs=100, batch_size=16, eval_batch_size=32,
                  monitor_level=4, early_stop_patience=None), "paired H1 config")
-    require("reconstruction" not in cfg and source["batch"] == cfg["batch_id"]
-            and source["dataset_id"] == cfg["dataset_id"] and source["endpoint"] == "four"
-            and cfg["forecast_supervision"] == dict(role="B", indices=list(range(1406))),
-            "wrong upstream or downstream role")
+    require("reconstruction" not in cfg and source["dataset_id"] == cfg["dataset_id"]
+            and source["endpoint"] == "four", "wrong upstream")
 
 
 def verify_selection(directory, cfg, selection, *, opened):
@@ -100,16 +115,10 @@ def bind(run):
     run.package["sample_counts"] = COUNTS
 
 
-def release(info, split):
+def published(info, split, receipt, opening):
+    """Check a producer release. Authorization to consume test is checked separately."""
     source = info["four"]
     folder = root(source["version"], info["dataset_id"])/split
-    if split == "test":
-        directory = info["directory"]
-        opening = verify_selection(directory, info["cfg"], read(directory/"forecast_selection.json"), opened=True)
-        receipt = read(directory/"paired_test.json")
-    else:
-        opening = None
-        receipt = info["releases"][split]
     require(folder == dr.data_root()/receipt["path"], folder)
     marker = ar.safe(dr.data_root(), receipt["receipt"])
     require(sha(marker) == receipt["sha256"], marker)
@@ -120,6 +129,20 @@ def release(info, split):
     ready = read(folder/"ready.json")
     check_fields(ready, dict(source=source, split=split, opening=opening, day_type=labels(info)[split]), folder)
     return folder, ready
+
+
+def release(info, split):
+    if split != "test":
+        return published(info, split, info["releases"][split], None)
+    directory = info["directory"]
+    opening = verify_selection(directory, info["cfg"], read(directory/"forecast_selection.json"), opened=True)
+    receipt = read(directory/"paired_test.json")
+    consumer = info["cfg"]["forecast_data"].get("consumer")
+    if consumer is not None:
+        check_fields(receipt, dict(consumer_opening=opening, producer_opening=consumer["opening"],
+                                   release=consumer["test"]), directory)
+        return published(info, split, consumer["test"], consumer["opening"])
+    return published(info, split, receipt, opening)
 
 
 def load_day(path, item, source, info, key):

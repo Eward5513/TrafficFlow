@@ -85,8 +85,9 @@ def downstream(plan, job):
     return native.phase(plan,job)
 
 
-def train(plan, job):
-    cfg = configuration(plan,job)
+def train(plan, job, *, cfg=None):
+    if cfg is None:
+        cfg = configuration(plan,job)
     require(native.phase(plan,job) == "train", "cannot resume after selection")
     places = mstt_locations(cfg,paired.TASK,KEY,resolve_output_root(cfg))
     directory = native.temp(job)
@@ -100,13 +101,14 @@ def train(plan, job):
     require(selected(job).is_file(),directory)
 
 
-def replay(plan,job):
+def replay(plan,job, *, cfg=None):
     from MSTT.reconstruction.checkpoints import recovery_record
     folder = native.temp(job)
     saved = read(folder/"resolved_config.json")
     rows = read(folder/"training_history.json")
     lock = read(selected(job))
-    cfg = configuration(plan,job)
+    if cfg is None:
+        cfg = configuration(plan,job)
     check_fields(saved, {k:cfg[k] for k in ("forecast_data","run_id","result_rel","batch_id","forecast_supervision")},
                  folder)
     paired.verify_selection(folder,saved,lock,opened=False)

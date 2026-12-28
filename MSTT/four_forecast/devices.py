@@ -90,7 +90,7 @@ def budget(plan, stage, model):
                 calibrated=bool(same or (historical and evidence)))
 
 
-def decision(plan, stage, series, prior=None):
+def decision(plan, stage, series, prior=None, *, estimate=None):
     now = series[-1]
     if not all(r["valid"] for r in series):
         return dict(ok=False, reason="unavailable counters, permission or compute mode")
@@ -98,7 +98,7 @@ def decision(plan, stage, series, prior=None):
     free = min(r["free"] for r in series)
     util = sum(r["util"] for r in series)/len(series)
     empty = all(not r["processes"] and r["used"] < 512 and r["util"] < 5 for r in series)
-    b = budget(plan,stage,now["model"])
+    b = budget(plan,stage,now["model"]) if estimate is None else estimate
     change = [now["processes"][p]-series[0]["processes"].get(p,0) for p in pids]
     growth = max([0,series[0]["free"]-free,*change])
     reserve = 0 if empty else max(3584,len(pids)*1024, math.ceil(now["used"]*.4),growth*8)
@@ -142,7 +142,7 @@ def scan(plan, stage, active, only=None, prior=None):
 
 
 @contextlib.contextmanager
-def watch(plan, item, state):
+def watch(plan, item, state, *, logger=log):
     import torch
 
     uid = item["uuid"]
@@ -183,7 +183,7 @@ def watch(plan, item, state):
                 retreat("insufficient remaining budget",row)
             if previous.keys() != other.keys() or growth > 128 or peak["samples"]%15 == 1:
                 record(state/"driver.json",dict(**peak, last=row, headroom=headroom))
-                log(plan, attempt=item["attempt"], previous=previous, current=row, headroom=headroom, peaks=peak)
+                logger(plan, attempt=item["attempt"], previous=previous, current=row, headroom=headroom, peaks=peak)
             previous = other
 
     def checked_poll():
