@@ -140,16 +140,19 @@ def scales(base, key):
             and state["fit_sampling_seed"] == aux["fit_sampling_seed"] == 42, base)
 
     def params(values, names):
-        return tuple(np.asarray([values[k][field] for k in names], np.float32) for field in ("mean", "std"))
+        return tuple(np.asarray([values[k][field] for k in names], np.float64) for field in ("mean", "std"))
 
     return params({**state["input"][key], **aux["input"]}, STATES+EXTRA), params(state["target"], STATES)
 
 
 def normalized(raw, params):
     center, scale = params
-    z = (raw-center)/scale
+    # Round once for storage. Subtracting the speed center in float32 loses
+    # precision for small positive observations far below the training mean.
+    z = ((raw-center)/scale).astype(np.float32)
     error = np.abs((z*scale+center)-raw)
-    require(np.isfinite(z).all() and np.all(error <= 2e-6+2e-7*abs(raw)), "normalization inverse")
+    require(np.isfinite(z).all() and np.all(error <= 2e-6+2e-7*abs(raw)),
+            ("normalization inverse", float(error.max()), np.unravel_index(error.argmax(), error.shape)))
     return z, float(error.max())
 
 
@@ -207,6 +210,7 @@ def finalize(out, dataset):
     hashes.update(state=sha(base/"shared/state_normalization.json"), extra=sha(base/"all_sp_c_normalization.json"))
     out.json(base/"shared/state_window_manifest.json", dict(**spec, **LAYOUT, channels=STATES,
              state_files=[k+".npz" for k in KINDS], rates=spec["observation_keys"],
+             normalization_precision="float64 scaler and arithmetic, cast z once to float32",
              normalization_file="state_normalization.json", layout="window,step,road,channel"))
     out.json(base/"shared/validation_summary.json", dict(**spec, overall_validation_passed=True,
              dataset_status="ready", units=len(DAYS)*len(SEEDS), windows_per_unit=W, hashes=hashes))
