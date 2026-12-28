@@ -49,7 +49,7 @@ def shared(out):
     target = moments(cube[:, H-1:], STATES)
     provenance = {d: sources[d] for d in SPLITS["train"]}
     out.json(folder/"target_normalization.json", dict(**IDENTITY, **FIT, channels=STATES, target=target,
-             source="training full_raw[11:200], once per cell", inputs=provenance))
+             fit_source="training full_raw[11:200], once per cell", inputs=provenance))
     x = cube[..., 0].astype(np.float64)
     means = x.mean(axis=(0, 1))
     daily = np.stack((means, x.std(axis=(0, 1))), -1)
