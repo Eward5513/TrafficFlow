@@ -17,6 +17,7 @@ PLANS = {
     "C2": ("traffic_light", "Separate merging streams in time. Risk of queueing across the median."),
     "C3": ("traffic_light-sync", "C2 spillback at 330036700. Coordinate both nodes, drain each direction before reversal. Extra red time."),
     "C4": ("allway_stop-both", "Separate conflicts using stop order on both sides. Risk of main-road delays."),
+    "C5": ("traffic_light-clear", "C3 noon lock with -29980955 to 29980955 reversals. Drain return before serving side road. Longer cycle."),
 }
 NODE = "8538627061"
 
@@ -164,8 +165,8 @@ def build(rev):
     net = out/"osm.net.xml"
     rt, diff = apply(original,base,folder/"output.net.xml",net)
     write_json(out/"roundtrip.json",rt)
-    nodes = sorted(HOT) if rev in {"C3","C4"} else [NODE]
-    if rev=="C3":
+    nodes = sorted(HOT) if rev in {"C3","C4","C5"} else [NODE]
+    if rev in {"C3","C5"}:
         signals = {el.get("id"):el for el in elements(net) if el.tag=="tlLogic" and el.get("id") in HOT}
         junctions = {el.get("id"):el for el in elements(net) if el.tag=="junction" and el.get("id") in HOT}
         timeline = {}
@@ -183,6 +184,9 @@ def build(rev):
         for a,b in zip(timeline["330036700"],timeline[NODE],strict=True):
             require((a[7]=="r" or b[10:13]=="GGG") and
                     (b[1]==b[6]=="r" or a[3:6]=="GGG"),"Median outlet not green")
+        if rev=="C5":
+            require(sum(a[3:6]=="GGG" and b[10:]=="GGG" for a,b in zip(timeline["330036700"],
+                        timeline[NODE]))==10,"Reversal clearance")
         write_json(out/"signal_seconds.json",timeline)
     write_json(out/"changes.json",dict(parent="B0",reason=reason,nodes=nodes,
                cause="06-05 from step 25844 stopped merging into 919352324_1 despite space",
