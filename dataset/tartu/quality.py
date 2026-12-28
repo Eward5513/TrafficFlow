@@ -217,7 +217,11 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
         d,a = seconds(el.get("depart")),seconds(el.get("arrival"))
         require(i in plans and i not in dates and d>=plans[i] and (a==-1 or a>=d)
                 and seconds(el.get("departDelay"))==d-plans[i] and el.get("rerouteNo")=="0"
-                and not el.get("vaporized"),"Trip "+str(i))
+                and (el.get("vaporized")=="" or (el.get("vaporized")=="0" and a==-1)),
+                "Trip "+str(i))
+        # MSDevice_Tripinfo 1.4 writes "0" when the current edge is not the final one.
+        if el.get("vaporized")=="0":
+            tail["before_last_edge"] += 1
         dates[i] = d,a
         starts[d] += 1
         report["hours"][d//3600]["departed"] += 1
