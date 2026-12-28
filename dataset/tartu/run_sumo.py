@@ -231,7 +231,7 @@ def run(args):
                 jobs[job] = day
             for job in as_completed(jobs):
                 try:
-                    log(journal,stage="run_verified",name=name,day=jobs[job],path=job.result())
+                    log(journal,stage="run_verified",name=name,day=jobs[job],attempt=job.result())
                 except Exception as exc:
                     errors.append(jobs[job])
                     log(journal,stage="run_error",name=name,day=jobs[job],error=repr(exc))
