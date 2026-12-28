@@ -196,6 +196,7 @@ tripinfo 与退出时刻相同，vehroute 和 summary 的到达计入下一步�
 python -B -m dataset.tartu.run_sumo F1 --revision C11 --fcd
 python -B -m dataset.tartu.run_sumo F1 --status
 python -B -m dataset.tartu.frames F1
+python -B -m dataset.tartu.local_safety F1
 python -B -m dataset.tartu.queues
 python -B -m dataset.tartu.publish_sumo F1 --traffic-quality "${TRAFFIC_VERDICT:?}" --decision "${DECISION:?}"
 ```
@@ -203,6 +204,10 @@ python -B -m dataset.tartu.publish_sumo F1 --traffic-quality "${TRAFFIC_VERDICT:
 按日恢复保留运行名与参数，加 `--days 2023_06_01`。退出码和日结果、
 验收及交付回执分别核实。只有全部检查通过才写入正式目录。使用同盘硬链接
 复用文件，切勿在成品目录运行或改写文件。发布后可在已配置的终端查询清单。
+
+完整重跑以同样方式使用 `run_sumo F2 --revision C12 --fcd`，其余验收、
+局部复核和发布命令的运行名一并切换为 F2。local_safety 在十个原生日全部
+封存后读取，单列四处重点路口及相邻道路低于 0.1 m/s 的持续停车与碰撞快照。
 
 ```bash
 python -B -c 'import json,os,pathlib; p=pathlib.Path(os.environ["TMPDIR"])/"manifest.json"; m=json.loads(p.read_text()); print(m["official_manifest"],m["FCD_ROOT"],m["NET_FILE"],m["ID_MAP_ROOT"],m["dates"])'
