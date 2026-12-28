@@ -1,4 +1,28 @@
-# Tartu 原件与静态核查
+# Tartu 原件、静态核查与动态仿真
+
+## 按发布路线重新仿真
+
+在 CPU2 交互 Bash 中加载环境，确认位于指定分支的仓库根。只读复用已验收原件和
+来源清单。每个新批次指定独立批次号，恢复时保持原值。
+
+```bash
+source ~/.bashrc
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=20261228T1724Z
+export TMPDIR="$TRAFFICFLOW_DATA_ROOT/tartu/audits/sumo_fcd/$TRAFFICFLOW_BATCH_ID"
+export CUDA_VISIBLE_DEVICES="" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+umask 027
+python -B -m dataset.tartu.departures
+```
+
+仅用标定包内部的实际发车减去插入延迟作为标签。按整小时留出五折，比较首段自由流、
+分组中位数和按时段内原序号保序的计划秒。模型估计首事件到计划秒的总差，
+不另扣延迟。校验指标与分组在 `demand/method/`。先按原行程顺序固定可逆编号，
+再按计划秒、区间、区间内序号、原行号排序。只有在编号与时段吻合时才用顺序约束，
+缺号不补车。末边视为可见目的边，最后 15 分钟仍有记录的行程另标截断风险。
+中断后复用通过清单核验的日期，临时目录留作故障证据。
+
+## 原件和静态核查
 
 从 CPU2 指定工作树根目录执行，先检查数据盘挂载和四个环境根。原件位于
 `data_root().parent / "Tartu"`，来源清单及各批次核查位于
