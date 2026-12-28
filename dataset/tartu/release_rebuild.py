@@ -116,9 +116,25 @@ def reopen(stage, version, name):
         mapping = stage/filenames(day)["mapping"]
         require(sha(mapping)==item["mapping_sha256"],"Identity file "+day)
         with gzip.open(mapping,"rt") as f:
-            mapped = [row["sumo_id"] for row in csv.DictReader(f)]
-        require(all(i==v.get("id") for i,v in zip(mapped,rows(route,"vehicle"),strict=True))
-                and len(mapped)==len(set(mapped))==item["mapping_rows"]==item["counts"]["unique"]
+            mapped,original = set(),set()
+            for row in csv.DictReader(f):
+                i = row["sumo_id"]
+                old = row["original_vehicle_id"]
+                require(row["date"]==day and i and old and i not in mapped and old not in original,
+                        "Duplicate or invalid identity "+day)
+                mapped.add(i)
+                original.add(old)
+        # The identity CSV is in source order. SUMO plans are stably sorted
+        # by estimated departure, already checked against the frozen estimates.
+        remaining = mapped.copy()
+        last = -1
+        for vehicle in rows(route,"vehicle"):
+            i = vehicle.get("id")
+            depart = int(vehicle.get("depart"))
+            require(i in remaining and 0<=depart<86400 and last<=depart, "Unexpected plan "+str(i))
+            remaining.remove(i)
+            last = depart
+        require(not remaining and len(mapped)==item["mapping_rows"]==item["counts"]["unique"]
                 and item["counts"]["frames"]==86400 and item["counts"]["errors"]==0
                 and read(dst/"undeparted.json")["waiting"]==[], "Vehicle coverage "+day)
     require(len(codes)==1,"Mixed simulator code")
