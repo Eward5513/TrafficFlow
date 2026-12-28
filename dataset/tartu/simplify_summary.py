@@ -67,10 +67,12 @@ def aggregate(out, net, selected, graphs, days):
                                   origin=sum(e in base["origin"] for e in zone),
                                   destination=sum(e in base["destination"] for e in zone),
                                   edges=sorted(zone), span=by_site[k]["span"], steps=len(steps))
+    arms = read(selected/"arms.json")
     for r in rings["sites"]:
         k = r["site"]
         site = by_site[k]
-        r["arms"] = site["arms"]
+        r["arms"] = arms[k]
+        r["tangent_arms"] = site["arms"]
         r["origin"] = sum(base["origin"].get(x, 0) for x in r["edges"])
         r["destination"] = sum(base["destination"].get(x, 0) for x in r["edges"])
         r["moves"] = [{m[len(k)+1:]: n for m, n in h.items() if m.startswith(k+" ")} for h in movements]

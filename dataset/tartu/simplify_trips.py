@@ -189,6 +189,7 @@ def recheck(out, d, scan, net, selected, graphs):
 
     by_edge = {}
     sides = {}
+    arms = read(selected/"arms.json")
     lead, hot = set(), set()
     for site in sites:
         if site["kind"] == "ring":
@@ -196,7 +197,7 @@ def recheck(out, d, scan, net, selected, graphs):
             for e in site["edges"]:
                 require(e not in by_edge, "Overlapping roundabout hypotheses")
                 by_edge[e] = k
-            sides[k] = {(a, b) for a, b, *_ in site["arms"] if a and b}
+            sides[k] = {(a, b) for a, b, *_ in arms[k] if a and b}
             if set(site["edges"]) in LEAD_SETS:
                 lead.add(k)
             if "27096650#0" in site["edges"]:

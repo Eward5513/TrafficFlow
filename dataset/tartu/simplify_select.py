@@ -1,10 +1,11 @@
 """Construct disjoint groups, account only for active members and keep search evidence."""
+import math
 from collections import Counter, defaultdict
-from itertools import pairwise
+from itertools import permutations
 
 from .common import write_json
 from .scan import require
-from .simplify_sites import LIMITS, quant
+from .simplify_sites import LIMITS, angle, bearing, gap, quant
 from .simplify_source import combine, dump, load
 
 LEADS = [[f"34614072#{i}" for i in range(1, 9)], [f"5121139#{i}" for i in range(8)],
@@ -76,6 +77,41 @@ def options(sites, counts, roads, tier, family):
 
 
 LEAD_SETS = [set(seq) for seq in LEADS]
+
+
+def radial_arms(c, roads):
+    """Resolve ambiguous tangents with outward rays and one-to-one assignment.
+
+    These pairs are descriptive only. No legal action depends on this match.
+    """
+    cloud = [p for e in c["edges"] for p in roads[e]["shape"]]
+    center = [(min(axis)+max(axis))/2 for axis in zip(*cloud)]
+
+    def ray(e, reverse):
+        line = roads[e]["shape"][::-1] if reverse else roads[e]["shape"]
+        p = next((x for x in line if math.dist(x, line[0])>=35), line[-1])
+        return angle(center, p)
+
+    ins = {a: ray(a, True) for a in c["entry"]}
+    outs = {b: ray(b, False) for b in c["leave"]}
+    costs = {}
+    for a in ins:
+        for b in outs:
+            x, y = roads[a], roads[b]
+            radial = gap(ins[a], outs[b])
+            tangent = gap(bearing(x, True), bearing(y))
+            common = x["u"] == y["v"]
+            if common or radial <= 50 or tangent <= 45:
+                costs[a, b] = radial + .35*tangent - 30*common - 20*bool(x["name"] and x["name"]==y["name"])
+    size = max(len(ins), len(outs))
+    require(size<=8, "Review exceptional arm count")
+    left = list(ins)+[None]*(size-len(ins))
+    right = list(outs)+[None]*(size-len(outs))
+    best = min(permutations(right), key=lambda p: sum(costs.get(pair, 1000) for pair in zip(left, p)))
+    pairs = [(a, b) for a, b in zip(left, best) if (a, b) in costs]
+    return ([[a, b, ins[a], outs[b]] for a, b in pairs] +
+            [[a, None, ins[a], None] for a in sorted(ins.keys()-{a for a, b in pairs})] +
+            [[None, b, None, outs[b]] for b in sorted(outs.keys()-{b for a, b in pairs})])
 
 
 def solve(options, chains, obs, seed, sites):
@@ -238,8 +274,10 @@ def selection(out, net, scans):
                  sites=Counter(c["kind"] for c in sites), eligible=Counter(c["kind"] for c in sites if c["eligible"]),
                  homogeneous=sum(not s["reasons"] and s["homogeneous"] for s in seams),
                  unique=sum(not s["reasons"] for s in seams), totals=counts["stats"])
-    leads = [c for c in sites if set(c["edges"]) in LEAD_SETS]
-    require(len(leads) == 5, "Investigate missing independent ring")
+    circles = [c for c in sites if c["kind"]=="ring"]
+    leads = [c for c in circles if set(c["edges"]) in LEAD_SETS]
+    require(all(sum(set(c["edges"])==z for c in leads)==1 for z in LEAD_SETS), "Independent ring identity")
+    write_json(out/"arms.json", {c["id"]: radial_arms(c, roads) for c in circles})
     write_json(out/"base.json", stats)
     previous, plans, seen = {}, {}, {}
     for tier in "ABC":
