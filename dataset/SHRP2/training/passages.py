@@ -365,11 +365,15 @@ def completed(s, e, r, lengths, mismatch, rows, outflow):
     require(np.array_equal(ix, np.flatnonzero(valid)) and np.array_equal(slots, end_slot[ix])
             and ((slots*50 <= e[ix]) & (e[ix] < (slots+1)*50)).all(), "exit causality")
     checked = np.zeros_like(sums)
-    np.add.at(checked, (end_slot[ix], r[ix]), length[ix]/(dt[ix]/600.))
+    distance_km = length[ix] / 1000.
+    duration_hours = dt[ix] / 600.
+    np.add.at(checked, (end_slot[ix], r[ix]), distance_km / duration_hours)
     reference = (checked/np.maximum(count, 1)).astype(np.float32)
     worst = float(abs(speed-reference).max())
     missing = (e < LIMIT) & ((dt == 0) | ~valid_length)
-    require(np.allclose(speed, reference, rtol=2e-7, atol=0.) and np.isfinite(speed).all()
+    require(np.allclose(speed, reference, rtol=2e-7, atol=0.),
+            ("completed speed (km/h)", worst, np.unravel_index(abs(speed-reference).argmax(), speed.shape)))
+    require(np.isfinite(speed).all()
             and count.min() >= 0 and not speed[count == 0].any() and np.all(speed[count > 0] > 0)
             and np.array_equal(outflow-count, grid(end_slot[missing]*N+r[missing]))
             and np.all(count <= outflow) and count.sum() == len(ix), "speed/count discrepancy")
