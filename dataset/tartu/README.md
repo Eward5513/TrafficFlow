@@ -24,3 +24,12 @@ python -B -m dataset.tartu.scan
 一个连续块，跨缓冲区不换趟，发现回跳到之前的标识会停止验收。
 `*_edges.csv`、`*_pairs.csv` 保留出现次数、涉及趟数和问题标记。
 此阶段只判断表内连通，`sumo_unchecked` 的分子和比例留空，所有分母均为未判定。
+
+若官方标定包确实不可获取，先检查下载记录、服务提示及其他发布入口。
+只针对本次四文件的首次部分交付，执行
+`python -B -m dataset.tartu.seal "$GENERATION"`，参数取该批 `trajectory/`
+下实际通过的子目录名。它复核逐趟行号、次数、逐日与汇总的边和有向对、ZIP 及
+CPU2 原件，写入 `source.json` 和本批 `network_status.json`、`manifest.json`、
+`receipt.json`。回执的 `partial` 表示仍缺原网，不能据此认定 SUMO 可用。
+恢复时保留本批，设置新批次号并只运行上方标定包下载命令。按实际包内配置、
+网络和逐车记录接续 XML 核查，另行核验和登记新结果。
