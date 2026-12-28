@@ -121,3 +121,15 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 交付时核对两次全量读取的逐趟边界和计数，复算 ZIP、路线频数与逐日合计。
 本批清单覆盖原件目录、本批证据与当前来源清单，历史清单按
 `previous.catalog` 回溯。原获取时间和本批复用核验时间分别保留。
+
+## 定点路权候选
+
+在批内 `conversions/{roundtrip,priority_stop,traffic_light}` 分别存放原网往返、
+小路停车、分相控制的 netconvert 输入、命令、日志、退出码和编译结果。
+按各目录 `command.txt` 在新目录原样复现，记录 start.log 的日期、HEAD、
+原网 SHA-256 及 exit_code。两个补丁均只指定 8538627061 的节点类型。
+`python -B -m dataset.tartu.variant C1` 或 `C2` 比较往返语义，
+仅在原网对应元素等于无补丁版本时应用编译器产生的完整元素差异。
+要求全部外部车道转向集合相同、via 链完整，禁止直接使用全城重编译网。
+以 `run_sumo probe_C1 --revision C1 --fcd --probe-end 29000 --days 2023_06_05`
+为模块参数可从午夜重放热点。正式全量使用独立名字并省略 probe 参数。
