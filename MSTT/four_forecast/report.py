@@ -120,14 +120,31 @@ def summarize(root,plan,panels,reviews,gpu):
                "每日首窗使用槽 11–22 预测 23，末窗使用 275–286 预测 287。"
                "主轮验证、测试各复算 20 份，每份流入点数分别为 1,490,360、1,862,950。"
                "A、P 按原 276 窗身份验收后逐日裁切，同窗真值逐点相同。",""]
-    for name,pool in (("流入 MAE",[g for g in gaps if g["metric"]=="inflow_mae"]),("全部复算指标",gaps)):
+    for metric in ("inflow_mae","inflow_rmse","inflow_wape","outflow_mae","accumulation_start_mae",
+                   "accumulation_end_mae","objective_loss"):
+        pool = [g for g in gaps if g["metric"]==metric]
+        ar.require(len(pool)==40, metric)
         worst = max(pool,key=lambda g:g["gap"])
-        output.append(f"{name}与原生记录的最大绝对差为 {worst['gap']:.4g}，位于 {worst['frequency']} "
-                      f"{worst['split']} 采样 {worst['seed']} 的 {worst['metric']}。")
-    output += ["",f"并发峰值 {gpu['max_cards']} 张物理卡，共卡派发 {gpu['shared']} 次，"
+        output.append(f"- {metric} 与原生记录的最大绝对差为 {worst['gap']:.4g}，位于 {worst['frequency']} "
+                      f"{worst['split']} 采样 {worst['seed']}。")
+    output += ["","## 调度和恢复","",f"并发峰值 {gpu['max_cards']} 张物理卡，共卡派发 {gpu['shared']} 次，"
                f"本批单进程驱动峰值 {gpu['driver']} MiB，框架保留峰值 {gpu['reserved']} MiB。"
                f"安全退让 {gpu['retreats']} 次，已恢复工作进程异常 {len(gpu['failures'])} 次。"
-               "调度、退出与恢复证据见 dispatch.json、admission.jsonl、attempts 和日志。"
+               "调度、退出与恢复证据见 dispatch.json、admission.jsonl、attempts 和日志。"]
+    for change in gpu["changes"]:
+        reason = {"insufficient remaining budget":"外部显存变化触发安全余量保护",
+                  "candidate changed during startup":"启动复查时设备负载变化"}.get(change["reason"],change["reason"])
+        target = f"下一次预留 GPU {change['new']}" if change["new"] is not None else "按完成标记恢复"
+        output.append(f"- {change['frequency']} 的 {change['stage']} 在 GPU {change['old']} 退让，"
+                      f"原因为{reason}，{target}。")
+    for path in sorted((root/"failures").glob("*.json")):
+        failure = ar.read(path)
+        if "sampling_run_results_dir" in failure["error"] and "object is not callable" in failure["error"]:
+            output.append(f"- 清单冻结前，{failure['code'][:12]} 构建输出路径时遇到同名参数遮蔽。"
+                          f"{plan['code'][:12]} 显式绑定相对路径后恢复，未产生重复训练。")
+        else:
+            output.append(f"- 已恢复的控制器异常见 failures/{path.name}，发生时版本 {failure['code'][:12]}。")
+    output += ["","逐轮复核四项的采样顺序和全部 100 轮训练记录，退让前已经提交的轮次均保留。"
                "完整回执见 inputs.json，同窗逐点值按数据集、划分与采样保存，逐日和逐采样明细见 daily_metrics.csv、"
                "seed_metrics.csv、paired_deltas.csv。","","## 解释范围","",
                "训练日重建值来自已拟合这些日期的模型，未做折外重建。上游标定和下游选轮共用验证日期。"

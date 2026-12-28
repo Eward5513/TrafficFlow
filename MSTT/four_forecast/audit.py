@@ -66,6 +66,13 @@ def history(plan,job,root,cfg):
                     == sorted(order[:16]), "first batch")
     selection = read(root/"forecast_selection.json")
     opening = paired.verify_selection(root,cfg,selection,opened=True)
+    gate = read(root/"paired_opening.json")
+    dispatch = read(control(plan["batch"])/"dispatch.json")
+    attempts = [a for a in dispatch["exits"] if a["frequency"] == job["frequency"]]
+    require(any(a["stage"]=="open" and a["started"] <= gate["time"] <= a["ended"] for a in attempts)
+            and all(a["ended"] <= gate["time"] for a in attempts if a["stage"]=="train")
+            and all(a["reserved"] >= gate["time"] for a in attempts
+                    if a["stage"] in ("test","release","finish","finish_cpu","publish")), "test chronology")
     replay = read(root/"paired_replay.json")
     for role, name, field in (("inflow",contract.BEST,"selection_value"),("by_loss",contract.LOSS,"val_objective_loss")):
         winner = min(rows,key=lambda r:(r[field],r["epoch"]))
@@ -79,6 +86,7 @@ def history(plan,job,root,cfg):
             require(v["sample_count"] == 1060 and all(abs(v[k]-winner[f"validation_seed_{seed}_{k}"])<fusion.TOL
                     for k in ("inflow_mae","objective_loss")),role)
     return dict(order=identifier([r["order_sha256"] for r in rows]), selection=selection, opening=opening,
+                opened_at=gate["time"], attempts=[a["attempt"] for a in attempts if a["stage"]=="train"],
                 initialization=identifier(init["parameters"]), step=step, epochs=len(rows),
                 first=sha(root/"paired_trace.json"),monitor=sha(root/"monitoring/summary.json"))
 
@@ -241,6 +249,15 @@ def compare(plan, job, root, info, folder, split, lock, models, proof):
     return result
 
 
+def source_info(receipt):
+    """Keep the original legacy/training identity and verified receipt of each contributing run."""
+    parsed = dr.parse_canonical_run(receipt["path"])
+    parsed.pop("results_root", None)
+    identity = layer.read_receipt(receipt)["identity"]
+    check_fields(identity, {k:v for k,v in parsed.items() if k != "layout"}, receipt["path"])
+    return {**identity, **parsed, **receipt}
+
+
 def single(plan,job):
     training = read(marker(plan,job,"published"))
     root = ar.verify(training)
@@ -258,8 +275,12 @@ def single(plan,job):
     immutable(joint/"scores.json",dict(**scores,opening=checked["opening"],coefficients=job["coefficients"],
               sources={k:m["receipt"] for k,m in models.items()}))
     target = dr.audit_generation_dir(Path(job["result_rel"]).parents[2],MODULE+"_native",plan["batch"],"v1")
-    receipt = ar.archive(folder,target,dict(plan=identifier(plan),runs={training["path"]:training}))
+    receipt = ar.archive(folder,target,dict(plan=identifier(plan),runs={training["path"]:source_info(training)}))
     ar.verify(receipt)
+    item = delivery.training_event(training["path"], plan["batch"])
+    require(item["archive"] == training, training)
+    item["audit_status"] = f"已核验 {receipt['path']}（{receipt['files']} 件） · {receipt['receipt']}"
+    idx.update(item)
     return receipt
 
 
@@ -278,11 +299,50 @@ def resources(plan):
     for f in h1.FREQUENCIES:
         for stage in ("base","replay","cache","train","open","test"):
             require(any(e["ran"] and e["stage"]==stage and e["frequency"]==f for e in gpu),(stage,f))
+    peaks = [e["peak"]["driver_self"] for e in gpu if "peak" in e]
+    changes = []
+    for i,e in enumerate(gpu):
+        if e["exit"] != 75:
+            continue
+        record = read(work(plan["batch"])/"attempts"/e["attempt"]/"retreat.json")
+        peaks.append(record.get("peak",{}).get("driver_self",0))
+        retry = next((v for v in gpu[i+1:] if v["frequency"]==e["frequency"] and v["stage"]==e["stage"]),None)
+        changes.append(dict(frequency=e["frequency"], stage=e["stage"], reason=record["reason"], old=e["index"],
+                            new=retry["index"] if retry else None, attempt=e["attempt"]))
     return dict(max_cards=dispatch["max_cards"], shared=sum(e["policy"]["shared"] for e in gpu),
-                driver=max(e["peak"]["driver_self"] for e in gpu if "peak" in e),
+                driver=max(peaks), changes=changes,
                 reserved=max(e["peak"]["reserved"] for e in gpu if "peak" in e),
                 retreats=sum(e["exit"]==75 for e in gpu), failures=[e["attempt"] for e in dispatch["exits"]
                                                                    if e["exit"] not in (0,75)])
+
+
+def index_sources(plan, upstream, joint):
+    """Attach the verified product to the existing phase rows without losing provenance or timestamps."""
+    up = plan["upstream"]
+    batch = plan["batch"]
+    item = idx.event(MODULE, ["plan","all"], batch)
+    item.update(archive=joint, code=plan["code"], time=plan["created"],
+                scope=f"清单 {identifier(plan)} · 复用 16 个角色，新训 4 项，旧对照零训练，最多四卡")
+    idx.update(item)
+    stages = {"prepare":"validation", "weights":"seal", "base":"validation", "calibrate":"validation",
+              "replay":"validation", "validate":"validation", "accept_validation":"validation",
+              "opening":"test", "deployment":"test"}
+    for case in up["cases"].values():
+        for role in case["jobs"]:
+            stages[f"reuse_{case['key']}_{role}"] = "seal"
+    for stage, product in stages.items():
+        item = idx.event("audit",[rp.MODULE,up["generation"],stage],batch)
+        if item["index"] != "written":
+            continue
+        item["archive"] = upstream[product]
+        if stage.startswith("reuse_"):
+            case, role = stage.removeprefix("reuse_").rsplit("_",1)
+            original = up["cases"][case]["jobs"][role]
+            item["runs"] = original["result_rel"]
+            item["scope"] = f"复用 {role} · 主权重 {original['checkpoint_pin']} · 原回执 {original['receipt_pin']}"
+        if stage in ("opening","deployment"):
+            item["scope"] = "部署开放记录，仅含 opening.json。下游各频单独锁定双权重并回放后开放测试。"
+        idx.update(item)
 
 
 def deliver(plan):
@@ -338,7 +398,8 @@ def deliver(plan):
     if not (joint/"delivery.json").exists():
         immutable(joint/"delivery.json",dict(code=idx.head(),time=idx.timestamp()))
     delivery_info = read(joint/"delivery.json")
-    receipt = ar.archive(joint,rel,dict(module=MODULE,batch=batch,generation="v1",runs=runs,
+    receipt = ar.archive(joint,rel,dict(module=MODULE,batch=batch,generation="v1",
+                                       runs={path:source_info(r) for path,r in runs.items()},
                                        upstream=upstream,plan=identifier(plan)))
     item = idx.event("audit",[MODULE,"joint","v1"],batch)
     item.update(**delivery_info,archive=receipt,identity=MODULE+" / v1",destination=f"analysis/{MODULE}/report/{batch}/v1",
@@ -346,6 +407,7 @@ def deliver(plan):
                 conditions="四频 p5_p15 · independent_fcd_v1 · MSTT All2All · paired_h1 · 42 / 42–46",
                 runs="32 个来源见 identity.runs", scope="16 个冻结角色、260 个日块、四项 100 轮训练、验证测试各 20 份和两组同窗对照通过")
     item = delivery.report_delivery(item,["REPORT.md"])
+    index_sources(plan, upstream, receipt)
     for f,job in plan["jobs"].items():
         event(plan,"progress",job,reviews[f]["audit"],f"已完成 · {job['case']} · {job['run_id']} · {receipt['receipt']}")
     for e in dispatch["exits"]:
