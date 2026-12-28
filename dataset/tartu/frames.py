@@ -3,6 +3,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -52,11 +53,29 @@ def pack(root,name,day,run):
     return target/(xml+".gz"),receipt["digest"]
 
 
-def one(name,day,binary):
+def one(name,day,binary,as_ready):
     root = locations()[2]
     journal = root/"progress.jsonl"
     with mutex("frames_"+name+"_"+day) as lock:
         run = attempt_for(root,name,day)
+        if as_ready and not run:
+            requests = sorted((root/"runs"/name/day).glob("*/request.json"))
+            require(requests,"No dispatched attempt for "+day)
+            current = requests[-1]
+            controller = read(current)["controller"]
+            log(journal,stage="awaiting_run_receipt",day=day,name=name,controller=controller)
+            while not run:
+                status = current.with_name("exit.json")
+                if status.exists():
+                    require(read(status)["exit_code"]==0,"Failed run "+day)
+                try:
+                    alive = process(controller["pid"])==controller
+                except FileNotFoundError:
+                    alive = False
+                if alive:
+                    time.sleep(10)
+                run = attempt_for(root,name,day)
+                require(alive or run,"No controller or receipt "+day)
         require(run and read(run/"request.json")["identity"]["fcd"],"Require full FCD")
         quality = root/"quality"/name/day
         target = root/"frames"/name/day
@@ -109,7 +128,7 @@ def run(args):
         log(journal,stage="frame_qc",name=name,dates=args.days,controller=process(os.getpid()),code=context()["code"])
         errors = []
         with ProcessPoolExecutor(max_workers=min(len(args.days),args.workers)) as pool:
-            jobs = {pool.submit(one,name,d,binary):d for d in args.days}
+            jobs = {pool.submit(one,name,d,binary,args.as_ready):d for d in args.days}
             for job in as_completed(jobs):
                 day = jobs[job]
                 try:
@@ -127,4 +146,5 @@ if __name__=="__main__":
     parser.add_argument("--days",nargs="+",choices=DAYS,default=DAYS)
     parser.add_argument("--workers",type=int,default=10)
     parser.add_argument("--build-only",action="store_true")
+    parser.add_argument("--as-ready",action="store_true")
     run(parser.parse_args())

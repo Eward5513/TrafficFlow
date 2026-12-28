@@ -177,3 +177,28 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 1.4 将内部通行更新到上游外部边的 exitTimes，日末在内部车道时可能只记入
 第一次离开。允许一秒穿越多条短边。遇到无法解释的差异保留异常时刻和 ID，
 拒绝发布。重启时保留同批同日的已校验压缩文件，复用已通过日期。
+十日都已生成 request.json 时可加 `--as-ready`，核对原控制器的启动标识，
+按日等到仿真封存后即开始读取。不会读取仍在写入的原生文件。
+
+## 发布和查找
+
+以本批次为例，已完成的 CPU2 批次只读。重放应指定新批号并在新目录重建
+上游依赖。B0 和筛选版使用 quality 验收，局部重放清单见 queues.py。
+最终候选只在新运行名里增加全车 FCD。下例假设 C11 已按 C3、C8 的
+依赖生成，所有候选的判定已完成，两个文本变量来自本次交通复核。
+
+```bash
+python -B -m dataset.tartu.run_sumo F1 --revision C11 --fcd
+python -B -m dataset.tartu.run_sumo F1 --status
+python -B -m dataset.tartu.frames F1
+python -B -m dataset.tartu.queues
+python -B -m dataset.tartu.publish_sumo F1 --traffic-quality "${TRAFFIC_VERDICT:?}" --decision "${DECISION:?}"
+```
+
+按日恢复保留运行名与参数，加 `--days 2023_06_01`。退出码和日结果、
+验收及交付回执分别核实。只有全部检查通过才写入正式目录。使用同盘硬链接
+复用文件，切勿在成品目录运行或改写文件。发布后可在已配置的终端查询清单。
+
+```bash
+python -B -c 'import json,os,pathlib; p=pathlib.Path(os.environ["TMPDIR"])/"manifest.json"; m=json.loads(p.read_text()); print(m["official_manifest"],m["FCD_ROOT"],m["NET_FILE"],m["ID_MAP_ROOT"],m["dates"])'
+```
