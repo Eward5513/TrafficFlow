@@ -225,3 +225,19 @@ CPU2 暂存由 `task_runtime.task_dir("layer1_"+BATCH)` 定位，含 `logs/`、`
 单项结果沿用规范实验目录，联合交付在 `audits/mstt_four_h1/<批次>/`，报告在
 `analysis/mstt_four_h1/report/<批次>/v1/REPORT.md`。恢复时按已验证的日块、选轮、开放、
 发布和审计标记衔接，失败证据留在批次暂存目录。
+
+### 六通道 STAEformer 与完整 four 接 TimeE 的 H1 同窗复算
+
+`MSTT.h1_same_window` 在 GPU4 只用 CPU，固定读取两批 v1 主轮的已发布测试预测。
+仅比较四频 p5_p15。先核对各自原分数，再逐日按目标槽 23–287、真实日期、车辆采样、
+原行号和道路顺序核对四态真值。每采样全网计分，同号采样跨频等权，五次采样报告样本标准差。
+来源提交、批次和主轮见 [固定清单](h1_same_window/__init__.py)。
+
+获得执行授权并核实本机 CPU2 的实际 NFS 导出后，在预测工作树中设置代码根、
+`TRAFFICFLOW_CPU2_OUTPUT_ROOT` 与 `TRAFFICFLOW_CPU2_MOUNT_SOURCE`。使用唯一的 `sb265_` 批次号。
+启动和恢复均用 `CUDA_VISIBLE_DEVICES="" python -u -m MSTT.h1_same_window --batch "$BATCH"`。
+本机 `trafficflow/control/mstt_h1_same_window/<批次>/` 保存进程记录和验收回执。
+CPU2 上的 `task_runtime.task_dir(BATCH)` 保存 plan.json、run.log、逐对恢复记录和封存清单。
+恢复先核对来源和已有分数摘要，封存后只补交付。联合原件归档至结果根的
+`audits/mstt_h1_same_window/<批次>/products/report/all/v1/`，报告位于
+`analysis/mstt_h1_same_window/report/<批次>/v1/REPORT.md`。审读后另行本地提交报告和本批索引。
