@@ -27,10 +27,11 @@ def paths(f):
         ("B", "MSTT", "all", "timee_forecast_h1_from_four", f"{B}_{f}"),
     ):
         root = dr.xuancheng26_training_results_3s_root()
+        parent = dr.experiment_dir(ar.RESULTS, dataset(f), PHYSICAL, model, inputs, "all", KEY, experiment)
+        rel = parent / "training" / "seed_42" / run
         path = dr.sampling_run_results_dir(root, inputs, "all", KEY, 42, physical_version=PHYSICAL,
                                           dataset_id=dataset(f), model_name=model, experiment_id=experiment,
-                                          run_id=run)
-        rel = path.relative_to(dr.output_root())
+                                          run_id=run, result_rel=rel)
         require(rt.official_result(rel) == path and dr.parse_canonical_run(rel)["layout"] == "training", path)
         result[side] = str(rel)
     return result

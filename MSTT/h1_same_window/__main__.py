@@ -236,16 +236,16 @@ def run(batch, control):
         require(done["archive"] == item["archive"] and delivery.accepted(item), "completed delivery changed")
         print("Already verified", done)
         return
-    plan = plan_for(batch, work)
     destination = f"analysis/{MODULE}/report/{batch}/{GENERATION}"
     item = idx.event("audit", [MODULE, GENERATION], batch)
     item.update(identity=f"{MODULE} / {GENERATION}", destination=destination, module=MODULE, generation=GENERATION,
                 conditions=f"四频 · {CONDITIONS} · base_h1 → 每日 265 窗 · paired_h1",
                 runs=f"复用 S {S}、B {B} · 各四频运行与回执分列")
-    record(control/"start.json", dict(pid=os.getpid(), time=idx.timestamp(), code=idx.head(), key=item["key"],
-                                      log=plan["spec"]["log"], resume=plan["spec"]["resume"], pairs=20))
     log(work, f"start {batch}/{GENERATION} code={idx.head()} CPU only plan=20 pairs log={work/'run.log'}")
     try:
+        plan = plan_for(batch, work)
+        record(control/"start.json", dict(pid=os.getpid(), time=idx.timestamp(), code=idx.head(), key=item["key"],
+                                          log=plan["spec"]["log"], resume=plan["spec"]["resume"], pairs=20))
         if not (work/"sealed.json").exists():
             progress(item, "计划 20 对、100 日块，无新训练")
         deliver(work, plan, item, control)
