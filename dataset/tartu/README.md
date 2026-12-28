@@ -60,3 +60,25 @@ python -B -m dataset.tartu.calibration 20261228T1600Z
 原来源清单的逐字节副本，锁内更新项目来源清单。新回执核验范围包括旧批次的
 文件。历史回执中的来源清单摘要可用新清单的 `previous.catalog` 路径查验。
 回执验证的是本次核查和证据完整性，车型假设与复现结论另列。
+
+## 已有完整原件时重新核查
+
+使用新的 `TRAFFICFLOW_BATCH_ID`，从现有 `source.json` 读取上一批的
+`batch` 作为 `PREVIOUS`，确认该批回执为 `verified`。确认工作树、环境根和
+CPU2 数据盘后执行以下步骤。每步检查退出码和日志，代次参数取本批相应目录中
+已完成的子目录名。
+
+```bash
+umask 027
+python -B -m dataset.tartu.acquire --reuse-only edgeinfo.csv tartu_edge.csv aggregated.zip data.zip calibration_tartu_2023-06-01.zip
+python -B -m dataset.tartu.scan
+python -B -m dataset.tartu.calibration "$PREVIOUS"
+python -B -m dataset.tartu.match "$CALIBRATION" --trajectory "$TRAJECTORY"
+python -B -m dataset.tartu.deliver "$NETWORK"
+```
+
+`--reuse-only` 对缺件报错，禁止联网补取。扫描与标定检查可以独立执行。
+标定阶段核对前批回执、原件和成员，保存旧清单。匹配阶段必须使用本批轨迹。
+交付时核对两次全量读取的逐趟边界和计数，复算 ZIP、路线频数与逐日合计。
+本批清单覆盖原件目录、本批证据与当前来源清单，历史清单按
+`previous.catalog` 回溯。原获取时间和本批复用核验时间分别保留。

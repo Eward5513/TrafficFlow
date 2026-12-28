@@ -14,6 +14,7 @@ from .acquire import FILES, ZIP, verify
 from .calibration import DAY
 from .common import check_file, context, layout, lock, now, part, write_json
 from .scan import EXPECTED, require
+from .seal import originals, reconcile as reconcile_scan
 
 
 def reconcile(cal, net, trajectory):
@@ -94,6 +95,32 @@ def update_catalog(project, saved, body):
     return target
 
 
+def recheck(raw, audit, trajectory, prior_catalog):
+    """Reconcile the current scan and acquisition without changing acquisition history."""
+    config = read(trajectory / "config.json")
+    require(config["batch"] == audit.name, "Wrong scan batch")
+    summary = reconcile_scan(trajectory, raw)
+    require(dict(summary["dates"], calibration=[DAY]) == prior_catalog["dates"], "Release dates")
+    records = originals(raw, audit)
+    for name, item in records.items():
+        original = prior_catalog["files"][name]
+        require(item["action"] == "reuse" and item["verified"] == original["verified"]
+                and item["source"] == original["source"], "Changed original " + name)
+        if name != ZIP:
+            require(all(item["verified"][k] == v for k, v in config["inputs"][name].items()),
+                    "Scan input " + name)
+        # The receipt timestamps the final recheck. Keep the saved catalog
+        # reproducible if publication stops between the catalog and receipt.
+        item.pop("rechecked_utc")
+        for key in ("acquisition_batch", "provided_by_user", "observed_utc",
+                    "file_mtime_utc", "acquired_utc"):
+            if key in original:
+                item[key] = original[key]
+        item["original_action"] = original.get("original_action", original["action"])
+        print("Reverified", name, item["verified"]["bytes"], flush=True)
+    return records, config["code"]
+
+
 def main(generation):
     raw, project, audit = layout()
     net = safe(audit / "network", generation)
@@ -105,7 +132,9 @@ def main(generation):
     cc, package = read(cal / "config.json"), read(cal / "package.json")
     prior = cc["prior_receipt"]
     previous = safe(audit.parent, prior["batch"])
-    trajectory = Path(prior["trajectory"])
+    repeat = prior["status"] == "verified"
+    trajectory = (safe(audit / "trajectory", Path(cfg["trajectory"]).name) if repeat
+                  else Path(prior["trajectory"]))
     require(str(cal) == cfg["calibration"] and cfg["trajectory"] == str(trajectory) and
             read(previous / "receipt.json") == prior and sha(previous / "manifest.json") == prior["sha256"],
             "Dependency identity")
@@ -117,17 +146,21 @@ def main(generation):
         evidence.pop(name)
     require(evidence == read(previous / "manifest.json")["groups"][str(previous)], "Prior evidence")
     total, comparison = reconcile(cal, net, trajectory)
-    records = old["files"]
-    records[ZIP] = read(Path(cc["acquisition"]))
-    records[ZIP].update(provided_by_user=True, observed_utc=records[ZIP]["verified_utc"],
-                        file_mtime_utc=datetime.fromtimestamp((raw/ZIP).stat().st_mtime, timezone.utc).isoformat())
-    for name in FILES:
-        item = records[name]
-        require(item["path"] == str(raw/name) and item["status"] == "verified" and
-                verify(raw / name, name) == item["verified"], "Rechecking " + name)
-        item["acquisition_batch"] = audit.name if name == ZIP else previous.name
-        item["resume_action"] = "reuse"
-        print("Verified", name, item["verified"]["bytes"], flush=True)
+    if repeat:
+        records, scan_code = recheck(raw, audit, trajectory, old)
+    else:
+        scan_code = prior["scan_code"]
+        records = old["files"]
+        records[ZIP] = read(Path(cc["acquisition"]))
+        records[ZIP].update(provided_by_user=True, observed_utc=records[ZIP]["verified_utc"],
+                            file_mtime_utc=datetime.fromtimestamp((raw/ZIP).stat().st_mtime, timezone.utc).isoformat())
+        for name in FILES:
+            item = records[name]
+            require(item["path"] == str(raw/name) and item["status"] == "verified" and
+                    verify(raw / name, name) == item["verified"], "Rechecking " + name)
+            item["acquisition_batch"] = audit.name if name == ZIP else previous.name
+            item["resume_action"] = "reuse"
+            print("Verified", name, item["verified"]["bytes"], flush=True)
     members = {m["path"]: m for m in records[ZIP]["verified"]["members"]}
     for item in package["extracted"]:
         path = safe(raw / "zenodo_8125656", item["member"])
@@ -135,7 +168,7 @@ def main(generation):
                 for k, v in check_file(path).items()), "Extracted member")
     require(package["network_path"] == cfg["network"] and
             sha(Path(cfg["network"])) == cfg["network_sha256"], "Candidate identity")
-    versions = dict(trajectory=prior["scan_code"], acquisition=read(Path(cc["acquisition"]).parent /
+    versions = dict(trajectory=scan_code, acquisition=read(Path(cc["acquisition"]).parent /
                     "context.json")["code"], calibration=cc["code"], network=cfg["code"])
     body = dict(batch=audit.name, host=meta["host"], branch=meta["branch"], updated_utc=now(),
                 code=meta["code"], versions=versions, audit=str(audit), raw=str(raw), files=records,
@@ -143,9 +176,11 @@ def main(generation):
                 network_status="verified", network_sha256=cfg["network_sha256"],
                 extracted=package["extracted"], selection=package["selection"],
                 previous=dict(batch=previous.name, catalog=str(saved), sha256=sha(saved),
-                              receipt=str(previous / "receipt.json"), issue="HTTP 403; user supplied v1"))
+                              receipt=str(previous / "receipt.json"), manifest_sha256=prior["sha256"],
+                              issue=None if repeat else "HTTP 403; user supplied v1"))
     catalog = update_catalog(project, saved, body)
-    groups = {str(folder): snapshot(folder) for folder in (raw, previous, audit)}
+    roots = (raw, audit) if repeat else (raw, previous, audit)
+    groups = {str(folder): snapshot(folder) for folder in roots}
     groups[str(audit)].pop("manifest.json", None)
     require(set(groups[str(raw)]) == set(FILES) |
             {str(Path(i["path"]).relative_to(raw)) for i in package["extracted"]}, "Raw scope")
@@ -170,6 +205,8 @@ def main(generation):
         groups={k: len(v) for k, v in groups.items()}, files=len(payload),
         bytes=sum(i["bytes"] for i in payload), status="verified", originals=len(FILES),
         extracted=len(package["extracted"]), calibration=str(cal), network=str(net),
+        actions=dict(Counter(r["action"] for r in records.values())),
+        dates=body["dates"], previous=body["previous"],
         trajectory=str(trajectory), network_file=cfg["network"], network_sha256=cfg["network_sha256"],
         checks=total, june_1=comparison, class_assumption="passenger", original_class="unknown",
         reproduction="Insufficient for ten days; no confirmed CSV departures or original routes.xml"))

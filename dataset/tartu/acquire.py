@@ -110,7 +110,7 @@ def quarantine_response(temp, run):
     return str(dest)
 
 
-def acquire(name, links, run):
+def acquire(name, links, run, *, reuse_only=False):
     raw, project, _ = layout()
     path = raw / name
     info = dict(path=str(path), source=source(name))
@@ -119,6 +119,8 @@ def acquire(name, links, run):
         try:
             if path.exists() or path.is_symlink():
                 info.update(action="reuse", verified=verify(path, name))
+            elif reuse_only:
+                raise FileNotFoundError(f"Original unavailable for reuse: {name}")
             else:
                 url = download_url(name, links)
                 with NamedTemporaryFile(dir=raw, prefix=f".{name}.", suffix=".part",
@@ -148,17 +150,19 @@ def acquire(name, links, run):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--links", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--links", type=Path)
+    mode.add_argument("--reuse-only", action="store_true")
     parser.add_argument("names", nargs="+", choices=FILES)
     args = parser.parse_args()
-    if any(n != ZIP for n in args.names) and not args.links:
+    if any(n != ZIP for n in args.names) and not (args.links or args.reuse_only):
         parser.error("--links must point to the supplied request or publisher script")
     raw, project, audit = layout()
     raw.mkdir(exist_ok=True)
     run = audit / "acquisition" / now().replace(":", "")
     run.mkdir(parents=True)
-    write_json(run / "context.json", dict(**context(), files=args.names))
-    results = [acquire(n, args.links, run) for n in args.names]
+    write_json(run / "context.json", dict(**context(), files=args.names, reuse_only=args.reuse_only))
+    results = [acquire(n, args.links, run, reuse_only=args.reuse_only) for n in args.names]
     return 0 if all(results) else 1
 
 

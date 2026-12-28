@@ -24,16 +24,23 @@ UPLOAD = "84597a4bed6f634d34b0499bc4363731f271617dff81f0016e0169d9ca8b357a"
 
 
 def prior_files(prior, raw, project, out):
-    """Retain the immutable partial catalog before the later atomic catalog update."""
+    """Verify the previous partial or complete delivery and save its exact catalog."""
     receipt = read(prior / "receipt.json")
     manifest = prior / "manifest.json"
-    require(sha(manifest) == receipt["sha256"] and receipt["path"] == str(prior), "Prior receipt")
+    require(sha(manifest) == receipt["sha256"] and receipt["path"] == str(prior)
+            and receipt["batch"] == prior.name and receipt["status"] in ("partial", "verified"),
+            "Prior receipt")
     groups = read(manifest)["groups"]
-    for name, metadata in groups[str(raw)].items():
-        facts = check_file(safe(raw, name))
-        require(all(facts[k] == v for k, v in metadata.items()) and
-                (facts["bytes"], facts["sha256"]) == FILES[name], name)
-    require(set(groups[str(raw)]) == set(FILES) - {ZIP}, "Prior four files")
+    files = groups[str(raw)]
+    if receipt["status"] == "verified":
+        require(set(FILES) <= files.keys() and snapshot(raw) == files, "Previous originals")
+    else:
+        require(set(files) == set(FILES) - {ZIP}, "Prior four files")
+    for name in sorted(set(FILES) - {ZIP}):
+        facts = files[name]
+        require((facts["bytes"], facts["sha256"]) == FILES[name], name)
+        if receipt["status"] == "partial":
+            require(sha(safe(raw, name)) == facts["sha256"], name)
     evidence = snapshot(prior)
     for name in ("receipt.json", "manifest.json"):
         evidence.pop(name)
@@ -63,7 +70,7 @@ def extract(z, path, item):
 
 
 def inspect(z, members, raw, project):
-    roots, configs, csvs = {}, {}, {}
+    roots, configs, csvs, headers = {}, {}, {}, {}
     for name in sorted(members):
         if name.endswith("/"):
             continue
@@ -87,13 +94,23 @@ def inspect(z, members, raw, project):
             roots[name] = root.tag
             config = re.search(rb"<configuration\b.*?</configuration>", header, re.S)
             if config and root.tag != "net":
+                stamp = re.search(rb"generated on (\d{4}-\d\d-\d\d).*?by Eclipse SUMO sumo Version ([\d.]+)", header)
+                require(stamp, "Review output provenance")
+                headers[name] = dict(generated=stamp[1].decode(), version=stamp[2].decode())
                 configs[name] = {node.tag: node.get("value") for node in
                                  ET.fromstring(config[0]).iter() if "value" in node.attrib}
     nets = [n for n in roots if roots[n] == "net"]
     require(len(nets) == 1 and len(configs) == 5 and
             all(c == next(iter(configs.values())) for c in configs.values()), "Network selection")
     config = next(iter(configs.values()))
+    dates = sorted(set(re.findall(r"\d{4}-\d\d-\d\d", " ".join([*members, *config.values()]))))
+    require(dates == [DAY] and all(h == next(iter(headers.values())) for h in headers.values()),
+            "Review calibration dates and versions")
+    header = next(iter(headers.values()))
     additional = next(n for n, tag in roots.items() if tag == "additional")
+    with z.open(additional) as stream:
+        additional_tags = Counter(el.tag for _, el in ET.iterparse(stream))
+    require(set(additional_tags) == {"additional", "edgeData"}, "Review additional vehicle inputs")
     require(Path(config["net-file"]).name == Path(nets[0]).name and
             Path(config["additional-files"]).name == Path(additional).name and
             not any(Path(n).name == Path(config["route-files"]).name for n in members),
@@ -106,10 +123,11 @@ def inspect(z, members, raw, project):
     return dict(roots=roots, csv=csvs, embedded_configs=configs, network_candidates=nets,
                 selected_member=nets[0], network_path=copies[0]["path"], extracted=copies,
                 selection="sole net root; net-file basename agrees in all five SUMO output headers",
-                case_date=DAY, generation_date="2023-06-14", simulator="SUMO 1.16.0",
+                case_date=dates[0], generation_date=header["generated"], simulator="SUMO " + header["version"],
+                output_headers=headers, additional_tags=additional_tags,
                 standalone_config=False, referenced_routes_xml=False,
                 explicit_vtype_definitions=False, explicit_vclass=False,
-                random=config["random"], original_seed=None)
+                random=config["random"], original_seed=config.get("seed"))
 
 
 def children(z, name):
@@ -133,11 +151,12 @@ def compare(z, raw, out):
     for element in children(z, "trip_info"):
         a = element.attrib
         key = a["id"]
-        require(element.tag == "tripinfo" and key and key not in trips, "Duplicate tripinfo")
+        require(element.tag == "tripinfo" and key and key not in trips and "vClass" not in a,
+                "Review tripinfo identity or class")
         trips[key] = (float(a["depart"]), float(a["arrival"]))
         types[a["vType"]] += 1
         arrivals[a.get("vaporized", "") or "none"] += 1
-    routes, sequences, finished = {}, Counter(), Counter()
+    routes, sequences, finished, route_types = {}, Counter(), Counter(), Counter()
     counts = Counter()
     counts.update(dict(negative_exit_times=0, tripinfo_depart_difference=0,
                        tripinfo_arrival_difference=0, last_exit_difference=0,
@@ -145,7 +164,9 @@ def compare(z, raw, out):
     for element in children(z, "vehroute_output"):
         key = element.attrib["id"]
         require(element.tag == "vehicle" and key not in routes and key in trips and
+                "vClass" not in element.attrib and
                 len(element) == 1 and element[0].tag == "route", "Unexpected route structure")
+        route_types[element.get("type", "(omitted)")] += 1
         seq = tuple(map(sys.intern, element[0].attrib["edges"].split()))
         exits = list(map(float, element[0].attrib["exitTimes"].split()))
         depart = float(element.attrib["depart"])
@@ -187,7 +208,7 @@ def compare(z, raw, out):
             writer.writerow([" ".join(seq), csv_sequences[seq], sequences[seq], finished[seq]])
     return dict(vehicles=len(routes), unique_ids=len(routes), arrived=finished.total(),
                 no_arrival=len(routes)-finished.total(), same_id_tripinfo=len(trips),
-                tripinfo_types=types, vaporized=arrivals, with_depart=len(routes),
+                tripinfo_types=types, vehroute_types=route_types, vaporized=arrivals, with_depart=len(routes),
                 depart_range_s=[min(v[0] for v in trips.values()), max(v[0] for v in trips.values())],
                 with_aligned_exitTimes=len(routes), **counts, csv_trips=csv_sequences.total(),
                 csv_events=events, csv_distinct_routes=len(csv_sequences), xml_distinct_routes=len(sequences),
@@ -208,12 +229,14 @@ def fcd_summary(z, out):
         nonlocal steps, first, last, count
         if tag == "timestep":
             last = float(attrs["time"])
+            require(last == steps, "Non-contiguous FCD time")
             if not steps:
                 first = last
             steps += 1
             if steps % 21600 == 0:
                 log(out / "progress.jsonl", stage="FCD", steps=steps, time_s=last)
         elif tag == "vehicle":
+            require("vClass" not in attrs, "Review FCD class evidence")
             count += 1
 
     parser = expat.ParserCreate()

@@ -177,11 +177,19 @@ def summarize(folder, day, trips, reasons, edge_flags, pair_flags):
                 affected_trips=trips["failed"], unknown_vehicle_class=n)
 
 
-def main(calibration):
+def main(calibration, trajectory=None):
     raw, _, audit = layout()
     cal = safe(audit / "calibration", calibration)
     package = read(cal / "package.json")
-    folder = Path(read(cal / "config.json")["prior_receipt"]["trajectory"])
+    prior = read(cal / "config.json")["prior_receipt"]
+    if prior["status"] == "verified":
+        require(trajectory, "Specify the new scan generation with --trajectory")
+        folder = safe(audit / "trajectory", trajectory)
+        require(read(folder / "config.json")["batch"] == audit.name and
+                read(folder / "summary.json")["qc"] == "pass", "Incomplete current scan")
+    else:
+        require(not trajectory, "A partial delivery already pins the original trajectory scan")
+        folder = Path(prior["trajectory"])
     net_path = Path(package["network_path"])
     require(sha(net_path) == package["extracted"][0]["sha256"], "Network changed")
     for name in ("data.zip", "edgeinfo.csv", "tartu_edge.csv"):
@@ -227,4 +235,6 @@ def main(calibration):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("calibration")
-    main(parser.parse_args().calibration)
+    parser.add_argument("--trajectory")
+    args = parser.parse_args()
+    main(args.calibration, args.trajectory)
