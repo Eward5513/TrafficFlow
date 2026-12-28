@@ -186,7 +186,15 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     actual = folder/names["route"]
     same = sha(source)==sha(actual)
     repaired = report["revision"] in REPAIRED
-    entry = lane_pairs(base/"variants/C3") if report["revision"] in {"C11","C12"} else None
+    entry = lane_pairs(base/"variants/C3") if report["revision"] in {"C11","C12","C13"} else None
+    if report["revision"]=="C13":
+        from .strategy import roundabout
+        types = []
+        for _,element in ET.iterparse(actual):
+            if element.tag=="vType":
+                types.append(dict(element.attrib))
+            element.clear()
+        require(types==[dict(id="careful",vClass="passenger",lcAssertive="0.8")],"Roundabout type")
     policy = {}
     edits = 0
     orig = itertools.repeat(None) if same else rows(source,"vehicle")
@@ -203,6 +211,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
                 old = ref[0].attrib["edges"]
                 new = convert(old) if repaired else old
                 edits += old!=new
+                if report["revision"]=="C13":
+                    require(el.get("type")==("careful" if roundabout(new) else None),"Roundabout class")
                 if entry:
                     ref.set("departLane",select(new.split(),entry))
                     if ref.get("departLane")!="free":

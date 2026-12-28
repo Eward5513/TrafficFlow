@@ -14,7 +14,7 @@ from .simulation import DAYS, filenames, locations, mutex, publish_dir, seal, ve
 OLD = "223138927#0 -29980955 29980955 919352324"
 NEW = "223138927#0 919352324"
 PARENTS = {"C8":"C3","C9":"C6"}
-REPAIRED = {*PARENTS,"C10","C11","C12"}
+REPAIRED = {*PARENTS,"C10","C11","C12","C13"}
 EXPECTED_CHANGES = {"01":67,"05":118,"06":2,"13":65}
 
 

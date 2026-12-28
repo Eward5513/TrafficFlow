@@ -160,6 +160,10 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 `conversions/weave` 的双进口分时信号用于 3037609364。保留路口原始外形、
 长度和车道属性，新增控制器和两条受控连接，出入口转向不变。
 
+环岛碰撞对照用 `python -B -m dataset.tartu.strategy C13`。以 C12 为父版，
+仅对 29394280 进入并沿 27096650 至 30000958 的第三出口路线将 lcAssertive
+设为 0.8，增大换道间距。该设置随车贯穿全程，需比较其他地点的副作用。
+
 ## 全天配套验收
 
 `python -B -m dataset.tartu.quality B0` 读取本批命名运行，按需加
