@@ -115,9 +115,13 @@ def make(batch, fields, devices):
                    [r["peak_gpu_memory_reserved_mb"] for r in read(member(direct, "training_history.json"))])
         require(0 < meta["peak_gpu_memory_allocated_mb"] <= peak, ds)
         run = rt.validate_task_id(batch+"_"+f)
+        experiment = dr.experiment_dir(ar.RESULTS, ds, fields["physical"], "MSTT", spec.input_type,
+                                       spec.target_type, KEY, paired.EXPERIMENT)
+        rel = experiment/"training"/"seed_42"/run
         dest = dr.sampling_run_results_dir(dr.xuancheng26_training_results_3s_root(), spec.input_type,
                       spec.target_type, KEY, 42, dataset_id=ds, model_name="MSTT",
-                      experiment_id=paired.EXPERIMENT, run_id=run)
+                      experiment_id=paired.EXPERIMENT, run_id=run, result_rel=rel)
+        require(dest == dr.output_root()/rel, "training layout")
         check_fields(dr.parse_canonical_run(dest), dict(dataset_id=ds, physical_definition_version=fields["physical"],
                      model_name="MSTT", input_type="all", target_type="all", model_seed="42", layout="training",
                      experiment_id=paired.EXPERIMENT, observation_key=KEY, run_id=run), dest)
