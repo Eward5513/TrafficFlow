@@ -138,6 +138,10 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 8538627061，分别使用 `traffic_light-sync` 的双节点分相与 `allway_stop-both`
 的双节点全向停车。C3 的 `sync.tll.xml` 也交由 netconvert 编译。
 逐秒检查保护绿无冲突，向中间短边放行时对端出口有绿灯。
+午间折返诊断后，C5 用 `traffic_light-clear` 增加双向出口共同清空时段。
+`python -B -m dataset.tartu.strategy C6` 在 C3 基础上对三处不足 16 米且
+错道重复出现的出口做提前选道对照，C7 的父版为 C5。仅按转向类别赋予车型，
+保持原 ID、发车和所有经过边。比较同一父版时可定位这一参数的净影响。
 
 ## 全天配套验收
 
