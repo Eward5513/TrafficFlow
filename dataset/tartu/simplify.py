@@ -108,7 +108,7 @@ def execute(root, generation, parent, repair):
                     parts[label] = folder
                     receipts[label] = read(folder/"receipt.json")["sha256"]
                     status[label] = result
-                    log(journal, event=result, task=label, path=folder.name, sha256=receipts[label])
+                    log(journal, event=result, task=label, part_name=folder.name, sha256=receipts[label])
                 except Exception:
                     log(journal, event="failed", task=label, error=traceback.format_exc())
                     faults.append(label)
