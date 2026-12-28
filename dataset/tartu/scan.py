@@ -2,6 +2,7 @@
 import csv
 import gzip
 import io
+import json
 import math
 import re
 import zipfile
@@ -230,7 +231,16 @@ def main():
         w.writerows(results)
     write_json(out / "summary.json", dict(qc="pass", finished=now(), dates=dates, tables=comparison,
                                           daily_and_total=results))
-    log(out / "progress.jsonl", stage="complete", path=str(out), **total)
+    complete(out)
+
+
+def complete(out):
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    require(summary["qc"] == "pass" and
+            [r["date"] for r in summary["daily_and_total"]] == [*EXPECTED, "ALL"],
+            "Incomplete daily summary")
+    log(out / "progress.jsonl", stage="complete", generation=out.name,
+        **summary["daily_and_total"][-1])
 
 
 if __name__ == "__main__":
