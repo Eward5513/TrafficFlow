@@ -190,6 +190,13 @@ class StreetMap:
             if k == WIDEN:
                 e.set("numLanes","2")
                 e.set("speed","13.89")
+            # Taper into the two successive bends on Sõpruse pst. The old
+            # 100 km/h approach led into a 12 m/s connection at Raua.
+            limits = {"223138925":22.22,"975401536":19.44,"223105071#0":16.67,
+                      "300698760#0":16.67,"182403237#1":19.44,
+                      "110043961#0":13.89,"84306102#0":13.89,"990100130#0":13.89}
+            if k in limits:
+                e.set("speed",str(limits[k]))
             if w in {CROSS,MERGE}:
                 e.set("speed",str(min(float(e.get("speed")),13.89)))
         nodes = xml("nodes",[deepcopy(self.geo)])
@@ -317,6 +324,8 @@ def build(root, revision):
 # Explicit right-to-left channels at rebuilt multi-lane approaches. Each pair
 # specifies a real receiving lane. Keep turns in angular order on each arm.
 CHANNELS = {
+    ("29974098#0","688104669#0"):[(0,0)],
+    ("203857383","688104669#0"):[(0,0),(1,1)],
     ("-997949105#2","601748718#0"):[(0,2)],
     ("-975415113","750716318"):[(1,0)],
     ("117178126","117178128#1"):[(1,0),(2,1)],
@@ -342,6 +351,8 @@ def programs(doc, stage):
     # For the former merge, run the two through streams together, and keep
     # the two approaches that previously wove into 975415114 strictly apart.
     schedules = {
+        "330040907": [(34, ["223600264#0"]),(10, ["223600259#0"]),
+                      (9, ["30000952"]),(6, ["-35742163#0"])],
         MERGE: [(36, ["-975415113","299715509"]), (13, ["299715510#0"]),
                 (8, ["-32119058#2","32119061#0"])],
         VORU: [(31, [WIDEN,"223572257#9"]), (10, [WIDEN]), (10, ["29981083#5"])],
@@ -366,7 +377,8 @@ def programs(doc, stage):
                 if all(requests[i].get("foes")[::-1][j]=="0" for j in protected):
                     protected.add(i)
             state = "".join("G" if i in protected else "g" if i in active else "r" for i in range(len(links)))
-            for duration,s in ((seconds,state),(3,state.replace("G","y").replace("g","y")),(2,"r"*len(links))):
+            yellow = 5 if node=="330040907" else 3
+            for duration,s in ((seconds,state),(yellow,state.replace("G","y").replace("g","y")),(2,"r"*len(links))):
                 ET.SubElement(signal,"phase",duration=str(duration),state=s)
         record[node]["after"] = [p.attrib for p in signal]
     kalda = "cluster_330041052_330041621_6111528438"
