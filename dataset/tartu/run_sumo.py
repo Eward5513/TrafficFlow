@@ -2,12 +2,13 @@
 import argparse
 import csv
 import gzip
+import multiprocessing
 import os
 import re
 import shutil
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -16,7 +17,23 @@ from experiment_archive import read, sha
 from .common import context, log, now, write_json
 from .departures import read_input
 from .scan import require
-from .simulation import DAYS, filenames, locations, mutex, process, seal, verify
+from .simulation import DAYS, HOT, filenames, locations, mutex, process, seal, verify
+
+
+def set_gate(event):
+    global gate
+    gate = event
+
+
+def probe_edges(net):
+    watched = HOT | {"248427959", "330043315", "329983478"}
+    edges = {}
+    for _, el in ET.iterparse(net):
+        if el.tag=="edge" and el.get("function","normal")=="normal":
+            edges[el.get("id")] = {el.get("from"),el.get("to")}
+        el.clear()
+    around = set().union(*(nodes for nodes in edges.values() if nodes & watched))
+    return sorted(e for e,nodes in edges.items() if nodes & around)
 
 
 def options(day, fcd):
@@ -96,11 +113,14 @@ def attempt_for(root, name, day):
     return ok[0] if ok else None
 
 
-def task(root, name, revision, day, fcd, gate, meta):
+def task(root, name, revision, day, fcd, probe_end, meta):
     with mutex(name+"_"+day) as lock:
         net, route = inputs(root,revision,day)
         key = dict(day=day,revision=revision,name=name,fcd=fcd,network=sha(net),route=sha(route),
                    options=options(day,fcd),demand=input_check(root,day,route,revision))
+        if probe_end:
+            key["options"]["time"]["end"] = str(probe_end)
+            key["options"]["output"]["fcd-output.filter-edges.input-file"] = "edges.txt"
         prior = attempt_for(root,name,day)
         if prior:
             require(verify(prior)["identity"]==key,"Unmatched resume")
@@ -118,6 +138,8 @@ def task(root, name, revision, day, fcd, gate, meta):
             require(sha(file)==sha(target),"Input copy")
         cfg = folder/"fcd_configs"/(day+".sumocfg")
         cfg.parent.mkdir()
+        if probe_end:
+            (cfg.parent/"edges.txt").write_text("\n".join(probe_edges(net))+"\n",encoding="utf-8")
         conf = ET.Element("configuration")
         for section, opts in key["options"].items():
             group = ET.SubElement(conf,section)
@@ -154,15 +176,16 @@ def task(root, name, revision, day, fcd, gate, meta):
         result = dict(exit_code=child.returncode,finished=now(),last_step=progress(out))
         write_json(folder/"exit.json",result)
         log(journal,stage="exit",day=day,**result)
-        require(result["exit_code"]==0 and result["last_step"]==86399,"Check logs at "+str(out))
+        require(result["exit_code"]==0 and result["last_step"]==(probe_end or 86400)-1,
+                "Check logs at "+str(out))
         gate.set()
-        seal(folder,identity=key)
+        seal(folder,identity=key,execution_code=meta["code"])
         return str(folder)
 
 
 def run(args):
-    import threading
-    gate = threading.Event()
+    mp = multiprocessing.get_context("spawn")
+    gate = mp.Event()
     raw,project,root = locations()
     name = result_component(args.name)
     days = args.days or DAYS
@@ -175,7 +198,9 @@ def run(args):
                       read(folder/"exit.json") if (folder/"exit.json").exists() else "check process",
                       "verified run" if (folder/"receipt.json").exists() else "")
         return
-    with mutex("controller"):
+    require(not args.probe_end or (name.startswith("probe_") and args.fcd and 600 < args.probe_end <= 86400),
+            "Probes need isolated output and FCD")
+    with mutex("dispatch_"+name):
         batch = read(root/"batch.json")
         binary = batch["tools"]["sumo"]
         require(sha(Path(binary["path"]))==binary["sha256"] and "Version 1.4.0" in binary["version"],
@@ -193,7 +218,8 @@ def run(args):
         log(journal,stage="dispatch",name=name,dates=days,workers=workers,revision=args.revision,
             fcd=args.fcd,controller=meta["controller"],code=meta["code"])
         errors = []
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with ProcessPoolExecutor(max_workers=workers,mp_context=mp,initializer=set_gate,
+                                 initargs=(gate,)) as pool:
             jobs = {}
             for day in days:
                 if jobs and not gate.is_set():
@@ -201,7 +227,7 @@ def run(args):
                     while not gate.wait(1):
                         if first.done():
                             first.result()
-                job = pool.submit(task,root,name,args.revision,day,args.fcd,gate,meta)
+                job = pool.submit(task,root,name,args.revision,day,args.fcd,args.probe_end,meta)
                 jobs[job] = day
             for job in as_completed(jobs):
                 try:
@@ -219,5 +245,6 @@ if __name__=="__main__":
     parser.add_argument("--days", nargs="+",choices=DAYS)
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--fcd",action="store_true")
+    parser.add_argument("--probe-end",type=int)
     parser.add_argument("--status",action="store_true")
     run(parser.parse_args())
