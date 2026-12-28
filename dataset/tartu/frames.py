@@ -89,6 +89,8 @@ def one(name,day,binary,as_ready):
         stage = part(target)
         stage.mkdir(parents=True)
         cmd = [str(binary),day.replace("_",""),str(quality),str(fcd),"anomalies.tsv"]
+        if read(root/"batch.json").get("task")=="physical_rebuild":
+            cmd.append("lanes.tsv")
         info = dict(**context(),day=day,name=name,command=cmd,checker_sha256=sha(binary),
                     run_sha256=sha(run/"manifest.json"),quality_sha256=sha(quality/"manifest.json"),
                     compression_sha256=sha(fcd.parent/"manifest.json"))

@@ -165,10 +165,10 @@ def main():
             initialize(root)
             if args.action == "reference":
                 reference(root)
-            if args.action in ("network","freeze"):
+            if args.action in ("network","freeze","probe","screen"):
                 from .physical import build
                 build(root, args.revision)
-            if args.action == "freeze":
+            if args.action in ("freeze","probe","screen"):
                 from .rewire import freeze
                 freeze(root, args.revision)
             if args.action in ("probe","screen","final","frames"):

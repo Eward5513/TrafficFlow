@@ -140,7 +140,7 @@ def stats(out,dest,day):
                 outcomes=Counter(e["outcome"] for e in events),peak=peak,hours=curves),events,dep,arr,run
 
 
-def topology(net):
+def topology(net, sites=None):
     edges,inner,lanes,lane_ids,_,_,turns,internal,info = read_net(net)
     allowed = {e for (e,i),(_,ok) in lanes.items() if ok and e in edges}
     pairs = set()
@@ -154,19 +154,31 @@ def topology(net):
                     pairs.add(pair)
                     for via in chain[1:-1]:
                         links[via].add(pair)
-    core = {k for k,e in edges.items() if {e["from"],e["to"]}&HOT}
+    core = {k for k,e in edges.items() if {e["from"],e["to"]}&(HOT if sites is None else sites)}
     upstream = {a for a,b in pairs if b in core}-core
-    require(len(core)==11,"Core identity")
+    require(len(core)==11 if sites is None else bool(core) and all(any(e["to"]==n for e in edges.values()) for n in sites),"Core identity")
     return allowed,pairs,lane_ids,links,core,upstream
 
 
 def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     _,_,base = locations()
-    demand = base/"demand"/day
+    batch = read(base/"batch.json")
+    physical = batch.get("task")=="physical_rebuild"
+    demand = base/"source" if physical else base/"demand"/day
     ids = read_input(demand,day)
+    sites, excluded = None, set()
+    if physical:
+        variant = base/"variants"/report["revision"]
+        summary = read(variant/"checks"/day/"result.json")
+        sites = set(read(variant/"graph.json")["junctions"])
+        for item in summary["excluded"]:
+            require(ids.pop(item["id"])[0]==item["original"] and item["day"]==day,"Exclusion identity")
+            excluded.add(item["id"])
+        require(len(ids)==summary["counts"]["planned"] and len(ids)+len(excluded)==summary["original"],
+                "Retained fleet")
     n = len(ids)
     require(n==report["loaded"]==report["inserted"]+report["waiting"],"Demand partition")
-    allowed,pairs,lanes,links,core,upstream = topology(folder/"network/osm.net.xml")
+    allowed,pairs,lanes,links,core,upstream = topology(folder/"network/osm.net.xml", sites)
     trace = defaultdict(list)
     for e in events:
         trace[e["id"]].append(e)
@@ -197,16 +209,29 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
         require(types==[dict(id="careful",vClass="passenger",lcAssertive="0.8")],"Roundabout type")
     policy = {}
     edits = 0
-    orig = itertools.repeat(None) if same else rows(source,"vehicle")
+    orig = itertools.repeat(None) if same else (v for v in rows(source,"vehicle") if v.get("id") not in excluded)
+    changed_od = 0
     last = -1
     with gzip.open(demand/names["plan"],"rt",encoding="utf-8") as f:
-        for el,row in zip(rows(actual,"vehicle"),csv.DictReader(f),strict=True):
+        estimates = (r for r in csv.DictReader(f) if r["sumo_id"] not in excluded)
+        for el,row in zip(rows(actual,"vehicle"),estimates,strict=True):
             i = el.get("id")
             p = seconds(el.get("depart"))
             require(i in ids and i==row["sumo_id"] and p==int(row["planned"])>=last
                     and i not in routes and len(el)==1 and el[0].tag=="route","Plan mismatch")
             last = p
-            if not same:
+            if physical:
+                ref = next(orig)
+                require(ref.get("id")==i and ref.get("depart")==el.get("depart")
+                        and el.get("departSpeed")==ref.get("departSpeed") and el.get("type")==ref.get("type"),
+                        "Vehicle identity")
+                before,after = ref[0].get("edges"),el[0].get("edges")
+                edits += before!=after
+                changed_od += (before.split()[0]!=after.split()[0] or before.split()[-1]!=after.split()[-1]
+                               or ref.get("departPos")!=el.get("departPos") or ref.get("arrivalPos")!=el.get("arrivalPos"))
+                if el.get("departLane")!="free":
+                    policy[i] = el.get("departLane")
+            elif not same:
                 ref = next(orig)
                 old = ref[0].attrib["edges"]
                 new = convert(old) if repaired else old
@@ -222,7 +247,7 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
             plans[i] = p
             routes[i] = el[0].get("edges")
             seq = routes[i].split()
-            require(seq[0]==row["first_edge"] and seq[-1]==row["last_edge"] and
+            require((physical or (seq[0]==row["first_edge"] and seq[-1]==row["last_edge"])) and
                     all(x in allowed for x in seq),"Edge/OD")
             count_edges += len(seq)
             seen_pairs.update(zip(seq,seq[1:]))
@@ -232,8 +257,14 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
                     if a in core:
                         movement[" ".join(seq[max(j-1,0):j+2])] += 1
             report["hours"][p//3600]["planned"] += 1
-    require(edits==(EXPECTED_CHANGES.get(day[-2:],0) if repaired else 0),"Change audit")
-    require(len(plans)==n and seen_pairs<=pairs and count_edges+2*edits==read(demand/"manifest.json")["stats"]["events"],
+    if physical:
+        require(next(orig,None) is None and edits==summary["counts"]["route_changed"] and
+                count_edges==summary["counts"]["events"] and set(plans)==set(ids),"New route totals")
+        report.update(exclusions=summary["excluded"],changes=summary["counts"])
+    else:
+        require(edits==(EXPECTED_CHANGES.get(day[-2:],0) if repaired else 0),"Change audit")
+        require(count_edges+2*edits==read(demand/"manifest.json")["stats"]["events"],"Route size")
+    require(len(plans)==n and seen_pairs<=pairs,
             "Plan count or via permissions")
     write_json(stage/"movements.json",movement)
     dates = {}
@@ -262,6 +293,9 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
             tail["depart_last_900" if d>=END-900 else "earlier"] += 1
             tail["on_network_over_3600"] += END-d>3600
             tail["plan_over_3600"] += END-plans[i]>3600
+        if physical:
+            require(lanes[el.get("departLane")][0]==routes[i].split()[0],"Departure edge")
+            dist["routeLength"].append(float(el.get("routeLength")))
         for key in ("departDelay","duration","waitingTime","timeLoss"):
             x = float(el.get(key))
             require(0<=x<=END,"Trip measure")
@@ -286,11 +320,37 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
         for t in range(e["start"],min(END,e["end"]+int(extra_step))):
             expected[t] -= 1
     target = Counter()
-    with gzip.open(demand/"reference.csv.gz","rt") as f:
-        reader = csv.reader(f)
-        next(reader)
-        for edge,h,c in reader:
-            target[edge,int(h)] = int(c)
+    if physical:
+        # Compare observed exits only on unchanged external roads. Do not count
+        # a removed seam as lost traffic or a change to the vehicle population.
+        def unchanged(net):
+            result = {}
+            for _,e in ET.iterparse(net):
+                if e.tag=="lane":
+                    continue
+                if e.tag=="edge" and not e.get("function"):
+                    result[e.get("id")] = (e.get("from"),e.get("to"),tuple(
+                        (l.get("shape"),l.get("speed"),l.get("length")) for l in e.findall("lane")))
+                e.clear()
+            return result
+        old = unchanged(demand/"network/osm.net.xml")
+        common = {x for x,k in unchanged(folder/"network/osm.net.xml").items() if k==old.get(x)}
+        reference = Path(batch["origin"])/"fcd_data"/day/f"vehroute_{day}.xml"
+        require(sha(reference)==read(demand/"release_files.json")[str(reference.relative_to(batch["origin"]))]["sha256"],
+                "F2 exits")
+        for el in rows(reference,"vehicle"):
+            if el.get("id") not in excluded:
+                target.update((x,int(t.split(".")[0])//3600) for x,t in
+                              zip(el[0].get("edges").split(),el[0].get("exitTimes").split(),strict=True)
+                              if x in common and not t.startswith("-"))
+        report.update(reference="F2 common retained trips, identical lane geometry, speed, length and nodes",
+                      comparable_edges=len(common))
+    else:
+        with gzip.open(demand/"reference.csv.gz","rt") as f:
+            reader = csv.reader(f)
+            next(reader)
+            for edge,h,c in reader:
+                target[edge,int(h)] = int(c)
     simulated = Counter()
     seen = set()
     special = Counter()
@@ -320,7 +380,7 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
                     (not stamps or min(stamps)>=-1 and max(stamps)<END),"Exit time")
             if -1 in stamps:
                 special["unobserved_exits"] += stamps.count(-1)
-            simulated.update((e,t//3600) for e,t in zip(seq,stamps) if t>=0)
+            simulated.update((e,t//3600) for e,t in zip(seq,stamps) if t>=0 and (not physical or e in common))
             if a==-1:
                 special["prefix_only"] += 1
             for event in trace.get(i,[]):
@@ -350,8 +410,17 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     for metrics in zones.values():
         if metrics["reference"]:
             metrics["relative"] = metrics["absolute"]/metrics["reference"]
-    require(zones["all"]["reference"]==count_edges+2*edits,"Reference sum")
-    report.update(planned=n,unchanged_routes=n-edits,changed_OD=0,diversions=edits,other_terminations=0,
+    if physical:
+        require(zones["all"]["reference"]==sum(target.values())>0 and
+                zones["all"]["observed"]==sum(simulated.values())>0,"F2 comparison")
+        with gzip.open(stage/"sections.csv.gz","xt") as f:
+            w = csv.writer(f)
+            w.writerow(["edge","hour","F2","new"])
+            for x,h in sorted(target.keys()|simulated.keys()):
+                w.writerow([x,h,target[x,h],simulated[x,h]])
+    else:
+        require(zones["all"]["reference"]==count_edges+2*edits,"Reference sum")
+    report.update(planned=n,unchanged_routes=n-edits,changed_OD=changed_od,diversions=0 if physical else edits,other_terminations=0,
                   entry_policies=Counter(policy.values()),
                   identical_route_xml=same,events_input=count_edges,turn_pairs=len(seen_pairs),
                   hot_routes=len(hot),per_10k=10000*report["teleports"]/report["inserted"],
@@ -386,10 +455,16 @@ def check(name,day):
             net,route = inputs(base,key["revision"],day)
             cfg = folder/"fcd_configs"/(day+".sumocfg")
             opts = options(day,key["fcd"])
+            demand = base/"demand"/day
+            if read(base/"batch.json").get("task")=="physical_rebuild":
+                demand = base/"variants"/key["revision"]
+                opts["routing"] = {"device.rerouting.probability":"0"}
+                require(key["execution"]==req["code"] and key["sumo"]==read(base/"batch.json")["tools"]["sumo"],
+                        "Rebuild execution drift")
             require(key["day"]==day and key["name"]==name and key["options"]==opts and
                     sha(net)==key["network"]==sha(folder/"network/osm.net.xml") and
                     sha(route)==key["route"]==sha(folder/filenames(day)["route"]) and
-                    sha(base/"demand"/day/"manifest.json")==key["demand"] and
+                    sha(demand/"manifest.json")==key["demand"] and
                     sha(cfg)==req["config_sha256"] and req["cwd"]==str(folder) and
                     req["command"]==[read(base/"batch.json")["tools"]["sumo"]["path"],"-c",str(cfg)],
                     "Run input drift")

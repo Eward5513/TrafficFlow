@@ -225,6 +225,8 @@ class StreetMap:
             for x in incoming[n]:
                 if n not in groups:
                     for y in sorted(self.next[x]):
+                        if x=="601748718#0" and y=="223586488#0":
+                            add(x,y,1,1)
                         for t in self.turns[x,y]:
                             add(x,y,t.get("fromLane"),t.get("toLane"))
                     continue
@@ -315,6 +317,7 @@ def build(root, revision):
 # Explicit right-to-left channels at rebuilt multi-lane approaches. Each pair
 # specifies a real receiving lane. Keep turns in angular order on each arm.
 CHANNELS = {
+    ("-997949105#2","601748718#0"):[(0,2)],
     ("-975415113","750716318"):[(1,0)],
     ("117178126","117178128#1"):[(1,0),(2,1)],
     ("117178126","750803290#0"):[(3,1),(4,2)],
@@ -366,4 +369,14 @@ def programs(doc, stage):
             for duration,s in ((seconds,state),(3,state.replace("G","y").replace("g","y")),(2,"r"*len(links))):
                 ET.SubElement(signal,"phase",duration=str(duration),state=s)
         record[node]["after"] = [p.attrib for p in signal]
+    kalda = "cluster_330041052_330041621_6111528438"
+    signal = doc.find(f"tlLogic[@id='{kalda}']")
+    left = {int(e.get("linkIndex")) for e in doc.findall("connection")
+            if e.get("from")=="601748718#0" and e.get("to")=="223586488#0"}
+    require(len(left)==2, "Kalda shared left turn")
+    record[kalda] = dict(before=[dict(p.attrib) for p in signal])
+    for ph in signal:
+        if all(ph.get("state")[j]=="G" for j in left) and float(ph.get("duration"))<13:
+            ph.set("duration","13")
+    record[kalda]["after"] = [p.attrib for p in signal]
     write_json(stage/"signals.json",record)
