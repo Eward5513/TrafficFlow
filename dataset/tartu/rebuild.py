@@ -147,7 +147,7 @@ def reference(root):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["init", "reference", "network"])
+    parser.add_argument("action", choices=["init", "reference", "network", "freeze"])
     parser.add_argument("--revision", type=result_component, default="R1")
     args = parser.parse_args()
     root = locations()[2]
@@ -161,9 +161,12 @@ def main():
             initialize(root)
             if args.action == "reference":
                 reference(root)
-            if args.action == "network":
+            if args.action in ("network","freeze"):
                 from .physical import build
                 build(root, args.revision)
+            if args.action == "freeze":
+                from .rewire import freeze
+                freeze(root, args.revision)
         except Exception:
             log(journal, stage="failed", error=traceback.format_exc())
             raise

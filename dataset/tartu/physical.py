@@ -357,7 +357,7 @@ def programs(doc, stage):
         for seconds, arms in phases:
             active = {i for i,e in links.items() if e.get("from") in arms}
             if node == VORU and len(arms)>1:
-                active = {i for i in active if links[i].get("dir")=="s"}
+                active = {i for i in active if links[i].get("dir")=="s" or links[i].get("from")!=WIDEN}
             protected = set()
             for i in sorted(active, key=lambda i:(links[i].get("dir") not in ("s","r"),i)):
                 if all(requests[i].get("foes")[::-1][j]=="0" for j in protected):
