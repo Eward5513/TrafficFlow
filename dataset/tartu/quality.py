@@ -171,7 +171,11 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
     for e in events:
         trace[e["id"]].append(e)
         e["edge"] = lanes[e["lane"]][0]
-    beyond = {e["id"] for e in events if e["outcome"]=="beyond"}
+    # MSVehicleTransfer::add removes a vehicle already on the destination
+    # edge in the current step. Buffered arrivals are processed one step later.
+    beyond = {e["id"] for e in events if e["outcome"]=="beyond" and
+              (e["end"]!=e["start"] or e["resume"]!=e["edge"])}
+    report["buffered_terminal"] = len(beyond)
     names = filenames(day)
     routes,plans = {},{}
     movement = Counter()
@@ -268,7 +272,8 @@ def traffic(day,folder,stage,out,report,events,dep,arr,run,fcd):
             arr==list(itertools.accumulate(ends[t] for t in range(END))),"Per-second trip balance")
     expected = run.copy()
     for e in events:
-        for t in range(e["start"],min(END,e["end"]+int(e["outcome"]=="beyond"))):
+        extra_step = e["outcome"]=="beyond" and e["id"] in beyond
+        for t in range(e["start"],min(END,e["end"]+int(extra_step))):
             expected[t] -= 1
     target = Counter()
     with gzip.open(demand/"reference.csv.gz","rt") as f:

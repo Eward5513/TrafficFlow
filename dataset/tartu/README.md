@@ -166,8 +166,9 @@ python -B -m dataset.tartu.deliver "$NETWORK"
 `--days 2023_06_05`。以原生逐秒 summary 的累计量和控制台结束汇总交叉
 核对，单份 console.log 负责事件和车辆归因。1.4 无独立统计 XML、
 分钟间隔与未出发 tripinfo 开关。保留原始逐秒 XML，另取 0、60、…、86340 秒，
-生成标有来源的统计 XML 和单独的 undeparted.json。传送越过终点时 tripinfo
-与退出时刻相同，vehroute 和 summary 的到达计入下一步，逐车核实这类例外。
+生成标有来源的统计 XML 和单独的 undeparted.json。传送缓冲中越过终点时
+tripinfo 与退出时刻相同，vehroute 和 summary 的到达计入下一步。
+车辆已在终点边直接触发传送时，三份输出均在同一步计入，逐车核实这类例外。
 未完成行程只检查已离开前缀。所有压缩副本解压核对原文。
 配套通过不代表 FCD 已通过。失败记录保存在隔离暂存目录，修复后复用通过日。
 
