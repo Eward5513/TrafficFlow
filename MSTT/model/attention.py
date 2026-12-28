@@ -80,13 +80,18 @@ class TemporalSelfAttention(nn.Module):
             k = self.k_norm(k)
         if self.rope is not None:
             q, k = self.rope(q, k)
-        attention = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            dropout_p=self.attention_dropout if self.training else 0.0,
-            is_causal=False,
-        )
+        # A large road network can exceed CUDA's grid-z limit for B*N.
+        # Partition independent histories, keeping every temporal key.
+        chunk = 32768 if q.is_cuda and len(q) > 65535 else len(q)
+        parts = [
+            F.scaled_dot_product_attention(
+                q[i:i+chunk], k[i:i+chunk], v[i:i+chunk],
+                dropout_p=self.attention_dropout if self.training else 0.0,
+                is_causal=False,
+            )
+            for i in range(0, len(q), chunk)
+        ]
+        attention = parts[0] if len(parts) == 1 else torch.cat(parts)
         attention = attention.transpose(1, 2).reshape(batch * nodes, steps, self.inner_dim)
         if self.gate is not None:
             attention = self.gate(seq, attention)

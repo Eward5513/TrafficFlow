@@ -36,7 +36,14 @@ def training_info(path):
             if isinstance(obj.get("config"), dict):
                 cfg.update(obj["config"])
             cfg.update(obj)
-    info.pop("results_root")
+    root = Path(info.pop("results_root"))
+    if root == dr.shrp2_results_root():
+        ar.require(cfg.get("source") == "shrp2" and info["layout"] == "training" and
+                   info["physical_definition_version"] == cfg.get("physical_definition_version")
+                   == "shrp2_interval_v1", path)
+        for field in ("source", "feature_version", "algorithm_version", "schedule_seed",
+                      "fit_sampling_seed", "started", "finished", "code", "batch"):
+            info[field] = cfg[field]
     ds = info["dataset_id"]
     info.update(frequency=ds.split("_")[1] if ds.startswith("variable_") else ds,
                 train_sampling_seed=cfg.get("train_sampling_seed", cfg.get("sampling_seed", "未记录")),
@@ -53,11 +60,16 @@ def conditions(info):
 
 def training_event(rel, batch=None):
     rel = Path(rel)
-    if not rel.is_relative_to(ar.RESULTS / "datasets") or not dr.parse_canonical_run(rel):
+    root = ar.CHICAGO if rel.is_relative_to(ar.CHICAGO) else ar.RESULTS
+    info = dr.parse_canonical_run(rel)
+    if not rel.is_relative_to(root / "datasets") or not info:
         return None
+    if root == ar.CHICAGO:
+        ar.require(info["results_root"] == str(root) and info["layout"] == "training" and
+                   info["physical_definition_version"] == "shrp2_interval_v1", rel)
     batch = ar.component(batch or os.environ.get("TRAFFICFLOW_BATCH_ID") or rel.name)
     item = idx.event("training", str(rel), batch)
-    item.update(identity=str(rel.relative_to(ar.RESULTS / "datasets")), result_rel=str(rel))
+    item.update(identity=str(rel.relative_to(root / "datasets")), result_rel=str(rel))
     return item
 
 
@@ -96,8 +108,13 @@ def register_training(final, batch=None):
         idx.save(item)
         try:
             info = training_info(final)
+            if rel.is_relative_to(ar.CHICAGO):
+                ar.require(info["batch"] == item["batch"], rel)
+                item["code"] = info["code"]
             item["conditions"] = conditions(info)
             item["archive"] = ar.archive(final, rel, info)
+            if rel.is_relative_to(ar.CHICAGO):
+                item["scope"] += f" · manifest.json · {item['archive']['bytes']} B · SHA-256 {item['archive']['sha256']}"
         except Exception as exc:
             item.pop("archive", None)
             _error(item, exc)

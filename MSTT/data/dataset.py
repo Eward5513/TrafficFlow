@@ -202,6 +202,15 @@ def time_features(
     elif not torch.equal(slots[:, -1], batch["target_slot"].long().reshape(-1)):
         raise ReimplementationError("target_slot must be the last history slot")
     weekday = batch["day_index"].long().reshape(-1)
+    if "shrp2_slots" in batch:
+        # Chicago has no weekday. Accept the sentinel only with the explicit
+        # scene clock, never through the dated/forecast adapters.
+        actual = batch["shrp2_slots"].long()
+        if ("history_end_slot" in batch or n_his != 12 or steps_per_day != 288
+                or not torch.equal(actual, slots) or bool((actual >= 200).any())
+                or not bool((weekday == -1).all()) or bool(batch["day_type"].any())):
+            raise ReimplementationError("invalid SHRP2 last-slot time identity")
+        return actual, torch.zeros_like(actual)
     if bool((weekday < 0).any()):
         raise ReimplementationError("day_index must be non-negative")
     weekday = torch.remainder(weekday, 7)[:, None].expand(-1, int(n_his))

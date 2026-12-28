@@ -256,7 +256,7 @@ def shrp2_training_root() -> Path:
 
 
 def shrp2_results_root() -> Path:
-    """Reserved for future SHRP2 model runs."""
+    """Canonical Chicago interval reconstruction results."""
     return output_root() / "shrp2" / "training_results"
 
 
@@ -704,8 +704,9 @@ def sampling_run_results_dir(
     experiment_id: str = "baseline",
     run_id: str | None = None,
     result_rel: Path | str | None = None,
+    source: str = "xuancheng26",
 ) -> Path:
-    """Return one Xuancheng run directory, including experiment and run id.
+    """Return one identified training leaf. Chicago requires explicit source and version.
 
     Layout::
 
@@ -717,6 +718,19 @@ def sampling_run_results_dir(
     layout. A path under the retired non-3s Xuancheng result tree raises.
     """
     root = Path(output_root)
+    if source == "shrp2":
+        if (root != shrp2_results_root() or physical_version != "shrp2_interval_v1"
+                or not dataset_id or not model_name or not run_id or type(model_seed) is not int or model_seed < 0):
+            raise PathLayoutError("incomplete or conflicting SHRP2 identity")
+        parent = experiment_dir(root, dataset_id, physical_version, model_name,
+                                input_type, target_type, rate, experiment_id)
+        candidate = parent / "training" / f"seed_{model_seed}" / result_component(run_id)
+        pinned = result_rel if result_rel is not None else os.environ.get("TRAFFICFLOW_RESULT_REL")
+        if pinned is not None and Path(pinned) != candidate.relative_to(root.parents[1]):
+            raise PathLayoutError(f"SHRP2 result_rel conflicts with {candidate}")
+        return candidate
+    if source != "xuancheng26" or physical_version == "shrp2_interval_v1" or "shrp2" in root.parts:
+        raise PathLayoutError("SHRP2 results require an explicit Chicago identity")
     if _is_shanghai_result(root):
         leaf = f"in_{input_type}__out_{target_type}"
         parent = root if root.name == leaf else root / leaf

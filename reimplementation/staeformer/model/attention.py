@@ -61,6 +61,7 @@ class AttentionLayer(nn.Module):
         self.num_heads = int(num_heads)
         self.mask = bool(mask)
         self.head_dim = int(model_dim) // int(num_heads)
+        self.global_query_chunk = None
         self.FC_Q = nn.Linear(self.model_dim, self.model_dim)
         self.FC_K = nn.Linear(self.model_dim, self.model_dim)
         self.FC_V = nn.Linear(self.model_dim, self.model_dim)
@@ -79,6 +80,8 @@ class AttentionLayer(nn.Module):
         query = self.FC_Q(query)
         key = self.FC_K(key)
         value = self.FC_V(value)
+        if self.global_query_chunk and not self.mask:
+            return self.out_proj(self._global_attention(query, key, value))
         query = torch.cat(torch.split(query, self.head_dim, dim=-1), dim=0)
         key = torch.cat(torch.split(key, self.head_dim, dim=-1), dim=0)
         value = torch.cat(torch.split(value, self.head_dim, dim=-1), dim=0)
@@ -93,3 +96,25 @@ class AttentionLayer(nn.Module):
         out = attn_score @ value
         out = torch.cat(torch.split(out, batch_size, dim=0), dim=-1)
         return self.out_proj(out)
+
+    def _global_attention(self, query, key, value):
+        """Tiled SDPA over all roads. Align head storage without changing the logit scale."""
+        from torch.nn import functional as F
+        from torch.utils.checkpoint import checkpoint
+
+        def heads(x):
+            x = x.reshape(-1, x.size(-2), self.num_heads, self.head_dim).transpose(1, 2)
+            return F.pad(x, (0, -self.head_dim % 8))
+
+        def attend(q, k, v):
+            return F.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5)
+
+        q, k, v = map(heads, (query, key, value))
+        parts = []
+        for rows in q.split(self.global_query_chunk, dim=2):
+            if torch.is_grad_enabled():
+                part = checkpoint(attend, rows, k, v, use_reentrant=False)
+            else:
+                part = attend(rows, k, v)
+            parts.append(part[..., :self.head_dim])
+        return torch.cat(parts, dim=2).transpose(1, 2).reshape_as(query)

@@ -353,7 +353,7 @@ def _choose_probes(spans: list[dict[str, Any]], size: int, *, split: str, sampli
         return []
     candidates = []
     for band in range(size):
-        center = int((band + 0.5) * 288 / size)
+        center = int((band + 0.5) * (spans[0].get("slots", 288) if spans else 288) / size)
         for span in spans:
             slots = span["target_slot"]
             if slots.size == 0:
@@ -870,6 +870,19 @@ def _accumulate_into(
     for name, labels in groups.items():
         flat_labels = np.asarray(labels).reshape(-1)
         dest = tables.setdefault(name, {})
+        # Broadcast road labels repeat in every window. Visit each column
+        # once instead of comparing every road string against every cell.
+        if (name == "by_road" and labels.ndim == 2 and labels.strides[0] == 0
+                and len(set(labels[0])) == labels.shape[1]):
+            for col, key in enumerate(labels[0]):
+                indexes = np.arange(col, flat_labels.size, labels.shape[1])
+                bucket = dest.setdefault(str(key), _Bucket(channels))
+                bucket.add(flat_pred[indexes], flat_true[indexes], flat_windows[indexes],
+                           None if flat_gate is None else flat_gate[indexes],
+                           None if flat_dev is None else flat_dev[indexes],
+                           None if flat_correction is None else flat_correction[indexes],
+                           None if identities is None else [identities[i] for i in indexes])
+            continue
         for key in sorted(set(flat_labels.tolist()), key=str):
             mask = flat_labels == key
             indexes = np.flatnonzero(mask)
@@ -3237,7 +3250,11 @@ class RunMonitor:
         for span in spans:
             incoming = window / self.run.rate / split / span["date"] / f"{self.run.task.input_type}.npz"
             observed = None
-            if self.run.task.name != "AFRStack2I":
+            if self.run.config.get("source") == "shrp2":
+                scene = self.run.draws[split, seed].scenes[span["start"] // span["count"]]
+                if scene["x_raw"].size(-1) == 6:
+                    observed = scene["x_raw"][11:, :, 4:6].numpy()
+            elif self.run.task.name != "AFRStack2I":
                 with np.load(incoming, mmap_mode="r") as payload:
                     if int(payload["x_raw"].shape[-1]) >= 6:
                         observed = np.asarray(payload["x_raw"][:, -1, :, 4:6], dtype=np.float32)

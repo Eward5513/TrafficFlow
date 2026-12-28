@@ -118,6 +118,7 @@ class MSTT(nn.Module):
         target_std=None,
         inflow_statistics: Mapping[str, Any] | None = None,
         road_class_ids=None,
+        isolate_aux_rng: bool = False,
     ) -> None:
         super().__init__()
         self.config = config
@@ -174,6 +175,7 @@ class MSTT(nn.Module):
         self._reject_unsupported_parallel(config)
         self.embedding = InputEmbedding(
             in_channels=config.in_channels,
+            isolate_aux_rng=isolate_aux_rng,
             d_model=base_dim,
             num_nodes=config.num_nodes,
             steps_per_day=config.steps_per_day,

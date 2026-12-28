@@ -1,5 +1,33 @@
 # MSTT
 
+## GPU2 的 SHRP2 Chicago 末片重建
+
+独立入口 `python -B -u -m MSTT.shrp2 run` 仅用于本分支的
+`TRAFFICFLOW_BATCH_ID=chicago_1000_p5_p15_last_20261229`。授权启动前核实 GPU2
+的 CPU2 导出源、空闲卡和共享 UUID 锁。仅在该进程环境中将
+`TRAFFICFLOW_CODE_ROOT` 设为当前工作树，`TRAFFICFLOW_DATA_ROOT` 设为已核实的
+CPU2 正式挂载输出根，`TRAFFICFLOW_CPU2_MOUNT_SOURCE` 设为核实的导出源。
+保留本机临时根。`CUDA_VISIBLE_DEVICES` 只填选定卡的完整 UUID，
+`SHRP2_PHYSICAL_INDEX` 为对应物理序号。控制目录是临时根下的
+`trafficflow/control/<批次>/`。plan.json 锁定八个身份，events.jsonl 记录派发和退出，
+各次尝试另存日志、心跳和退出回执。核对进程、锁、已发布回执后，原环境改用
+`python -B -u -m MSTT.shrp2 resume`。只恢复同一批和同一物理卡。
+
+按 30min、day 顺序，每频依次训练 TimeE-6、TimeE-4、STAEformer、STID。
+仅复用 Chicago g01 的 p5_p15，场景时钟为 0–199，保留未知星期。
+逐场景通过 `read_scene` 对照原始格点与冻结 scaler，缓存已核对的重叠窗口公共片。
+验证和测试各用五个车辆采样，测试在主轮严格回载并复核验证值后开放。
+TimeE 继承 tod_jointhour 父配置和完整监控，隔离辅助门控的初始化随机数。
+基线仅继承正式配置的结构和优化字段。六个交通通道后接 TOD 和常量星期占位。
+STAEformer 按查询分块访问全路键值，保留原始头维的缩放和有效批 6。
+STID 使用末片整数时间身份和 96 列展平投影，批量为 64。
+
+训练写入独立临时任务，逐项通过 `task_runtime.publish_result` 发布至
+`shrp2/training_results/datasets/`，由挂载原位核验。共同审计保存在
+`shrp2/audits/last_slot_reconstruction/<批次>/products/report/all/g01/`。
+清单和回执由 Chicago 结果根的 registry/experiment_delivery 管理。每阶段登记
+实验索引，全部通过后审阅并单独本地提交本批 Markdown 和索引。
+
 ## GPU1 上的 TimeE 四分支融合
 
 独立入口 `MSTT.run_timee_fusion4` 对 30min 的 T、历史先验 R、高低半专家做 A–D 续训和梯度审计。
