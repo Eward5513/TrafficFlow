@@ -95,6 +95,21 @@ def transfer(url, temp):
                 **check_file(temp))
 
 
+def quarantine_response(temp, run):
+    dest = run / (temp.name + ".quarantined")
+    with temp.open("rb") as f:
+        prefix = f.read(2048).lower()
+    if b"<html" in prefix or b"<!doctype html" in prefix:
+        # Error pages can include one-time access recovery links. Keep only
+        # the diagnostic and the transfer record with original size and hashes.
+        restricted = b"unusual traffic" in prefix
+        temp.write_text("HTML response omitted. " + (
+            "Network restricted for unusual traffic." if restricted else "Unexpected HTML."
+        ) + "\n", encoding="utf-8")
+    publish(temp, dest)
+    return str(dest)
+
+
 def acquire(name, links, run):
     raw, project, _ = layout()
     path = raw / name
@@ -124,9 +139,7 @@ def acquire(name, links, run):
         except Exception as e:
             info.update(status="failed", error=type(e).__name__ + ": " + str(e)[:250])
             if temp and temp.exists():
-                quarantine = run / (temp.name + ".quarantined")
-                publish(temp, quarantine)
-                info["quarantine"] = str(quarantine)
+                info["quarantine"] = quarantine_response(temp, run)
         write_json(run / (name + ".json"), info)
         log(run / "events.jsonl", file=name, stage=info["status"],
             size=info.get("verified", {}).get("bytes"), error=info.get("error"))
