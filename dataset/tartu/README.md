@@ -277,3 +277,13 @@ A 禁止合并 OD 原边，B 允许链中定位，C 增加路口内起终和车�
 源端口到目的端口列表。大写 S/D 表示车道上的起终端口，i/o 表示入段与离段。
 `方案_components.json.gz` 保存分量内无冲突子集、权重、各顺序的每次变动和重算的进出口。
 这个下界仅对本批候选、剔除和接触规则有效。
+
+## C12/F2 物理重建
+
+在 CPU2 指定工作树按上方方式加载环境，重设代码根，指定**新**批次和对应的
+`TMPDIR="$TRAFFICFLOW_DATA_ROOT/tartu/audits/sumo_fcd/$TRAFFICFLOW_BATCH_ID"`，
+关闭 GPU 和多线程数学库。执行 `python -B -m dataset.tartu.rebuild init`。
+先绑定三层历史回执、完整复核 F2 成品，再复制网络、refined、身份和估计计划。
+`source/plain` 保存未打补丁的导出、编译命令及车道长度普查。
+`python -B -m dataset.tartu.rebuild reference` 用同一逐帧检查器复算历史 FCD 道路覆盖和停车。
+所有入口复用通过摘要的封存阶段，失败目录留证，恢复沿用原批次。

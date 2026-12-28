@@ -19,6 +19,8 @@ using namespace std;
 constexpr int END = 86400;
 struct Vehicle {
     int depart, until, next, seen = 0, last = -1;
+    int stationary = 0;
+    string stoppedOn;
     size_t index = 0;
     vector<string> route;
     vector<int> exits;
@@ -27,6 +29,9 @@ struct Vehicle {
 struct Lane {
     string edge;
     vector<pair<string,string>> movements;
+    long long observations = 0, halted = 0;
+    int longest = 0, end = -1;
+    string car, nextEdge;
 };
 struct Census {
     string prefix;
@@ -107,6 +112,7 @@ static int afterTeleport(const Vehicle& v,int t) {
 }
 static void observe(Census& c,const char** at) {
     string_view id, key, type;
+    double speed = -1;
     unsigned fields=0;
     for (;*at;at+=2) {
         string_view attr=at[0],value=at[1];
@@ -114,7 +120,7 @@ static void observe(Census& c,const char** at) {
         else if (attr=="lane") key=value;
         else if (attr=="type") type=value;
         else if (attr=="speed") {
-            double speed=number(value);
+            speed=number(value);
             check(speed>=0,"negative speed");
             if (speed==0) c.stopped++;
             fields|=1;
@@ -128,7 +134,9 @@ static void observe(Census& c,const char** at) {
     auto lane=c.lanes.find(string(key));
     check(car!=c.fleet.end() && lane!=c.lanes.end(),"unknown daily vehicle or lane");
     auto& v=car->second;
-    const auto& l=lane->second;
+    auto& l=lane->second;
+    ++l.observations;
+    if (v.last+1!=c.t || speed>=0.1 || key!=v.stoppedOn) v.stationary=0;
     check(c.t!=v.last,"duplicate vehicle");
     v.last=c.t;
     v.seen++;
@@ -144,6 +152,16 @@ static void observe(Census& c,const char** at) {
     while (v.index<v.exits.size() && v.exits[v.index]<=c.t) ++v.index;
     if (v.index>prev+1) c.crossed+=v.index-prev-1;
     size_t i=v.index;
+    if (speed<0.1) {
+        ++l.halted;
+        v.stoppedOn=key;
+        if (++v.stationary>l.longest) {
+            l.longest=v.stationary;
+            l.end=c.t;
+            l.car=id;
+            l.nextEdge=i+1<v.route.size()?v.route[i+1]:"-";
+        }
+    }
     bool inner=l.edge[0]==':';
     if (inner) c.internal++;
     // SUMO 1.4 updates an exit when leaving an internal lane of the same approach.
@@ -199,7 +217,7 @@ static void XMLCALL endElement(void* data,const char*) {
 int main(int argc,char** argv) {
     Census c;
     try {
-        check(argc==5,"arguments: YYYYMMDD quality_dir xml.gz anomalies");
+        check(argc==5 || argc==6,"arguments: YYYYMMDD quality_dir xml.gz anomalies [lane_counts]");
         c.prefix="veh_"+string(argv[1])+"_";
         c.anomalies.open(argv[4]);
         check(c.anomalies.is_open(),"anomalies");
@@ -226,6 +244,20 @@ int main(int argc,char** argv) {
             if (v.seen>0) ++observed;
             if (!v.seen || afterTeleport(v,v.next)!=v.until)
                 c.issue("last",pair.first,to_string(v.next)+" "+to_string(v.until));
+        }
+        if (argc==6) {
+            vector<string> keys;
+            for (const auto& p:c.lanes) keys.push_back(p.first);
+            sort(keys.begin(),keys.end());
+            ofstream lanes(argv[5]);
+            lanes<<"lane\tedge\trecords\thalted\tlongest\tend\tvehicle\tnext\n";
+            for (const auto& k:keys) {
+                const auto& l=c.lanes.at(k);
+                lanes<<k<<'\t'<<l.edge<<'\t'<<l.observations<<'\t'<<l.halted<<'\t'
+                     <<l.longest<<'\t'<<l.end<<'\t'<<l.car<<'\t'<<l.nextEdge<<'\n';
+            }
+            lanes.close();
+            check(bool(lanes),"lane counts write");
         }
         cout<<"{\"frames\":"<<c.t+1<<",\"start\":0,\"end\":"<<c.t
             <<",\"records\":"<<c.total<<",\"unique\":"<<observed<<",\"inserted\":"<<c.fleet.size()
