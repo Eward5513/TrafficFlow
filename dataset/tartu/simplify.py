@@ -15,6 +15,7 @@ from .common import context, log, now, part, write_json
 from .scan import require
 from .simulation import process, publish_dir
 from .simplify_graph import certify
+from .simplify_limits import limits
 from .simplify_select import selection
 from .simplify_sites import inventory
 from .simplify_source import DAYS, VERSION, bind, load, roots, scan_day
@@ -27,7 +28,7 @@ PLAN = ["bind source + network_match + sumo_fcd and F2 release receipts; rehash 
         "select: coverage, A/B/C, chain, junction, ring, joint and controls",
         "graph per distinct map: independent lane and reachability proof",
         "verify x10: dual round trip and timed F2 coverage",
-        "summary, source rehash, atomic delivery, receipt readback"]
+        "summary, conflict bounds and compiled chain ports, source rehash, atomic delivery, receipt readback"]
 
 
 def verify(folder):
@@ -131,6 +132,7 @@ def execute(root, generation, parent, repair):
             ["trips"], sorted(parts), 10)
         days = {d: parts["verify_"+d] for d in DAYS}
         run({"summary": (aggregate, (net, selected, graphs, days))}, ["summary"], sorted(parts))
+        run({"limits": (limits, (net, selected, graphs))}, ["limits", "graph"], sorted(parts))
         require(bind() == inputs and context()["code"] == started["code"], "Source or code drift")
         evidence = stage/"evidence"
         evidence.mkdir()

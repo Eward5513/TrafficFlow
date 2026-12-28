@@ -268,3 +268,12 @@ A 禁止合并 OD 原边，B 允许链中定位，C 增加路口内起终和车�
 每方案 n、seams、H、visits、crossG、crossH 依次是道路事件、消去接缝、内部化边事件、
 穿越和两类跨五分钟片次数。跨片仅用 F2 已知出发及 exitTimes，未观测的时间不补。
 `summary` 汇总各分片，`quality.json`、`manifest.json` 和 `receipt.json` 在代次根。
+
+本批最终代次为 `g02`，接续命令为 `python -B -m dataset.tartu.simplify g02 --parent g01`，
+复核用 `python -B -m dataset.tartu.simplify g02 --verify`。它复用 g01 已封存的同批分片。
+`evidence/limits/checks.json` 给冲突分量内枚举结果及第二套全网验证。后者只暴露
+各条道路首末车道端口、路口动作表和 OD 虚拟端口，链中接续预先编成表。
+`方案_0.json.gz` 和 `方案_1.json.gz` 的 chain_tables 分别为不换道和条件换道的
+源端口到目的端口列表。大写 S/D 表示车道上的起终端口，i/o 表示入段与离段。
+`方案_components.json.gz` 保存分量内无冲突子集、权重、各顺序的每次变动和重算的进出口。
+这个下界仅对本批候选、剔除和接触规则有效。
