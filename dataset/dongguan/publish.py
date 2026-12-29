@@ -91,11 +91,19 @@ def reopen(root,final,identity,geo,expected):
         execinfo = read(root/"fcd_configs"/(day+".execution.json"))
         cmd = execinfo["command"]
         binding = accepted["binding"]
-        require(binding==read(root/"fcd_configs"/(day+".request.json"))["identity"] and
+        exit_record = read(root/"fcd_configs"/(day+".exit.json"))
+        require(exit_record["code"]==0 and exit_record["last"]==86399 and
+                execinfo["code"]==identity["release"]["execution"] and
+                accepted["status"]=="accepted" and not accepted["review"] and
+                binding==read(root/"fcd_configs"/(day+".request.json"))["identity"] and
                 accepted["date"]==day and accepted["hard"] and accepted["revision"]==identity["release"]["revision"]
                 and accepted["network"]==binding["network"]==network and
                 accepted["fcd"]==quality["fcd"]["frames"] and quality["traffic"]==result
                 and result["planned"]==result["loaded"]==result["inserted"] and
+                result["inserted"]==result["arrived"]+result["on_road"]+result["in_buffer"] and
+                accepted["fcd"]["frames"]==86400 and accepted["fcd"]["boundaries"]==288 and
+                accepted["fcd"]["records"]==result["expected"] and
+                all(accepted["fcd"][item] for item in ("crc","xml_closed","byte_equal")) and
                 result["waiting"]==result["unexplained"]==result["reroutes"]==accepted["fcd"]["errors"]==0 and
                 not read(out/"undeparted.json")["waiting"] and len(read(out/"events.json"))==result["teleports"],
                 "Day acceptance "+day)
@@ -111,7 +119,7 @@ def reopen(root,final,identity,geo,expected):
                 if "/" in value:
                     dest = (cfg.parent/value).resolve()
                     require(dest.parent==out and dest.is_file(),"Relative output "+value)
-        for name in ("fcd","tripinfo","vehroute","summary_full","statistics"):
+        for name in ("fcd","tripinfo","vehroute","summary_full","summary","statistics"):
             for suffix in (".xml",".xml.gz"):
                 file = out/(name+"_"+day+suffix)
                 info = expected[str(file.relative_to(root))]
@@ -125,6 +133,23 @@ def reopen(root,final,identity,geo,expected):
         frames += accepted["fcd"]["frames"]
     require(frames==1728000,"Frames")
     return dict(frames=frames,network=network,count=len(expected),days=DAYS,short=0,utc=now())
+
+
+def check_stages(meta):
+    """Reconcile the fresh full-tree hashes with the original seals of each attempt."""
+    inventory = meta["files"]
+    roots = {Path(p).parent for p in inventory if p.endswith("/manifest.json")}
+    require(roots and roots=={Path(p).parent for p in inventory if p.endswith("/receipt.json")},
+            "Missing stage seals")
+    for path in sorted(roots):
+        manifest = read(A/path/"manifest.json")
+        proof = read(A/path/"receipt.json")
+        files = manifest["files"]
+        require(proof["location"]==manifest["location"]==str(A/path) and
+                proof["manifest"]==inventory[str(path/"manifest.json")] and proof["status"]=="verified" and
+                len(files)==proof["count"] and sum(v["bytes"] for v in files.values())==proof["bytes"]
+                and all(inventory.get(str(path/k))==v for k,v in files.items()),str(path))
+    print("Rechecked",len(roots),"stage receipts",flush=True)
 
 
 def publish(arg):
@@ -181,7 +206,7 @@ def publish(arg):
     audit = dict(release=release,source=PIN,publication=digest(A/"published.json"),bundle=identity["bundle"])
     if not (A/"receipt.json").exists():
         seal(A,audit)
-    verify(A,audit)
+    check_stages(verify(A,audit))
     print(final,read(final/"receipt.json"),read(A/"receipt.json"),flush=True)
 
 

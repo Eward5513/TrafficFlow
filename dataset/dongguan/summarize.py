@@ -149,13 +149,16 @@ def statistics(bundle_path,bundle):
                 if unit!="level":
                     obj["unknown"] = [(d,s,t*step//3600) in unknown for d,s,t in zip(obj.date,obj.s,obj.bin)]
                 else:
-                    obj["unknown"] = False
+                    # Preserve the full totals, withhold a level's error whenever
+                    # a constituent site has a missing hour in this bin.
+                    mask = tmp.groupby(["level","date","bin"]).unknown_hour.any()
+                    obj["unknown"] = mask.loc[pd.MultiIndex.from_frame(obj[["level","date","bin"]])].to_numpy()
                 obj["delta"] = (obj.sim-obj.obs).where(~obj.unknown)
                 obj["absolute"] = obj.delta.abs()
                 tag = unit+"_"+str(step)
                 obj.to_parquet(root/(tag+".parquet"),index=False)
                 result[tag] = dict(valid=int(obj.absolute.count()),absolute=int(obj.absolute.sum()),
-                                   mae=float(obj.absolute.mean()),wape=float(obj.absolute.sum()/obj.obs.sum()))
+                                   mae=float(obj.absolute.mean()),wape=float(obj.absolute.sum()/obj.loc[~obj.unknown,"obs"].sum()))
                 group = obj.groupby(idx)
                 totals = group[["raw","obs","matched","sim","absolute"]].sum()
                 for key in ("obs","sim"):
