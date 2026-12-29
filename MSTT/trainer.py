@@ -295,6 +295,8 @@ def assert_run_dir_matches(run_dir: Path, config: Mapping[str, Any], task: TaskS
         diff["monitor_enabled"] = (stored_enabled, requested_enabled)
     if stored.get("flow_stock") != config.get("flow_stock"):
         diff["flow_stock"] = (stored.get("flow_stock"), config.get("flow_stock"))
+    if stored.get("stepwise_arm") != config.get("stepwise_arm"):
+        diff["stepwise_arm"] = (stored.get("stepwise_arm"), config.get("stepwise_arm"))
     if stored.get("projection_aux") != config.get("projection_aux"):
         diff["projection_aux"] = (stored.get("projection_aux"), config.get("projection_aux"))
     if stored.get("signed_projection") != config.get("signed_projection"):
@@ -874,6 +876,15 @@ class TaskRun:
         )
         metrics["sample_count"] = int(packed["pred_raw"].shape[0])
         metrics["split"] = split
+        if self.config.get("stepwise_arm"):
+            from MSTT.stepwise_training import capture
+
+            # I2I uses the loss winner for both files. Accumulate that scalar
+            # MAE exactly as the primary metric, avoiding FP32 tie changes.
+            if self.task.name == "I2I":
+                metrics["objective_loss"] = metrics["objective_final"] = metrics["mae"]
+            if self.capture_predictions:
+                packed = capture(self, loader, split, packed)
         if self.task.name == "AFRStack2I" and self.capture_predictions:
             from MSTT.data.afr_stack import capture
 
@@ -1298,6 +1309,9 @@ def train_step(
     if aux is not None:
         aux.prepare(step_index, batch, outputs, loss)
     grad_scaler.scale(backward).backward()
+    if run.config.get("stepwise_arm") and epoch == step_index == 0:
+        from MSTT.stepwise_training import first_batch
+        first_batch(run, model, batch, prediction, loss)
     if run.config.get("flow_stock") and epoch == step_index == 0:
         report = gradient_report(model)
         if report["missing"] or report["nonfinite"]:
@@ -1963,6 +1977,8 @@ def train_task(
     stored_config = planned_dir / "resolved_config.json"
     aux_enabled = bool(config.get("projection_aux") or config.get("signed_projection"))
     paired_projection = aux_enabled or config.get("projection_weights", "dynamic") != "dynamic" or bool(config.get("flow_stock"))
+    stepwise = bool(config.get("stepwise_arm"))
+    paired = paired_projection or stepwise
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
@@ -1970,7 +1986,7 @@ def train_task(
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
     if run_is_complete(planned_dir) and not overwrite and resume is None:
-        if not paired_projection and not config.get("observation_mode") and config.get("count_projection", "E") == "E":
+        if not paired and not config.get("observation_mode") and config.get("count_projection", "E") == "E":
             release_resume_files(planned_dir)
         print(f"[MSTT] skip completed {planned_dir}", flush=True)
         return summary_from_disk(planned_dir)
@@ -1998,7 +2014,10 @@ def train_task(
     data_sha = cfg["stack_sha256"] if stack else train_data_sha256(
         run.data_root, run.rate, run.task, run.package["days"]["train"])
     run.data_file_sha256 = data_sha
-    if cfg.get("flow_stock"):
+    if stepwise:
+        from MSTT import stepwise_training
+        model = stepwise_training.initialize(run)
+    elif cfg.get("flow_stock"):
         from MSTT.flow_stock import aligned_model
         model = aligned_model(run)
     else:
@@ -2138,7 +2157,7 @@ def train_task(
                     or payload.get("scheduler_state_dict") is None or not payload.get("rng_state")
                     or payload.get("routing_phase") != payload["history"][-1]["phase"]):
                 raise ReimplementationError("incomplete or mismatched AFR resume checkpoint")
-        if (cfg.get("observation_mode") or count_enabled or aux_enabled or cfg.get("flow_stock")) and (
+        if (cfg.get("observation_mode") or count_enabled or aux_enabled or cfg.get("flow_stock") or stepwise) and (
                 payload["config"]["run_id"] != cfg["run_id"]
                 or payload["config"].get("prior_binding") != cfg.get("prior_binding")
                 or not payload.get("rng_state") or not payload.get("scheduler_state_dict")):
@@ -2268,10 +2287,10 @@ def train_task(
         flush=True,
     )
     try:
-        if cfg.get("flow_stock"):
+        if cfg.get("flow_stock") or stepwise:
             before_monitor = _rng_state(train_loader)
         monitor.prepare(snapshot_init=start_epoch == 0)
-        if cfg.get("flow_stock"):
+        if cfg.get("flow_stock") or stepwise:
             _restore_rng(before_monitor, train_loader)
         if start_epoch > 0:
             monitor.truncate(start_epoch - 1)
@@ -2294,11 +2313,11 @@ def train_task(
             component_sums, train_samples = {}, 0
             online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
-            if paired_projection:
+            if paired:
                 stream = _training_stream(train_loader, run.device)
                 order = hashlib.sha256()
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
-                if paired_projection:
+                if paired:
                     order.update(batch["sample_index"].numpy().tobytes())
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
@@ -2341,6 +2360,8 @@ def train_task(
                 count_monitor.save_checked(run.count_folder / f"epoch_{epoch:03d}.json", evidence)
                 del run.count_train, run.count_validation
             validation_seeds = validation_seed_report(val_packed)
+            if stepwise:
+                seed_scores = stepwise_training.validation_draws(val_packed, run.selection_value(val_metrics))
             if cfg.get("flow_stock"):
                 draws = val_packed["sampling_metrics"]["per_seed"]
             if stack:
@@ -2409,9 +2430,12 @@ def train_task(
                 "epoch_total_seconds": time.perf_counter() - epoch_start,
                 **peak_memory_mb(run.device),
             }
-            if paired_projection:
+            if paired:
                 row.update(train_samples=train_samples, sample_order_sha256=order.hexdigest(),
                            rng_start_sha256=stream, rng_end_sha256=_training_stream(train_loader, run.device))
+            if stepwise:
+                stepwise_training.check((train_samples, loss_batches, batch_samples) == (5540, 347, 4), epoch)
+                row.update(seed_scores)
             if cfg.get("flow_stock"):
                 roads = 1152 if cfg["flow_stock"]["arm"] == "D" else 1406
                 if (train_samples, loss_batches, batch_samples) != (5540, 347, 4):
@@ -2572,6 +2596,8 @@ def train_task(
             raise ReimplementationError(
                 f"validation evaluated {val_metrics['sample_count']} != {expected_validation}"
             )
+        if stepwise:
+            stepwise_training.seal(run, history, inflow_ckpt, val_packed)
         test_metrics, test_packed = run.evaluate(model, "test", limit)
         _save_split(run, "test", test_metrics, test_packed, bool(cfg["save_test_predictions"]))
         if same_epoch:
@@ -2717,7 +2743,7 @@ def train_task(
         metadata["status"] = "completed"
         atomic_write_json(run_dir / "run_metadata.json", metadata)
         training_finalized = True
-        if not paired_projection and not cfg.get("observation_mode") and not count_enabled:
+        if not paired and not cfg.get("observation_mode") and not count_enabled:
             release_resume_files(run_dir)
     except Exception as exc:
         if not training_finalized:

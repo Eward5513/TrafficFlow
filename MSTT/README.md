@@ -179,3 +179,10 @@ CPU2 输出根的 `xuancheng26/training_results_3s/operations/mstt_observation_c
 [操作与口径](../analysis/mstt_observation_correction/signed_projection/README.md)。
 `MSTT.run_signed_projection` 独立调度四频 A–D，按同频原始 TimeE 生成配置。
 `projection_weights=signed` 对四输出中心化，方向监督只注入投影 MLP，验证封存后才做测试校准审计。
+
+## GPU2 宣城 TimeE 逐步消融
+
+[矩阵](configs/observation_correction/stepwise.json) 对每个频率先按确定的顺序从头训练
+I2I、All2I、All2All、AllSpC2All，再与原版投影 TimeE 主轮配对。
+[执行与验收说明](../analysis/mstt_observation_correction/stepwise/README.md) 包含固定 UUID、
+单输出归档、接管和分频审计。此入口只在获授权的观测矫正工作树使用。

@@ -165,6 +165,7 @@ class InputNormalization:
     target_std: tuple[float, ...] = ()
     target_scaler_sha256: str | None = None
     divisors: tuple[float, ...] = ()
+    stored_channels: tuple[str, ...] = ALL_SP_C_CHANNELS
 
     def transform(self, x_raw: np.ndarray, *, out_dtype: np.dtype | type = np.float32) -> np.ndarray:
         """Map physical ``x_raw`` to the model input. Stored Z-score is not an input."""
@@ -245,7 +246,7 @@ class InputNormalization:
                     "formula": FORMULAS["affine"],
                     "note": "the stored NPZ x is already this Z-score; it is not recomputed",
                 }
-                for index, name in enumerate(ALL_SP_C_CHANNELS)
+                for index, name in enumerate(self.stored_channels)
             ]
             return payload
         if self.mode == FIXED_DIVISOR_MODE:
@@ -576,6 +577,8 @@ def load_input_normalization(
 ) -> InputNormalization:
     mode = str(config.get("input_normalization_mode") or ZSCORE_MODE)
     if mode == ZSCORE_MODE:
+        if config.get("stepwise_arm"):
+            return InputNormalization(mode=mode, stored_channels=task.input_channels)
         return zscore_normalization()
     if mode == FIXED_DIVISOR_MODE:
         if tuple(task.input_channels) != ALL_SP_C_CHANNELS:

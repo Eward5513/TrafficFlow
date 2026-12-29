@@ -1626,6 +1626,9 @@ class RunMonitor:
         self._val_root = val_root
 
     def _input_scaler_note(self) -> dict[str, Any]:
+        if self.run.config.get("stepwise_arm") and self.run.task.input_type != "all_sp_c":
+            return dict(applicable=True, path=str(self.run.data_root / "state_normalization.json"),
+                        fit_sampling_seed=42, fit_split="train", channels=list(self.run.task.input_channels))
         if self.run.task.name == "AFRStack2I":
             return self.run.input_normalization.record()
         try:
