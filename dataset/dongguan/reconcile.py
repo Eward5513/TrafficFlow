@@ -1,6 +1,7 @@
 """Reconcile SUMO 1.4 logs, the source ledger and complete vehicle histories."""
 import csv
 import gzip
+import hashlib
 import itertools
 import math
 import re
@@ -326,5 +327,6 @@ def reconcile(rev,day,streets,demand,run):
         result.update(date=day,revision=rev,network=sha(run/NET),used=len(m["edges"]),classes=types,
                       run=read(run/"request.json"),details=identity,planned=m["planned"],unexplained=0,reroutes=0)
         write(dest/"day_result.json",result)
-    return stage(A/rev/day/(run.parent.name+"_balance")/impl["reconcile.py"][:12]/
+    key = hashlib.sha256("".join(impl.values()).encode()).hexdigest()[:16]
+    return stage(A/rev/day/(run.parent.name+"_balance")/key/
                  identity["run"][:12],identity,work)
