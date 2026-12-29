@@ -123,6 +123,9 @@ def narrative(stats,qc,states):
     lines.append(f"- 中断或故障记录 {len(gpu['failures'])} 次，已验收全部 12 项。")
     for e in gpu["failures"]:
         lines.append(f"  - {e['time']} {e['code']}，{e['error'][:220]}")
+    if any(e["code"].startswith("495b1c1ed") and e["error"]=="KeyboardInterrupt()" for e in gpu["failures"]):
+        lines += ["", "第二次控制器交接用于读取同形状空卡 STAEformer 的完整训练轮、五采样验证和保存阶段峰值。"
+                  "回载在 CPU 读取权重，最终验证和测试沿用每轮验证的无梯度前向。四卡硬上限、显存增长储备及安全余量均保留。"]
     lines += ["", f"批次 {BATCH}，代次 {GEN}。CPU2 联合审计见 {audit_path()}。"
               "draws.csv 存逐场景及逐采样值，paired.csv 存等权结果和差值，pairs.json 存车辆、日程与对齐证据。"
               "runs.csv、timeline.csv 与 execution/ 保留权重、派发、进程、退让、恢复和退出证据。"

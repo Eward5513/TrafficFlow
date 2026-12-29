@@ -29,7 +29,9 @@ STAEformer 保持全局键值与原始缩放，查询块 1024，两个微批 3 �
 本机 control 下批次目录只放控制器锁和心跳。CPU2 上 task_runtime.tasks_root() 下的批次目录
 保存场景缓存、execution/plan.json、state.json、events.jsonl、admission.jsonl 与各次尝试的
 worker.log、heartbeat.json、phases.jsonl、peak.json 和退出记录。设备按可见物理 UUID 调度，
-全程最多四张。空卡优先，共卡只用本批同型号同形状完整阶段的空卡峰值。退让退出码 75。
+全程最多四张。空卡优先，共卡只用本批同型号同形状的空卡峰值。STAEformer 至少完成两轮
+训练、五采样验证和保存后可采用其峰值，回载在 CPU 读权重，最终评分与每轮验证使用同一无梯度
+前向和微批，额外逐点输出移至 CPU。TimeE 要求覆盖完整监控和测试。退让退出码 75。
 恢复先核对启动时钟、进程、锁、尝试和原位发布回执。各运行的 last_checkpoint.pt
 保留训练随机流、样本顺序、耐心、历史和主副最优。每项发布后在同一实验的
 `audit/last_slot_validation/<批次>/g01/` 复算。联合配对在

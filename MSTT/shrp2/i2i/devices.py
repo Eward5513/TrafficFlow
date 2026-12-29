@@ -84,8 +84,10 @@ def signature(job, model):
 
 def budget(job, model, peaks):
     sig = signature(job, model)
-    same = [r for r in peaks if r["signature"] == sig and r["driver_self"] > 0 and
-            set(sig["stages"]) <= r["stages"].keys() and r["empty"]]
+    same = [r for r in peaks if r["signature"] == sig and r["driver_self"] > 0 and r["empty"] and
+            (set(sig["stages"]) <= r["stages"].keys() or
+             (sig["family"]=="staeformer" and r.get("completed_epochs",0)>=2
+              and {"train","validation","checkpoint"} <= r["stages"].keys()))]
     reserved = max([0]+[r["reserved"] for r in same])
     observed = max([0]+[r["driver_self"] for r in same])
     overhead = max([1536]+[r["driver_self"]-r["reserved"] for r in same])
@@ -95,7 +97,8 @@ def budget(job, model, peaks):
     if not same:
         peak = 8192 if sig["family"] == "stid" else 21504
     return dict(peak=peak, calibrated=bool(same), signature=sig, driver=observed, reserved=reserved,
-                references=[r["token"] for r in same], overhead=overhead)
+                references=[r["token"] for r in same], overhead=overhead,
+                measured={r["token"]:r["stages"] for r in same})
 
 
 def decision(series, b, prior=None):
@@ -154,8 +157,62 @@ def recheck(plan, job, uid, prior, phase, token=None):
     return d
 
 
+def baseline_epoch_peak(folder, attempt):
+    """Use actual empty-card training plus full five-draw validation, as in downstream_h1.
+
+    The baseline's strict reload is from CPU. Both final draws run the identical
+    no-grad model and evaluation microbatch as validation. Additional prediction
+    storage is on CPU. This equivalence does not cover TimeE's extra monitoring.
+    """
+    path = folder/"phases.jsonl"
+    if not path.exists() or not (folder/"start.json").exists():
+        return None
+    start = read(folder/"start.json")
+    admission = read(folder/"admission.json")
+    sig = admission["signature"]
+    require(start["worker"]==attempt["worker"] and start["uuid"]==attempt["uuid"]
+            and start["token"]==attempt["token"] and admission["ok"]
+            and sig==attempt["policy"]["signature"], "calibration identity")
+    if admission["shared"] or sig["family"]!="staeformer":
+        return None
+    # Each boundary logs the high water for the preceding phase. Ignore a
+    # trailing append and any epoch without all three committed boundaries.
+    rows = [json.loads(line) for line in path.read_bytes().split(b"\n")[:-1]]
+    complete, phases = [], {}
+    for before, after in zip(rows,rows[1:]):
+        require(before["batch"]==after["batch"]==BATCH,"wrong calibration batch")
+        if before["stage"]=="train":
+            phases = {}
+        if before["stage"] not in ("train","validation","checkpoint"):
+            break
+        v = after["cumulative"]
+        if v["epoch"] != before["epoch"]:
+            break
+        phases[before["stage"]] = v
+        if before["stage"]=="checkpoint" and len(phases)==3 and len({v["epoch"] for v in phases.values()})==1:
+            complete.append(phases)
+    if len(complete)<2:
+        return None
+    stages = {k:{col:max(r[k].get(col,0) for r in complete) for col in ("driver","reserved","allocated","epoch")}
+              for k in ("train","validation","checkpoint")}
+    if not all(stages[k]["driver"]>0 for k in ("train","validation")):
+        return None
+    return dict(token=attempt["token"],signature=sig,empty=True,completed_epochs=len(complete),stages=stages,
+                driver_self=max(v["driver"] for v in stages.values()),reserved=max(v["reserved"] for v in stages.values()))
+
+
 def peaks():
-    return [read(f) for f in sorted((journal()/"peaks").glob("*.json"))]
+    root = journal()
+    result = [read(f) for f in sorted((root/"peaks").glob("*.json"))]
+    for task in read(root/"state.json")["tasks"].values():
+        if task["phase"]!="running":
+            continue
+        a = task["attempts"][-1]
+        if a["policy"]["signature"]["family"]=="staeformer" and not a["policy"]["shared"]:
+            peak = baseline_epoch_peak(root/a["token"],a)
+            if peak:
+                result.append(peak)
+    return result
 
 
 def candidates(plan, todo, active):
