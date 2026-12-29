@@ -14,9 +14,10 @@ APPROACH = {
     # 10 and 11. Protect left queues, preserve receiving capacity at the next arm.
     "126868349_12b": (0,2,1), "126868349_9f": (0,2,1),
     "59604041_19f": (0,3,1), "795679648_9f": (0,3,1),
-    "149907396_9f": (2,2,1), "490857808_7f": (0,2,1), "795679728_7f": (0,2,1),
+    "149907396_9f": (2,2,1), "490857808_7f": (0,2,2), "795679728_7f": (0,2,1),
+    "490857842_5f": (0,3,1), "795679897_7b": (1,2,1),
     # 17 and 9. Maintain three lanes for the dominant through platoon.
-    "490857805_8f": (0,3,1), "795679897_7b": (0,2,1), "490857805_21f": (0,3,1),
+    "490857805_8f": (0,3,1), "490857805_21f": (0,3,1),
     # 30 and 34. Separate short cross-street queues from the through axis.
     "149913630_3f": (1,2,0), "149913630_5b": (0,2,1), "721086972_10f": (0,1,2),
     "149913630_3b": (1,2,1), "392513633_9f": (0,3,1),
@@ -36,6 +37,10 @@ def flare(roads, nodes):
     expanded = []
     for e in roads:
         key = e["id"]
+        if key=="392513740_5f":
+            # After junction contraction this exit has exactly the same geometry
+            # and terminal nodes as the three lanes of 973299351_3f at site 24.
+            continue
         if e["way"] == "392518838":
             # 46 m two-way link interrupts the two lanes each way between 2 and 33.
             e["lanes"] = 2
@@ -63,7 +68,8 @@ def pairs(e, dest, through, left, count):
     right,straight,inner = APPROACH.get(e["id"], (0,m,0))
     if through:
         k = min(straight,n)
-        return zip(range(right,right+k),range(k))
+        offset = min(n-k,APPROACH.get(dest["id"], (0,n,0))[0])
+        return zip(range(right,right+k),range(offset,offset+k))
     count = min(m,n,(inner if left else right) or count)
     if left:
         return zip(range(m-count,m),range(n-count,n))

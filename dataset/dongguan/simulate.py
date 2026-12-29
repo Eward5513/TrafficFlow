@@ -50,10 +50,12 @@ def settings(cfg):
     return {s.tag:{e.tag:e.attrib["value"] for e in s} for s in ET.parse(cfg).getroot()}
 
 
-def simulate(rev,day,demand,net,full,fds):
+def simulate(rev,day,demand,net,full,fds,until=86400):
     files = names(day)
     opts = options(day,full)
     require(day==FIRST or full,"Screening scope")
+    require(until==86400 or (day==FIRST and not full and 0<until<86400),"Diagnostic cutoff")
+    opts["time"]["end"] = str(until)
     tool = shutil.which("sumo")
     identity = dict(date=day,revision=rev,network=sha(net/NET),route=sha(demand/files["route"]),
         demand=sha(demand/"manifest.json"),id_map=sha(demand/files["ids"]),options=opts,
@@ -88,8 +90,9 @@ def simulate(rev,day,demand,net,full,fds):
                 except sp.TimeoutExpired:
                     continue
         write(root/"exit.json",dict(utc=now(),code=p.returncode,last=progress(out)))
-        require(p.returncode==0 and progress(out)==86399,"SUMO did not complete "+str(out))
-    return stage(A/rev/day/("full" if full else "screen"),identity,work)
+        require(p.returncode==0 and progress(out)==until-1,"SUMO did not complete "+str(out))
+    name = "full" if full else "screen" if until==86400 else "probe_"+str(until)
+    return stage(A/rev/day/name,identity,work)
 
 
 def first_inputs(rev,fd):
@@ -109,8 +112,9 @@ if __name__=="__main__":
             preflight()
             first_inputs(rev,fd)
     else:
-        rev, = sys.argv[1:]
+        rev = sys.argv[1]
+        stop = int(sys.argv[2]) if len(sys.argv)>2 else 86400
         with lock("controller") as fd, lock(FIRST) as dayfd:
             preflight()
             streets, first, net = first_inputs(rev,fd)
-            simulate(rev,FIRST,first,net,False,(fd,dayfd))
+            simulate(rev,FIRST,first,net,False,(fd,dayfd),stop)

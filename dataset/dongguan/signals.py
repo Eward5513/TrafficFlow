@@ -46,8 +46,8 @@ def plan(g, key, flow):
         weight[pair] = max(per_lane*turn_loss, min(total, 32+1.15*per_lane), 30)
     peak = sum(max(v.values(),default=0) for v in arm.values())
     cycle = 132 if peak>=2800 else 100 if peak>=1050 else 80
-    if key=="4035127849":
-        cycle = 84
+    cycle = {"4035127849":84, "2426402534":150, "3957316318":150, "4830357258":144,
+             "1405245432":132, "4830376099":144}.get(key,cycle)
     n = len(groups)
     # Continuous green durations, binary phase inclusion and common service margin.
     constraints = []
@@ -71,11 +71,16 @@ def plan(g, key, flow):
     signal[:] = []
     origin = g.roads[next(iter(turns))[0]]["pts"][-1]
     signal.set("offset",str(round((origin[0]*.78-origin[1]*.62)/12)%cycle))
-    for duration,cl in chosen:
+    for j,(duration,cl) in enumerate(chosen):
         active = {i for p in cl for i in turns[p]}
+        # A continuing movement is protected against both old and new foes.
+        # Yellow and red intervals apply to all movements losing priority.
+        following = chosen[(j+1)%len(chosen)][1]
+        keep = {i for p in cl if p in following for i in turns[p]}
         for symbol,d in (("G",duration),("y",4),("r",2)):
             ET.SubElement(signal,"phase",duration=str(d),
-                          state="".join(symbol if i in active else "r" for i in range(len(links))))
+                          state="".join("G" if i in keep else symbol if i in active else "r"
+                                        for i in range(len(links))))
     return dict(cycle=cycle, offset=signal.get("offset"), before=before, after=[p.attrib for p in signal],
                 critical_ratio=float(result.x[-1]), movements=[dict(entry=a,exit=b,lanes=turns[a,b],
                 hourly=flow[a,b],critical=weight[a,b]) for a,b in turns])
