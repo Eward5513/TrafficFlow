@@ -49,6 +49,9 @@ struct Census {
     string error;
     ofstream anomalies;
     ofstream snapshots;
+    ofstream headings;
+    long long bearings = 0, opposite = 0;
+    double maxDifference = 0;
     double maxOffset = 0;
     long long changes = 0;
     void issue(string kind, string id, string info) {
@@ -172,6 +175,17 @@ static void observe(Census& c,const char** at) {
         const auto& b=*it;
         double f=(atPos-a[2])/(b[2]-a[2]);
         offset=hypot(a[0]+(b[0]-a[0])*f-x,a[1]+(b[1]-a[1])*f-y);
+        // SUMO reports clockwise from north. A vehicle spanning a bend can
+        // still point along the previous segment. Keep those cases for review.
+        double bearing=atan2(b[0]-a[0],b[1]-a[1])*180/acos(-1.);
+        double diff=abs(remainder(angle-bearing,360.));
+        ++c.bearings;
+        c.maxDifference=max(c.maxDifference,diff);
+        if(diff>90) {
+            ++c.opposite;
+            c.headings<<c.t<<'\t'<<id<<'\t'<<key<<'\t'<<position<<'\t'
+                      <<angle<<'\t'<<bearing<<'\t'<<v.previousLane<<'\n';
+        }
     }
     c.maxOffset=max(c.maxOffset,offset);
     if(offset>0.5) c.issue("shape",car->first,string(key)+" "+to_string(position)+" "+to_string(offset));
@@ -268,6 +282,8 @@ int main(int argc,char** argv) {
         check(argc==6,"arguments: original.xml quality_dir xml.gz anomalies lane_counts");
         ifstream original(argv[1],ios::binary);
         c.snapshots.open("boundaries.tsv");
+        c.headings.open("headings.tsv");
+        c.headings<<"time\tvehicle\tlane\tpos\tangle\tbearing\tprevious_lane\n";
         c.snapshots<<"instant\tvehicles\n-1\t0\n";
         check(bool(original) && bool(c.snapshots),"original or boundaries");
         c.anomalies.open(argv[4]);
@@ -292,6 +308,8 @@ int main(int argc,char** argv) {
         check(gzeof(g) && gzclose(g)==Z_OK && c.closed && c.t==END-1 &&
               original.peek()==EOF && original.eof(),"truncated file");
         c.snapshots.close();
+        c.headings.close();
+        check(bool(c.headings),"headings write");
         check(bool(c.snapshots),"boundaries write");
         XML_ParserFree(c.parser);
         int observed=0;
@@ -324,6 +342,8 @@ int main(int argc,char** argv) {
             <<",\"teleport_gaps\":"<<c.gaps<<",\"teleport_seconds\":"<<c.absent
             <<",\"multiple_exits_extra\":"<<c.crossed<<",\"unexpected_time\":"<<c.temporal
             <<",\"off_path\":"<<c.routeMismatch<<",\"errors\":"<<c.bad
+            <<",\"angles_compared\":"<<c.bearings<<",\"opposite_tangent\":"<<c.opposite
+            <<",\"max_angle_difference\":"<<c.maxDifference
             <<",\"lane_changes_including_links\":"<<c.changes<<",\"max_offset_m\":"<<c.maxOffset
             <<",\"byte_equal\":true,\"unknown_lane\":0,\"duplicates\":0,\"bad_fields\":0,\"xml_closed\":true,\"crc\":true}\n";
         return c.bad==0?0:1;

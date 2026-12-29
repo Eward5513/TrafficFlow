@@ -1,4 +1,4 @@
-"""Static, protected movement groups estimated from March 6 only."""
+"""Protected groups from March 6 plus common revisions after multi-day queue review."""
 from collections import Counter, defaultdict
 from itertools import combinations
 from xml.etree import ElementTree as ET
@@ -10,6 +10,60 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from .batch import A, NET, read, require, sha, sources, stage, write
 from .streets import write_xml
 from .topology import Graph
+
+
+# Signal indices refer to the same arms used in R7. Check the identifying
+# movements in the protected groups chosen from March 6 before retiming.
+RETIMED = {
+    # site, green durations, identifying links in order, right turns to hold by phase
+    "4830376099": ("10", (47,44,23,15), (1,15,4,17), {}),
+    "3957316318": ("15", (42,39,23,8,8), (12,6,24,1,9), {4:{17}}),
+    "3957360680": ("20", (48,43,37), (10,5,1), {}),
+    "1405245432": ("21", (45,27,19,21), (14,6,9,1), {}),
+    "1405245466": ("23", (42,34,24,18), (3,11,5,7), {0:{8},1:{0},3:{4,12}}),
+    "1405245460": ("30", (35,19,16,8), (1,5,3,13), {2:{8}}),
+    "1628482190": ("34", (36,27,30,22), (1,5,17,12), {2:{4},3:{0}}),
+}
+
+
+def retime(g,key,groups,offset):
+    """Use one identical fixed-time plan on every date. No run-time demand adaptation."""
+    links = g.ctrl[key]
+    if key in RETIMED:
+        site,durations,markers,hold = RETIMED[key]
+        require(len(groups)==len(durations) and all(j in group for j,(_,group,_) in zip(markers,groups)),key)
+        revised = []
+        for i,(_,group,red) in enumerate(groups):
+            # Internal left-turn waiting points can remain occupied even when
+            # different receiving lanes make two movements formally compatible.
+            held = hold.get(i,set())
+            require(held<=group and all(any(links[h][1]==links[m][1] for m in group-held)
+                                       for h in held),key)
+            clearance = 4 if site in {"15","23"} and i==len(groups)-1 else red
+            revised.append((durations[i],group-held,clearance))
+        return revised,dict(site=site,greens=durations,held={k:sorted(v) for k,v in hold.items()})
+    if key!="4830357258":
+        return groups,None
+    # Site 17. Overflow of the single left pocket blocked all three through
+    # lanes before the taper. In the PM peak, end the opposite through green
+    # earlier, keep the southbound through group and start its protected left.
+    require([d for d,_,_ in groups]==[70,22,20,8] and links[17][:2]==(
+            "h490857805_8f","h795679897_7f") and 4 in groups[1][1],key)
+    evening = [(51,groups[0][1],2),(18,{13,14,15,16,17},2),
+               (16,groups[1][1]-{4},2),(21,groups[2][1],2),groups[3]]
+    # Encode the one-day schedule in the net itself. Change only on complete
+    # 144-second cycle boundaries. Yellow and clearance also apply at switches.
+    day = []
+    peak = []
+    for t in range(0,86400,144):
+        if 59400<=t+offset<73800:
+            peak.append(t+offset)
+            day.extend(evening)
+        else:
+            day.extend(groups)
+    require(sum(d+4+r for d,_,r in day)==86400,key)
+    return day,dict(site="17",period=144,peak_start=peak[0],peak_end=peak[-1]+144,
+                    evening=[(d,sorted(group),r) for d,group,r in evening])
 
 
 def plan(g, key, flow):
@@ -71,18 +125,19 @@ def plan(g, key, flow):
     signal[:] = []
     origin = g.roads[next(iter(turns))[0]]["pts"][-1]
     signal.set("offset",str(round((origin[0]*.78-origin[1]*.62)/12)%cycle))
-    for j,(duration,cl) in enumerate(chosen):
-        active = {i for p in cl for i in turns[p]}
+    base = [(d,{i for p in cl for i in turns[p]},2) for d,cl in chosen]
+    timed,revision = retime(g,key,base,int(signal.get("offset")))
+    for j,(duration,active,clear) in enumerate(timed):
         # A continuing movement is protected against both old and new foes.
         # Yellow and red intervals apply to all movements losing priority.
-        following = chosen[(j+1)%len(chosen)][1]
-        keep = {i for p in cl if p in following for i in turns[p]}
-        for symbol,d in (("G",duration),("y",4),("r",2)):
+        keep = active & timed[(j+1)%len(timed)][1]
+        for symbol,d in (("G",duration),("y",4),("r",clear)):
             ET.SubElement(signal,"phase",duration=str(d),
                           state="".join("G" if i in keep else symbol if i in active else "r"
                                         for i in range(len(links))))
-    return dict(cycle=cycle, offset=signal.get("offset"), before=before, after=[p.attrib for p in signal],
-                critical_ratio=float(result.x[-1]), movements=[dict(entry=a,exit=b,lanes=turns[a,b],
+    return dict(cycle=sum(int(p.get("duration")) for p in signal),offset=signal.get("offset"),
+                before=before,after=[p.attrib for p in signal],revision=revision,
+                base_cycle=cycle,base_critical_ratio=float(result.x[-1]), movements=[dict(entry=a,exit=b,lanes=turns[a,b],
                 hourly=flow[a,b],critical=weight[a,b]) for a,b in turns])
 
 

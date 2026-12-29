@@ -75,6 +75,11 @@ def pairs(e, dest, through, left, count):
     # North mouth of the oval. The right turn from the east lands on
     # the auxiliary lane. Circulating traffic can leave on two separate lanes.
     key = e["id"],dest["id"]
+    # South exit of the oval. Keep both exits, but only the inner lane
+    # continues around the oval. Otherwise an outer circulating vehicle
+    # crosses the adjacent exiting stream immediately after the 9 m merge.
+    if key==("150353484_4f","150353484_11f"):
+        return [(1,1)]
     if key==("272966678_10f","402980894_4f"):
         return [(0,0)]
     if key==("150353484_16f","402980894_4f"):
