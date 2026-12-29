@@ -54,7 +54,9 @@ def model_settings(model, kind):
                       "temp_dim_diw time_of_day_size day_of_week_size max_grad_norm early_stopping_patience")
             require((params["batch_size"], params["epochs"], params["early_stopping"]) == (64,100,False), parent)
         cfg = {key: params[key] for key in (common+" "+fields).split()}
-        cfg.update(input_dim=8, output_dim=4, day_of_week_source="unknown_constant_zero",
+        require(kind in ("all_sp_c","inflow"), kind)
+        cfg.update(input_dim=len(p.KINDS[kind])+2, output_dim=1 if kind == "inflow" else 4,
+                   day_of_week_source="unknown_constant_zero",
                    eval_batch_size=cfg["batch_size"], eval_microbatch=cfg["batch_size"])
         if model == "staeformer":
             cfg.update(global_query_chunk=1024, train_microbatch=3)

@@ -1,5 +1,39 @@
 # MSTT
 
+## GPU4 的 Chicago 末片重建与 I2I 对照
+
+独立批次 `chicago_1000_p5_p15_i2i_gpu4_20261229` 仅在本分支的 GPU4 工作树运行。
+核实 CPU2 的 NFS 导出源与正式输出根相符后，在同一启动环境中设置以下变量。
+保留本机临时根、设备授权和现有物理 UUID 锁。首次启动和恢复使用同一批次。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=chicago_1000_p5_p15_i2i_gpu4_20261229
+export TRAFFICFLOW_CPU2_OUTPUT_ROOT="$TRAFFICFLOW_OUTPUT_ROOT"
+export TRAFFICFLOW_CPU2_MOUNT_SOURCE="$(findmnt -n -T "$TRAFFICFLOW_OUTPUT_ROOT" -o SOURCE)"
+export TRAFFICFLOW_DATA_ROOT="$TRAFFICFLOW_CPU2_OUTPUT_ROOT"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python -B -u -m MSTT.shrp2.i2i run
+# 仅在控制器退出后恢复
+python -B -u -m MSTT.shrp2.i2i resume
+```
+
+使用 chicago_1000_v1/g01 的 p5_p15。按 30min、1h、2h、day 编号，每频依次为
+TimeE-6 AllSpC2All、STAEformer I2I、STID I2I。保留 TimeE 全局分块、重算、守恒和完整监控。
+基线通过 read_scene 只取流入，附加 TOD 和常量星期后分别投影 3 列和 36 列，均输出一列。
+STAEformer 保持全局键值与原始缩放，查询块 1024，两个微批 3 累积为 6。
+三种方案各按五采样验证流入 MAE 均值最小的最早轮选主权重。通过回载复核后逐项开放测试。
+
+本机 control 下批次目录只放控制器锁和心跳。CPU2 上 task_runtime.tasks_root() 下的批次目录
+保存场景缓存、execution/plan.json、state.json、events.jsonl、admission.jsonl 与各次尝试的
+worker.log、heartbeat.json、phases.jsonl、peak.json 和退出记录。设备按可见物理 UUID 调度，
+全程最多四张。空卡优先，共卡只用本批同型号同形状完整阶段的空卡峰值。退让退出码 75。
+恢复先核对启动时钟、进程、锁、尝试和原位发布回执。各运行的 last_checkpoint.pt
+保留训练随机流、样本顺序、耐心、历史和主副最优。每项发布后在同一实验的
+`audit/last_slot_validation/<批次>/g01/` 复算。联合配对在
+`shrp2/audits/last_slot_reconstruction/<批次>/products/report/all/g01/`，
+最终核对 execution/accepted.json、实验索引和 `analysis/shrp2/<批次>/report.md`。
+
 ## GPU2 的 SHRP2 Chicago 末片重建
 
 独立入口 `python -B -u -m MSTT.shrp2 run` 仅用于本分支的

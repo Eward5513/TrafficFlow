@@ -60,13 +60,15 @@ def open_draw(run, split, seed):
 def build(cfg, directory, cache):
     run = SimpleNamespace(config=cfg, run_dir=directory, cache=cache, draws={}, datasets={}, loaders={},
                           data_root=Path(cfg["data_root"]), task=task_spec(cfg["task"]), rate=KEY,
-                          channel_names=p.STATES, device=torch.device("cuda:0"), num_nodes=N)
+                          channel_names=cfg["target_channels"], device=torch.device("cuda:0"), num_nodes=N)
     require(list(run.task.input_channels) == cfg["input_channels"] and
-            list(run.task.output_channels) == p.STATES, "unexpected model channels")
+            list(run.task.output_channels) == run.channel_names, "unexpected model channels")
     run.train = open_draw(run, "train", 42)
     run.validation = {s: open_draw(run, "validation", s) for s in p.SEEDS}
     base = dr.shrp2_training_root()/"datasets"/cfg["dataset_id"]
-    _, (mean, std) = scales(base, KEY)
+    _, target = scales(base, KEY)
+    mean, std = (v[:run.task.out_channels] for v in target)
+    require(mean.shape == std.shape == (run.task.out_channels,), "target scaler width")
     run.mean_y, run.std_y = mean, std
     run.timee = cfg["model_name"] == "MSTT"
     run.stae = cfg["model_name"] == "staeformer"
@@ -87,14 +89,16 @@ def build(cfg, directory, cache):
         engine = trainer
     else:
         engine = stae if run.stae else stid
+        width, out = run.task.in_channels + 2, run.task.out_channels
+        require((cfg["input_dim"], cfg["output_dim"]) == (width, out), "baseline widths")
         model = engine.build_model(cfg)
         if run.stae:
-            require(model.input_proj.in_features == 8 and model.output_proj.out_features == 4, "STAEformer projection")
+            require(model.input_proj.in_features == width and model.output_proj.out_features == out, "STAEformer projection")
             for layer in model.attn_layers_s:
                 layer.attn.global_query_chunk = cfg["global_query_chunk"]
             run.criterion = HuberRawLoss(mean, std, cfg["huber_delta"])
         else:
-            require(model.time_series_emb_layer.in_channels == 96 and model.regression_layer.out_channels == 4,
+            require(model.time_series_emb_layer.in_channels == H*width and model.regression_layer.out_channels == out,
                     "STID projection")
             run.criterion = MAERawLoss(mean, std)
     params = {name: digest(t.detach().numpy()) for name,t in model.named_parameters()}
@@ -128,9 +132,11 @@ def features(batch):
 
 def baseline(run, batch):
     x, slot = features(batch)
+    require(x.shape == (len(x), H, N, run.config["input_dim"]), "baseline input")
     index = slot if run.stae else slot[:, -1]
     pred = run.model(x, time_of_day_index=index, day_of_week_index=torch.zeros_like(index))
-    require(pred.shape == batch["y"].shape == batch["y_raw"].shape == (len(x),1,N,4), "baseline output")
+    require(pred.shape == batch["y"].shape == batch["y_raw"].shape ==
+            (len(x),1,N,run.task.out_channels), "baseline output")
     return pred
 
 
@@ -192,7 +198,7 @@ def install_checks(run, b, stack, trace):
         def check(layer, args):
             nonlocal seen
             x = args[0]
-            actual = x if run.stae else x.squeeze(-1).transpose(1,2).reshape(len(x),N,H,8).transpose(1,2)
+            actual = x if run.stae else x.squeeze(-1).transpose(1,2).reshape(len(x),N,H,history.size(-1)).transpose(1,2)
             exact(actual.detach().cpu().numpy(), history[seen:seen+len(x)].numpy(),
                   ("traffic/TOD/DOW projection", seen))
             seen += len(x)
@@ -201,6 +207,14 @@ def install_checks(run, b, stack, trace):
             trace["projection_check"] = dict(first=None, max_abs=0)
         layer = m.input_proj if run.stae else m.time_series_emb_layer
         stack.enter_context(layer.register_forward_pre_hook(check))
+
+        def verify_raw(layer, args, prediction):
+            physical = run.criterion.denormalize(prediction.detach())
+            require(physical.shape == (len(prediction),1,N,run.task.out_channels) and
+                    bool(physical.isfinite().all()), "baseline inverse")
+            trace["physical"] = list(physical.shape)
+            trace["target_scaler"] = [run.mean_y.tolist(), run.std_y.tolist()]
+        stack.enter_context(m.register_forward_hook(verify_raw))
 
 
 def staeformer_step(run, batch, trace):

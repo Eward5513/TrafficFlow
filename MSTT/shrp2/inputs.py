@@ -11,7 +11,7 @@ from dataset.SHRP2.training import package as p
 from dataset.SHRP2.training.passages import sequence
 from dataset.SHRP2.training.storage import entry
 from dataset.SHRP2.training.windows import LAYOUT, raw_day, scales
-from experiment_archive import read, record, require, sha
+from experiment_archive import locked, read, record, require, sha
 from experiment_index import timestamp
 
 DATA = "4f0bfff56bfa30761e6a861d681f45687b15d5c0c9fb2b3a3800d2d15cbbdcb7"
@@ -33,7 +33,7 @@ def exact(actual, expected, label):
         raise ValueError(f"{label} first={first} max_abs={np.abs(actual-expected).max()}")
 
 
-def verify_metadata():
+def verify_metadata(frequencies=FREQ):
     root = dr.shrp2_training_root()
     receipt = read(root/"verified.json")
     require(sha(root/"manifest.json") == receipt["manifest_sha256"] == DATA and
@@ -82,7 +82,7 @@ def verify_metadata():
         a = g["adjacency"]
         require(a.shape == (N, N) and a.sum() == 16255 and not a.diagonal().any(), "graph")
     datasets = {}
-    for freq in FREQ:
+    for freq in frequencies:
         ds = f"variable_{freq}_{KEY}"
         base = root/"datasets"/ds
         for path in ("dataset_manifest.json", "all_sp_c_ready.json", "penetration_schedule.json",
@@ -123,18 +123,20 @@ def write_npz(path, **arrays):
 
 def verify_scene(cfg, seed, split, day):
     ds, kind = cfg["dataset_id"], cfg["input_type"]
+    target_kind = cfg["target_type"]
+    require((kind, target_kind) in {("inflow","inflow"), ("all","all"), ("all_sp_c","all")}, cfg["task"])
     root = dr.shrp2_training_root()
     files = read(root/"manifest.json")["files"]
     members, raw, feature, folder = p.paths(root, ds, seed, day)
     label = sequence(root, day)
     refs = {}
     for path in dict.fromkeys([members, feature, label, *(raw/(name+".csv") for name in p.STATES),
-                               folder/"all.npz", folder/(kind+".npz")]):
+                               folder/(target_kind+".npz"), folder/(kind+".npz")]):
         key = str(path.relative_to(root))
         require(path.resolve() == path and entry(path) == files[key], path)
         refs[key] = files[key]["sha256"]
     stored = p.read_scene(source=cfg["source"], dataset_id=ds, observation_key=KEY, sampling_seed=seed,
-                          split=split, scene=day, input_type=kind, target_type="all")
+                          split=split, scene=day, input_type=kind, target_type=target_kind)
     p.match(stored, p.time_index(), day)
     with np.load(folder/(kind+".npz"), allow_pickle=False) as z:
         p.match(z, dict(edge_ids=p.IDS, vehicle_list_sha256=sha(members)), day)
@@ -150,10 +152,14 @@ def verify_scene(cfg, seed, split, day):
     missing = observed[...,5] == 0
     require(missing.any() and (observed[...,4][missing] == 0).all(), day)
     width = len(p.KINDS[kind])
+    outputs = len(p.KINDS[target_kind])
     xpar, ypar = scales(root/"datasets"/ds, KEY)
     cache = {k: stored[k] for k in p.time_index()}
     checks = {}
-    for k, ref, (mean, std) in (("x", observed, xpar), ("y", target, ypar)):
+    for k, cube, params, count in (("x", observed, xpar, width), ("y", target, ypar, outputs)):
+        ref = cube[..., :count]
+        mean, std = (v[:count] for v in params)
+        require(mean.shape == std.shape == (count,) and (std > 0).all(), (day,k))
         normalized = ((ref-mean)/std).astype(np.float32)
         diff = np.abs(normalized*std+mean-ref)
         require((diff <= 2e-6+2e-7*abs(ref)).all(), (day, k, diff.max()))
@@ -184,14 +190,20 @@ def verify_scene(cfg, seed, split, day):
 def cached_scene(cache, cfg, seed, split, day, *, create):
     identity = dict(package=DATA, dataset_id=cfg["dataset_id"], input_type=cfg["input_type"],
                     split=split, seed=seed, scene=day)
+    if cfg.get("scene_cache_version"):
+        identity.update(version=cfg["scene_cache_version"], target_type=cfg["target_type"],
+                        source=cfg["source"], frequency=cfg["frequency"], schedule=cfg["schedule_sha256"])
+        cache = cache/cfg["scene_cache_version"]/DATA/cfg["target_type"]
     path = cache/cfg["dataset_id"]/cfg["input_type"]/split/f"seed_{seed}"/(day+".npz")
     marker = path.with_suffix(".json")
     if not marker.exists():
         require(create, path)
-        arrays, checks = verify_scene(cfg, seed, split, day)
-        write_npz(path, **arrays)
-        record(marker, dict(identity=identity, checks=checks, file=entry(path)))
-        print(timestamp(), "verified", identity, flush=True)
+        with locked(path.with_suffix(".lock")):
+            if not marker.exists():
+                arrays, checks = verify_scene(cfg, seed, split, day)
+                write_npz(path, **arrays)
+                record(marker, dict(identity=identity, checks=checks, file=entry(path)))
+                print(timestamp(), "verified", identity, flush=True)
     info = read(marker)
     require(info["identity"] == identity and entry(path) == info["file"], marker)
     with np.load(path, allow_pickle=False) as z:
@@ -214,12 +226,19 @@ class Scenes:
         import torch
         if split == "test":
             require(read(directory/"validation_reload.json")["passed"], "test is sealed")
+            if cfg.get("scene_cache_version"):
+                require(read(directory/"test_open.json")["validation"] == sha(directory/"validation_reload.json")
+                        and read(directory/"selection.json")["seal"]["run_id"] == cfg["run_id"]
+                        and read(directory/"validation_reload.json")["selection_sha256"] == sha(directory/"selection.json"),
+                        "wrong test gate")
         self.scenes = []
         self.evidence = []
         self.seed = seed
         self.split = split
         for day in p.SPLITS[split]:
             arrays, info = cached_scene(cache, cfg, seed, split, day, create=split == "test")
+            require(arrays["x"].shape == arrays["x_raw"].shape == (200,N,len(cfg["input_channels"]))
+                    and arrays["y"].shape == arrays["y_raw"].shape == (W,1,N,len(cfg["target_channels"])), info["identity"])
             self.scenes.append({k: torch.from_numpy(v) for k, v in arrays.items()})
             self.evidence.append(info)
         record(directory/"data_qc"/f"{split}_{seed}.json", dict(opened=timestamp(), scenes=self.evidence))
