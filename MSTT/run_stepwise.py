@@ -268,7 +268,7 @@ def follow(batch, proc=None, poll_cpu=None):
         progress = read(work(job)/"training_history.json") if (work(job)/"training_history.json").is_file() else []
         card = admission(batch,req["index"],uid)
         first = read(step) if step.is_file() else None
-        stats = dict(key=key,pid=pid,ticks=info["ticks"],uuid=uid,epoch=len(progress),first_step=bool(first),
+        stats = dict(key=key,pid=pid,worker_ticks=info["ticks"],uuid=uid,epoch=len(progress),first_step=bool(first),
                      logfile=str(folder/"worker.log"),modified=log.stat().st_mtime if log.exists() else None,
                      card=snapshot(card))
         pulse(stage="training",**stats)
