@@ -4,6 +4,8 @@ from math import dist
 # Right-only, through (including shared right where no pocket), left-only.
 # Lengths in the plan are physical, with flares only on the last 210 m of long arms.
 APPROACH = {
+    # 26 south entry. Reserve the two inner lanes for the circulating road.
+    "59604029_4f": (0,1,2),
     # 15 southbound/northbound. Two parallel turns on each arterial approach.
     "392513633_1f": (0,3,2), "392513646_10f": (0,3,2), "490859791_8f": (0,3,1),
     # 20 split the two feeds towards 2 and separate the opposite left.
@@ -42,6 +44,10 @@ def flare(roads, nodes):
             # After junction contraction this exit has exactly the same geometry
             # and terminal nodes as the three lanes of 973299351_3f at site 24.
             continue
+        if key=="402980894_4f":
+            # Auxiliary receiving lane from the east up to the section.
+            # The outbound road after the taper keeps its two mapped lanes.
+            e = dict(e,lanes=3)
         if e["way"] == "392518838":
             # 46 m two-way link interrupts the two lanes each way between 2 and 33.
             e["lanes"] = 2
@@ -66,6 +72,17 @@ def flare(roads, nodes):
 
 def pairs(e, dest, through, left, count):
     m,n = e["lanes"],dest["lanes"]
+    # North mouth of the oval. The right turn from the east lands on
+    # the auxiliary lane. Circulating traffic can leave on two separate lanes.
+    key = e["id"],dest["id"]
+    if key==("272966678_10f","402980894_4f"):
+        return [(0,0)]
+    if key==("150353484_16f","402980894_4f"):
+        return [(0,1),(1,2)]
+    if key==("272966678_10f","150353484_19f"):
+        return [(1,0),(2,1)]
+    if key==("150353484_16f","150353484_19f"):
+        return [(1,1)]
     right,straight,inner = APPROACH.get(e["id"], (0,m,0))
     if through:
         k = min(straight,n)

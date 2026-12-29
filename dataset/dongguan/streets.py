@@ -240,6 +240,8 @@ def build(folder, fds):
             require(len(med)==2 and dist(*[nodes[n] for n in med])<35, med)
             join(dict(geom=med,id="median20"), "T intersection opening at 20")
             for e in roads:
+                if e["id"]=="150353484_18f":
+                    join(e,"combine east entry and north exit of oval at 26")
                 if e["metres"] < 42 and e["way"] != RING and e["layer"]=="0":
                     join(e,"connected junction or median")
         xyz = {}
@@ -281,7 +283,7 @@ def build(folder, fds):
             major = sum(by[i]["priority"]>=4 for i in inc)
             use = (len(inc)>=2 and len(outgoing[k])>=2 and not ring and (
                 signal or step and (k in controlled or major>=3))) or (
-                step and k in {"4035127849","739390239","1632486522"})
+                step and k in {groups["4035127849"],"739390239","1632486522"})
             if use:
                 signals[k] = dict(osm=signal, nearby=[s for s,j in sites.items() if k in j], arms=inc)
             ET.SubElement(nd,"node",id=k,x=f"{x:.3f}",y=f"{y:.3f}",type="traffic_light" if use else "priority")

@@ -71,6 +71,10 @@ def fit(rev,day,streets):
                 old = tuple(e[0].get("edges").split())
                 seq, offsets = [], []
                 for i,x in enumerate(old):
+                    if x=="h150353484_18f" and x not in g.roads:
+                        require(0<i<len(old)-1 and x not in before.owner,"Oval observation")
+                        offsets.append(-1)
+                        continue
                     feeder = "hlead_"+x[1:]
                     if i and feeder in g.roads:
                         seq.append(feeder)
