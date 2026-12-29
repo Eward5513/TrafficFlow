@@ -272,13 +272,22 @@ def histories(out, day, g, plan, routes, dates, trace, beyond, root, result):
                     "Unexpected diversion "+k)
             exits = el[0].get("exitTimes","").split()
             stamps = [seconds(x) for x in exits]
-            require(len(actual.split())==len(stamps) and
-                    all(t==-1 or d<=t<END for t in stamps),"Exit times "+k)
+            itinerary = route.split()
+            printed = len(actual.split())
+            n = len(stamps)
+            if printed!=n:
+                # SUMO 1.4 stops the unfinished edge list at the *first*
+                # occurrence of the current edge, even on a later circuit.
+                # Require the exact repeated edge and both prefix indices.
+                require(a<0 and printed<n<len(itinerary) and
+                        itinerary.index(itinerary[n])==printed and
+                        itinerary[:printed]==actual.split(),"Repeated prefix "+k)
+                special["unfinished_repeated_edge"] += 1
+            require(all(t==-1 or d<=t<END for t in stamps),"Exit times "+k)
             verified = [x for x in stamps if x>=0]
             require(verified==sorted(verified),"Exit order "+k)
             special["unobserved_exits"] += stamps.count(-1)
             special["prefix_only"] += a==-1
-            itinerary = route.split()
             for event in trace.get(k,()):
                 lane,edge = event["lane"],event["edge"]
                 possible = [(j,src,dst) for j,(src,dst) in enumerate(zip(itinerary,itinerary[1:]+[""]))
