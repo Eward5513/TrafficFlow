@@ -37,7 +37,7 @@ def fetch(url, part, stage_name, *, pbf=False):
     final = headers.rsplit("\nHTTP/", 1)[-1]
     fields = {key.lower(): val.strip() for key, val in
               re.findall("^([a-zA-Z-]+): *(.+)$", final, re.M)}
-    meta = dict(url=url, utc=now(), http=codes, curl_exit=run.returncode, offset=offset,
+    meta = dict(url=url, acquired_utc=now(), http=codes, curl_exit=run.returncode, offset=offset,
                 etag=fields.get("etag"), last_modified=fields.get("last-modified"),
                 content_range=fields.get("content-range"), length=fields.get("content-length"))
     event(stage_name, **meta)
