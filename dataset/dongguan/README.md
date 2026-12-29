@@ -28,3 +28,17 @@ python -B -m dataset.dongguan.acquire geofabrik
 支持断点续传。完整解析后原子发布并回读。若版本变化或分片损坏，保留原件和旧批次，
 查明原因后在独立批次重新获取。底图由 [Geofabrik](https://download.geofabrik.de/asia/china/index.html)
 提供，© OpenStreetMap contributors，[ODbL 1.0](https://www.openstreetmap.org/copyright)。
+
+## 核对原件与过车表
+
+```bash
+python -B -m dataset.dongguan.observations unpack
+python -B -m dataset.dongguan.observations summarize
+```
+
+仅处理 `source.json` 和固定摘要同时匹配的原件，旧清单逐字节保存在本批。
+完整读取每个 ZIP 成员并复核 CRC 和解压件 SHA-256。中断后同命令重入，原名文件只读比对。
+`days/` 内每份统计绑定对应 Parquet。按源时间日历直接分日和小时，时区为空时不转换，
+只在单日内对车辆 ID 去重计数。源表不变。保留 GB18030 可解码的车型表，另供 UTF-8 副本。
+缺文件阻止全量汇总，已读文件中没有记录的时段才写 0。检查未分配小时、日期偏差、
+空值和车型覆盖后再使用汇总。距离表两端均按原 ID 取值，不能据此确定直连。
