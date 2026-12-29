@@ -184,3 +184,40 @@ R5 在 24 号去掉收缩后同端同形的重复出口，复核下游接收道�
 分母用观测块，按实际时刻分箱，另留抓拍数和未对应模拟通过数。原始无记录小时在站点
 及方向表保留且误差留空，等级表汇总全部站点。排队定位用 exitTimes 的边及其
 内部连接占用区间和实际配时估计，并非逐秒实测排队。正式日另核对逐秒车辆集合。
+
+### 正式控制、恢复与发布
+
+R6 给两个长时间让行的 T 形交叉口分配保护相位。新修订沿用 R3 同版估计图和
+首日实跑参照。以下命令中的 REV 应取实际修订，BUNDLE 取日志 bundle 指向的
+相对路径，从本批审计根开始。需同一环境，除前述依赖还需要 GNU/Linux flock、
+renameat2、libexpat、zlib、Python 3.12 及以上。所有生成文件、进度及锁在数据盘。
+
+```bash
+python -B -m dataset.dongguan.simulate build "$REV"
+python -B -m dataset.dongguan.simulate "$REV" 36000
+python -B -m dataset.dongguan.deliver "$REV"
+python -B -m dataset.dongguan.summarize "$BUNDLE"
+python -B -m dataset.dongguan.publish "$BUNDLE"
+```
+
+build 和局部诊断可按需执行。deliver 先读 R3 全天参照，正式运行 3 月 6 日。
+SUMO 1.4 每日单线程，固定 42，普通等待阈值 600 秒，高速额外阈值 0。
+信号内置于唯一正式网，车型内置于每日路线。控制台与逐秒 summary 派生统计，
+计划与 tripinfo 作差列未发。出发到到达采用左闭右开区间，同秒跨边按
+exitTimes 推进，未完成只核对已行驶前缀。传送事件只取控制台，按同次
+summary 和 tripinfo 纠正缓冲到达的计数时刻。按车核对 XML 全帧与 gzip
+所有成员，保留步前空网及 299 至 86399 每隔 300 秒的帧计数。
+
+首日当天完整性、路网和需求指纹、逐秒核对、异常与观测一致性都要通过。
+admission 绑定所有回执，自动派发其余日期。各自从本日 parquet 开始，计划和
+仿真分阶段封存。子进程继承控制锁，SUMO 和逐帧解析器另持日期锁。断线先查
+progress、dispatch、sumo.json、进程开始时钟和输出增长，存活时等待。
+退出后同环境重发同一入口，逐项核实摘要复用，未封存尝试另开目录。修正共用物理
+方案必须换修订，重新取得首日放行。只修正核验或发布可复用同身份的正式输出。
+核验有疑问会保留审查原因，禁止直接改动回执。
+
+summarize 只聚合完整的 20 日清单。逐日原件和全部比较留在受控目录。
+发布前审查事件、尾部和同口径流量。publish 在同盘暂存，按清单回读相对依赖，
+不覆盖已有版本。发布后再次核对所有文件，最后生成独立的审计清单与回执。
+使用成品重放时先复制网络、配置与路线到独立可写目录，建立对应 fcd_data 日期目录，
+从副本根用 `sumo -c fcd_configs/D.sumocfg`。严禁在硬链接原件上直接重跑。

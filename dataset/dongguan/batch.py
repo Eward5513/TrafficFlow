@@ -12,6 +12,7 @@ import sys
 import time
 import traceback
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def csvrows(path):
 
 
 def inventory(root):
-    cache = {}
+    unique = {}
     files = {}
     for p in sorted(root.rglob("*")):
         require(not p.is_symlink(), str(p))
@@ -107,10 +108,14 @@ def inventory(root):
             continue
         st = p.stat()
         key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-        if key not in cache:
-            cache[key] = digest(p)
-        files[str(p.relative_to(root))] = cache[key]
-    return files
+        unique.setdefault(key,p)
+        files[str(p.relative_to(root))] = key
+    # One physical read per inode per pass. The second pass has a fresh cache.
+    # Limit per-day concurrency, parallelize the two full archives across dates.
+    width = 16 if root==A or root.is_relative_to(P/"simulation_data") else 2
+    with ThreadPoolExecutor(width) as pool:
+        cache = dict(zip(unique,pool.map(digest,unique.values()),strict=True))
+    return {path:cache[key] for path,key in files.items()}
 
 
 def seal(root, identity, location=None):
@@ -123,6 +128,8 @@ def seal(root, identity, location=None):
     require(check == files, f"Changing content at {root}")
     receipt = dict(manifest=digest(m), count=len(files), bytes=sum(v["bytes"] for v in files.values()),
                    status="verified", host="cpu2", location=str(location or root))
+    if "release" in identity:
+        receipt["release"] = identity["release"]
     if not (root/"receipt.json").exists():
         write(root/"receipt.json", dict(**receipt, verified=now()))
     require(all(read(root/"receipt.json")[k] == v for k, v in receipt.items()), "Receipt")
