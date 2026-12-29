@@ -151,6 +151,10 @@ def extract(folder, fds):
             lanes = max(lanes,2)
             kmh = max(kmh,40)
             pr = max(4,pr)
+        if w in ("392513691", "59604031", "795679897"):
+            # At 24, 23 and 17 the missing departure/receiving lanes otherwise
+            # concentrate 1249, 726 and 650 peak hour vehicles on a single lane.
+            lanes = 2
         if t.get("maxspeed","").isdigit():
             kmh = int(t["maxspeed"])
         if w == RING:
@@ -217,6 +221,11 @@ def movements(x, turns, by, con):
             outgoing = range(count)
         else:
             count = 1
+            if (e["way"],by[y]["way"]) in {
+                    ("392513646","272966673"), ("392513633","490859793"),
+                    ("59604043","392518870"), ("149907396","795679727"),
+                    ("976870003","228364808"), ("234385636","973299351")}:
+                count = min(m,n,2)
             if abs(a)<110 and min(m,n)>=2 and (e["way"] == "59604029" and by[y]["way"] == "south_entry"
                                                   or e["way"] == RING or by[y]["way"] == RING):
                 count = 2

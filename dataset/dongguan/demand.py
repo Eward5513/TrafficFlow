@@ -284,7 +284,7 @@ def emit(day,root,g,x,obs,router,ref):
             # moving back from the section, with a shorter lead for traffic already in transit.
             first_len, last_len = g.length[a], g.length[b]
             room = first_len - TYPES[kind][1] - .5
-            target = 90 + (block*37 % 111)
+            target = 90 + (block*41 % 111)
             speed = min(g.speed[a],TYPES[kind][-1])
             distance = min(room, target, max(8,(t+1)*speed))
             start = round(first_len-distance,2)
