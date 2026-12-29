@@ -91,3 +91,7 @@ ETag、Content-Range 和长度。中断后先核对进程、原前缀与分片�
 `estimated_*` 仅为像素拟合搜索点。`registration/nearby.csv` 逐节点留存坐标和方位，
 `street_evidence.csv` 保存 35 m 内街道或锚点关联道路。路名栏仅列与所选节点同 ID
 且节点位移不超过 20 m 的相接道路名称，空白代表无该项证据。后期标签不能回填历史。
+
+若镇域转载页不可取，`python -B -m dataset.dongguan.references geography` 可单独
+补取镇域规划草案和经纬范围出处作交叉核对。规划图仅用于地理参照。保存成功须有
+`sources/` 下的对应记录，未取得原件的检索摘要见批次核查说明。

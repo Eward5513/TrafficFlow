@@ -1,9 +1,27 @@
 """Additional public evidence about named roads and signal changes in Hengli."""
 import json
+import sys
 from urllib.parse import urlencode
 
 from .acquire import ODBL, TOWN_REFERENCE, document
 from .common import event, stage
+
+PLAN = "https://www.dg.gov.cn/attachment/0/285/285827/4268641.pdf"
+GAZETTEER = "https://bkso.baidu.com/item/%E6%A8%AA%E6%B2%A5%E9%95%87/17689"
+
+
+def geography():
+    # Town context only. A planning diagram cannot date the observed roads.
+    for filename, url, owner, condition in [
+        ("hengli_plan_draft.pdf", PLAN, "东莞市政府，横沥镇国土空间总体规划草案",
+         lambda b: b.startswith(b"%PDF-") and b"startxref" in b[-4096:] and b.rstrip().endswith(b"%%EOF")),
+        ("hengli_bounds.html", GAZETTEER, "百度百科，横沥镇条目",
+         lambda b: all(s.encode() in b for s in ("横沥镇", "113°55", "22°59"))),
+    ]:
+        try:
+            document(filename, url, owner + "，仅供核对", condition, "geography")
+        except (ValueError, OSError) as exc:
+            event("geography", unavailable=url, reason=str(exc)[:160])
 
 
 def roads(date):
@@ -39,5 +57,6 @@ def main():
 
 
 if __name__ == "__main__":
-    with stage("supplement"):
-        main()
+    operation = {"supplement": main, "geography": geography}[sys.argv[1] if len(sys.argv) > 1 else "supplement"]
+    with stage("supplement" if operation is main else "geography"):
+        operation()
