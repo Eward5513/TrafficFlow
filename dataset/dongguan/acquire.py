@@ -22,7 +22,8 @@ ETAG = '"3b157d05-5f13da0a4b080"'
 HF = "https://huggingface.co/api/datasets/abin1234/UrbanLPR-Dataset/tree/" + REV
 DOI = "10.1016/j.measurement.2025.118339"
 CITY_PAGE = "https://nr.dg.gov.cn/zfxxgkml/tjxx/zrzygk/content/post_4319843.html"
-TOWN_PAGE = "https://www.dg.gov.cn/hengli/gk/"
+TOWN_PAGE = "https://www.dg.gov.cn/hengli/gk/hlgk/index.html"
+TOWN_REFERENCE = "https://www.zgcounty.com/news/63144.html"
 PAPER = "https://www.sciencedirect.com/science/article/pii/S0263224125016987"
 ODBL = "© OpenStreetMap contributors, ODbL 1.0 https://www.openstreetmap.org/copyright"
 
@@ -150,10 +151,15 @@ def references():
         ("tree.json", HF, "Hugging Face repository metadata, UrbanLPR CC BY 4.0", tree),
         ("crossref.json", "https://api.crossref.org/works/" + DOI, "Crossref bibliographic metadata",
          lambda b: json.loads(b)["message"]["DOI"] == DOI),
-        ("study.html", PAPER, "Elsevier, for source verification only",
-         lambda b: b"Hengli" in b and b"UrbanLPR" in b),
+        ("openalex.json", "https://api.openalex.org/works/https://doi.org/" + DOI,
+         "OpenAlex, CC0 metadata", lambda b: json.loads(b)["doi"].endswith(DOI)),
+        ("article.xml", "https://api.elsevier.com/content/article/PII:S0263224125016987?httpAccept=text/xml",
+         "Elsevier, for source verification only", lambda b: b"Hengli" in b and b"UrbanLPR" in b
+         and b"full-text-retrieval-response" in b),
         ("dongguan.html", CITY_PAGE, "东莞市自然资源局，未标开放许可", lambda b: matches(b, "113°31")),
         ("hengli.html", TOWN_PAGE, "东莞市政府，未标开放许可", lambda b: matches(b, "横沥镇")),
+        ("town_bounds.html", TOWN_REFERENCE, "中国县域，未标开放许可",
+         lambda b: matches(b, "横沥镇") and matches(b, "113°55")),
     ]
     for name, url, license_name, validate in refs:
         try:

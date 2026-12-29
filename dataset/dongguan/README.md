@@ -16,6 +16,7 @@ umask 027
 export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
 export TRAFFICFLOW_BATCH_ID=20261229T1122Z
 export TMPDIR="$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/dongguan-$TRAFFICFLOW_BATCH_ID"
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 export PATH="$TMPDIR/osm/usr/bin:$PATH" PYTHONPATH="$TMPDIR/arrow"
 export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OSMIUM_POOL_THREADS=4
 python -B -m dataset.dongguan.acquire references
@@ -47,3 +48,14 @@ python -B -m dataset.dongguan.observations summarize
 在 `$TMPDIR/geofabrik-*` 内保存独立分片。仅接受 HTTPS 的 206 响应，并逐段检查
 ETag、Content-Range 和长度。中断后先核对进程、原前缀与分片记录，再重入
 `acquire geofabrik`。在原位按序补齐并核对各段摘要，不替换已有原件。
+
+## 全市静态底图
+
+在全国快照完整验收后执行 `python -B -m dataset.dongguan.roads`。本批使用 CPU2
+系统 CA，与本机 curl 一致。按市自然资源局公布的经纬度极值向外加至少 0.05°，
+在原图 WGS84 上用 Osmium smart 提取，补全整条 way 的节点和相关 restriction 成员。
+不改变 OSM 属性。精确命令、工具版本和退出码见 `roads.jsonl`，边界及出处见
+`extent.geojson`。重新进入只核查已存在的文件。按 XML 流核对所有 way 节点、限制关系
+成员及角色，其余跨界关系的不完整情况另列。道路数按带 highway 标签的 way 及选定
+道路类别分别计数，不代表道路条数或通行权。为静态定位保留横沥及周边矩形的道路
+引用和窗口内点坐标，窗口不是镇界。完整数据由 `dongguan_buffer.osm.pbf` 提供。
