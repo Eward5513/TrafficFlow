@@ -117,10 +117,24 @@ def interrupted_lags(plan, task, local, name):
         log = local/"worker_logs"/ar.component(prior["log"])
         require(started["forward"]<=st.st_mtime and abs(exit_record["time"]-st.st_mtime)<=2
                 and log.is_file(),path)
-        epochs = re.findall(r"\bepoch=(\d+) ",log.read_text(encoding="utf-8"))
+        text = log.read_text(encoding="utf-8")
+        # An attempt can retreat in its very first epoch. Its own restore point
+        # still identifies the uncommitted epoch, even without an epoch summary.
+        resumed = re.findall(r"^\[MSTT\] resume (.+) at epoch (\d+)$",text,re.M)
+        require(len(resumed)==text.count("[MSTT] resume ")<=1,log)
+        start = 0
+        if resumed:
+            checkpoint,index = resumed[0]
+            require(checkpoint==str(local/"last_checkpoint.pt"),log)
+            start = int(index)
+        epochs = [int(n) for n in re.findall(r"^\[MSTT\] .*?\bepoch=(\d+) ",text,re.M)]
+        active_epoch = start+len(epochs)
+        require(0<=start<=active_epoch<100 and epochs==list(range(start,active_epoch))
+                and "[MSTT] first_step loss=" in text,log)
         matches.append(dict(attempt=prior["attempt"],reason=exit_record["reason"],
                             retreat=sha(folder/"retreat.json"),time=exit_record["time"],
-                            logged_epoch_index=int(epochs[-1]) if epochs else None))
+                            resumed_at=start if resumed else None,active_epoch_index=active_epoch,
+                            logged_epoch_index=epochs[-1] if epochs else None))
     require(len(matches)==1,f"unattributed monitoring write {path}")
     # The interrupted epoch may have different process-local counters and rounding on replay.
     # Require the same ordered keys throughout and byte-equivalent fields for every earlier epoch.
@@ -139,8 +153,8 @@ def interrupted_lags(plan, task, local, name):
             if row!=current and first_change is None:
                 first_change = last
             count += 1
-        require(count and (first_change is None or (first_change==last and
-                matches[0]["logged_epoch_index"]==last-1)),path)
+        require(count and last<=matches[0]["active_epoch_index"] and
+                (first_change is None or first_change==last==matches[0]["active_epoch_index"]),path)
     return dict(**matches[0],rows=count,last_epoch_index=last,sha256=sha(path),bytes=st.st_size)
 
 

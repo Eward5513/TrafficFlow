@@ -36,6 +36,14 @@ def update(plan, stage, *, receipt=None, failure=None, detail=""):
         item["conditions"] = ("independent_fcd_v1 · AllSpC2All · p5_p15/p5_p35 · 30min/1h/2h/day "
                               "· m42 · s/e42–46 · THLR · four")
         item["inputs"] = []
+        if stage=="delivery":
+            state = control(plan["batch"])
+            repairs = [ar.read(p)["code"] for p in sorted((state/"repairs").glob("*.json"))]
+            if repairs:
+                base = f".trafficflow-snapshots/{plan['batch']}/{plan['generation']}"
+                item["scope"] += (f" · 修复提交 {', '.join(repairs)}，版本映射见 {base}/repairs，"
+                                  "故障记录见同代次 controller/control/failures，"
+                                  "退避与补转存按测试归档 transfers.json 的 run_id 关联")
         if failure is not None:
             item = dict(item,key=ar.identifier([item["key"],"failure",idx.timestamp()]))
     item.pop("failure",None)
