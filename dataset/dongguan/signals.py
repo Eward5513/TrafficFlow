@@ -33,11 +33,21 @@ def plan(g, key, flow):
     for pair in turns:
         u,v = pair
         q = max(flow[pair].values(),default=0)
-        arm_rate = max(arm[u].values(),default=0)/g.roads[u]["lanes"]
+        used = {links[i][2] for i in turns[pair]}
+        # Protect shared through lanes from a blocked turn. Load on segregated
+        # approaches belongs only to its own lane group.
+        joint = Counter()
+        for p,indices in turns.items():
+            if p[0]==u and any(links[i][2] in used for i in indices):
+                joint.update(flow[p])
         per_lane = q/len(turns[pair])
-        weight[pair] = max(per_lane, min(arm_rate, 65+1.6*per_lane), 48)
+        total = max(joint.values(),default=0)/len(used)
+        turn_loss = 1.13 if g.graph[u][v]["angle"]>40 else 1.
+        weight[pair] = max(per_lane*turn_loss, min(total, 32+1.15*per_lane), 30)
     peak = sum(max(v.values(),default=0) for v in arm.values())
-    cycle = 120 if peak>=2800 else 96 if peak>=1050 else 80
+    cycle = 132 if peak>=2800 else 100 if peak>=1050 else 80
+    if key=="4035127849":
+        cycle = 84
     n = len(groups)
     # Continuous green durations, binary phase inclusion and common service margin.
     constraints = []

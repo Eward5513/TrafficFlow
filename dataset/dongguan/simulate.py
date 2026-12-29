@@ -9,7 +9,8 @@ from xml.etree import ElementTree as ET
 
 from .batch import (A, FIRST, NET, context, initialize, lock, log, now, preflight, process, read,
                     require, sha, sources, stage, write)
-from .demand import names, prepare
+from .demand import names
+from .refine import fit
 from .signals import network
 from .streets import geometry, write_xml
 
@@ -92,17 +93,24 @@ def simulate(rev,day,demand,net,full,fds):
 
 
 def first_inputs(rev,fd):
-    initialize()
-    streets = geometry(rev,fd)
-    first = prepare(rev,FIRST,streets)
-    net = network(rev,streets,first)
-    return streets, first, net
+    require(re.fullmatch("R[0-9]+",rev) and int(rev[1:])>=4, "Use a new physical revision")
+    with lock("construction") as buildfd,lock("plan_"+FIRST):
+        initialize()
+        streets = geometry(rev,buildfd)
+        first = fit(rev,FIRST,streets)
+        net = network(rev,streets,first)
+        return streets, first, net
 
 
 if __name__=="__main__":
-    rev, = sys.argv[1:]
-    require(re.fullmatch("R[0-9]+",rev),rev)
-    with lock("controller") as fd, lock(FIRST) as dayfd:
-        preflight()
-        streets, first, net = first_inputs(rev,fd)
-        simulate(rev,FIRST,first,net,False,(fd,dayfd))
+    if sys.argv[1]=="build":
+        rev, = sys.argv[2:]
+        with lock("builder") as fd:
+            preflight()
+            first_inputs(rev,fd)
+    else:
+        rev, = sys.argv[1:]
+        with lock("controller") as fd, lock(FIRST) as dayfd:
+            preflight()
+            streets, first, net = first_inputs(rev,fd)
+            simulate(rev,FIRST,first,net,False,(fd,dayfd))

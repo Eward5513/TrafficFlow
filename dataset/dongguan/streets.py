@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 import networkx as nx
 
 from .batch import A0, S, csvrows, execute, read, require, write
+from .turns import flare, pairs
 
 BOX = (113.916, 22.991, 114.024, 23.060)
 # Local WGS84 tangent plane over a ~11 km field. Output and FCD in metres.
@@ -214,25 +215,9 @@ def movements(x, turns, by, con):
     through = min(valid, key=lambda p: abs(p[0])-3*by[p[1]]["priority"])
     for a,y in valid:
         n = by[y]["lanes"]
-        if (a,y) == through:
-            count = min(m,n)
-            right = max(0,min(m-count, int(a>35)))
-            incoming = range(right,right+count)
-            outgoing = range(count)
-        else:
-            count = 1
-            if (e["way"],by[y]["way"]) in {
-                    ("392513646","272966673"), ("392513633","490859793"),
-                    ("59604043","392518870"), ("149907396","795679727"),
-                    ("976870003","228364808"), ("234385636","973299351")}:
-                count = min(m,n,2)
-            if abs(a)<110 and min(m,n)>=2 and (e["way"] == "59604029" and by[y]["way"] == "south_entry"
-                                                  or e["way"] == RING or by[y]["way"] == RING):
-                count = 2
-            left = a>through[0]
-            incoming = range(m-count,m) if left else range(count)
-            outgoing = range(n-count,n) if left else range(count)
-        for i,j in zip(incoming,outgoing):
+        dual = (e["way"],by[y]["way"]) == ("234385636","973299351")
+        dual |= abs(a)<110 and min(m,n)>=2 and (e["way"] == RING or by[y]["way"] == RING)
+        for i,j in pairs(e,by[y],(a,y)==through,a>through[0],2 if dual else 1):
             ET.SubElement(con, "connection", {"from":x,"to":y,"fromLane":str(i),"toLane":str(j)})
 
 
@@ -248,6 +233,7 @@ def build(folder, fds):
             merges.append(dict(a=u,b=v,reason=why,edge=e["id"]))
     for step in range(24):
         if step == 1:
+            roads = flare(roads,nodes)
             # 28-20-2 and 2-20-5 repeatedly observed in both directions. The
             # crossing inferred here is at grade on two sides of the same road.
             med = sorted(n for n,v in marks.items() if "20" in v)
@@ -293,8 +279,8 @@ def build(folder, fds):
             ring = any(by[i]["way"]==RING for i in inc+outgoing[k])
             signal = any(dist(pos[k],nodes[n]) < 36 for n in lights)
             major = sum(by[i]["priority"]>=4 for i in inc)
-            use = len(inc)>=2 and len(outgoing[k])>=2 and not ring and (
-                signal or step and (k in controlled or major>=3))
+            use = (len(inc)>=2 and len(outgoing[k])>=2 and not ring and (
+                signal or step and (k in controlled or major>=3))) or (step and k=="4035127849")
             if use:
                 signals[k] = dict(osm=signal, nearby=[s for s,j in sites.items() if k in j], arms=inc)
             ET.SubElement(nd,"node",id=k,x=f"{x:.3f}",y=f"{y:.3f}",type="traffic_light" if use else "priority")
@@ -341,7 +327,7 @@ def build(folder, fds):
 
 def geometry(rev, fd):
     from .batch import A, PIN, stage, sources, tools
-    return stage(A/rev/"streets", dict(source=PIN, implementation=sources("streets.py","topology.py"),
+    return stage(A/rev/"streets", dict(source=PIN, implementation=sources("streets.py","topology.py","turns.py"),
                  tools=tools()), lambda f: build(f,(fd,)))
 
 
