@@ -95,3 +95,23 @@ ETag、Content-Range 和长度。中断后先核对进程、原前缀与分片�
 若镇域转载页不可取，`python -B -m dataset.dongguan.references geography` 可单独
 补取镇域规划草案和经纬范围出处作交叉核对。规划图仅用于地理参照。保存成功须有
 `sources/` 下的对应记录，未取得原件的检索摘要见批次核查说明。
+
+## 最终回读和恢复
+
+将人工查找记录写入批次 `search.md`，按 category、item、scope、evidence、use、
+next_stage 填写 UTF-8 的 `materials.csv`。确认前序日志已结束，范围、来源和逐点
+决定已审阅，执行以下两个命令。
+
+```bash
+python -B -m dataset.dongguan.seal seal
+python -B -m dataset.dongguan.seal verify
+```
+
+第一步复读原件与成员、分批重算每天的检测统计、对照辅助表和定位记录，复核
+两份 PBF 和底图引用。整理件 `street_name_leads.csv` 另列拟合点周围 35 m 内
+有名称的道路，仅为线索，关联方式见审计目录 `registration/street_evidence.csv`。
+批次 `source.json` 引用旧清单和每份采用的原件。传输失败留下的隐藏响应单列为
+`excluded_response`。清单相对路径以其 base 为准，覆盖本批全部原件、整理件及
+审计证据，自身由回执绑定。临时工具和续传缓存不作交付。第二步从最终路径重新
+枚举、读全文件、核对字节及摘要，再核对回执。已写清单后阶段入口冻结，若仅缺
+回执，重入第一步会复核原清单并完成回执。若校验冲突，保留证据并排查，修正另开批次。
