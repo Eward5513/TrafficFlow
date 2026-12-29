@@ -3,7 +3,7 @@
 仅在 CPU2 的观测建模分支进行静态整理。原件目录为 `data_root().parent / "Dongguan"`，
 旧 `data_root()/dongguan/source.json` 保持原状。批次目录为
 `dongguan/audits/source_preparation/$TRAFFICFLOW_BATCH_ID`，整理目录为
-`dongguan/prepared/cef5cd428eaf_$TRAFFICFLOW_BATCH_ID`。不提供仿真、路由或训练入口。
+`dongguan/prepared/cef5cd428eaf_$TRAFFICFLOW_BATCH_ID`。静态阶段不运行仿真、路由或训练。下方另列独立仿真入口。
 
 在工作树根加载本机交互环境后设置代码根。需要 Python 3.12、Pillow、NumPy、SciPy、
 PyArrow 和 Osmium CLI。本批在数据盘临时目录单独解包 Ubuntu osmium-tool 1.11.1-1build2
@@ -115,3 +115,30 @@ python -B -m dataset.dongguan.seal verify
 审计证据，自身由回执绑定。临时工具和续传缓存不作交付。第二步从最终路径重新
 枚举、读全文件、核对字节及摘要，再核对回执。已写清单后阶段入口冻结，若仅缺
 回执，重入第一步会复核原清单并完成回执。若校验冲突，保留证据并排查，修正另开批次。
+
+## 横沥三月独立日仿真
+
+运行环境为 CPU2 交互 Bash 和上面的临时工具。数据使用 CC BY 4.0 UrbanLPR
+（Qi、Rao、Wu，Measurement 118339），道路 © OpenStreetMap contributors，ODbL 1.0。
+来源始终为 `20261229T1122Z`，不得将新批号传给静态整理入口。
+从工作树根启动，以下批号用于本批恢复，新实验另取未使用的 UTC 批号。
+
+```bash
+umask 027
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=20261229T1254Z
+old="$TRAFFICFLOW_TMP_ROOT/trafficflow/tasks/dongguan-20261229T1122Z"
+export PATH="$old/osm/usr/bin:$PATH" PYTHONPATH="$old/arrow:$SUMO_HOME/tools"
+export TMPDIR="$TRAFFICFLOW_DATA_ROOT/dongguan/audits/sumo_fcd/$TRAFFICFLOW_BATCH_ID"
+export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export OSMIUM_POOL_THREADS=4 PYTHONHASHSEED=42
+python -B -m dataset.dongguan.streets R1
+```
+
+`batch.py` 在新批次下记录工具、输入、任务清单和进度。用 `progress.jsonl`、
+各 try 的 request、子进程开始时钟、退出记录和清单恢复。每阶段只复用重新计算摘要
+一致的封存目录。新尝试单独编号。路网阶段从 PBF 提取研究框和完整 way，记录
+局部米制投影。保留相连的地面道路，省略独立快速过境系统、停车场和非机动车专用路。
+有向分幅用原方向，26 号附近缺标环岛按逆时针、南侧接入处理。按连接关系合并
+复合口和短边，不以空间近邻跨层连路。PlainXML 每轮重编后十进制普查外部车道。
+`geometry.json` 中 gate 是推断断面，沿路切口只分段。底图路口证据等级保持原值。
