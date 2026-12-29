@@ -42,3 +42,8 @@ python -B -m dataset.dongguan.observations summarize
 只在单日内对车辆 ID 去重计数。源表不变。保留 GB18030 可解码的车型表，另供 UTF-8 副本。
 缺文件阻止全量汇总，已读文件中没有记录的时段才写 0。检查未分配小时、日期偏差、
 空值和车型覆盖后再使用汇总。距离表两端均按原 ID 取值，不能据此确定直连。
+
+慢连接续传保留同一批次、同一 ETag 的前缀。其余范围按 8 MiB 分段，最多 6 个并发，
+在 `$TMPDIR/geofabrik-*` 内保存独立分片。仅接受 HTTPS 的 206 响应，并逐段检查
+ETag、Content-Range 和长度。中断后先核对进程、原前缀与分片记录，再重入
+`acquire geofabrik`。在原位按序补齐并核对各段摘要，不替换已有原件。

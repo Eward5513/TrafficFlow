@@ -1,10 +1,16 @@
 """Acquire the historical Geofabrik PBF and public source documentation only."""
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urljoin
+from urllib.request import Request, urlopen
 
 from .common import (AUDIT, BATCH, CHINA, PINS, RAW, REV, check, digest, event,
                      now, publish, read, safe, stage, temporary, write)
@@ -21,33 +27,98 @@ PAPER = "https://www.sciencedirect.com/science/article/pii/S0263224125016987"
 ODBL = "© OpenStreetMap contributors, ODbL 1.0 https://www.openstreetmap.org/copyright"
 
 
-def fetch(url, part, stage_name, *, pbf=False):
+def fetch(url, part, stage_name):
     # Headers stay in memory. Do not persist redirects, cookies or error bodies.
-    offset = safe(part).stat().st_size if part.exists() else 0
+    check(not safe(part).exists(), "Unexpected partial reference")
     cmd = ["curl", "-q", "-fsL", "--proto", "=https", "--proto-redir", "=https",
            "--connect-timeout", "30", "--speed-time", "90", "--speed-limit", "1024",
-           "--max-time", "7200" if pbf else "90", "-D", "-", "-o", str(part)]
-    if pbf:
-        cmd.extend(["-H", "If-Match: " + ETAG, "-C", "-"])
-    else:
-        check(not offset, "Unexpected partial reference")
+           "--max-time", "90", "-D", "-", "-o", str(part)]
     run = subprocess.run(cmd + [url], stdout=subprocess.PIPE)
     headers = run.stdout.decode("latin1").replace("\r", "")
     codes = re.findall(r"^HTTP/\S+ (\d+)", headers, re.M)
     final = headers.rsplit("\nHTTP/", 1)[-1]
     fields = {key.lower(): val.strip() for key, val in
               re.findall("^([a-zA-Z-]+): *(.+)$", final, re.M)}
-    meta = dict(url=url, acquired_utc=now(), http=codes, curl_exit=run.returncode, offset=offset,
+    meta = dict(url=url, acquired_utc=now(), http=codes, curl_exit=run.returncode,
                 etag=fields.get("etag"), last_modified=fields.get("last-modified"),
                 content_range=fields.get("content-range"), length=fields.get("content-length"))
     event(stage_name, **meta)
-    if run.returncode or codes[-1:] != (["206"] if offset else ["200"]):
+    if run.returncode or codes[-1:] != ["200"]:
         raise OSError(f"curl {run.returncode}, HTTP {codes[-1:]}")
-    if pbf:
-        check(fields.get("etag") == ETAG and (not offset or
-              meta["content_range"] == f"bytes {offset}-{SIZE-1}/{SIZE}"), "Different PBF version/range")
-        check(part.stat().st_size == SIZE, "PBF length")
     return meta
+
+
+def range_get(job):
+    """One disjoint interval. Validate the response before appending any bytes."""
+    path, start, end = job
+    pos = start + (safe(path).stat().st_size if path.exists() else 0)
+    check(start <= pos <= end, "Invalid range cache")
+    while pos < end:
+        before = pos
+        req = Request(URL, headers={"Range": f"bytes={pos}-{end-1}", "If-Match": ETAG,
+                                    "Accept-Encoding": "identity"})
+        try:
+            with urlopen(req, timeout=60) as stream:
+                check(stream.url == URL and stream.status == 206 and stream.headers["ETag"] == ETAG
+                      and stream.headers["Content-Range"] == f"bytes {pos}-{end-1}/{SIZE}"
+                      and int(stream.headers["Content-Length"]) == end-pos,
+                      "Check HTTP status, ETag and Content-Range")
+                event("geofabrik", response=206, etag=ETAG, start=pos, stop=end)
+                since, initial = time.monotonic(), pos
+                with safe(path).open("ab") as dst:
+                    while pos < end:
+                        data = stream.read(min(65536, end-pos))
+                        if not data:
+                            raise OSError("Truncated response")
+                        dst.write(data)
+                        pos += len(data)
+                        elapsed = time.monotonic()-since
+                        if elapsed > 60 and pos-initial < elapsed*50000 and pos < end:
+                            event("geofabrik", slow_resume=pos, stop=end)
+                            break
+                    dst.flush()
+                    os.fsync(dst.fileno())
+        except HTTPError:
+            raise
+        except OSError as e:
+            event("geofabrik", interrupted=pos, stop=end, reason=type(e).__name__)
+            if pos == before or pos != safe(path).stat().st_size + start:
+                raise
+            time.sleep(5)
+    info = digest(path)
+    check(info["bytes"] == end-start, "Range size")
+    event("geofabrik", complete_range=start, stop=end, **info)
+    return dict(start=start, stop=end, **info)
+
+
+def ranges(part):
+    scratch = safe(Path(os.environ["TMPDIR"]) / f"geofabrik-{BATCH}-{ETAG[1:-1]}")
+    scratch.mkdir(exist_ok=True)
+    check(scratch.stat().st_dev == part.parent.stat().st_dev, "Scratch must be on data disk")
+    # Retain the prefix downloaded with the same If-Match by the first transfer.
+    ledger = scratch / "prefix.json"
+    if not ledger.exists():
+        if not part.exists():
+            part.touch(exist_ok=False)
+        write(ledger, dict(etag=ETAG, url=URL, **digest(part)))
+    prefix = read(ledger)
+    check(prefix["etag"] == ETAG and prefix["url"] == URL, "Wrong transfer")
+    block = 8 * 1024**2
+    jobs = [(scratch / str(a), a, min(a+block, SIZE)) for a in range(prefix["bytes"], SIZE, block)]
+    event("geofabrik", prefix=prefix, chunks=len(jobs), concurrency=6)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        records = list(pool.map(range_get, jobs))
+    write(AUDIT / "ranges.json", dict(prefix=prefix, ranges=records))
+    with part.open("r+b") as dst:
+        check(hashlib.sha256(dst.read(prefix["bytes"])).hexdigest() == prefix["sha256"], "Prefix changed")
+        for (path, start, end), info in zip(jobs, records):
+            data = path.read_bytes()
+            check(hashlib.sha256(data).hexdigest() == info["sha256"] and dst.tell() == start, "Bad block")
+            previous = dst.read(end-start)
+            check(data.startswith(previous), "Assembly conflict")
+            dst.write(data[len(previous):])
+        dst.flush()
+        os.fsync(dst.fileno())
 
 
 def document(name, url, license_name, validate, group="references"):
@@ -111,7 +182,7 @@ def geofabrik():
     source = CHINA if CHINA.exists() else part
     status = "reused" if source == CHINA else "downloaded"
     if source == part and (not part.exists() or part.stat().st_size < SIZE):
-        fetch(URL, part, "geofabrik", pbf=True)
+        ranges(part)
     check(source.stat().st_size == SIZE, "Geofabrik length mismatch")
     with source.open("rb") as f:
         check(b"OSMHeader" in f.read(64), "Invalid PBF header")
