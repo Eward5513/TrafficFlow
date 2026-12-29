@@ -34,6 +34,9 @@ def fetch(url, part, stage_name):
     cmd = ["curl", "-q", "-fsL", "--proto", "=https", "--proto-redir", "=https",
            "--connect-timeout", "60", "--speed-time", "90", "--speed-limit", "1024",
            "--max-time", "90", "-D", "-", "-o", str(part)]
+    if url.startswith("https://overpass-api.de/api/"):
+        cmd.extend(["--user-agent", "TrafficFlow-Dongguan/1.0 (one-time academic road-name comparison)",
+                    "-H", "Accept: application/json"])
     run = subprocess.run(cmd + [url], stdout=subprocess.PIPE)
     headers = run.stdout.decode("latin1").replace("\r", "")
     codes = re.findall(r"^HTTP/\S+ (\d+)", headers, re.M)
