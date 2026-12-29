@@ -84,7 +84,10 @@ def extract(folder, fds):
                     lights.add(key)
         elif e.tag == "way" and "highway" in t:
             h = t["highway"]
-            if (h.removesuffix("_link") in CLASSES and t.get("area") != "yes"
+            if key in {"434713024", "795680249", "795680310", "795679937"}:
+                # Redundant crescent at 10 and parallel local frontages at 17.
+                excluded["local_frontage"] += 1
+            elif (h.removesuffix("_link") in CLASSES and t.get("area") != "yes"
                 and t.get("motor_vehicle", t.get("access")) not in ("private", "no")):
                 ways[key] = (t, [n.get("ref") for n in e.findall("nd")])
             else:
@@ -199,7 +202,8 @@ def movements(x, turns, by, con):
     m = e["lanes"]
     angles = [(rotation(e["in"],by[y]["out"]),y) for y in turns
               if by[y]["b"] != e["a"] and (e["way"],by[y]["way"]) not in
-              {("254641431","795679904"),("830749622","830749621"),("150352146","830749622")}]
+              {("254641431","795679904"), ("254641431","228364808"),
+               ("830749622","830749621"),("150352146","830749622")}]
     valid = sorted((a,y) for a,y in angles if abs(a)<145)
     if not valid:
         return
@@ -235,6 +239,11 @@ def build(folder, fds):
             merges.append(dict(a=u,b=v,reason=why,edge=e["id"]))
     for step in range(24):
         if step == 1:
+            # 28-20-2 and 2-20-5 repeatedly observed in both directions. The
+            # crossing inferred here is at grade on two sides of the same road.
+            med = sorted(n for n,v in marks.items() if "20" in v)
+            require(len(med)==2 and dist(*[nodes[n] for n in med])<35, med)
+            join(dict(geom=med,id="median20"), "T intersection opening at 20")
             for e in roads:
                 if e["metres"] < 42 and e["way"] != RING and e["layer"]=="0":
                     join(e,"connected junction or median")
@@ -315,12 +324,15 @@ def build(folder, fds):
                            node_hypotheses=SITES[s]["node_hypotheses"], fitted=fitted(s))
     write(folder/"geometry.json",dict(roads=by, sites=selected, signals=signals, merges=merges,
           compiles=[{k:v for k,v in c.items() if k!="short"} for c in scans], final=sub.name))
+    from .topology import Graph
+    compiled = Graph(sub/"base.net.xml", read(folder/"geometry.json"))
+    write(folder/"topology.json",compiled.stats)
     return sub/"base.net.xml"
 
 
 def geometry(rev, fd):
     from .batch import A, PIN, stage, sources, tools
-    return stage(A/rev/"streets", dict(source=PIN, implementation=sources("streets.py"),
+    return stage(A/rev/"streets", dict(source=PIN, implementation=sources("streets.py","topology.py"),
                  tools=tools()), lambda f: build(f,(fd,)))
 
 
