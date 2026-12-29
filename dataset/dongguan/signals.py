@@ -26,9 +26,35 @@ RETIMED = {
 }
 
 
+def peak_plan(site,base,normal,peak,period,prefix,repeats,offset):
+    """Switch on cycle boundaries. A local day always starts with the base program."""
+    def seconds(plan):
+        return sum(d+4+r for d,_,r in plan)
+    require(seconds(normal)==base and seconds(peak)==period,site)
+    spare,rest = divmod(86400-period*repeats,base)
+    require(not rest and 0<prefix<spare,site)
+    start = prefix*base+offset
+    plan = normal*prefix+peak*repeats+normal*(spare-prefix)
+    require(seconds(plan)==86400,site)
+    return plan,dict(site=site,period=base,peak_start=start,peak_end=start+period*repeats,
+                     peak_period=period,peak_groups=[(d,sorted(group),r) for d,group,r in peak])
+
+
 def retime(g,key,groups,offset):
     """Use one identical fixed-time plan on every date. No run-time demand adaptation."""
     links = g.ctrl[key]
+    if key=="4830358348":
+        # Between sites 23 and 1, each lane serving straight and left movements
+        # had to wait for separate signals. Release all turns of one approach
+        # together. Give the opposite right extra time with the side street,
+        # then hold it during the protected left into the same outbound road.
+        require([d for d,_,_ in groups]==[28,25,15,8] and links[3][:2]==(
+                "h59604031_7f","h490857863_1f") and links[9][1]==links[3][1],key)
+        arms = [set(range(i,j)) for i,j in [(4,9),(9,13),(0,4),(13,18)]]
+        require(all(len({links[k][0] for k in arm})==1 for arm in arms),key)
+        arms[0].add(9)
+        evening = [(d,group,2) for d,group in zip((32,25,35,16),arms)]
+        return peak_plan("23 to 1",100,groups,evening,132,558,150,offset)
     if key in RETIMED:
         site,durations,markers,hold = RETIMED[key]
         require(len(groups)==len(durations) and all(j in group for j,(_,group,_) in zip(markers,groups)),key)
@@ -41,6 +67,14 @@ def retime(g,key,groups,offset):
                                        for h in held),key)
             clearance = 4 if site in {"15","23"} and i==len(groups)-1 else red
             revised.append((durations[i],group-held,clearance))
+        if site=="10":
+            # The short approach has its largest platoon in the morning.
+            # Keep the R8 evening allocation. In the morning give this approach
+            # more through green and separate the converging turns (0 and 13).
+            require(links[13][1]==links[0][1] and {0,13}<=groups[2][1],key)
+            morning = [(d,group-({0} if i==2 else set()),red)
+                       for i,(d,(_,group,red)) in enumerate(zip((50,33,23,14),groups))]
+            return peak_plan(site,153,revised,morning,144,156,73,offset)
         return revised,dict(site=site,greens=durations,held={k:sorted(v) for k,v in hold.items()})
     if key!="4830357258":
         return groups,None
