@@ -80,3 +80,14 @@ ETag、Content-Range 和长度。中断后先核对进程、原前缀与分片�
 取有名道路，2023 年 3 月和后期标签分开，只作对照。另查地方交通报道与镇域范围。
 无过车记录、编号图、拟合点或 OSM 节点上传。访问失败或正文不可读时查看
 `supplement.jsonl`，不得从改造消息推定当月配时。
+
+复核原图和分区叠图，在本批 `registration/review.csv` 按编号填入
+`intersection_id,status,nodes,reason`。同一候选组的节点用空格，互斥假设用竖线，
+未定位留空。两期路名已下载时执行 `python -B -m dataset.dongguan.locate`。
+`intersection_locations.csv` 中已确认限于底图交叉口。要求有可辨认的三臂或更多、
+形状和相对位置唯一，另检查最近组内点 ≤20 m、组内各点 ≤35 m、近点蓝线残差中位数
+<10 m、至少八成在 30 m 内、无表距比拟合直线短 50 m 及以上的矛盾。这些是本批
+人工复核的保守筛选条件，不能自动升级候选。节点均值仅用于地图标注，不修改拓扑。
+`estimated_*` 仅为像素拟合搜索点。`registration/nearby.csv` 逐节点留存坐标和方位，
+`street_evidence.csv` 保存 35 m 内街道或锚点关联道路。路名栏仅列与所选节点同 ID
+且节点位移不超过 20 m 的相接道路名称，空白代表无该项证据。后期标签不能回填历史。
