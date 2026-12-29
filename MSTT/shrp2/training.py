@@ -188,7 +188,8 @@ def fit(run):
     return history, choices
 
 
-def train_and_score(cfg, *, scene_cache=None, phase=lambda stage, epoch: None, code=None):
+def train_and_score(cfg, *, scene_cache=None, phase=lambda stage, epoch: None, code=None,
+                    checkpoint_residuals=False):
     d = work(cfg)
     config_path = d/"resolved_config.json"
     if config_path.exists():
@@ -201,7 +202,7 @@ def train_and_score(cfg, *, scene_cache=None, phase=lambda stage, epoch: None, c
     if cfg["model_name"] == "MSTT":
         torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = cfg["allow_tf32"]
     torch.cuda.reset_peak_memory_stats()
-    run = build(cfg, d, cache() if scene_cache is None else scene_cache)
+    run = build(cfg, d, cache() if scene_cache is None else scene_cache, checkpoint_residuals=checkpoint_residuals)
     run.phase = phase
     run.code = code or head()
     if scene_cache is None:

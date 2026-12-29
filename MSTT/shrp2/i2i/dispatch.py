@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -167,6 +168,8 @@ def launch(plan, states, children, job, uid, prior):
             fcntl.flock(guard,fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = runtime.runtime_env(task_id=run)
             env.update(CUDA_VISIBLE_DEVICES=uid, SHRP2_PHYSICAL_INDEX=a["index"])
+            if job["model_name"]=="MSTT":
+                env["PYTORCH_CUDA_ALLOC_CONF"] = policy["signature"]["allocator"]
             try:
                 proc = subprocess.Popen(cmd,cwd=dr.code_root(),env=env,stdin=subprocess.DEVNULL,
                                         stdout=out,stderr=subprocess.STDOUT,start_new_session=True,
@@ -224,7 +227,14 @@ def worker(run, fd, token):
     if {p:t for p,t in row["ticks"].items() if p != pid} != policy["ticks"]:
         return devices.RETRY
     with devices.watch(dict(a,policy=policy),folder) as phase:
-        train_and_score(job,scene_cache=cache(),phase=phase,code=a["code"])
+        if job["model_name"]=="MSTT":
+            require(os.environ["PYTORCH_CUDA_ALLOC_CONF"]==policy["signature"]["allocator"],"allocator")
+            directory = work(job)
+            if not (directory/"last_checkpoint.pt").exists() and (directory/"monitoring").exists():
+                # Preserve the interrupted init probes without duplicating them in the new monitor.
+                (directory/"monitoring").rename(folder/"prior_uncommitted_monitoring")
+        train_and_score(job,scene_cache=cache(),phase=phase,code=a["code"],
+                        checkpoint_residuals=policy["signature"].get("checkpoint_residuals",False))
     return 0
 
 
@@ -312,7 +322,7 @@ def capacity():
             and os.statvfs(root).f_favail > 20000)
 
 
-def loop(plan, pool, readers):
+def loop(plan, pool, readers, stop):
     from .audit import individual, joint
     jobs = {j["run_id"]:j for j in plan["jobs"]}
     path = journal()/"state.json"
@@ -351,7 +361,7 @@ def loop(plan, pool, readers):
             if phase == "queued" and capacity():
                 key = (j["dataset_id"],j["input_type"],j["target_type"])
                 if key not in prep:
-                    prep[key] = readers.submit(inputs.prepare,cache(),j)
+                    prep[key] = readers.submit(inputs.prepare,cache(),j,stop)
                 if prep[key].done():
                     prep[key].result()
                     state["phase"] = "ready"
@@ -424,7 +434,11 @@ def main():
         try:
             plan = freeze(mode)
             with ThreadPoolExecutor(max_workers=2) as pool, ThreadPoolExecutor(max_workers=2) as readers:
-                loop(plan,pool,readers)
+                stop = threading.Event()
+                try:
+                    loop(plan,pool,readers,stop)
+                finally:
+                    stop.set()
         except BaseException as exc:
             traceback.print_exc()
             log("failure",code=idx.head(),error=repr(exc))

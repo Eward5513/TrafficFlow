@@ -214,10 +214,12 @@ def cached_scene(cache, cfg, seed, split, day, *, create):
     return data, info
 
 
-def prepare(cache, cfg):
+def prepare(cache, cfg, stop=None):
     for split in ("train", "validation"):
         for seed in ([42] if split == "train" else p.SEEDS):
             for day in p.SPLITS[split]:
+                if stop is not None and stop.is_set():
+                    return
                 cached_scene(cache, cfg, seed, split, day, create=True)
 
 

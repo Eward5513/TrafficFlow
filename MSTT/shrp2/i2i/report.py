@@ -88,7 +88,8 @@ def narrative(stats,qc,states):
               "保留零值、尾批和负预测。验证与测试先按车辆抽样 42–46 各自评分。跨频在相同抽样内等权后计算均值和样本标准差（ddof=1）。"
               "相对改善用汇总后均值计算。WAPE 为绝对误差和除以真值绝对值和的百分比，分母为零单列。","",
               "TimeE-6 接收抽样四态及退出片有效经过的均速、计数，用投影后四态 MAE 加 0.5 倍投影前四态 MAE，"
-              "批量 16，100 轮，保留按训练目标选出的副权重。两条基线只使用单通道观测流入并重建全量流入。"
+              "批量 16，100 轮，保留按训练目标选出的副权重。三个残差分支按原整批重算激活，首批核对归一化、Dropout 输出与随机状态。"
+              "两条基线只使用单通道观测流入并重建全量流入。"
               "STAEformer 用未掩码 Huber，微批 3 累积到 6，全局注意力只分查询，最多 300 轮，耐心 20。"
               "STID 用未掩码 MAE，批量 64，100 轮。主权重均为五采样验证流入 MAE 均值最小的最早轮，严格回载并复核后开放测试。","",
               "比较限于三种完整方案，输入信号、联合监督、架构和守恒投影同时有差异，无法从中识别单项贡献。"
@@ -111,6 +112,14 @@ def narrative(stats,qc,states):
               f"锁争用 {gpu['contention']} 次，等待或锁内变忙记录 {gpu['waits']} 条。",""]
     for k,title in (("sharing","共卡"),("retreats","退让"),("retries","重派")):
         lines.append(f"- {title} {len(gpu[k])} 次，记录为 "+("、".join(gpu[k]) or "无"))
+    for s in states.values():
+        for a in s["attempts"]:
+            if a.get("retreat"):
+                lines.append(f"  - {a['token']} 在物理卡 {a['index']} 触发保护，原因 {a['retreat']}。")
+    if states[BATCH+"_01"]["attempts"][0].get("retreat")=="insufficient remaining budget":
+        lines += ["", "30min TimeE 首次在空卡训练时达到显存保护线，完成首轮前退让。"
+                  "暂停新派发后启用可扩展显存段和残差分支重算，未降低安全余量，未调整训练协议。"
+                  "其余存活任务保持原身份，按共享锁和进程启动时钟接回。",""]
     lines.append(f"- 中断或故障记录 {len(gpu['failures'])} 次，已验收全部 12 项。")
     for e in gpu["failures"]:
         lines.append(f"  - {e['time']} {e['code']}，{e['error'][:220]}")

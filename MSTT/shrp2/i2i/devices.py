@@ -74,7 +74,8 @@ def log(path, **entry):
 
 
 def signature(job, model):
-    return dict(model=model, family=job["model_name"], roads=job["num_nodes"], traffic=job["input_channels"],
+    extra = dict(checkpoint_residuals=True, allocator="expandable_segments:True") if job["model_name"]=="MSTT" else {}
+    return dict(**extra, model=model, family=job["model_name"], roads=job["num_nodes"], traffic=job["input_channels"],
                 outputs=job["target_channels"], precision=job["precision"], train=job["batch_size"],
                 micro=job.get("train_microbatch",job["batch_size"]), evaluation=job["eval_microbatch"],
                 spatial=job.get("spatial_chunk_size"), query=job.get("global_query_chunk"),

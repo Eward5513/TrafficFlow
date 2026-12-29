@@ -32,6 +32,7 @@ class MSTTBlock(nn.Module):
         self.ffn_norm = nn.RMSNorm(d_model, eps=norm_eps)
         self.ffn = ffn
         self.dropout = nn.Dropout(dropout)
+        self.checkpoint_residuals = False
 
     def spatial_residual(self, hidden: torch.Tensor, *, probe=None) -> torch.Tensor:
         temporal_in = self.temporal_norm(hidden)
@@ -42,6 +43,18 @@ class MSTTBlock(nn.Module):
         return hidden + self.dropout(self.spatial(spatial_in))
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
+        if self.checkpoint_residuals and self.training and torch.is_grad_enabled():
+            from torch.utils.checkpoint import checkpoint
+
+            def residual(x, norm, layer):
+                return x + self.dropout(layer(norm(x)))
+
+            # Keep full batch, RNG streams and the spatial layer's own SDPA chunks.
+            # Pass the modules explicitly so backward cannot close over a later layer.
+            for norm, layer in ((self.temporal_norm, self.temporal),
+                                (self.spatial_norm, self.spatial), (self.ffn_norm, self.ffn)):
+                hidden = checkpoint(residual, hidden, norm, layer, use_reentrant=False, preserve_rng_state=True)
+            return hidden
         hidden = self.spatial_residual(hidden)
         hidden = hidden + self.dropout(self.ffn(self.ffn_norm(hidden)))
         return hidden

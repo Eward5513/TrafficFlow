@@ -20,6 +20,8 @@ python -B -u -m MSTT.shrp2.i2i resume
 
 使用 chicago_1000_v1/g01 的 p5_p15。按 30min、1h、2h、day 编号，每频依次为
 TimeE-6 AllSpC2All、STAEformer I2I、STID I2I。保留 TimeE 全局分块、重算、守恒和完整监控。
+GPU4 上的 TimeE 另启用可扩展显存段和三个残差分支的激活重算，保留整批 16 窗。
+真实首批核对 RMSNorm 与 Dropout 的前向和反向重算摘要及随机状态。执行策略随准入证据保存。
 基线通过 read_scene 只取流入，附加 TOD 和常量星期后分别投影 3 列和 36 列，均输出一列。
 STAEformer 保持全局键值与原始缩放，查询块 1024，两个微批 3 累积为 6。
 三种方案各按五采样验证流入 MAE 均值最小的最早轮选主权重。通过回载复核后逐项开放测试。

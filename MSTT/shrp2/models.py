@@ -57,7 +57,7 @@ def open_draw(run, split, seed):
     return loader
 
 
-def build(cfg, directory, cache):
+def build(cfg, directory, cache, *, checkpoint_residuals=False):
     run = SimpleNamespace(config=cfg, run_dir=directory, cache=cache, draws={}, datasets={}, loaders={},
                           data_root=Path(cfg["data_root"]), task=task_spec(cfg["task"]), rate=KEY,
                           channel_names=cfg["target_channels"], device=torch.device("cuda:0"), num_nodes=N)
@@ -82,6 +82,7 @@ def build(cfg, directory, cache):
                            state_normalization_sha256=cfg["hashes"]["state"])
         spec = trainer.model_config(cfg, run.task)
         model = trainer.MSTT(spec, graph, target_mean=mean, target_std=std, isolate_aux_rng=cfg["isolate_aux_rng"])
+        model.blocks[0].checkpoint_residuals = checkpoint_residuals
         require(tuple(model.adaptive.adaptive_embedding.shape) == (12,N,32) and len(model.embedding.value_mlps) == 4
                 and hasattr(model.embedding, "auxiliary_gate") == (run.task.in_channels == 6), "TimeE dimensions")
         run.criterion = trainer.RawScaleLoss(mean, std, kind=cfg["loss"]).to(run.device)
@@ -143,6 +144,31 @@ def baseline(run, batch):
 def parts(batch, size):
     for start in range(0, len(batch["x"]), size):
         yield {k:v[start:start+size].cuda() for k,v in batch.items()}
+
+
+def check_recomputation(block, stack, trace):
+    """Compare the real first forward with backward replay, without another training pass."""
+    from torch.utils.checkpoint import set_checkpoint_early_stop
+    stack.enter_context(set_checkpoint_early_stop(False))
+    norms, drops = [], []
+
+    def observe(rows):
+        def capture(layer, args, value):
+            rows.append(dict(output=digest(value.detach().cpu().numpy()),
+                             cuda=digest(torch.cuda.get_rng_state().numpy()), cpu=digest(torch.get_rng_state().numpy())))
+        return capture
+
+    def done():
+        require(len(norms)==len(drops)==6 and norms[:3]==norms[3:][::-1] and drops[:3]==drops[3:][::-1],
+                ("residual recomputation",norms,drops))
+        require(drops[2]["cuda"] == digest(torch.cuda.get_rng_state().numpy()), "dropout RNG drift")
+        trace["residual_replay"] = dict(norms=norms,dropout=drops,bitwise_equal=True)
+
+    for norm in (block.temporal_norm,block.spatial_norm,block.ffn_norm):
+        require(isinstance(norm,torch.nn.RMSNorm) and not list(norm.buffers()), "stateful normalization")
+        stack.enter_context(norm.register_forward_hook(observe(norms)))
+    stack.enter_context(block.dropout.register_forward_hook(observe(drops)))
+    return done
 
 
 def install_checks(run, b, stack, trace):
@@ -258,8 +284,13 @@ def train_epoch(run, epoch):
             if first:
                 install_checks(run, batch, stack, trace)
             if run.timee:
+                replay = first and run.model.blocks[0].checkpoint_residuals
+                if replay:
+                    check = check_recomputation(run.model.blocks[0],stack,trace)
                 loss, norm = trainer.train_step(run, run.model, batch, run.optimizer, run.scaler,
                         amp="none", clip=run.config["clip_grad_norm"], epoch=epoch, monitor=run.monitor, step_index=step)
+                if replay:
+                    check()
                 require(np.isfinite(norm), "gradient norm")
                 for k,v in run.last_train_components.items():
                     components[k] = components.get(k, 0.) + v*len(batch["x"])

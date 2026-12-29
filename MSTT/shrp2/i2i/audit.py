@@ -88,6 +88,8 @@ def inspect_run(job, receipt, folder):
         require(first["projected_from"] == [b,12,N,3] and first["physical"] == first["output"]
                 and first["checked"] == b and first["projection_check"]["max_abs"] == 0
                 and first["projection_weight"][1] == (3 if job["arm"]=="STAEformer" else 36), "I2I projection")
+    else:
+        require(first["residual_replay"]["bitwise_equal"],"TimeE recomputation")
     tail = 378%job["eval_batch_size"] or job["eval_batch_size"]
     require(all(v["tail"] == tail and (width==4 or v["inflow_mae"] == v["mae"])
                 for h in history for v in h["validation"]["per_seed"].values()), "tail or width")
