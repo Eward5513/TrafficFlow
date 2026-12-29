@@ -32,7 +32,7 @@ def fetch(url, part, stage_name):
     # Headers stay in memory. Do not persist redirects, cookies or error bodies.
     check(not safe(part).exists(), "Unexpected partial reference")
     cmd = ["curl", "-q", "-fsL", "--proto", "=https", "--proto-redir", "=https",
-           "--connect-timeout", "30", "--speed-time", "90", "--speed-limit", "1024",
+           "--connect-timeout", "60", "--speed-time", "90", "--speed-limit", "1024",
            "--max-time", "90", "-D", "-", "-o", str(part)]
     run = subprocess.run(cmd + [url], stdout=subprocess.PIPE)
     headers = run.stdout.decode("latin1").replace("\r", "")
@@ -153,8 +153,8 @@ def references():
          lambda b: json.loads(b)["message"]["DOI"] == DOI),
         ("openalex.json", "https://api.openalex.org/works/https://doi.org/" + DOI,
          "OpenAlex, CC0 metadata", lambda b: json.loads(b)["doi"].endswith(DOI)),
-        ("article.xml", "https://api.elsevier.com/content/article/PII:S0263224125016987?httpAccept=text/xml",
-         "Elsevier, for source verification only", lambda b: b"Hengli" in b and b"UrbanLPR" in b
+        ("publisher_metadata.xml", "https://api.elsevier.com/content/article/PII:S0263224125016987?httpAccept=text/xml",
+         "Elsevier, for source verification only", lambda b: DOI.encode() in b
          and b"full-text-retrieval-response" in b),
         ("dongguan.html", CITY_PAGE, "东莞市自然资源局，未标开放许可", lambda b: matches(b, "113°31")),
         ("hengli.html", TOWN_PAGE, "东莞市政府，未标开放许可", lambda b: matches(b, "横沥镇")),
