@@ -218,6 +218,10 @@ def resources(plan,lines):
         folder = workers/task["attempt"]
         if (folder/"driver_peak.json").exists():
             peaks.append(read(folder/"driver_peak.json"))
+        elif task.get("retreated") and (folder/"retreat.json").exists():
+            recorded = read(folder/"retreat.json").get("peak")
+            if isinstance(recorded,dict):
+                peaks.append(recorded)
     released = []
     for case in plan["cases"].values():
         for job in case["jobs"].values():
@@ -229,7 +233,7 @@ def resources(plan,lines):
             released.append(dict(run_id=job["run_id"],selected=ready["finished"],verified=ready["verified"],
                                  released=ack["released"],seconds=ack["released"]-ready["finished"],
                                  bytes=ack["bytes"],published=published["time"],snapshot=ready["receipt"],
-                                 archive=published["receipt"]))
+                                 archive=published["receipt"],interrupted_writes=ready.get("interrupted_writes",{})))
     root = product(plan,"test")
     immutable(root/"transfers.json",released)
     counts = Counter(t["stage"] for t in exits if t["exit"]==0)
@@ -258,6 +262,13 @@ def resources(plan,lines):
         f"本地工作区采样峰值 {scratch['peak']} 字节，最小可用 {scratch['minimum_free']} 字节。"
         f"失败记录 {len(faults)} 条，见 controller/control/failures。"
         f"关联修复提交为 {', '.join(repairs) or '无'}。"])
+    for run in released:
+        for name,entry in run["interrupted_writes"].items():
+            lines.extend(["",f"作业 `{run['run_id']}` 的尝试 `{entry['attempt']}` 在写监控表时退避。"
+                          f"转存检查隔离了临时文件 `{name}`。按进程、时刻及 {entry['rows']} 行监控键核实后，"
+                          f"原样纳入训练快照，选轮至释放用时 {run['seconds']:.1f} 秒。"
+                          "恢复后监控器的步计数从头记录，训练从已提交断点续接。"
+                          "正式监控取恢复后的完整表，临时表只留作故障证据。"])
 
 
 def generalization(plan):

@@ -1,6 +1,7 @@
 """Move authority to a verified training snapshot before releasing its local copy."""
 from __future__ import annotations
 
+import csv
 import json
 import os
 from pathlib import Path
@@ -91,7 +92,59 @@ def check_training(root, plan, case, info, job):
     return provenance["selection"]
 
 
-def inventory(local, task, logs):
+def interrupted_lags(plan, task, local, name):
+    """Recognize an abandoned atomic lag-table write only at a documented worker retreat."""
+    from MSTT.update_monitor import LAG_FIELDS, MOMENT_LAGS_CSV
+    from .devices import RETRY
+
+    require(re.fullmatch(r"monitoring/\."+re.escape(MOMENT_LAGS_CSV)+r"\.[a-z0-9_]{8}",name),
+            f"unknown {task['name']} file {name}")
+    path = ar.safe(local,name)
+    st = path.stat()
+    require(stat.S_IMODE(st.st_mode)==0o600 and st.st_ctime_ns==st.st_mtime_ns,path)
+    state = control(plan["batch"])
+    run = plan["cases"][task["case"]]["jobs"][task["role"]]["run_id"]
+    matches = []
+    for prior in read(state/"dispatch.json")["exits"]:
+        if not (prior["name"]==task["name"] and prior["signature"]==task["signature"]
+                and prior["exit"]==RETRY and prior["retreated"] and prior["ran"]
+                and prior["submitted"]<=st.st_mtime<=prior["ended"]):
+            continue
+        folder = state/"workers"/ar.component(prior["attempt"])
+        started = read(folder/"started.json")
+        exit_record = read(folder/"retreat.json")
+        check_fields(started,{k:prior[k] for k in ("name","attempt","process","uuid")},folder)
+        log = local/"worker_logs"/ar.component(prior["log"])
+        require(started["forward"]<=st.st_mtime and abs(exit_record["time"]-st.st_mtime)<=2
+                and log.is_file(),path)
+        epochs = re.findall(r"\bepoch=(\d+) ",log.read_text(encoding="utf-8"))
+        matches.append(dict(attempt=prior["attempt"],reason=exit_record["reason"],
+                            retreat=sha(folder/"retreat.json"),time=exit_record["time"],
+                            logged_epoch_index=int(epochs[-1]) if epochs else None))
+    require(len(matches)==1,f"unattributed monitoring write {path}")
+    # The interrupted epoch may have different process-local counters and rounding on replay.
+    # Require the same ordered keys throughout and byte-equivalent fields for every earlier epoch.
+    target = local/"monitoring"/MOMENT_LAGS_CSV
+    with path.open(encoding="utf-8",newline="") as saved, target.open(encoding="utf-8",newline="") as completed:
+        rows, final = csv.reader(saved,strict=True),csv.reader(completed,strict=True)
+        require(next(rows,None)==next(final,None)==list(LAG_FIELDS),path)
+        keys = LAG_FIELDS.index("optimizer_step_no")
+        epoch = LAG_FIELDS.index("epoch_index")
+        count, last, first_change = 0,-1,None
+        for row in rows:
+            current = next(final,None)
+            require(current and len(row)==len(current)==len(LAG_FIELDS) and row[0]==run
+                    and row[:keys]==current[:keys] and last<=int(row[epoch])<100,path)
+            last = int(row[epoch])
+            if row!=current and first_change is None:
+                first_change = last
+            count += 1
+        require(count and (first_change is None or (first_change==last and
+                matches[0]["logged_epoch_index"]==last-1)),path)
+    return dict(**matches[0],rows=count,last_epoch_index=last,sha256=sha(path),bytes=st.st_size)
+
+
+def inventory(plan, local, task, logs):
     """Reject foreign files even on the first attempt, before certifying a snapshot."""
     from MSTT import update_monitor
     expected = {"owner.json", "initialization.json", "optimizer.json", "input_normalization.json",
@@ -108,12 +161,14 @@ def inventory(local, task, logs):
                update_monitor.MOMENT_LAG_GROUPS_CSV}
     allowed = expected | {"monitoring/"+f for f in monitor} | {"worker_logs/"+p.name for p in logs}
     names = private_tree(local)
-    for name in names.keys()-allowed:
-        require(re.fullmatch(r"monitoring/channels/epoch_\d{3}\.npz",name), f"unknown {task['name']} file {name}")
+    interrupted = {}
+    for name in sorted(names.keys()-allowed):
+        if not re.fullmatch(r"monitoring/channels/epoch_\d{3}\.npz",name):
+            interrupted[name] = interrupted_lags(plan,task,local,name)
     for directory,_,_ in os.walk(local):
         require(str(Path(directory).relative_to(local)) in (".","monitoring","monitoring/channels","worker_logs"),
                 f"unknown role directory {directory}")
-    return names
+    return names,interrupted
 
 
 def private_tree(base, *, allow_empty=False):
@@ -231,7 +286,7 @@ def handoff(plan, task):
                     ar.atomic(copy,log.read_bytes())
                 require(sha(copy)==sha(log),copy)
             require(any((local/"worker_logs").glob("*.log")), "missing worker log")
-            initial = inventory(local,task,logs)
+            initial,interrupted = inventory(plan,local,task,logs)
             winners = check_training(local,plan,case,info,job)
             identity = binding(plan,case,job)
             workspace.check(plan)
@@ -240,7 +295,7 @@ def handoff(plan, task):
             require(check_training(dest,plan,case,info,job)==winners,"CPU2 selection mismatch")
             immutable(accepted,dict(identity=identity,receipt=receipt,selection=ticket["selection"],
                       finished=ticket["finished"],verified=time.time(),local=str(local),members=initial,
-                      winners=winners["winners"]))
+                      winners=winners["winners"],interrupted_writes=interrupted))
         ready = read(accepted)
         require(ready["selection"]==ticket["selection"] and ready["local"]==str(local), "wrong receipt")
         source = resolve(plan,case,job,clean=False,full=True)
@@ -249,6 +304,8 @@ def handoff(plan, task):
         authority = dict(path=str(source),accepted=sha(accepted))
         immutable(state/"sources"/(run+".json"),authority)
         files = read(ar.cpu_root()/ready["receipt"]["receipt"])["files"]
+        for name,entry in ready.get("interrupted_writes",{}).items():
+            require(files[name]=={k:entry[k] for k in ("sha256","bytes")},name)
         require(ready["members"].keys()==files.keys() and len(files)==ready["receipt"]["files"]
                 and sum(v["bytes"] for v in files.values())==ready["receipt"]["bytes"], "receipt size")
         if not released.exists():
