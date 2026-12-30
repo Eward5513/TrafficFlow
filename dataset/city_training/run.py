@@ -63,6 +63,10 @@ def update_index(city, stage, status):
     ix = [i for i, line in enumerate(lines) if marker in line]
     require(len(ix) <= 1, marker)
     if ix:
+        # A read-only resume must not downgrade an already delivered batch.
+        if f"]({city}/{batch()}/report.md)" in lines[ix[0]] and (
+                status == "进行中" or ("新增 0 " in status and status.endswith("失败 0"))):
+            return
         lines[ix[0]] = row
     else:
         lines.insert(next(i for i, line in enumerate(lines) if line.startswith("|---"))+1, row)
@@ -100,10 +104,30 @@ def process(job):
     dest = step(*job)
     if dest.exists():
         seal = check_step(*job)
+        if stage == "archive":
+            # Earlier controllers returned the training receipt's digest twice.
+            # Preserve the affected control record. Reverify both original packages in place.
+            from .contract import official
+            result = seal["result"]
+            old = result["audit"]["receipt_sha256"]
+            if old == result["training"]["receipt_sha256"]:
+                require(not seal["files"] and old == sha(official(city)/"receipt.json")
+                        and old != sha(official(city, True)/"receipt.json")
+                        and result["audit"] == dict(load(official(city,True)/"receipt.json"),
+                                                   receipt_sha256=old), job)
+                previous = sha(dest/"seal.json")
+                prior = work()/city/"superseded"/previous
+                prior.parent.mkdir(exist_ok=True)
+                require(not prior.exists(), prior)
+                dest.rename(prior)
+                event("superseded", job=job, previous=previous, reason="audit receipt digest")
+    if dest.exists():
         if stage in ("publish", "archive"):
             from .release import verify
             kind = "receipt" if stage=="publish" else "audit"
             require(verify(city,stage=="archive")==seal["result"][kind], job)
+            if stage == "archive":
+                require(verify(city)==seal["result"]["training"], job)
         event("reused", job=job, previous=seal["code"])
         return "reused"
     attempt = work() / "attempts" / city / stage / f"{key}_{time.time_ns()}"

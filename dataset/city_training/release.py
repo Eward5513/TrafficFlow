@@ -71,8 +71,9 @@ def verify(city, audit=False, *, issue=False):
     stored = load(path)
     require(all(stored[k]==v for k,v in receipt.items()),path)
     if audit:
-        path = official(city)/"receipt.json"
-        require(load(base/"training_receipt.json")==dict(load(path),receipt_sha256=sha(path)),base)
+        training_path = official(city)/"receipt.json"
+        require(load(base/"training_receipt.json")==dict(load(training_path),
+                                                       receipt_sha256=sha(training_path)),base)
     else:
         require(load(base/"shared/units.json")==check_matrix(city,base),base)
     return dict(**stored,receipt_sha256=sha(path))
