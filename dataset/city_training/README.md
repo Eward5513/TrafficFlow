@@ -52,11 +52,21 @@ python -B -m dataset.city_training.run run --stages audit publish readback archi
 python -B -m dataset.city_training.run verify
 ```
 
+只有归档控制记录误用训练回执摘要时，重新执行
+`python -B -m dataset.city_training.run run --stages archive` 会先把有误的封存记录原样
+保存到本批控制目录的 `<city>/superseded/<旧检查记录摘要>/`，再核对两份正式清单和
+各自的回执。归档文件保持原位。其他校验不符需定位原因。
+
+完成后执行 `python -B -m dataset.city_training.delivery`。该入口核对所有任务和进程退出、
+正式目录文件集与两类回执，禁止读取器打开暂存区及本城包外的数据文件，再次解析全部日单元，
+按三个划分抽取固定和波动设置实读两种任务。两城均通过后生成本批两篇报告并更新其索引行。
+与既有报告冲突时停止写入。重入不更改已交付的相同报告。
+
 两种任务均使用 `$TRAFFICFLOW_DATA_ROOT/<city>/training_data`。以 `shared/units.csv`
 查到种子、设置、日期与窗口相对位置，任务清单为 `shared/AllSpC2All.json` 和
 `shared/I2I.json`。变量区间为 p5_p15、p5_p35、p10_p30，各 30min、1h、2h、day。
 固定档用 `fixed_uniform` 和 p10 或 p20。全部都有五个采样种子和三个 split。
-检查正式数据不需设置临时批次号。以下入口仅读取一个真实日期，不构造模型。
+读取单个正式日期不需设置批次号。以下入口仅读取一个真实日期，不构造模型。
 ```bash
 python -B -m dataset.city_training.reader dongguan fixed_uniform p20 46 validation 2023_03_18 I2I
 python -B -m dataset.city_training.reader tartu variable_30min_p10_p30 p10_p30 42 train 2023_06_01 AllSpC2All
