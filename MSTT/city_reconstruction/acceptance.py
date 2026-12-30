@@ -165,6 +165,8 @@ def publish(job):
         qc = validate(job,d)
         record(d/"qc.json",qc)
         attempts = scratch()/"attempts"/job["number"]
+        for prior in attempts.glob("*/before_first_checkpoint/initialization.json"):
+            require(read(prior) == read(d/"initialization.json"), "initialization changed on retry")
         shutil.copytree(attempts,d/"execution",dirs_exist_ok=True)
         commits = list(dict.fromkeys([r["code"] for r in read(d/"training_history.json")]+[qc["peak"]["code"]]))
         record(d/"run_metadata.json",dict(status="completed",batch=BATCH,run_id=job["run_id"],epochs=qc["epochs"],
@@ -187,5 +189,9 @@ def publish(job):
     item = delivery.training_event(job["result_rel"])
     item["audit_receipt"] = receipt
     item["scope"] = f"训练、严格回载、两划分各 5 采样与逐点复算通过 · {GEN}"
+    for release in sorted((path/"execution").glob("*/release.json")):
+        attempt = read(release)
+        if attempt["exit_code"] and attempt["actual"]:
+            item["scope"] += f" · 已恢复，原失败 {attempt['code']} 见 execution/{attempt['token']}"
     idx.update(item)
     record(done(job),dict(training=training,audit=receipt,job=job["number"],time=idx.timestamp()))

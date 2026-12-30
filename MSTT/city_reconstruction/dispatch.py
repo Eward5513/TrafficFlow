@@ -96,6 +96,21 @@ def check_claim(a,job):
             and not final(job).exists() and not (work(job)/"gpu_completed.json").exists(), "dispatch identity")
 
 
+def preserve_uncommitted_epoch(job):
+    """Isolate an interrupted first epoch so no monitor rows enter its retry."""
+    d = work(job)
+    if not (d/"resolved_config.json").is_file() or (d/"last_checkpoint.pt").exists():
+        return
+    require(read(d/"resolved_config.json") == job and not (d/"selection.json").exists()
+            and not (d/"training_history.json").exists(), "incompatible partial training")
+    prior = next(e for e in reversed(read(state_path())["events"]) if e["event"] == "release"
+                 and e["number"] == job["number"] and e["actual"] and e["exit_code"] not in (0,BUSY))
+    target = folder(prior)/"before_first_checkpoint"
+    require(prior["run_id"] == job["run_id"] and not target.exists()
+            and (target.parent/"release.json").is_file(), prior)
+    d.rename(target)
+
+
 def worker(number,token,device_fd,job_fd):
     state = read(state_path())
     a = state["active"][number]
@@ -118,6 +133,7 @@ def worker(number,token,device_fd,job_fd):
         if not gpu.empty(first):
             code = BUSY
             return code
+        preserve_uncommitted_epoch(job)
         gpu.check_device(uid)
         import torch
         last = gpu.probe(uid)[uid]

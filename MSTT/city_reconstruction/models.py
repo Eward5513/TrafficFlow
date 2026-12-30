@@ -90,6 +90,7 @@ def build(job, phase, code):
                            state_normalization_sha256=hashes["state_scaler_sha256"])
         model = trainer.MSTT(trainer.model_config(job,task), run.graph, target_mean=mean, target_std=std)
         model.blocks[0].checkpoint_residuals = job["checkpoint_residuals"]
+        model.blocks[0].temporal.pack_sequence_pairs = n * job["batch_size"] > 65535
         require(tuple(model.adaptive.adaptive_embedding.shape) == (12,n,32) and len(model.embedding.value_mlps) == 4
                 and model.embedding.auxiliary_gate is not None and model.io_gate is None and not model.routed
                 and not model.projection.joint_obs_lower_bound and trainer.selects_inflow_mae(task), "TimeE structure")
@@ -178,6 +179,10 @@ def checks(run, b, stack):
     before = {k:v.detach().clone() for k,v in m.named_parameters()}
     outputs = []
     if run.timee:
+        layout = m.blocks[0].temporal.sdpa_shape(size*n,12)
+        require(layout[0] <= 65535 and layout[0]*layout[1] == size*n*4 and layout[2:] == (12,24), layout)
+        evidence["temporal_sdpa_shape"] = list(layout)
+
         def clock(layer,args,out):
             slot,kind = args
             joint = 24*kind+slot//12

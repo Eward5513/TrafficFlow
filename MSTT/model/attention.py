@@ -70,6 +70,16 @@ class TemporalSelfAttention(nn.Module):
         self.k_norm = nn.RMSNorm(self.head_dim, eps=norm_eps) if use_qk_norm else None
         self.rope = RotaryEmbedding(self.head_dim, rope_base) if use_rope else None
         self.gate = AttentionOutputGate(d_model, self.inner_dim) if use_gated_attention else None
+        self.pack_sequence_pairs = False
+
+    def sdpa_shape(self, sequences: int, steps: int) -> tuple[int, ...]:
+        # CUDA efficient SDPA uses a grid dimension for the leading axis.
+        # Only independent sequence/head indices can be regrouped.
+        if self.pack_sequence_pairs and sequences > 65535:
+            if sequences % 2 or sequences // 2 > 65535:
+                raise ValueError(f"cannot pair {sequences} temporal sequences")
+            return sequences // 2, 2 * self.num_heads, steps, self.head_dim
+        return sequences, self.num_heads, steps, self.head_dim
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, steps, nodes, width = x.shape
@@ -80,6 +90,12 @@ class TemporalSelfAttention(nn.Module):
             k = self.k_norm(k)
         if self.rope is not None:
             q, k = self.rope(q, k)
+        original = q.shape
+        layout = self.sdpa_shape(batch * nodes, steps)
+        if layout != original:
+            # One dropout invocation, with the same flattened (sequence, head)
+            # order. Each softmax still has all T keys of exactly one road.
+            q, k, v = (tensor.reshape(layout) for tensor in (q, k, v))
         attention = F.scaled_dot_product_attention(
             q,
             k,
@@ -87,6 +103,8 @@ class TemporalSelfAttention(nn.Module):
             dropout_p=self.attention_dropout if self.training else 0.0,
             is_causal=False,
         )
+        if layout != original:
+            attention = attention.reshape(original)
         attention = attention.transpose(1, 2).reshape(batch * nodes, steps, self.inner_dim)
         if self.gate is not None:
             attention = self.gate(seq, attention)
