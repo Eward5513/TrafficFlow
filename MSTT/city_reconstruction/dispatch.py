@@ -1,0 +1,361 @@
+"""One local dispatcher. Its workers own both descriptors until process exit."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import time
+import traceback
+import uuid
+
+import data_root as dr
+import experiment_delivery as delivery
+import experiment_index as idx
+from experiment_archive import locked, read, record, require, sha, identifier
+import task_runtime as rt
+from . import devices as gpu
+from .protocol import (BATCH, BRANCH, CAP, MODULE, cache, final, group, local, matrix, mount, scratch, work)
+from .acceptance import done, publish
+from .inputs import prepare
+
+BUSY = 75
+ENTRY = "MSTT.city_reconstruction"
+
+
+def process(pid):
+    stat = Path("/proc",str(pid),"stat").read_text().rsplit(")",1)[1].split()
+    return dict(pid=pid,ticks=int(stat[19]),boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+
+
+def live(p):
+    try:
+        return p and process(p["pid"]) == p
+    except (FileNotFoundError,ProcessLookupError):
+        return False
+
+
+def folder(a):
+    return scratch()/"attempts"/a["number"]/a["token"]
+
+
+def task_lock(number):
+    return local()/(number+".lock")
+
+
+def state_path():
+    return local()/"state.json"
+
+
+def event(state,kind,**values):
+    gpu.check_limit(state["active"])
+    cards = {k:a["uuid"] for k,a in state["active"].items()}
+    row = dict(time=idx.timestamp(),event=kind,active=cards,count=len(cards),**values)
+    state["events"].append(row)
+    record(state_path(),state)
+    print(json.dumps(row),flush=True)
+
+
+def plan():
+    site = mount()
+    require(not any(p.endswith((".py",".json")) for p in
+                    idx.git("diff","--name-only","HEAD").decode().splitlines()), "uncommitted source/config")
+    idx.git("merge-base","--is-ancestor","040cda897ce2aecedc9ba041e052d087e878c2dd",idx.head())
+    jobs = matrix()
+    planfile = scratch()/"plan.json"
+    masks = {k:os.getenv(k) for k in ("CUDA_VISIBLE_DEVICES","NVIDIA_VISIBLE_DEVICES","SLURM_JOB_GPUS","SLURM_STEP_GPUS")}
+    grants = gpu.allowed()
+    identity = dict(batch=BATCH,cap=CAP,permanent=True,branch=BRANCH,code_root=str(dr.code_root()),masks=masks,
+                    host="gpu4",export=site["export"],cards=grants,locks={k:gpu.binding(k) for k in grants},
+                    jobs=jobs,dependencies=["verify train/validation", "train and validate 42-46", "seal", "strict reload",
+                        "validation replay","test 42-46","point QC","publish and verify","city comparison","reports"])
+    if planfile.exists():
+        p = read(planfile)
+        require(all(p[k]==v for k,v in identity.items()),"locked plan conflict")
+    else:
+        require(not state_path().exists() and all(not final(j).exists() and not work(j).exists()
+                and not done(j).exists() and not rt.read_publish_status(j["run_id"]) for j in jobs),"existing run")
+        p = dict(**identity,time=idx.timestamp(),code=idx.head(),space=site)
+        record(planfile,p)
+    version = dict(sha=idx.head(),interpreter=sys.executable,python=sys.version,packages={
+        name:importlib.metadata.version(name) for name in ("numpy","torch","scipy")},
+        driver=subprocess.check_output(["nvidia-smi","--query-gpu=driver_version","--format=csv,noheader"],
+                                       text=True).splitlines(),plan_sha256=sha(planfile))
+    record(scratch()/"versions"/(idx.head()+".json"),version)
+    return p
+
+
+def check_claim(a,job):
+    state = read(state_path())
+    gpu.check_limit(state["active"])
+    require(state["cap"] == CAP and state["batch"] == BATCH and state["active"][job["number"]]["token"] == a["token"]
+            and a["code"] == idx.head() and (cache(job)/"ready.json").is_file() and not done(job).exists()
+            and not final(job).exists() and not (work(job)/"gpu_completed.json").exists(), "dispatch identity")
+
+
+def worker(number,token,device_fd,job_fd):
+    state = read(state_path())
+    a = state["active"][number]
+    uid = a["uuid"]
+    require(a["token"]==token and a["lock"] == gpu.binding(uid), token)
+    gpu.verify_fd(int(device_fd),Path(a["lock"]["path"]))
+    gpu.verify_fd(int(job_fd),task_lock(number))
+    p = folder(a)
+    pid = process(os.getpid())
+    record(p/"worker.json",pid)
+    code = 1
+    try:
+        mount()
+        plan_doc = read(scratch()/"plan.json")
+        job = next(j for j in plan_doc["jobs"] if j["number"] == number)
+        check_claim(a,job)
+        require(gpu.allowed() == {uid:plan_doc["cards"][uid]} and a["lock"] == plan_doc["locks"][uid],uid)
+        first = gpu.probe(uid)[uid]
+        require(first["valid"],first)
+        if not gpu.empty(first):
+            code = BUSY
+            return code
+        gpu.check_device(uid)
+        import torch
+        last = gpu.probe(uid)[uid]
+        require(last["valid"],last)
+        if not gpu.empty(last):
+            code = BUSY
+            return code
+        check_claim(a,job)
+        torch.cuda.set_device(0)
+        prop = torch.cuda.get_device_properties(0)
+        require(torch.cuda.device_count() == 1 and str(prop.uuid).removeprefix("GPU-").lower() == uid[4:], "torch mapping")
+        record(p/"start.json",dict(**a,worker=pid,before=[first,last],started=idx.timestamp(),device=prop.name,
+                                   version=str(torch.__version__),cuda=torch.version.cuda))
+        from .training import execute
+
+        def phase(stage,epoch,**fields):
+            entry = dict(time=idx.timestamp(),stage=stage,epoch=epoch,peak_mib=torch.cuda.max_memory_allocated()/2**20,
+                         reserved_mib=torch.cuda.max_memory_reserved()/2**20,**fields)
+            record(p/"progress.json",entry)
+            print(json.dumps(entry),flush=True)
+            if stage in ("train","final_validation","final_test") and not (p/"compute.json").is_file():
+                row = gpu.probe(uid)[uid]
+                require(row["valid"] and row["pids"] == [pid["pid"]],row)
+                record(p/"compute.json",dict(**entry,physical=row,process=pid))
+
+        execute(job,phase,a["code"])
+        torch.cuda.synchronize()
+        code = 0
+    except BaseException:
+        record(p/"failure.json",dict(time=idx.timestamp(),detail=traceback.format_exc()))
+        raise
+    finally:
+        record(p/"exit.json",dict(code=code,process=pid,time=idx.timestamp(),uuid=uid))
+    return code
+
+
+def launch(plan,state,children,job,uid,series):
+    number = job["number"]
+    with ExitStack() as stack:
+        for path in (task_lock(number),Path(plan["locks"][uid]["path"])):
+            handle = gpu.acquire(path)
+            if handle is None:
+                return "contended"
+            stack.enter_context(handle)
+            gpu.verify_fd(handle.fileno(),path)
+            if path == task_lock(number):
+                task_fd = handle.fileno()
+            else:
+                gpu_fd = handle.fileno()
+        check = gpu.probe(uid)[uid]
+        require(check["valid"] and gpu.binding(uid) == plan["locks"][uid]
+                and gpu.allowed() == plan["cards"], check)
+        if not gpu.empty(check):
+            return "became_busy"
+        require(len(state["active"]) < CAP and number not in state["active"] and not done(job).exists()
+                and uid not in [a["uuid"] for a in state["active"].values()] and (cache(job)/"ready.json").is_file()
+                and not final(job).exists() and not (work(job)/"gpu_completed.json").exists()
+                and state["code"] == idx.head(),job["run_id"])
+        a = dict(number=number,uuid=uid,token=uuid.uuid4().hex,lock=gpu.binding(uid),code=state["code"],
+                 run_id=job["run_id"],reserved=idx.timestamp())
+        p = folder(a)
+        p.mkdir(parents=True)
+        record(p/"admission.json",dict(**a,series=series,under_lock=check))
+        delivery.remember_run(job["result_rel"])
+        env = rt.runtime_env(task_id=job["run_id"])
+        env.update(CUDA_VISIBLE_DEVICES=uid,PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
+        state["active"][number] = a
+        event(state,"reserve",**a)
+        with (p/"worker.log").open("xb") as log:
+            proc = subprocess.Popen([sys.executable,"-B","-u","-m",ENTRY,"worker",number,a["token"],
+                                     str(gpu_fd),str(task_fd)],env=env,stdout=log,stderr=subprocess.STDOUT,
+                                    pass_fds=(gpu_fd,task_fd),start_new_session=True)
+            children[a["token"]] = proc
+            a["process"] = process(proc.pid)
+            event(state,"launch",**a)
+    # close only our copies of the shared file descriptions
+    return "launched"
+
+
+def fail(state,name,reason,job=None):
+    state["failed"][name] = reason
+    event(state,"failure",task=name,reason=reason)
+    if job is not None:
+        delivery.training_failure(job["result_rel"],RuntimeError(reason))
+    else:
+        delivery.audit_failure(MODULE,RuntimeError(reason),batch=BATCH,key=name)
+
+
+def reconcile(plan,state,children):
+    for number,a in list(state["active"].items()):
+        p,uid = folder(a),a["uuid"]
+        proc = children.get(a["token"])
+        rc = proc.poll() if proc else None
+        who = read(p/"worker.json") if (p/"worker.json").exists() else a.get("process")
+        handle = gpu.acquire(task_lock(number))
+        if handle is None:
+            if who:
+                require(live(who) and gpu.binding(uid) == a["lock"], ("lifetime mismatch",a))
+                if (p/"start.json").exists():
+                    other = gpu.acquire(Path(a["lock"]["path"]))
+                    require(other is None,"UUID lock lost")
+            continue
+        handle.close()
+        if (proc and rc is None) or live(who):
+            continue
+        row = gpu.probe(uid)[uid]
+        require(row["valid"],row)
+        if who and who["pid"] in row["pids"]:
+            continue
+        exit_record = read(p/"exit.json") if (p/"exit.json").exists() else {}
+        code = exit_record.get("code",1) if rc is None else rc
+        if code != exit_record.get("code"):
+            code = code or 1
+        children.pop(a["token"],None)
+        job = next(j for j in plan["jobs"] if j["number"] == number)
+        used = (p/"start.json").exists()
+        history = dict(**a,exit_code=code,actual=used,compute=(p/"compute.json").is_file(),after=row,
+                       released=idx.timestamp())
+        record(p/"release.json",history)
+        del state["active"][number]
+        if used and "first_exit" not in state:
+            state["first_exit"] = a["token"]
+        event(state,"release",**history)
+        if code not in (0,BUSY):
+            fail(state,number,f"{a['token']} exited {code} at {a['code']}",job)
+
+
+def cpu_action(job,kind):
+    mount()
+    name = group(job) if kind=="prepare" else job["number"]
+    with locked(local()/(kind+"_"+name+".lock")):
+        if kind == "prepare":
+            if not (cache(job)/"ready.json").is_file():
+                prepare(job)
+        elif not done(job).exists():
+            publish(job)
+
+
+def run(resume=False):
+    lock = gpu.acquire(local()/"controller.lock")
+    if lock is None:
+        if resume:
+            record(local()/"resume.json",dict(code=idx.head(),time=idx.timestamp()))
+            print("Resume requested from running controller")
+            return
+        raise RuntimeError("batch controller already running")
+    with lock, ThreadPoolExecutor(4) as loaders, ThreadPoolExecutor(3) as publishers:
+        plan_doc = plan()
+        jobs = plan_doc["jobs"]
+        state = (read(state_path()) if state_path().exists() else
+                 dict(batch=BATCH,cap=CAP,plan=identifier(plan_doc),active={},failed={},events=[]))
+        require(state["batch"]==BATCH and state["cap"]==CAP and state["plan"] == identifier(plan_doc),"state mismatch")
+        if resume:
+            state["failed"] = {}
+        state.update(controller=process(os.getpid()),code=idx.head())
+        event(state,"controller",process=state["controller"],code=state["code"],total=len(jobs))
+        children,futures = {},{}
+        last_wait = 0
+        while True:
+            reconcile(plan_doc,state,children)
+            for name,(future,job) in list(futures.items()):
+                if future.done():
+                    del futures[name]
+                    try:
+                        future.result()
+                        event(state,"cpu_complete",task=name)
+                    except Exception as exc:
+                        traceback.print_exc()
+                        fail(state,name,str(exc)[:400],job)
+            request = local()/"resume.json"
+            if request.exists() and read(request)["time"] != state.get("resume"):
+                require(read(request)["code"]==idx.head(),"resume revision changed")
+                state["resume"] = read(request)["time"]
+                event(state,"resume",previous=state["failed"])
+                return "restart"
+            finished,ready = [],[]
+            for job in jobs:
+                num,g = job["number"],group(job)
+                if num in state["active"] or num in state["failed"] or num in futures:
+                    continue
+                if done(job).exists():
+                    finished.append(num)
+                elif final(job).exists() or (work(job)/"gpu_completed.json").exists():
+                    futures[num] = (publishers.submit(cpu_action,job,"publish"),job)
+                elif not (cache(job)/"ready.json").is_file():
+                    if g not in futures and g not in state["failed"]:
+                        futures[g] = (loaders.submit(cpu_action,job,"prepare"),None)
+                else:
+                    ready.append(job)
+            blocked = {j["model_name"] for j in jobs if j["number"] in state["failed"]
+                       and not (work(j)/"gpu_completed.json").exists()}
+            ready = [j for j in ready if j["model_name"] not in blocked]
+            ready.sort(key=lambda j:(("30min","1h","2h","day").index(j["frequency"]),
+                                     j["model_name"]=="stid",j["city"]!="tartu",j["model_name"]!="staeformer"))
+            if len(finished)==len(jobs) and not futures and not state["active"]:
+                require(not state["failed"],state["failed"])
+                if not state.get("closed"):
+                    state["closed"] = idx.timestamp()
+                    event(state,"delivered",total=len(finished))
+                    record(scratch()/"dispatch.json",state)
+                return "complete"
+            if ready and len(state["active"]) < CAP:
+                mount()
+                samples = [gpu.probe()]
+                time.sleep(.45)
+                samples.append(gpu.probe())
+                reasons = {}
+                for uid in plan_doc["cards"]:
+                    if not ready or len(state["active"]) >= CAP:
+                        break
+                    if uid in [a["uuid"] for a in state["active"].values()]:
+                        continue
+                    series = [s[uid] for s in samples]
+                    if not all(gpu.empty(r) for r in series):
+                        reasons[uid] = "busy" if all(r["valid"] for r in series) else "telemetry"
+                        continue
+                    result = launch(plan_doc,state,children,ready[0],uid,series)
+                    if result == "launched":
+                        ready.pop(0)
+                    else:
+                        reasons[uid] = result
+                if ready and len(state["active"]) < CAP and time.monotonic()-last_wait > 45:
+                    print(idx.timestamp(),"waiting",reasons,flush=True)
+                    with (scratch()/"waiting.jsonl").open("a") as out:
+                        out.write(json.dumps(dict(time=idx.timestamp(),reasons=reasons,telemetry=samples[-1]))+"\n")
+                    last_wait = time.monotonic()
+            record(local()/"heartbeat.json",dict(time=idx.timestamp(),finished=finished,active=state["active"],
+                       waiting=[j["number"] for j in ready],cpu=list(futures),failed=state["failed"],total=len(jobs)))
+            time.sleep(random.uniform(2,4))
+
+
+def status():
+    state = read(state_path())
+    print("batch",BATCH,"controller",state["controller"],"live",live(state["controller"]),
+          "cap",CAP,"first_exit",state.get("first_exit"),"closed",state.get("closed"))
+    if (local()/"heartbeat.json").exists():
+        h = read(local()/"heartbeat.json")
+        print(h["time"],"finished",h["finished"],"ready",h["waiting"],"CPU",h["cpu"],"failed",h["failed"])
+    for k,a in state["active"].items():
+        p = folder(a)/"progress.json"
+        print(k,a["uuid"],a.get("process"),read(p) if p.exists() else "initializing")

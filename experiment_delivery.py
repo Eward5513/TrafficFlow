@@ -37,6 +37,13 @@ def training_info(path):
                 cfg.update(obj["config"])
             cfg.update(obj)
     info.pop("results_root")
+    if "city" in info:
+        for field in ("city", "revision", "physical_definition_version", "model_name",
+                      "observation_key", "input_type", "target_type", "experiment_id", "dataset_id",
+                      "model_seed", "run_id"):
+            ar.require(str(cfg.get(field)) == info[field], f"{field} mismatch: {path}")
+        for field in ("task", "schedule_seed", "fit_sampling_seed", "package_sha256", "source_version"):
+            info[field] = cfg[field]
     ds = info["dataset_id"]
     info.update(frequency=ds.split("_")[1] if ds.startswith("variable_") else ds,
                 train_sampling_seed=cfg.get("train_sampling_seed", cfg.get("sampling_seed", "未记录")),
@@ -53,11 +60,18 @@ def conditions(info):
 
 def training_event(rel, batch=None):
     rel = Path(rel)
-    if not rel.is_relative_to(ar.RESULTS / "datasets") or not dr.parse_canonical_run(rel):
+    parsed = dr.parse_canonical_run(rel)
+    if not parsed:
+        return None
+    prefix = ar.results_prefix(rel)
+    if not rel.is_relative_to(prefix / "datasets"):
         return None
     batch = ar.component(batch or os.environ.get("TRAFFICFLOW_BATCH_ID") or rel.name)
     item = idx.event("training", str(rel), batch)
-    item.update(identity=str(rel.relative_to(ar.RESULTS / "datasets")), result_rel=str(rel))
+    label = str(rel.relative_to(prefix / "datasets"))
+    if "city" in parsed:
+        label = f"{parsed['city']} {parsed['revision']} · {label}"
+    item.update(identity=label, result_rel=str(rel))
     return item
 
 
@@ -96,6 +110,11 @@ def register_training(final, batch=None):
         idx.save(item)
         try:
             info = training_info(final)
+            if "city" in info:
+                meta = ar.read(final / "run_metadata.json")
+                ar.require(meta["batch"] == item["batch"] and meta["result_rel"] == str(rel), final)
+                item["code"] = ", ".join(meta["execution_commits"])
+                item["scope"] = f"训练、主轮回载及两划分复算通过 · {meta['epochs']} 轮"
             item["conditions"] = conditions(info)
             item["archive"] = ar.archive(final, rel, info)
         except Exception as exc:

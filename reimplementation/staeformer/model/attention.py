@@ -65,6 +65,7 @@ class AttentionLayer(nn.Module):
         self.FC_K = nn.Linear(self.model_dim, self.model_dim)
         self.FC_V = nn.Linear(self.model_dim, self.model_dim)
         self.out_proj = nn.Linear(self.model_dim, self.model_dim)
+        self.efficient_global = False
 
     def forward(self, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
         if query.ndim < 3 or key.ndim < 3 or value.ndim < 3:
@@ -79,6 +80,24 @@ class AttentionLayer(nn.Module):
         query = self.FC_Q(query)
         key = self.FC_K(key)
         value = self.FC_V(value)
+        if self.efficient_global:
+            # FP32 tiled attention keeps every source node in the softmax. Zero
+            # padding aligns the 38-wide heads for the CUDA backward kernel.
+            from torch.nn import functional as F
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+
+            if self.mask:
+                raise ReimplementationError("global SDPA requires unmasked attention")
+
+            def heads(t):
+                t = t.reshape(-1, t.shape[-2], self.num_heads, self.head_dim)
+                return F.pad(t, (0, -self.head_dim % 8)).transpose(1, 2)
+
+            with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+                out = F.scaled_dot_product_attention(
+                    heads(query), heads(key), heads(value), scale=self.head_dim ** -0.5,
+                    dropout_p=0.0, is_causal=False)
+            return self.out_proj(out[..., :self.head_dim].transpose(1, 2).reshape_as(query))
         query = torch.cat(torch.split(query, self.head_dim, dim=-1), dim=0)
         key = torch.cat(torch.split(key, self.head_dim, dim=-1), dim=0)
         value = torch.cat(torch.split(value, self.head_dim, dim=-1), dim=0)

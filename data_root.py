@@ -329,6 +329,7 @@ def assert_training_results_output(path: Path, *, model_name: str | None = None)
         training_results_root().resolve(),
         shanghai_results,
         xuancheng26_training_results_3s_root().resolve(),
+        *(city_results_root(city) for city in CITY_VERSIONS),
     )
     if not any(resolved == root or _is_relative_to(resolved, root) for root in allowed_roots):
         raise PathLayoutError(
@@ -681,6 +682,15 @@ def _xuancheng_result_base_and_model(path: Path, model_name: str | None) -> tupl
     return raw, model
 
 
+CITY_VERSIONS = {"dongguan": "R9", "tartu": "R8"}
+
+
+def city_results_root(city: str) -> Path:
+    if city not in CITY_VERSIONS:
+        raise PathLayoutError(f"unknown reconstruction source: {city}")
+    return output_root() / city / "training_results"
+
+
 def sampling_run_results_dir(
     output_root: Path | str,
     input_type: str,
@@ -694,8 +704,9 @@ def sampling_run_results_dir(
     experiment_id: str = "baseline",
     run_id: str | None = None,
     result_rel: Path | str | None = None,
+    source: str | None = None,
 ) -> Path:
-    """Return one Xuancheng run directory, including experiment and run id.
+    """Return one run directory, including experiment and run id.
 
     Layout::
 
@@ -707,6 +718,21 @@ def sampling_run_results_dir(
     layout. A path under the retired non-3s Xuancheng result tree raises.
     """
     root = Path(output_root)
+    if source is not None:
+        if root != city_results_root(source) or root.resolve() != root:
+            raise PathLayoutError(f"result root disagrees with {source}: {root}")
+        if not str(model_seed).isascii() or not str(model_seed).isdigit():
+            raise PathLayoutError("invalid model seed")
+        parent = experiment_dir(root, dataset_id, physical_version, model_name, input_type,
+                                target_type, rate, experiment_id)
+        candidate = parent / "training" / f"seed_{int(model_seed)}" / result_component(run_id)
+        locked = result_rel if result_rel is not None else os.environ.get("TRAFFICFLOW_RESULT_REL")
+        if candidate.resolve() != candidate or resolve_training(candidate, locked) != candidate:
+            raise PathLayoutError(f"unexpected city run layout: {candidate}")
+        return candidate
+    if any((city, "training_results") == root.parts[i:i+2]
+           for city in CITY_VERSIONS for i in range(len(root.parts))):
+        raise PathLayoutError("city results require an explicit source")
     if _is_shanghai_result(root):
         leaf = f"in_{input_type}__out_{target_type}"
         parent = root if root.name == leaf else root / leaf
@@ -776,6 +802,9 @@ def experiment_dir(base, dataset_id, version, model, input_type, target_type, ob
     )
     if "__out_" in inputs or "__out_" in outputs or name not in MODEL_NAMES:
         raise PathLayoutError("invalid task or model")
+    if Path(base).name == "training_results" and Path(base).parent.name in CITY_VERSIONS:
+        if physical != PHYSICAL_DEFINITION_VERSION:
+            raise PathLayoutError(f"unsupported city physical definition: {physical}")
     return (Path(base) / "datasets" / dataset / f"physical_{physical}" / name
             / f"in_{inputs}__out_{outputs}" / key / experiment)
 
@@ -797,6 +826,10 @@ def parse_canonical_run(path: Path | str) -> dict[str, str]:
     # Anchor at the results root even if a nested audit contains a datasets directory.
     if "training_results_3s" in parts:
         i = parts.index("training_results_3s") + 1
+    elif "training_results" in parts and any(c in parts for c in CITY_VERSIONS):
+        i = parts.index("training_results") + 1
+        if i < 2 or parts[i-2] not in CITY_VERSIONS or len(parts[i+1:]) != 9:
+            return {}
     elif "datasets" in parts:
         i = parts.index("datasets")
     else:
@@ -819,7 +852,9 @@ def parse_canonical_run(path: Path | str) -> dict[str, str]:
         experiment_dir(base, dataset, version, model, inputs, outputs, key, experiment)
     except PathLayoutError:
         return {}
-    return dict(results_root=str(base), dataset_id=dataset, physical_definition_version=version,
+    city = base.parent.name if base.name == "training_results" else None
+    origin = dict(city=city, revision=CITY_VERSIONS[city]) if city in CITY_VERSIONS else {}
+    return dict(**origin, results_root=str(base), dataset_id=dataset, physical_definition_version=version,
                 model_name=model, experiment_id=experiment, run_id=run, model_seed=seed[5:],
                 input_type=inputs, target_type=outputs, observation_key=key,
                 layout="training" if len(tail) == 9 else "legacy")

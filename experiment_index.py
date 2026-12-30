@@ -71,10 +71,16 @@ def describe(item):
     training = item["kind"] == "training"
     reports = [f"[{Path(p).name}]({quote(os.path.relpath(p, 'analysis'))})" for p in item["reports"]]
     details = " ".join([*reports, item.get("scope", ""), item.get("failure", "")])
+    qc = item.get("audit_receipt")
+    audit = "尚未执行（补审计另行登记）" if training else path
+    if qc:
+        audit = f"已核验 {qc['path']} · {qc['receipt']}"
+    if item.get("report_link"):
+        details += f" · [本城报告]({item['report_link']})"
     fields = [f"{item['batch']} · {item.get('identity', '')}", item.get("conditions", "待核对"),
               f"{item['branch']} {item['code']} {item['time']}",
               path if training else item.get("runs", "待核对"),
-              "尚未执行（补审计另行登记）" if training else path, details]
+              audit, details]
     return "| " + " | ".join(map(cell, fields))
 
 

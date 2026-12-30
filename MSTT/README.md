@@ -158,3 +158,8 @@ History2X、History2U 仅由该控制器调用。两者沿用 TimeE 的六通道
 训练和评估共用四态联合投影，投影后原尺度 MSE 加 0.5 倍头部原尺度 MSE。
 动用 GPU4 前须通过[该批次的准入与恢复入口](../analysis/mstt_observation_model/README.md#timee-四态联合投影单次实验)。
 TimeE 母配置和通用排队策略维持原值。
+
+## 东莞 R9 与 Tartu R8
+
+[双城 24 项当前片流入重建](city_reconstruction/README.md) 提供独立启动、查询、恢复与交付入口。
+仅接入两城封存的 p5_p15 四频，TimeE 六输入四输出与 STAEformer、STID 的 I2I 逐采样配对。

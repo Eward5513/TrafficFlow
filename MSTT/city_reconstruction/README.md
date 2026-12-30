@@ -1,0 +1,42 @@
+# GPU4 双城当前片流入重建
+
+入口只在观测建模工作树根使用。先从主机配置和 findmnt 核实 CPU2 的 NFS 导出源，
+确认 GPU4、分支和四个根。下面的批号持久标识一次授权，恢复沿用同一批号。
+控制目录保留原机共享物理 UUID 锁。调度器只准入多次采样均无进程、显存处于空卡水平、
+利用率为零的授权设备，任务与 UUID 锁交给单卡进程。全程最多同时四张。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=20261230T1522Z
+export TRAFFICFLOW_CPU2_MOUNT_SOURCE="$(findmnt -n -T "$TRAFFICFLOW_OUTPUT_ROOT" -o SOURCE)"
+export PYTHONHASHSEED=42 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 NUMEXPR_NUM_THREADS=2
+python -B -u -m MSTT.city_reconstruction run
+```
+
+同一环境下查询用 `python -B -u -m MSTT.city_reconstruction status`。
+排除故障并复审后用 `python -B -u -m MSTT.city_reconstruction resume`。
+存活控制器接到恢复指令后重新读取提交与计划。控制器退出后可直接恢复，
+先查任务锁、物理卡锁、PID 与启动时刻。按轮原子保存优化器、模型、调度器、
+随机状态、取样顺序、耐心和两个选择槽。GPU 已完成时只补 CPU 核对和发布。
+交付已完成时仅复核同一批。每种配置仅生成一个 run。
+
+两城从 CPU2 输出根下同城 training_data 只读取得 20261230T1414Z 正式包。
+R9、R8 各取 p5_p15 的 30min、1h、2h、day。按城市、清单、频率、任务对、
+采样号、划分与日期缓存 288 片原值和发布的标准化值，日内 277 窗。
+使用正式读取器及本城日历，跳过宣城专用采样配置、映射缓存与调休表。
+模型和训练采样为 42，五采样验证按流入原量纲 MAE 选最早最低轮。严格回载、
+复核通过后才读该任务的测试窗口。禁止测试集选轮。
+
+- TimeE 取 tod_jointhour 父配置，六输入四态输出。保留全批 16、残差层 RNG、
+  原生监控和全局注意力。评估批 32 按 8 分块。探针复用本城张量。
+- STAEformer 用原生全局无掩码注意力，空间头以补零对齐的 FP32 SDPA 分块计算，
+  按原 38 维缩放。每 3 窗累积到 6，尾批按实际长度加权。耐心 20。
+- STID 的投影输入为 36 列，批量 64。两个基线直接接收 I2I，整数身份独立传入。
+  三模型均保留尾批，逐点预测不截负、不掩零。
+
+CPU2 暂存由 task_runtime.tasks_root 解析。批次目录 city_reconstruction_<批号> 内有
+plan.json、versions、attempts、receipts、dispatch.json 与 accepted.json。正式输出从
+`<city>/training_results/` 起按实验路径组织。单项核对在实验同层 audit，
+公共比较在本城 audits/city_reconstruction，回执在本城 registry/experiment_delivery。
+本地控制记录在 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/city_reconstruction_<批号>/`。
+报告和索引须再复核并单独本地提交。

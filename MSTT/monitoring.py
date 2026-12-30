@@ -3189,7 +3189,9 @@ class RunMonitor:
         for span in spans:
             incoming = window / self.run.rate / split / span["date"] / f"{self.run.task.input_type}.npz"
             observed = None
-            if self.run.task.name != "AFRStack2I":
+            if hasattr(self, "observation_aux"):
+                observed = self.observation_aux(split, seed, span)
+            elif self.run.task.name != "AFRStack2I":
                 with np.load(incoming, mmap_mode="r") as payload:
                     if int(payload["x_raw"].shape[-1]) >= 6:
                         observed = np.asarray(payload["x_raw"][:, -1, :, 4:6], dtype=np.float32)

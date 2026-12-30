@@ -128,6 +128,20 @@ def snapshot(source):
     return result
 
 
+def results_prefix(relative):
+    parts = Path(relative).parts
+    if parts and parts[0] in dr.CITY_VERSIONS:
+        require(parts[1:2] == ("training_results",) and parts[2:3] in
+                (("datasets",), ("audits",)), relative)
+        return Path(*parts[:2])
+    return RESULTS
+
+
+def receipt_path(relative):
+    registry = results_prefix(relative) / "registry/experiment_delivery"
+    return registry / "objects" / identifier(str(relative)) / "verified.json"
+
+
 def archive(source, relative, identity):
     """Copy an entire immutable generation. The receipt is external to the payload."""
     root = cpu_root()
@@ -137,7 +151,12 @@ def archive(source, relative, identity):
     require(source == dest or not (source.is_relative_to(dest) or dest.is_relative_to(source)), dest)
     require(os.access(root, os.W_OK), root)
     key = identifier(str(relative))
-    registry = safe(root, REGISTRY / "objects" / key)
+    prefix = results_prefix(relative)
+    if prefix != RESULTS:
+        city = prefix.parts[0]
+        require(identity.get("city") == city and identity.get("revision") == dr.CITY_VERSIONS[city]
+                and identity.get("physical_definition_version") == dr.PHYSICAL_DEFINITION_VERSION, relative)
+    registry = safe(root, receipt_path(relative).parent)
     marker = registry / "verified.json"
     with locked(registry / "archive.lock"):
         files = snapshot(source)
@@ -145,7 +164,7 @@ def archive(source, relative, identity):
         if marker.exists():
             require(read(marker) == details, f"immutable archive conflict: {relative}")
         if not dest.exists():
-            stage = safe(root, RESULTS / ".archive-staging" / key)
+            stage = safe(root, prefix / ".archive-staging" / key)
             stage.mkdir(parents=True, exist_ok=True)
             dest.parent.mkdir(parents=True, exist_ok=True)
             require(root.stat().st_dev == stage.stat().st_dev == dest.parent.stat().st_dev, dest)
@@ -175,11 +194,13 @@ def archive(source, relative, identity):
 def verify(receipt):
     root = cpu_root()
     marker = safe(root, receipt["receipt"])
-    key = identifier(receipt["path"])
-    require(marker == safe(root, REGISTRY / "objects" / key / "verified.json") and
+    require(marker == safe(root, receipt_path(receipt["path"])) and
             sha(marker) == receipt["sha256"], marker)
     details = read(marker)
     folder = safe(root, receipt["path"])
+    if results_prefix(receipt["path"]) != RESULTS:
+        require(receipt["files"] == len(details["files"]) and
+                receipt["bytes"] == sum(x["bytes"] for x in details["files"].values()), marker)
     require(folder.stat().st_dev == root.stat().st_dev and details["path"] == receipt["path"] and
             snapshot(folder) == details["files"] and cpu_root() == root, folder)
     return folder
