@@ -1,5 +1,51 @@
 # MSTT
 
+## GPU4 宣城 5%–15% 同片补全与高低流量先验
+
+`MSTT/configs/split_prior.json` 和 `python -B -u -m MSTT.split_prior` 只服务于
+`exp/mstt-functional-routing` 的 `sp4d30a`。以主分支
+`aab8cced1931889ec4aaab5db32c68bb399da614` 为只读参照，沿用
+`g1f5d27a/v1_2341ba4514efb24b` 中 30min、1h、2h、day 的 m42/s42
+四组 T/H/L/R。父批代码与修复记录、主副轮及回执随计划固定。移植范围包括同片数据校验、
+TimeE 先验缓冲区、训练恢复证据、主轮严格加载、验证标定和双路公式。目标分支已有的
+Value32 截断、注意力、时间表、投影、训练器和 GPU4 归档接口继续使用。
+父批缺少的 functional_routing、road_class_ffn_fusion 在本架构均关闭。
+
+先重放 16 个冻结主轮并校验验证输出。只从头训练 RH 和 RL，各 100 轮，
+在全网前向中屏蔽末片动态输入，在对应 703 路上监督投影前后四态并选轮。
+全部训练、复核、终评和联合推理共用一个派发账本，物理卡上限始终为四，一卡一项。
+按频率合并 e42–46 拟合，A/B 共用 R，C/D 逐路拼接 RH、RL。A/C 全网标定，
+B/D 按半区标定。先用 T 拟合再对共享 P 修正。验证与封存原件回读合格后，
+整批唯一的 opening.json 开放原生终评和测试。测试联合推理先落无标签日块，随后关联真值。
+
+在 GPU4 的 TrafficFlow 环境核对 CPU2 挂载来源、读写权限、容量和当前工作树后执行。
+保留原 TRAFFICFLOW_TMP_ROOT，物理 UUID 锁仍由 task_runtime 解析。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=sp4d30a
+export TRAFFICFLOW_CPU2_OUTPUT_ROOT="$TRAFFICFLOW_OUTPUT_ROOT"
+export TRAFFICFLOW_CPU2_MOUNT_SOURCE="$(findmnt -n -T "$TRAFFICFLOW_OUTPUT_ROOT" -o SOURCE)"
+export TRAFFICFLOW_DATA_ROOT="$TRAFFICFLOW_CPU2_OUTPUT_ROOT"
+W="$TRAFFICFLOW_OUTPUT_ROOT/.trafficflow-scratch/gpu4/tasks/$TRAFFICFLOW_BATCH_ID"
+test "$(findmnt -n -T "$TRAFFICFLOW_OUTPUT_ROOT" -o FSTYPE)" = nfs4 || exit 1
+mkdir -p "$W/cache" "$W/journal"
+export TMPDIR="$W/cache" TMP="$W/cache" TEMP="$W/cache" PYTHONDONTWRITEBYTECODE=1
+nohup setsid python -B -u -m MSTT.split_prior run > "$W/journal/controller-$(date -u +%Y%m%dT%H%M%SZ).log" 2>&1 < /dev/null &
+```
+
+使用同一环境下的 `python -B -u -m MSTT.split_prior status` 查看心跳、在用卡和已验收任务。
+接管前核对进程、尝试目录和物理锁。计划写入前重试用 `run`，写入后用 `resume` 替换启动命令的
+`run`。审查并提交兼容修复后，应在首次恢复时设置
+`export MSTT_REVIEWED_REPAIR="$(git rev-parse HEAD)"`。保留失败记录和已提交轮次。
+恢复先核对存活 worker，按阶段收取已有产物，只补缺失的计算或交付。开测后沿用已封存工件。
+
+训练快照和运行记录位于 CPU2 输出根下的 `.trafficflow-snapshots/sp4d30a/<代次>/`。
+联合原件位于 `xuancheng26/training_results_3s/audits/mstt_split_prior/sp4d30a/products/report/all/`。
+索引与 `analysis/mstt_split_prior/report/sp4d30a/<代次>/REPORT.md` 复核并单独提交后，
+前台执行 `python -B -u -m MSTT.split_prior close "$(git rev-parse HEAD)"`。
+该命令可补做控制记录归档及清理，只回收已核验的本批训练副本和缓存，保留 journal 和 closed.json。
+
 ## GPU4 的 Chicago 末片重建与 I2I 对照
 
 独立批次 `chicago_1000_p5_p15_i2i_gpu4_20261229` 仅在本分支的 GPU4 工作树运行。

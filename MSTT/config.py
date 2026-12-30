@@ -182,6 +182,7 @@ MODEL_DEFAULTS: dict[str, Any] = {
 # inside a nested ``model_config``. Fill these in before rebuilding an old
 # model from its resolved_config.json.
 LEGACY_DEFAULTS: dict[str, Any] = {
+    "observation_mode": "full",
     "attention_order": "TS",
     "attention_layout": "factorized_ts",
     "temporal_num_heads": None, "spatial_num_heads": None,

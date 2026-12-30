@@ -520,6 +520,9 @@ def assess_run(
         return {"phase": "absent", "reason": "run directory is absent", "missing": {}, "stages": {}}
     directory = Path(directory)
     config = read_object(directory / "resolved_config.json")
+    if config.get("reconstruction"):
+        from MSTT.reconstruction.protocol import check_native_result
+        check_native_result(directory, config)
     meta = read_object(directory / "run_metadata.json")
     run_id = run_id or config.get("run_id") or meta.get("run_id")
     required = int(epochs or config.get("epochs") or meta.get("max_epochs") or 0)
@@ -541,6 +544,9 @@ def assess_run(
         base.update(stages=status["stages"], checkpoint_sha=status.get("checkpoint_sha"))
         if not status["missing"]:
             return {**base, "phase": "complete", "reason": "every final artifact passes"}
+        if config.get("reconstruction"):
+            return {**base, "phase": "finish", "next_epoch": required, "missing": status["missing"],
+                    "reason": "committed prior ready for formal finalization"}
         softmix = config.get("road_class_ffn_fusion", "none") != "none"
         if ((softmix or config.get("result_write_mode") == "direct_final") and next_epoch == required
                 and meta.get("split_manifest_sha256") and not (set(status["missing"]) & UNRECOVERABLE)

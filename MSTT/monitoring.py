@@ -1355,6 +1355,8 @@ class RunMonitor:
             return
         self.model = model
         self._mechanisms(epoch_index=None, phase="best")
+        if self.run.config.get("reconstruction"):
+            return
         try:
             self._write_best_interventions()
         except Exception as exc:
@@ -1367,13 +1369,13 @@ class RunMonitor:
         self._write_associations(model)
         self.associations_written = True
 
-    def finish(self, *, replay: bool = False) -> None:
+    def finish(self, *, replay: bool = False, weights_ready: bool = False) -> None:
         if not replay and self._tracker is not None:
             for row in self._tracker.finish():
                 _append_jsonl(self.directory / MOMENT_LAGS_JSONL, row)
             self._rewrite_update_tables()
         self._reload_coverage()
-        self._summary("completed", replay=replay)
+        self._summary("weights_ready" if weights_ready else "completed", replay=replay)
         if self.road_experts is not None:
             self.road_experts.finish()
 
@@ -2376,7 +2378,7 @@ class RunMonitor:
             gate_mean = None
             gate_abs_deviation = None
             gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6:
+            if gate is not None and int(moved["x"].shape[-1]) >= 6 and self.run.config.get("observation_mode") != "prior":
                 gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
                 gate_mean = gate_values.mean(axis=-1)
                 gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
@@ -2514,7 +2516,7 @@ class RunMonitor:
             gate_mean = None
             gate_abs_deviation = None
             gate = getattr(self.model.embedding, "auxiliary_gate", None)
-            if gate is not None and int(moved["x"].shape[-1]) >= 6:
+            if gate is not None and int(moved["x"].shape[-1]) >= 6 and self.run.config.get("observation_mode") != "prior":
                 gate_values = gate(moved["x"][:, -1, :, 4:6]).detach().float().cpu().numpy()[0]
                 gate_mean = gate_values.mean(axis=-1)
                 gate_abs_deviation = np.abs(gate_values - 1.0).mean(axis=-1)
@@ -2687,6 +2689,8 @@ class RunMonitor:
             self.model.load_state_dict(current)
 
     def _switch_module_gradients(self, probe: Mapping[str, Any]) -> dict[str, Any]:
+        if self.run.config.get("reconstruction"):
+            return {"applicable": False}
         from MSTT.monitor_io_joint import module_grad_norms
 
         try:
@@ -2697,6 +2701,8 @@ class RunMonitor:
             return {"applicable": False, "reason": repr(exc)}
 
     def _gate_report(self, batch, outputs) -> dict[str, Any]:
+        if self.run.config.get("observation_mode") == "prior":
+            return {"applicable": False, "reason": "no current gate in prior"}
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is None or batch["x"].shape[-1] < 6:
             return {"applicable": False, "reason": "no auxiliary gate"}
@@ -2812,7 +2818,8 @@ class RunMonitor:
                 report["note"] = SILU_DERIVATIVE_NOTE + " Each expert covers the complement of its excluded class."
         gate = getattr(self.model.embedding, "auxiliary_gate", None)
         if gate is not None and batch["x"].shape[-1] >= 6:
-            logits = gate.compute_logits(batch["x"][..., 4:6])
+            x = batch["x"][:, :-1] if self.run.config.get("observation_mode") == "prior" else batch["x"]
+            logits = gate.compute_logits(x[..., 4:6])
             gate_sigmoid = torch.sigmoid(logits)
             derivative = gate_sigmoid * (1.0 - gate_sigmoid)
             report["gate_sigmoid_derivative_mean"] = float(derivative.mean())
@@ -3087,6 +3094,10 @@ class RunMonitor:
                 final = self.run.criterion.denormalize(outputs["final_pred"])
                 raw = self.run.criterion.denormalize(outputs["raw_pred"])
                 truth = moved["y_raw"][:, -1].float()
+                if self.run.config.get("reconstruction"):
+                    from MSTT.reconstruction.protocol import supervised
+                    masked, truth = supervised(dict(final_pred=final, raw_pred=raw), truth, self.run.config)
+                    final, raw = masked["final_pred"], masked["raw_pred"]
                 if self.run.config.get("loo_role") == "S1":
                     final = self.run.criterion.denormalize(outputs["candidate_final"])
                     raw = self.run.criterion.denormalize(outputs["candidate_raw"])
@@ -3499,6 +3510,11 @@ def replay_level4(run_dir: Path, *, device: str | None = None) -> dict[str, Any]
     config = load_config(None)
     config.update({key: saved[key] for key in config if key in saved})
     restore_saved_model_fields(config, raw)
+    if raw.get("reconstruction"):
+        from data_root import bind_runtime_config
+        from MSTT.reconstruction.protocol import check_native_result
+        check_native_result(run_dir, raw)
+        config = bind_runtime_config(raw)
     if raw.get("loo_role"):
         config.update(loo_role=raw["loo_role"], loo_identity=raw["loo_identity"])
     if device is not None:

@@ -94,6 +94,7 @@ class MSTTConfig:
     fixed_zero_tail_dim: int = 0
     time_layout: str = "tod_dow"
     tsf_mode: str = "shared"
+    observation_mode: str = "full"
     functional_routing: str = "none"
     road_class_ffn_fusion: str = "none"
 
@@ -230,6 +231,16 @@ class MSTT(nn.Module):
             else None
         )
         self.inflow_statistics = self._build_inflow_statistics(config, inflow_statistics)
+        if config.observation_mode not in ("prior", "full"):
+            raise ValueError("invalid observation mode")
+        if config.observation_mode == "prior" and (
+                config.functional_routing != "none" or self.softmix or config.tsf_mode != "shared"):
+            raise ValueError("prior requires the shared TimeE encoder")
+        if config.observation_mode == "prior":
+            if (config.value_embedding_mode != "state_aux_gate" or config.time_layout != "tod_jointhour"
+                    or config.conservation_mode != "projected" or config.joint_obs_lower_bound):
+                raise ValueError("history prior requires projected TimeE without an observation bypass")
+            self.embedding.register_buffer("mask_last_value", torch.zeros(1, 1, 1, 32))
         self.projection = None
         if config.conservation_mode == "projected":
             if target_mean is None or target_std is None:
@@ -346,6 +357,14 @@ class MSTT(nn.Module):
             )
         return module
 
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        if self.config.observation_mode == "prior":
+            mask = state_dict.get(prefix + "embedding.mask_last_value")
+            if (mask is None or mask.shape != (1, 1, 1, 32) or mask.dtype != torch.float32
+                    or bool(torch.count_nonzero(mask))):
+                raise ValueError("invalid prior mask_last_value")
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -403,6 +422,8 @@ class MSTT(nn.Module):
         raw = self.head(hidden)
         if self.projection is None:
             return {"raw_pred": raw, "final_pred": raw}
+        if self.config.observation_mode == "prior":
+            return dict(self.projection(hidden, raw), hidden=hidden[:, -1])
         if self.config.joint_obs_lower_bound and observed_raw is None:
             raise RuntimeError(
                 "MSTT.forward_with_aux requires batch['x_raw'][:, -1, :, :4] when joint_obs_lower_bound is enabled"

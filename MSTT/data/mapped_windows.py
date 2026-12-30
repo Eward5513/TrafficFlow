@@ -43,6 +43,8 @@ DISK_MARGIN = 20 * (1024 ** 3)
 
 
 def cache_root() -> Path:
+    if os.environ.get("MSTT_SPLIT_WINDOWS"):
+        return Path(os.environ["MSTT_SPLIT_WINDOWS"])
     from task_runtime import scheduler_dir
 
     return scheduler_dir("mstt_time_decomposition") / "window_cache"
@@ -113,6 +115,8 @@ def open_mapped_split(
     expected_count: int | None,
     cache_dir: Path | None = None,
 ) -> MappedStateWindows:
+    from MSTT.reconstruction.protocol import guard_split
+    guard_split(split)
     if split not in SPLITS:
         raise ReimplementationError(f"unknown split {split}")
     root = Path(data_root_path)
@@ -120,6 +124,9 @@ def open_mapped_split(
     manifest_days = [str(day) for day in load_json(root / "split_manifest.json")[split]]
     fingerprint = _fingerprint(root, tag, split, input_type, target_type, manifest_days, n_his, num_nodes, output_steps)
     cache = cache_root() if cache_dir is None else cache_dir
+    private = os.environ.get("MSTT_SPLIT_WINDOWS")
+    if private:
+        cache = Path(private)
     ready = cache / fingerprint
     manifest_path = ready / "manifest.json"
     if manifest_path.is_file():
@@ -129,7 +136,7 @@ def open_mapped_split(
             _spot_check(dataset, n_his, num_nodes, output_steps, expected_count)
             return dataset
     cache.mkdir(parents=True, exist_ok=True)
-    lock_path = cache / "build.lock"
+    lock_path = cache / (fingerprint + ".lock" if private else "build.lock")
     lock_path.touch()
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -194,6 +201,14 @@ def _build(ready, root, rate, split, input_type, target_type, days, fingerprint,
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)
         raise
+    if os.environ.get("MSTT_SPLIT_WINDOWS"):
+        if ready.exists():
+            raise ReimplementationError(f"stale shared cache {ready}")
+        dataset.manifest["arrays"] = {name: sha256_file(partial / f"{name}.npy") for name in FIELDS}
+        dataset.manifest["directory"] = str(ready)
+        (partial/"manifest.json").write_text(json.dumps(dataset.manifest, indent=2) + "\n", encoding="utf-8")
+        os.replace(partial, ready)
+        return MappedStateWindows(ready, dataset.manifest)
     if ready.exists():
         shutil.rmtree(ready)
     os.replace(partial, ready)

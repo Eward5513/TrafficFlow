@@ -85,7 +85,8 @@ from reimplementation.common.experiment_protocol import (
 from reimplementation.common.utils.atomic_io import atomic_write_json, atomic_write_text
 from reimplementation.common.utils.checkpoint import assert_checkpoint_compatible, load_checkpoint, save_checkpoint
 from reimplementation.common.utils.reproducibility import seed_everything
-from reimplementation.common.utils.structured_logging import JsonlLogger
+from reimplementation.common.utils.structured_logging import JsonlLogger, rewrite_jsonl, utc_now
+from MSTT.reconstruction import protocol as reconstruction
 
 def selects_inflow_mae(task: TaskSpec) -> bool:
     """Use the inflow winner slot for multivariate tasks predicting inflow."""
@@ -409,6 +410,7 @@ def predict_with_aux(model, batch, *, amp, device, weight_sink=None):
             fixed_route_ids=batch.get("fixed_route_ids"),
             **({"weight_sink": weight_sink} if weight_sink is not None else {}),
         )
+    reconstruction.mark_forward(device)
     return {key: value.float().unsqueeze(1) for key, value in outputs.items() if torch.is_tensor(value)}
 
 
@@ -613,6 +615,7 @@ class TaskRun:
     def __init__(self, config: Mapping[str, Any], *, task: str, rate: str, output_root: Path, splits=SPLITS) -> None:
         from data_root import SAMPLING_SEEDS
 
+        reconstruction.guard(config, test="test" in splits)
         from MSTT.afr_runtime import direct
         softmix = config.get("road_class_ffn_fusion", "none") != "none"
         if softmix and direct():
@@ -726,7 +729,11 @@ class TaskRun:
             self.config["road_class_sha256"] = loaded_classes["sha256"]
         self.model_config = model_config(self.config, self.task)
         self.high_index = None
-        if self.config.get("high703"):
+        if reconstruction.active(self.config):
+            self.high_index = torch.tensor(self.config["reconstruction"]["indices"], device=self.device)
+            self.config.update(checkpoint_selection="I_G", secondary_selection="J_G",
+                               metric_scope=self.config["reconstruction"]["role"])
+        elif self.config.get("high703"):
             self.config.update(checkpoint_selection="I_H", secondary_selection="J_H", metric_scope="high703")
             from MSTT.high703.training import supervision
             self.high_index = supervision(self)
@@ -749,6 +756,7 @@ class TaskRun:
         if self.config.get("flow_specialist") and "test" in splits:
             from MSTT.flow_specialists.protocol import test_guard
             test_guard(self.config)
+        reconstruction.guard(self.config, test="test" in splits)
         if self.config.get("high703") and "test" in splits:
             from MSTT.high703.protocol import test_guard
             test_guard(self.config)
@@ -774,6 +782,8 @@ class TaskRun:
                 normalization=self.input_normalization,
                 storage=str(self.config.get("window_storage") or "ram"),
             )
+            for dataset in datasets.values():
+                reconstruction.check_cache(dataset, self.config)
             if str(self.config.get("time_layout") or "tod_dow") != "tod_dow":
                 from MSTT.time_calendar import attach, calendar_sha256, digest_of_labels
 
@@ -835,6 +845,7 @@ class TaskRun:
         return model
 
     def evaluate(self, model: MSTT, split: str, limit: int | None = None):
+        reconstruction.guard(self.config, test=split == "test")
         if split == "test" and self.validation_cache:
             self.validation_cache.clear()
         if split not in self.loaders:
@@ -847,6 +858,7 @@ class TaskRun:
             self.loaders[split] = build_loader(datasets[split], batch_size=int(self.config["eval_batch_size"]),
                                                shuffle=False, seed=self.seed, num_workers=int(self.config["num_workers"]))
         def one(loader):
+            reconstruction.check_cache(loader.dataset, self.config)
             metrics, packed = self._evaluate_single(model, split, loader, limit)
             packed["metrics"] = metrics
             return packed
@@ -1095,6 +1107,9 @@ def commit_epoch_checkpoints(
             "by_loss": _file_sha256(run_dir / (PENDING_LOSS_FILE if loss_payload else BEST_BY_LOSS_FILE)),
         })
     save(run_dir / "last_checkpoint.pt", payload)
+    if reconstruction.active(payload["config"]):
+        from MSTT.reconstruction.checkpoints import mark_committed
+        mark_committed(run_dir, payload)
     if inflow_payload is not None:
         os.replace(run_dir / PENDING_INFLOW_FILE, run_dir / BEST_BY_INFLOW_FILE)
     if loss_payload is not None:
@@ -1149,7 +1164,7 @@ def _check_reloaded_metric(name: str, observed: float, expected: float) -> None:
 def release_resume_files(run_dir: Path) -> None:
     """A finished format-2 directory keeps the two winners and drops the resume file."""
     saved = _read_json_object(run_dir / "resolved_config.json")
-    if saved.get("high703") or saved.get("flow_specialist"):
+    if reconstruction.active(saved) or saved.get("high703") or saved.get("flow_specialist"):
         return
     for name in ("last_checkpoint.pt", PENDING_INFLOW_FILE, PENDING_LOSS_FILE):
         path = Path(run_dir) / name
@@ -1337,6 +1352,12 @@ def train_step(
             loss, parts = evidence.objective(outputs, batch, epoch, step_index)
         elif high is not None:
             loss, parts = high.objective(model, outputs, batch, epoch, step_index)
+        elif reconstruction.active(run.config):
+            subset, truth = reconstruction.supervised(outputs, batch["y_raw"], run.config)
+            loss, parts = conservation_objective(run.criterion, subset, truth, run.config)
+            if epoch == step_index == 0:
+                from MSTT.reconstruction.roles import check_first_batch
+                check_first_batch(run, model, batch, outputs, parts, loss)
         else:
             loss, parts = conservation_objective(run.criterion, outputs, batch["y_raw"], run.config)
     if not torch.isfinite(loss):
@@ -1352,7 +1373,7 @@ def train_step(
             physical = run.criterion.denormalize(outputs["candidate_final"].detach())
             observed = observed.unsqueeze(-1)
         error = (physical[..., inflow_index] - observed).abs()
-        if high is not None:
+        if high is not None or reconstruction.active(run.config):
             error = error.index_select(-1, run.high_index)
         run.last_online_inflow_abs = float(error.sum())
         run.last_online_inflow_count = int(error.numel())
@@ -1408,6 +1429,8 @@ def train_step(
                 identity_snap = capture_identity_preclip(model, optimizer)
         if clip > 0.0:
             norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), clip))
+            if reconstruction.active(run.config) and not math.isfinite(norm):
+                raise ReimplementationError("nonfinite prior gradient")
             if math.isfinite(norm) and norm > 0.0:
                 scale = min(1.0, float(clip) / (norm + 1e-6))
         else:
@@ -1726,6 +1749,11 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
 
     run_dir = Path(run_dir)
     config = contract.read_object(run_dir / "resolved_config.json")
+    reconstruction.check_native_result(run_dir, config)
+    if reconstruction.active(config):
+        from data_root import bind_runtime_config, parse_canonical_run
+        config = bind_runtime_config(config)
+        config["output_root"] = parse_canonical_run(run_dir)["results_root"]
     from MSTT.flow_specialists.protocol import reserved
     if reserved(config):
         raise ReimplementationError("specialist final evaluation requires the batch opening receipt and controller")
@@ -1840,8 +1868,18 @@ def finalize_run(run_dir: Path, *, device: str | None = None, stack_run=None) ->
             if model.softmix:
                 assert_road_class_checkpoint(checkpoint, run)
             model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+            if reconstruction.active(cfg):
+                assert_model_checkpoint_matches(checkpoint, run.model_config.to_dict())
+                model.eval().requires_grad_(False)
             run.capture_role, run.capture_sha = role, role_sha
             validation_metrics, validation_packed = run.evaluate(model, "validation", limit)
+            if reconstruction.active(cfg):
+                expected = expected_inflow if role == "inflow" else expected_loss
+                for seed, values in validation_packed["sampling_metrics"]["per_seed"].items():
+                    for field in ("inflow_mae", "objective_loss"):
+                        gap = abs(values[field] - expected[f"validation_seed_{seed}_{field}"])
+                        if not math.isfinite(gap) or gap > 2e-5:
+                            raise ReimplementationError(f"{role} {seed} {field} gap {gap}")
             if role == "inflow" and applicable:
                 _check_reloaded_metric("inflow_mae", float(validation_metrics["inflow_mae"]), float(expected_inflow["selection_value"]))
             if role == "by_loss" or (stack and same_epoch):
@@ -2010,6 +2048,12 @@ def train_task(
     resume: Path | None = None,
     stack_resident=None,
 ) -> dict[str, Any]:
+    reconstruction.guard(config, train=True)
+    formal = reconstruction.active(config)
+    if formal and (overwrite or resume is not None or stack_resident is not None):
+        raise ReimplementationError("formal priors resume only their own committed last checkpoint")
+    if not formal and config.get("observation_mode") == "prior":
+        raise ReimplementationError("history prior requires MSTT.split_prior")
     config = canonical_normalization_config(dict(config))
     validate_config(config)
     validate_conservation_task(config, task_spec(task))
@@ -2035,11 +2079,17 @@ def train_task(
     stored_config = planned_dir / "resolved_config.json"
     if stored_config.is_file():
         stored = json.loads(stored_config.read_text(encoding="utf-8"))
+        reconstruction.guard(stored, train=True)
+        if stored.get("reconstruction") != config.get("reconstruction"):
+            raise ReimplementationError("changed reconstruction identity")
         if stored.get("conservation_mode", "none") != config.get("conservation_mode", "none"):
             raise ReimplementationError("cannot overwrite a different conservation mode; use an independent output root")
     if not overwrite:
         assert_run_dir_matches(planned_dir, config, task_spec(task))
-    if run_is_complete(planned_dir) and not overwrite and resume is None:
+    if formal:
+        from MSTT.reconstruction.checkpoints import resume_checkpoint, mark_committed
+        committed = resume_checkpoint(planned_dir, config)
+    if not formal and run_is_complete(planned_dir) and not overwrite and resume is None:
         if config.get("loo_role"):
             from MSTT.run_contract import assess_run
             verdict = assess_run(planned_dir, run_id=config["run_id"], epochs=config["epochs"])
@@ -2075,9 +2125,21 @@ def train_task(
     from MSTT.identity_runtime import identity_active, joint_active, save_identity_initialization, staged_active
 
     resume_path = resume
-    if resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
+    if formal:
+        if run_dir != planned_dir:
+            raise ReimplementationError("prior training location changed")
+        resume_path = run_dir / "last_checkpoint.pt" if committed is not None else None
+    elif resume_path is None and not overwrite and (run_dir / "last_checkpoint.pt").is_file():
         resume_path = run_dir / "last_checkpoint.pt"
     model = run.build_model(s1_parent=cfg.get("loo_role")=="S2" and resume_path is None)
+    if formal:
+        from MSTT.reconstruction.data import digest
+        tag = cfg["reconstruction"]
+        reconstruction.check_fields(tag, dict(data=data_sha, graph=run.graph_info["graph_sha256"],
+                                     calendar=cfg["calendar_sha256"]), "native inputs")
+        reconstruction.immutable(run_dir/"initialization.json", dict(
+            identity=tag, supervised=tag["indices"], from_scratch=True, model_seed=run.seed,
+            parameters={k: digest(t.detach().cpu().numpy()) for k, t in model.named_parameters()}))
     if cfg.get("flow_specialist"):
         from MSTT.flow_specialists.training import initialize
         initialize(run, model, resume_path)
@@ -2141,6 +2203,19 @@ def train_task(
         "smoke": smoke,
     }
     optimizer = build_optimizer(model, cfg)
+    if formal:
+        named = dict(model.named_parameters())
+        fitted = [id(p) for group in optimizer.param_groups for p in group["params"]]
+        if (model.parameter_count() != 699464 or not all(p.requires_grad for p in named.values())
+                or len(fitted) != len(set(fitted)) or set(fitted) != {id(p) for p in named.values()}):
+            raise ReimplementationError("incomplete role optimizer")
+        reconstruction.immutable(run_dir/"optimizer.json",dict(
+            optimizer=type(optimizer).__name__,total=model.parameter_count(),
+            shapes={k:list(p.shape) for k,p in named.items()},
+            groups=[dict(decay=g["weight_decay"],names=[k for k,p in named.items()
+                    if id(p) in {id(t) for t in g["params"]}]) for g in optimizer.param_groups]))
+        from MSTT.reconstruction.roles import training_reference
+        prior_reference = training_reference(run)
     scheduler = build_scheduler(optimizer, cfg)
     if cfg.get("high703") or cfg.get("flow_specialist"):
         if cfg.get("flow_specialist"):
@@ -2161,7 +2236,8 @@ def train_task(
     best_loss_value, best_loss_epoch = float("inf"), -1
     inflow_applicable = selects_inflow_mae(run.task)
     if resume_path is not None:
-        payload = load_checkpoint(Path(resume_path), map_location="cpu")
+        payload = committed if formal else load_checkpoint(Path(resume_path), map_location="cpu")
+        reconstruction.guard(payload["config"], train=True)
         if cfg.get("high703") or cfg.get("flow_specialist"):
             run.high_evidence.resume(payload)
         if stack:
@@ -2234,6 +2310,8 @@ def train_task(
         history = list(payload.get("history", []))
         previous_wall_seconds = float(payload.get("cumulative_wall_seconds", sum(row["epoch_total_seconds"] for row in history)))
         _restore_rng(payload["rng_state"], train_loader)
+        if formal:
+            mark_committed(run_dir, payload)
         print(f"[MSTT] resume {resume_path} at epoch {start_epoch}", flush=True)
         _write_history(run_dir, history)
     recovery_note = recover_uncommitted_best(run_dir)
@@ -2248,7 +2326,11 @@ def train_task(
     epochs = int(cfg["epochs"])
     patience = cfg.get("early_stop_patience")
     clip = float(cfg["clip_grad_norm"])
-    logger = JsonlLogger(run_dir / "training_log.jsonl")
+    log_path = run_dir / "training_log.jsonl"
+    if formal:
+        rewrite_jsonl(log_path, [dict(stage="epoch", task=run.task.name, rate=run.rate, **row)
+                                 for row in history])
+    logger = JsonlLogger(log_path)
     # Training-end evidence belongs to the committed last epoch. A resumed run that still has epochs to
     # run drops any earlier "finished" record, and a stale weights_ready status stops describing it.
     committed_epoch = start_epoch - 1
@@ -2336,8 +2418,9 @@ def train_task(
         flush=True,
     )
     try:
+        interrupted = formal and monitor.directory.exists()
         monitor.prepare(snapshot_init=start_epoch == 0)
-        if start_epoch > 0:
+        if start_epoch > 0 or interrupted:
             monitor.truncate(start_epoch - 1)
             if cfg.get("high703") or cfg.get("flow_specialist"):
                 monitor.resume_stack_progress(payload["high703_monitor"])
@@ -2362,7 +2445,10 @@ def train_task(
             component_sums, train_samples = {}, 0
             online_inflow_abs, online_inflow_count = 0.0, 0
             monitor.begin_update_epoch(epoch, effective_train_batches(train_loader, cfg.get("max_train_batches")))
+            order = []
             for step_index, batch in enumerate(_limited(train_loader, cfg.get("max_train_batches"))):
+                if formal:
+                    order.extend(batch["sample_index"].reshape(-1).tolist())
                 loss_value, norm = train_step(
                     run, model, batch, optimizer, grad_scaler,
                     amp=amp, clip=clip, epoch=epoch, monitor=monitor, step_index=step_index,
@@ -2372,8 +2458,17 @@ def train_task(
                 loss_batches += 1
                 if epoch == start_epoch and loss_batches == 1:
                     print(f"[MSTT] first_step loss={loss_value:.5f}", flush=True)
-                    if tables is not None:
+                    if tables is not None and (not formal or epoch == 0):
                         _write_time_first_step(run, model, run_dir, data_sha)
+                        if formal:
+                            gate = {k:dict(gradient=float(p.grad.norm()) if p.grad is not None else None,
+                                           after=digest(p.detach().cpu().numpy()))
+                                    for k,p in named.items() if k.startswith("embedding.auxiliary_gate.")}
+                            initial = _read_json_object(run_dir/"initialization.json")["parameters"]
+                            if not any((v["gradient"] or 0)>0 and initial[k]!=v["after"] for k,v in gate.items()):
+                                raise ReimplementationError("auxiliary gate did not update")
+                            atomic_write_json(run_dir/"gate_first_step.json",dict(gate=gate,loss=loss_value,
+                                              gradient_norm=norm,samples=order.copy(),uuid=os.environ["CUDA_VISIBLE_DEVICES"]))
                 batch_samples = int(batch["x"].shape[0])
                 train_samples += batch_samples
                 for key, value in run.last_train_components.items():
@@ -2396,7 +2491,8 @@ def train_task(
             if run.routing_monitor:
                 afr_runtime.check_mount(run_dir)
             val_metrics, val_packed = run.evaluate(model, "validation", cfg.get("max_eval_batches"))
-            validation_seeds = validation_seed_report(val_packed)
+            validation_seeds = (val_packed["sampling_metrics"]["per_seed"] if formal
+                                else validation_seed_report(val_packed))
             if stack:
                 stack_validation = val_packed["sampling_metrics"]["per_seed"]
                 if stack_resident is not None and epoch == start_epoch:
@@ -2479,6 +2575,24 @@ def train_task(
                 for seed, metrics in stack_validation.items():
                     for field in ("rmse", "wape", "sample_count"):
                         row[f"validation_seed_{seed}_{field}"] = metrics[field]
+            if formal:
+                if set(validation_seeds) != {str(s) for s in cfg["evaluation_sampling_seeds"]} or any(
+                        v["sample_count"] != run.package["sample_counts"]["validation"] or
+                        not np.isfinite([v["objective_loss"], v["inflow_mae"]]).all()
+                        for v in validation_seeds.values()):
+                    raise ReimplementationError("invalid validation seed coverage")
+                if sorted(order) != list(range(len(train_loader.dataset))):
+                    raise ReimplementationError("invalid training permutation")
+                expected_count = train_samples * len(cfg["reconstruction"]["indices"])
+                if online_inflow_count != expected_count or not np.isfinite(grad_norm_max):
+                    raise ReimplementationError("invalid specialist denominator or gradient")
+                row.update(timestamp=utc_now(), order_sha256=digest(np.asarray(order, dtype="<i8")), train_samples=train_samples,
+                           train_inflow_count=online_inflow_count)
+                reconstruction.check_fields(row, prior_reference[epoch], "R sample order and schedule")
+                for seed, values in validation_seeds.items():
+                    row.update({f"validation_seed_{seed}_{k}": v for k, v in values.items()
+                                if k in ("sample_count", "inflow_mae", "objective_loss", "effective_count",
+                                         "full_inflow_mae", "full_objective", "objective_elements")})
             history.append(row)
             epochs_this_process += 1
             if monitor.active():
@@ -2493,8 +2607,9 @@ def train_task(
             afr_runtime.flush()
             if run.routing_monitor:
                 row["epoch_total_seconds"] = time.perf_counter() - epoch_start
-            _write_history(run_dir, history)
-            logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
+            if not formal:
+                _write_history(run_dir, history)
+                logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             inflow_text = f" val_inflow={row['val_inflow_mae']:.5f}" if "val_inflow_mae" in row else ""
             if "train_inflow_mae_online" in row:
                 inflow_text = f" train_inflow_online={row['train_inflow_mae_online']:.5f}" + inflow_text
@@ -2533,6 +2648,9 @@ def train_task(
                 run_dir, current_payload, inflow_payload=inflow_body, loss_payload=loss_body,
             )
             committed_epoch = int(epoch)
+            if formal:
+                _write_history(run_dir, history)
+                logger.log({"stage": "epoch", "task": run.task.name, "rate": run.rate, **row})
             if cfg.get("high703") or cfg.get("flow_specialist"):
                 run.high_evidence.progress(row)
             if identity_active(model) and (inflow_body is not None or loss_body is not None):
@@ -2589,6 +2707,27 @@ def train_task(
             raise ReimplementationError(
                 f"loss-only best checkpoint epoch {inflow_ckpt['epoch']} != history {expected_loss['epoch']}"
             )
+        if formal:
+            reconstruction.guard(cfg, train=True)
+            model.load_state_dict(loss_ckpt["model_state_dict"], strict=True)
+            model.load_state_dict(inflow_ckpt["model_state_dict"], strict=True)
+            if monitor.active():
+                monitor.on_best(model)
+                monitor.finish(weights_ready=True)
+            ready = dict(status="weights_ready", run_id=cfg["run_id"], task=task, penetration=run.rate,
+                         parameter_count=param_count, input_type=run.task.input_type, target_type=run.task.target_type,
+                         device_info=run.device_info, graph=run.graph_info, data_file_sha256=data_sha,
+                         split_manifest_sha256=run.package["split_manifest_sha256"],
+                         state_normalization_sha256=run.package["state_normalization_sha256"],
+                         model_seed=run.seed, seed=run.seed, epochs_in_history=len(history), max_epochs=epochs,
+                         evaluation_sampling_seeds=cfg["evaluation_sampling_seeds"], sample_counts=run.package["sample_counts"],
+                         physical_definition_version=cfg["physical_definition_version"], checkpoint_format=2,
+                         best_epoch=int(inflow_ckpt["epoch"]), best_by_loss_epoch=int(loss_ckpt["epoch"]),
+                         archive_protocol="chunked_monitor_v1", train_sampling_seed=cfg["train_sampling_seed"],
+                         wall_seconds=previous_wall_seconds + time.perf_counter() - process_start)
+            atomic_write_json(run_dir/"run_metadata.json", ready)
+            training_finalized = True
+            return ready
         if cfg.get("high703") or cfg.get("flow_specialist"):
             if cfg.get("flow_specialist"):
                 from MSTT.flow_specialists.training import selected

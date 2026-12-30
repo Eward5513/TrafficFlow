@@ -121,6 +121,8 @@ def open_task_datasets(
     in_mean, in_std = input_scaler(data_root, tag, task)
     datasets: dict[str, Dataset] = {}
     for split in splits:
+        from MSTT.reconstruction.protocol import guard_split
+        guard_split(split)
         if storage == "mapped":
             if normalization is not None and getattr(normalization, "mode", "zscore") != "zscore":
                 raise ReimplementationError("the mapped window cache is the z-score path")

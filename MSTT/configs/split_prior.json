@@ -1,0 +1,31 @@
+{
+  "batch": "sp4d30a",
+  "frequencies": ["30min", "1h", "2h", "day"],
+  "observation_key": "p5_p15",
+  "schedule_seed": 42,
+  "model_seed": 42,
+  "train_sampling_seed": 42,
+  "validation_sampling_seeds": [42, 43, 44, 45, 46],
+  "test_sampling_seeds": [42, 43, 44, 45, 46],
+  "reuse": ["T", "H", "L", "R"],
+  "train": ["RH", "RL"],
+  "variants": ["A", "B", "C", "D"],
+  "limit": 4,
+  "tolerance": {
+    "point": 0.0002, "native": 0.00002, "formula": 1e-10,
+    "solver_gap": 1e-9, "parameters": 1e-10, "mae": 0.00002
+  },
+  "parent": {
+    "ref": "aab8cced1931889ec4aaab5db32c68bb399da614",
+    "batch": "g1f5d27a",
+    "generation": "v1_2341ba4514efb24b",
+    "code": "cdb796f3b789cc3b0b3245ffdbb12b0a586a90ec",
+    "plan_id": "93f92b1b09bc26716e2b1d2404d81ba98cc717bbbda1b96cf69252581bf07e07",
+    "primary_THLR": {
+      "30min": [49, 60, 91, 60],
+      "1h": [87, 49, 90, 65],
+      "2h": [79, 82, 60, 64],
+      "day": [77, 50, 46, 70]
+    }
+  }
+}

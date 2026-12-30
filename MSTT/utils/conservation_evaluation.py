@@ -182,6 +182,7 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
     correction_count = 0
     saw = False
     candidate_sums = None
+    full_inflow = full_objective = 0.
     for incoming in loader:
         batch = {key: value.to(device) if torch.is_tensor(value) else value for key, value in incoming.items()}
         outputs = predict_fn(batch)
@@ -190,6 +191,11 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
             raise ValueError(f"prediction {tuple(final.shape)} != target {tuple(batch['y'].shape)}")
         full = outputs
         target = batch["y_raw"].float()
+        if config.get("reconstruction"):
+            projected = (criterion.denormalize(final) - target).abs()
+            before = (criterion.denormalize(full["raw_pred"]) - target).abs()
+            full_inflow += float(projected[..., 0].double().sum())
+            full_objective += float(projected.double().sum() + .5 * before.double().sum())
         if road_index is not None:
             outputs = {k: full[k].index_select(-2, road_index) for k in ("final_pred", "raw_pred")}
             final = outputs["final_pred"]
@@ -303,7 +309,10 @@ def stream_conservation_metrics(loader, predict_fn, *, criterion, device, config
         width = tag["job"]["roads"] if tag else 703
         if road_index.numel() != width or elements != samples*width*4 or raw_moments.count != elements:
             raise ValueError("responsibility denominator")
-        metrics.update(selection="I_G" if tag else "I_H", effective_count=samples*width, objective_elements=elements)
+        metrics.update(selection="I_G" if tag or config.get("reconstruction") else "I_H",
+                       effective_count=samples*width, objective_elements=elements)
+        if config.get("reconstruction"):
+            metrics.update(full_inflow_mae=full_inflow/(samples*1406), full_objective=full_objective/(samples*1406*4))
     if loo_ffn is not None:
         metrics.update(prediction="fused", selection="val_inflow_mae", effective_count=samples*1406)
     if candidate_sums is not None:
