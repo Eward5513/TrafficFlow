@@ -861,6 +861,7 @@ def _accumulate_into(
     *,
     channels: tuple[str, ...] = STATE_CHANNELS,
     identities: list[tuple[Any, ...]] | None = None,
+    ordered_roads: bool = False,
 ) -> None:
     flat_pred = np.asarray(pred).reshape(-1, np.asarray(pred).shape[-1])
     flat_true = np.asarray(true).reshape(-1, np.asarray(true).shape[-1])
@@ -869,11 +870,21 @@ def _accumulate_into(
     flat_dev = None if gate_abs_deviation is None else np.asarray(gate_abs_deviation).reshape(-1)
     flat_correction = None if correction is None else np.asarray(correction).reshape(-1, np.asarray(correction).shape[-1])
     for name, labels in groups.items():
-        flat_labels = np.asarray(labels).reshape(-1)
         dest = tables.setdefault(name, {})
-        for key in sorted(set(flat_labels.tolist()), key=str):
-            mask = flat_labels == key
-            indexes = np.flatnonzero(mask)
+        if ordered_roads and name == "by_road":
+            # The full-day table broadcasts a single node order over every window.
+            if labels.ndim != 2 or labels.strides[0] != 0 or labels.size != len(flat_pred):
+                raise ValueError("expected a broadcast road axis")
+            columns = {key: i for i, key in enumerate(labels[0])}
+            if len(columns) != labels.shape[1]:
+                raise ValueError("duplicate road IDs")
+            groups_by_key = ((key, np.arange(columns[key], labels.size, labels.shape[1]))
+                             for key in sorted(columns, key=str))
+        else:
+            flat_labels = np.asarray(labels).reshape(-1)
+            groups_by_key = ((key, np.flatnonzero(flat_labels == key))
+                             for key in sorted(set(flat_labels.tolist()), key=str))
+        for key, indexes in groups_by_key:
             if indexes.size == 0:
                 continue
             bucket = dest.setdefault(str(key), _Bucket(channels))
@@ -994,6 +1005,9 @@ def _squeeze_prediction(array: np.ndarray) -> np.ndarray:
 
 class RunMonitor:
     """Sampling and writers for one training process. Level 0 is inert."""
+
+    epoch_update_tables = False
+    ordered_road_groups = False
 
     def __init__(self, run, model: nn.Module, *, train_data_sha256: str | None = None) -> None:
         self.run = run
@@ -1487,7 +1501,7 @@ class RunMonitor:
         for row in rows:
             destination = MOMENT_LAGS_JSONL if row.get("anchor_id") else UPDATE_SAMPLES_JSONL
             _append_jsonl(self.directory / destination, row)
-        if rows and self.run.task.name != "AFRStack2I":
+        if rows and self.run.task.name != "AFRStack2I" and not self.epoch_update_tables:
             self._rewrite_update_tables()
         self.monitor_seconds += time.perf_counter() - started
         del epoch, step_index
@@ -1500,7 +1514,7 @@ class RunMonitor:
         row = tracker.observe_after_step(model, skipped=skipped)
         if row is not None:
             _append_jsonl(self.directory / UPDATE_SAMPLES_JSONL, row)
-            if self.run.task.name != "AFRStack2I":
+            if self.run.task.name != "AFRStack2I" and not self.epoch_update_tables:
                 self._rewrite_update_tables()
         self.monitor_seconds += time.perf_counter() - started
 
@@ -3241,7 +3255,7 @@ class RunMonitor:
                 groups["by_speed"] = _speed_key(kept_observed[..., 0], kept_observed[..., 1])
             _accumulate_into(
                 tables, pred_day, true_day, groups, window_ids,
-                channels=channels, identities=identities,
+                channels=channels, identities=identities, ordered_roads=self.ordered_road_groups,
             )
             del observed, pred_day, true_day, groups
         unknown = [int(item) for item in sample_index.tolist() if int(item) not in known]

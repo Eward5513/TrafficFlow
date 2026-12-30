@@ -221,6 +221,16 @@ def reconcile(plan,state,children):
                     require(other is None,"UUID lock lost")
             continue
         handle.close()
+        if proc is None and live(who):
+            # execv preserves children but discards the original Popen objects.
+            # Reap only a matching worker after its private task lock is free.
+            try:
+                exited, status = os.waitpid(who["pid"], os.WNOHANG)
+            except ChildProcessError:
+                pass  # The worker belongs to a different controller process.
+            else:
+                if exited:
+                    rc = os.waitstatus_to_exitcode(status)
         if (proc and rc is None) or live(who):
             continue
         row = gpu.probe(uid)[uid]

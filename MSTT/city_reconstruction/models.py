@@ -24,6 +24,10 @@ from .protocol import EXPECTED, KEY, MODELS, SEEDS, WINDOWS, package, work
 
 
 class CityMonitor(RunMonitor):
+    # Keep every JSONL row and regenerate the full derived CSVs at epoch boundaries.
+    epoch_update_tables = True
+    ordered_road_groups = True
+
     def observation_aux(self,split,seed,span):
         data = self.run.draws[split,seed]
         i = data.days.index(span["date"])
