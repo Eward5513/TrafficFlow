@@ -26,3 +26,16 @@ python -B -m dataset.city_training.run status
 内部车道归属来自 XML 的实际 lane 和 connection 链。日级缓存存储顺序为
 `[288, 外部道路, 71]`，每格存 float64 速度和、int32 计数、流入、流出、片尾快照。
 外部驻留段按行程序号、路段列、车秒数保留，另存逐趟外部车秒，供独立对账。
+
+生成日矩阵与窗口使用同一批环境。控制器会先重验已完成的网和日期。
+```bash
+python -B -m dataset.city_training.run run --stages shared observations fit windows
+```
+
+两城以各自训练日 288 格总流入严格为正的 XML 外边成图。共享目标只取
+第 11–287 格，四态输入保留历史重叠，速度与计数在每日 288 格上拟合。
+所有输入只使用本设置 seed 42 的训练日期。两固定键的额外参数按
+`all_sp_c_normalization.json` 的 `by_key` 索引。单键波动保留宣城格式。
+四态底稿及独立流入和六通道文件每日各 277 个窗口。
+用 `--stages windows --city tartu --day 2023_06_10 --group 69` 可只接续
+对应缺失单元。组号为 contract.SETTINGS 的零基序号乘 5 再加采样种子减 42。

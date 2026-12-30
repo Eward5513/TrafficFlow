@@ -6,7 +6,6 @@ import json
 import multiprocessing as mp
 import os
 import resource
-import shutil
 import socket
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from pathlib import Path
 import psutil
 import data_root as dr
 from .contract import (BASE, BRANCH, SOURCES, STAGES, GROUPS, batch, work, dates, step, unit,
-                       sha, info, encode, digest, spec, load, save, require, utc)
+                       sha, info, encode, spec, load, save, require, utc)
 from .extract import scan, network
 
 HERE = Path(__file__).parent
@@ -117,6 +116,10 @@ def process(job):
                 os.dup2(output.fileno(), fd)
             if stage in ("network", "scan"):
                 fn = {"scan":scan, "network":network}[stage]
+            elif stage in ("shared", "observations", "fit", "windows"):
+                from .matrices import shared, observations
+                from .windows import fit, windows
+                fn = {"shared":shared, "observations":observations, "fit":fit, "windows":windows}[stage]
             else:
                 from .pipeline import handlers
                 fn = handlers[stage]
@@ -225,6 +228,8 @@ def run(args):
                        check=True, pass_fds=(lock.fileno(),))
         os.environ["CITY_SCANNER"] = binary.name
         event("compiled", source=sha(cpp), binary=info(binary))
+    checked = set()
+    require(list(args.stages) == sorted(set(args.stages), key=STAGES.index), args.stages)
     for stage in args.stages:
         jobs = []
         for c in args.city or SOURCES:
@@ -232,11 +237,17 @@ def run(args):
                       and (args.group is None or k.endswith(f"-{args.group:02}"))]
             jobs.extend((c, stage, k) for k in chosen)
         require(jobs, "scope matches no jobs")
-        for city in {j[0] for j in jobs}:
-            for earlier in STAGES[:STAGES.index(stage)]:
-                for k in keys(city, earlier):
-                    check_step(city, earlier, k, verify=earlier not in args.stages)
+        previous = [(city, earlier, k) for city in sorted({j[0] for j in jobs})
+                    for earlier in STAGES[:STAGES.index(stage)] for k in keys(city, earlier)
+                    if (city, earlier, k) not in checked]
+        if previous:
+            event("reconcile", count=len(previous), stage=stage)
+            with cf.ThreadPoolExecutor(max_workers=12) as pool:
+                for job in pool.map(lambda j: check_step(*j)["job"], previous):
+                    checked.add(tuple(job))
+            event("reconciled", count=len(previous), stage=stage)
         dispatch(stage, jobs)
+        checked.update(jobs)
     event("controller_exit", stages=args.stages, status=0)
 
 

@@ -356,6 +356,11 @@ def read_all_sp_c_input_scaler(data_root: Path, rate: str) -> tuple[np.ndarray, 
     dataset_id = root.parents[3].name
     if extra.get("dataset_id") not in (None, dataset_id):
         raise ReimplementationError(f"{extra_path} dataset_id {extra.get('dataset_id')} != {dataset_id}")
+    if "by_key" in extra:
+        # A fixed dataset can carry several independent speed/count fits.
+        extra = extra["by_key"].get(tag, {})
+        if extra.get("observation_key") != tag:
+            raise ReimplementationError(f"{extra_path} missing speed/count scaler for {tag}")
     stats = extra.get("input") or {}
     means: list[float] = []
     stds: list[float] = []
