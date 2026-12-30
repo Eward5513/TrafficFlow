@@ -101,6 +101,10 @@ def render(city,events):
         scalers=list(csv.DictReader(f))
     require(len(scalers)==4+6*len(SETTINGS) and len(q["groups"])==len(SETTINGS)==14,city)
     p10="、".join(f"{float(r['mean']):.5f} / {float(r['std']):.5f}" for r in scalers if r["key"]=="p10")
+    calendar=load(t/"shared/calendar.json")
+    all_flow=sum(r["total"] for r in q["split"])
+    model_flow=sum(r["modeled"] for r in q["split"])
+    require(diag["visible"]==all_flow,city)
     out=[f"# {name} · 道路级当前片重建数据", "",
          f"**数据已具备后续训练所需的读取条件。** CPU2 批次 `{batch()}`，审计代次 `g01`。"
          f"本城 {len(days)} 天、{size:,} 条建模道路、14 个设置、5 个采样种子，共 {n:,} 个日单元。"
@@ -113,7 +117,8 @@ def render(city,events):
          f"其中内部车道 {total['last_internal']:,} 趟。未发、传送、碰撞和急停均为 0。",
          "",
          f"全网 {q['all_roads']:,} 条外部有向边，逐秒出现 {q['seen']:,} 条，全期未见 {q['all_roads']-q['seen']:,} 条。"
-         f"按原网顺序仅保留训练全日总流入大于零的道路。训练未见、留出期出现 {q['train_unseen']} 条。"
+         f"按原网顺序保留所有训练日合计流入大于零的道路。训练未见、留出期出现 {q['train_unseen']} 条。"
+         f"建模路集覆盖全期 {model_flow/all_flow:.7%} 的可见流入。"
          f"诱导图 {graph['links']:,} 条直接连接，弱连通分量 {graph['components']['weak']['count']} 个，"
          f"强连通分量 {graph['components']['strong']['count']} 个，最大强分量 {graph['components']['strong']['sizes'][0]:,} 条路。"
          f"孤立 {graph['isolated']}，入度零 {graph['zero_in']}，出度零 {graph['zero_out']}，"
@@ -123,11 +128,13 @@ def render(city,events):
          f"验证含周六，测试含周日。留出日期交错，星期一为 0。下表为 2023 年 {int(days[0][5:7])} 月日号，零流入按建模道路全部 288 片计算。"
          "日均变化以训练日的建模流入均值为基准。",
          "",
-         "| 划分 | 日期 | 星期索引 | 平日＋周末 | 入网 | 全网流入 | 建模流入 | 零流入格 | 日均变化 | 未入模出现道路及流入占比 |",
+         "| 划分 | 日期 | 依日期排列的星期索引 | 平日＋周末 | 入网 | 全网流入 | 建模流入 | 零流入格 | 日均变化 | 未入模道路及流入占比 |",
          "|---|---|---|---|---:|---:|---:|---:|---:|---|"]
     for split,r in zip(SPLITS,q["split"],strict=True):
         daylist="、".join(d[-2:] for d in DATES[city][split])
-        labels=" ".join(map(str,r["weekday_indices"]))
+        indices=[calendar[d]["day_index"] for d in DATES[city][split]]
+        require(sorted(set(indices))==r["weekday_indices"],split)
+        labels="、".join(map(str,indices))
         out.append(f"| {SPLIT_NAMES[split]} | {daylist} | {labels} | {r['weekdays']}＋{r['weekend']} | "
                    f"{r['inserted']:,} | {r['total']:,} | {r['modeled']:,} | {pct(r['zero'])} | "
                    f"{r['daily_flow']/q['split'][0]['daily_flow']-1:+.2%} | {len(r['excluded_ids'])} 条，"
@@ -187,14 +194,14 @@ def render(city,events):
         f"比计划延迟 {bounds['delayed']:,} 趟，延迟跨段 {bounds['shifted']:,} 趟，行程跨段 {bounds['crossed']:,} 趟。"
         "详见 `days/<日期>/replay.json`。",
         "",
-        "审计 `summary/by_seed_split.csv` 列出各划分的目标概率范围、流量、速度及快照均值、标准差、零值与最大值，"
-        "`five_seed.csv` 对照五次抽样。种子不改变目标曲线及入选总数。空分母用空值表示。",
+        "审计 `summary/by_seed_split.csv` 按设置、种子及划分列出目标概率范围、流量、速度及快照均值、标准差、零值与最大值，"
+        "`summary/five_seed.csv` 对照五次抽样。种子不改变目标曲线及入选总数。空分母用空值表示。",
         "", "## 计量和独立审计", "",
         f"- 逐秒共 {total['frames']:,} 帧，空帧 {total['empty_frames']}，{total['records']:,} 条快照。"
         f"外部 {total['external']:,}、内部 {total['internal']:,}，外部零速 {total['zero_external']:,}。"
         f"{total['boundaries']:,} 个片尾逐秒对齐。日初为空网，只在有效到达且尚未离开外边时补流出。"
-        f"未命中 ID、未知车道、重复记录和非法速度均为 0。"
-        f"- 全量建模道路共 {counts('modeled',True):,} 车秒。按 70 组分别核对逐趟外部驻留段，"
+        "按 `independent_fcd_v1` 计量，未命中 ID、未知车道、重复记录和非法速度均为 0。",
+        f"- 按 `all_sp_c_raw_mean_v1` 计算速度。全量建模道路共 {counts('modeled',True):,} 车秒。按 70 组分别核对逐趟外部驻留段，"
         f"跨组加总全网 {counts('external',False):,}、建模道路 {counts('modeled',False):,} 车秒。"
         f"速度按米每秒双精度累加后乘 3.6 除以车秒数。计数为零的格均速为零。计数为正且均速为零的建模格共 {stopped:,} 个。",
         f"- 全量和 70 组逐格检查。全网全量 {r['truth_full_cells']:,} 格、抽样 {r['observed_full_cells']:,} 格。"
@@ -245,7 +252,7 @@ def render(city,events):
                 "路集、图、训练天数和共享统计，解除宣城 1,406 节点、20 日及固定七档假设，"
                 "JointHour 按本城周末标志读取。实际训练效果未知，本批未选训练条件。",
                 "", "## 执行、归档及复用", "",
-                "| 阶段 | 计划及通过 | 直接跳过 | 失败／修复重跑 | 本城峰值进程 | 单进程峰值 GiB | 起止 UTC | 执行提交 |",
+                "| 阶段 | 计划及通过 | 已封存复用 | 失败／修复重跑 | 本城峰值进程 | 单进程峰值 GiB | 起止 UTC | 执行提交 |",
                 "|---|---:|---:|---:|---:|---:|---|---|"])
     for row in rows:
         out.append(f"| {row['name']} | {row['n']} | {row['reuse']} | {row['fail']}／{row['redo']} | {row['peak']} | "
