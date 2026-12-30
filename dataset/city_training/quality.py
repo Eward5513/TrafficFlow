@@ -4,12 +4,29 @@ import math
 from collections import Counter
 
 import numpy as np
+from data_root import code_root
 
 from .contract import (SOURCES, DATES, SPLITS, CHANNELS, EXTRA, SEEDS, GROUPS, SETTINGS, TOL, SPEED,
                        step, paths, load, save, table, sha, dates, split_of, weekday, require, physical)
 from .matrices import axis, read_states, full_day, classes, stats, npz
 from .windows import daily_input
 from .replay import road_map, replay, spot
+
+
+def reconcile_report(city, day, dst):
+    source_batch = SOURCES[city]["version"].split("_")[0]
+    path = code_root()/"analysis"/city/source_batch/"report.md"
+    rows = [line.strip("|").replace(",", "").split("|") for line in path.read_text().splitlines()
+            if line.startswith(f"| {day[-2:]} |") and line.endswith("| 通过 |")]
+    (row,) = [r for r in rows if len(r)==15 and r[12].strip()=="86400"]
+    start = 2 if city=="dongguan" else 3
+    expected = dict(zip(("inserted","arrived","running","frames","records"),
+                        map(int,row[start:start+3]+row[12:14]),strict=True))
+    require(int(row[start-1])==expected["inserted"] and
+            all(int(row[i])==0 for i in ((6,7,9,10) if start==2 else (6,8,10,11))),row)
+    observed = load(step(city,"scan",day)/"seal.json")["result"]
+    require(all(observed[k]==v for k,v in expected.items()),(day,expected))
+    save(dst/"source_report.json",dict(date=day,source_batch=source_batch,sha256=sha(path),**expected))
 
 
 def route_effect(city, day, audit, life, lookup, actual, route):
@@ -74,6 +91,7 @@ def describe(arr):
 def audit(city,day,out):
     dst = out/"A/days"/day
     dst.mkdir(parents=True)
+    reconcile_report(city,day,dst)
     ids,lookup,life,picked = replay(city,day,dst)
     points = spot(city,day,dst,ids,lookup,life,picked)
     obs = step(city,"observations",day)
