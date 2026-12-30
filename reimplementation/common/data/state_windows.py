@@ -324,8 +324,8 @@ def assert_physical_package(data_root: Path) -> None:
             raise ReimplementationError(f"refusing {root}: validation_summary is not ready")
 
 
-def all_sp_c_normalization_file(data_root: Path) -> Path:
-    """Resolve ``datasets/<id>/all_sp_c_normalization.json`` from a seed window root."""
+def all_sp_c_normalization_file(data_root: Path, rate: str | None = None) -> Path:
+    from data_root import all_sp_c_metadata
     root = Path(data_root).resolve()
     if (
         root.name != "window_data"
@@ -334,7 +334,7 @@ def all_sp_c_normalization_file(data_root: Path) -> Path:
         or root.parents[2].name != "sampling_seeds"
     ):
         raise ReimplementationError(f"cannot resolve all_sp_c normalization from {data_root}")
-    return root.parents[3] / "all_sp_c_normalization.json"
+    return all_sp_c_metadata(root.parents[3], rate) / "all_sp_c_normalization.json"
 
 
 def read_all_sp_c_input_scaler(data_root: Path, rate: str) -> tuple[np.ndarray, np.ndarray]:
@@ -345,7 +345,7 @@ def read_all_sp_c_input_scaler(data_root: Path, rate: str) -> tuple[np.ndarray, 
     table = (payload.get("input") or {}).get(tag)
     if not isinstance(table, dict):
         raise ReimplementationError(f"state_normalization.json has no input scaler for {tag}")
-    extra_path = all_sp_c_normalization_file(root)
+    extra_path = all_sp_c_normalization_file(root, tag)
     if not extra_path.is_file():
         raise ReimplementationError(f"missing {extra_path}")
     extra = load_json(extra_path)
@@ -353,7 +353,11 @@ def read_all_sp_c_input_scaler(data_root: Path, rate: str) -> tuple[np.ndarray, 
         raise ReimplementationError(f"{extra_path} was not fit on sampling seed 42 training days")
     if tuple(extra.get("channels") or ()) != ALL_SP_C_EXTRA_CHANNELS:
         raise ReimplementationError(f"{extra_path} channels {extra.get('channels')} != {ALL_SP_C_EXTRA_CHANNELS}")
-    dataset_id = root.parents[3].name
+    dataset_id = root.resolve().parents[3].name
+    if extra.get("observation_key") != tag and ("observation_key" in extra or dataset_id == "fixed_uniform"):
+        raise ReimplementationError(f"wrong observation key in {extra_path} for {tag}")
+    if dataset_id == "fixed_uniform" and extra.get("dataset_id") != dataset_id:
+        raise ReimplementationError(f"missing fixed dataset identity in {extra_path}")
     if extra.get("dataset_id") not in (None, dataset_id):
         raise ReimplementationError(f"{extra_path} dataset_id {extra.get('dataset_id')} != {dataset_id}")
     stats = extra.get("input") or {}

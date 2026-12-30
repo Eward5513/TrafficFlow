@@ -53,11 +53,13 @@ def collect(plan):
         fit = read(product(plan,"validation")/key/"calibration.json")["proof"]
         ref = fit["reference"]
         require(ref["gap"]<=1e-9 and ref["converged"],key)
-        row = dict(dataset=case["dataset_id"],interval=case["observation_key"],frequency=case["frequency"],
+        row = dict(dataset=case.get("setting",case["dataset_id"]),interval=case["observation_key"],frequency=case["frequency"],
                    s=case["train_sampling_seed"],key=key,params=params,manifest=sha(pack/"manifest.json"),
                    bound=ref["boundary"],gap=ref["gap"],collinear=ref["collinear_directions"],
                    unique_K=ref["K_unique"],alpha_intervals={r:fit[r]["interval"] for r in "HL"},
                    epochs={},scores={})
+        if "setting" in case:
+            row.update({k:case[k] for k in ("dataset_id","observation_key","setting","kind")})
         for role in "THLR":
             body = read(pack/(role+".json"))
             require(body["job"]==case["jobs"][role] and body["selection"]["validation_source"]!="mean_only",key)
@@ -75,6 +77,7 @@ def collect(plan):
                 day = block["binding"]["key"]["date"]
                 require(truth.setdefault(day,block["Y"])==block["Y"],f"changed truth on {day}")
             ds = cells.setdefault(split,{}).setdefault(row["dataset"],{})
+            require(str(row["s"]) not in ds, f"duplicate cell group {key}")
             panel = ds[str(row["s"])] = {}
             for e in SEEDS:
                 values = scored["per_seed"][str(e)]
@@ -91,8 +94,11 @@ def collect(plan):
                     maximum=max(v[k]["residual_max"] for v in scored["per_seed"].values()))
                     for k in ("T","H","L","H_supervised","L_supervised","R","four_P","four")}
         conditions[key] = row
-    require(len(truth)==9 and all(len(d)==8 and sum(len(p) for group in d.values()
-            for p in group.values())==200 for d in cells.values()),"incomplete 5×5 panels")
+    labels = {c.get("setting",c["dataset_id"]) for c in plan["cases"].values()}
+    draws = set(map(str,SEEDS))
+    require(len(truth)==9 and set(cells)=={"validation","test"} and len(labels)*len(draws)==len(conditions)
+            and all(set(d)==labels and all(set(group)==draws and all(set(p)==draws for p in group.values())
+                    for group in d.values()) for d in cells.values()), "incomplete 5×5 panels")
     return cells,conditions
 
 
@@ -100,19 +106,19 @@ def value(row,name="TQ",split="test"):
     return row["scores"][split][name]["mean"]
 
 
-def aggregate(rows,n):
+def aggregate(rows,n,split="test"):
     per_s = {}
     for s in SEEDS:
         group = [r for r in rows if r["s"]==s]
         require(len(group)==n and len({r["dataset"] for r in group})==n,"frequency coverage")
-        per_s[s] = {k:statistics.mean(value(r,k) for r in group) for k in ("T","P","Q","TP","PQ","TQ")}
+        per_s[s] = {k:statistics.mean(value(r,k,split) for r in group) for k in ("T","P","Q","TP","PQ","TQ")}
     means = {k:stats([r[k] for r in per_s.values()]) for k in per_s[42]}
     relative = {k:100*means[k]["mean"]/means[k[0]]["mean"] if means[k[0]]["mean"] else None
                 for k in ("TP","PQ","TQ")}
-    worst = min(rows,key=value)
-    return dict(means=means,relative=relative,per_s=per_s,sign=triplet([value(r) for r in rows]),
-                s_sign=triplet([v["TQ"] for v in per_s.values()]),worst=worst["key"],minimum=value(worst),
-                eval_sd=statistics.mean(r["scores"]["test"]["Q"]["std"] for r in rows))
+    worst = min(rows,key=lambda r:value(r,split=split))
+    return dict(means=means,relative=relative,per_s=per_s,sign=triplet([value(r,split=split) for r in rows]),
+                s_sign=triplet([v["TQ"] for v in per_s.values()]),worst=worst["key"],minimum=value(worst,split=split),
+                eval_sd=statistics.mean(r["scores"][split]["Q"]["std"] for r in rows))
 
 
 def details(lines,rows):
@@ -256,7 +262,7 @@ def resources(plan,lines):
         f"其中无活动 GPU 作业的阶段间隔与等待共 {idle/3600:.2f} 小时。按提交至退出累计占卡 {total/3600:.2f} 卡时，"
         f"峰值并行 {max(concurrency)}。驱动采样的单进程峰值 {max(p['driver_self'] for p in peaks)} MiB，"
         f"实际检测到外部进程的作业数 {sum(p['shared_samples']>0 for p in peaks)}。","",
-        f"160 次逐角色转存，训练选轮至本地释放中位 {statistics.median(r['seconds'] for r in released):.1f} 秒，"
+        f"{len(released)} 次逐角色转存，训练选轮至本地释放中位 {statistics.median(r['seconds'] for r in released):.1f} 秒，"
         f"最长 {max(r['seconds'] for r in released):.1f} 秒。逐角色时间、字节与两份回执见同目录 transfers.json。"
         "按 attempt 查 dispatch.json 与 workers 下的峰值、日志和异常记录。","",
         f"本地工作区采样峰值 {scratch['peak']} 字节，最小可用 {scratch['minimum_free']} 字节。"

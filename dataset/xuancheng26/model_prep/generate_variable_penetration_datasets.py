@@ -651,6 +651,8 @@ def process_window_day(task: dict) -> dict:
                     ):
                         skipped += 1
                         continue
+                    if task.get("preserve") and path.exists():
+                        raise RuntimeError(f"existing window conflicts with source: {path}")
                     windows.write_npz(path, {
                         "x": windows._normalize(x_raw, mean_x.reshape(1, 1, 1, -1), std_x.reshape(1, 1, 1, -1)),
                         "y": windows._normalize(y_raw, mean_y.reshape(1, 1, 1, -1), std_y.reshape(1, 1, 1, -1)),
@@ -674,6 +676,8 @@ def process_window_day(task: dict) -> dict:
                         raise RuntimeError(f"window verification failed: {path}")
                     written += 1
                 if not identity_ok:
+                    if task.get("preserve") and (day_dir / "day_identity.json").exists():
+                        raise RuntimeError(f"existing identity differs: {day_dir}")
                     write_json(day_dir / "day_identity.json", identity)
         log(f"[{date}] windows written={written} skipped={skipped}")
         return {"date": date, "ok": True, "written": written, "skipped": skipped}
@@ -914,6 +918,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", choices=("all", "prepare", "vehicles", "flow", "scaler", "windows", "ready", "models"), default="all")
     parser.add_argument("--prepare-models", choices=("none", "all-baselines"), default="none")
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--preserve", action="store_true", help="reject conflicting existing window products")
     parser.add_argument("--cross-check-date")
     args = parser.parse_args(argv)
     config = load_config(args.config)
@@ -1062,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
             window_tasks = []
             for date in dates:
                 window_tasks.append({
+                    "preserve": args.preserve,
                     "date": date,
                     "split": split_of[date],
                     "sampling_seeds": list(config["sampling_seeds"]),

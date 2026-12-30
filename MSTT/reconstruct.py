@@ -45,7 +45,7 @@ def standalone(args):
     import numpy as np
     from experiment_archive import read, record, require, sha
     from reimplementation.common.utils.atomic_io import atomic_write_npz
-    from MSTT.reconstruction.bundle import Method
+    from MSTT.reconstruction.bundle import Method, setting_fields
     from MSTT.reconstruction.metrics import Traffic
     output = args.output.resolve()
     require(not output.exists() and not output.is_relative_to(CONFIG.parents[1]), "output must be new, outside Git")
@@ -54,9 +54,13 @@ def standalone(args):
     method = Method.load(args.bundle,opening=args.opening)
     inference = method.inference_sha256
     manifest = sha(folder/"manifest.json")
-    keys = ("dataset_id","date","target_slot","edge_ids","sample_index","sampling_seed")
+    setting = setting_fields(method.case)
+    keys = ("dataset_id","date","target_slot","edge_ids","sample_index","sampling_seed",*setting)
     with np.load(args.input,allow_pickle=False) as z:
+        require(set(keys) <= set(z.files), "missing observation identity")
         meta = {k:z[k] for k in keys}
+        require(all(meta[k].ndim == 0 and meta[k].item() == v for k,v in setting.items())
+                and meta["dataset_id"].item() == method.case["dataset_id"], "wrong observation setting")
         day = str(meta["date"].item())
         indices = meta["sample_index"]
         seed = meta["sampling_seed"]
@@ -70,13 +74,14 @@ def standalone(args):
             require(not receipt.exists(), "prediction receipt collision")
             require(set(z.files)==set(keys)|{"x_raw","channels"}, "expected observation-only NPZ")
             arrays = method.predict(z["x_raw"],date=day,target_slot=meta["target_slot"],edge_ids=meta["edge_ids"],
-                                    channels=z["channels"],dataset_id=meta["dataset_id"].item())
+                                    channels=z["channels"],dataset_id=meta["dataset_id"].item(),**setting)
             atomic_write_npz(output,**arrays,**meta,manifest=np.asarray(manifest),
                              inference_sha256=np.asarray(inference), channels=np.asarray(method.meta["outputs"]))
             record(receipt, dict(manifest=manifest, inference_sha256=inference, input=sha(args.input), prediction=sha(output),
-                                 unit=method.meta["unit"], variants=method.case["variants"]))
+                                 unit=method.meta["unit"], variants=method.case["variants"], **setting))
         else:
             receipt = read(Path(str(args.input)+".json"))
+            require(all(receipt.get(k) == v for k,v in setting.items()), "prediction receipt setting")
             require(receipt["manifest"] == manifest and receipt["prediction"] == sha(args.input)
                     and receipt["inference_sha256"] == z["inference_sha256"].item() == inference
                     and receipt["unit"] == method.meta["unit"] and receipt["variants"] == method.case["variants"],
@@ -95,7 +100,7 @@ def standalone(args):
                     meter.add(z[variant],y)
                     results[variant] = meter.result()
                 record(output,dict(metrics=results,manifest=manifest,inference_sha256=inference,
-                                   targets=sha(args.targets),input=sha(args.input)))
+                                   targets=sha(args.targets),input=sha(args.input),**setting))
     return dict(path=str(output),sha256=sha(output))
 
 

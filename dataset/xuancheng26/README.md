@@ -2,6 +2,31 @@
 
 这一目录只放宣城实验的代码。原始下载和仿真结果在数据盘上，不在这里。
 
+## GPU1 主表六设置数据
+
+本批使用 `data_root.py` 所指 CPU2 的 `xuancheng26/training_data_3s` 与
+`xuancheng26/simulation_data/fcd_data_3s`。路网从 dataset_metadata 的记录定位并比对 SHA-256。
+预先核对 GPU1 本地挂载、CPU2 读写挂载和公共锁，准备阶段私有 runtime 放在
+`$B/$batch-prep` 内。先执行 inventory，审阅库存、预计新增字节和余量后再以同批次执行 build。
+
+```bash
+prep=dataset/xuancheng26/model_prep/main6_inputs.py
+python -B -u "$prep" inventory --batch "$batch" --scratch-root "$B" --workers 29
+python -B -u "$prep" build --batch "$batch" --scratch-root "$B" --workers 29
+```
+
+build 只选择 variable_p10_p30.json 的四频与固定 p10、p20。固定七档清单保持原样，
+附加归一化与 ready 位于 `datasets/fixed_uniform/all_sp_c/<key>/`，波动档保留数据集级文件。
+固定名单按原日种子打乱完整可进场车辆集合并验证前缀，波动按出发时段抽整车。
+六通道生产按完整车辆 ID 匹配 1 秒快照，含停车。每日 288 格拟合速度与快照数，
+四态沿用原有训练窗口尺度。每项均只用采样 42 的 20 个训练日拟合。
+独立验收生产数据允许机械读取三个划分。方法链仅接收验收凭据和文件摘要。
+数据清单与 QC 在 `audits/mstt_reconstruction/<batch>/products/report/all/data_v1`。
+失败后原批恢复对应步骤。训练控制器退场后，确认准备目录无活动进程，再单独用
+`python -B "$prep" retire --batch "$batch" --scratch-root "$B"` 验收并释放该目录。
+
+## 其他宣城流程
+
 - 只读原始数据：`/data5/tzhang174/Xuancheng26`
 - 可写结果：`/data5/tzhang174/TrafficFlow/xuancheng26`
 

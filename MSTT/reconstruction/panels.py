@@ -27,7 +27,7 @@ def closed(plan):
 
 def identity(plan, case, info, key, mode):
     folder = bundle.package(plan,case)
-    return dict(plan=identifier(plan), key=key, mode=mode, fit_id=info["fit_id"],
+    return dict(plan=identifier(plan), key=key, mode=mode, fit_id=info["fit_id"], **bundle.setting_fields(case),
                 source=info["files"][key["name"]], roles={r:sha(folder/(r+".json")) for r in case["jobs"]},
                 manifest=None if mode=="base" else sha(folder/"manifest.json"),
                 edges=info["groups"]["road_id_order_sha256"], channels=info["outputs"],
@@ -92,7 +92,8 @@ def verify_isolation(plan, case, info):
 
 def _target_binding(info, key):
     starts = np.arange(info["windows"], dtype="<i8")
-    return dict(key=key, dataset=info["dataset_id"], source=info["files"][key["name"]]["all"],
+    return dict(key=key, dataset=info["dataset_id"], **bundle.setting_fields(info),
+                source=info["files"][key["name"]]["all"],
                 identity=info["identities"][key["name"]], edges=info["groups"]["road_id_order_sha256"],
                 channels=info["outputs"], units=info["unit"], windows=len(starts),
                 sample_index=data.digest(starts+key["offset"]), target_slot=data.digest(starts+info["history"]-1))
@@ -249,7 +250,8 @@ def generate(plan, case, mode, device):
             if not i and mode == "base":
                 immutable(root/"isolation.json", method.isolate(raw[:4],key["date"],slots[:4]))
             arrays = method.predict(raw, date=key["date"], target_slot=slots,
-                                    edge_ids=info["edges"], channels=info["inputs"], dataset_id=case["dataset_id"])
+                                    edge_ids=info["edges"], channels=info["inputs"], dataset_id=case["dataset_id"],
+                                    **bundle.setting_fields(case))
             expected = identity(plan,case,info,key,mode)
             path.parent.mkdir(parents=True,exist_ok=True)
             atomic_write_npz(path, **arrays, target_slot=slots, sample_index=np.arange(len(slots))+key["offset"],

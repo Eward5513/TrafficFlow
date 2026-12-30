@@ -341,6 +341,7 @@ def handoff(plan, task):
 def verify_all(plan):
     from . import panels
     expected = set()
+    initialization = {}
     state = control(plan["batch"])
     for case in plan["cases"].values():
         info = panels.metadata(plan,case)
@@ -349,8 +350,17 @@ def verify_all(plan):
             expected.add(run)
             root = resolve(plan,case,job,full=True)
             check_training(root,plan,case,info,job)
+            if "setting" in case:
+                parameters = read(root/"initialization.json")["parameters"]
+                require(initialization.setdefault("parameters", parameters) == parameters,
+                        f"independent m42 initialization differs at {run}")
+                spec = read(root/"resolved_config.json")["model_config"]
+                require(spec["observation_mode"] == ("prior" if job["role"] == "R" else "full"), run)
+                signature = {k:v for k,v in spec.items() if k != "observation_mode"}
+                require(initialization.setdefault("signature", signature) == signature, f"model signature {run}")
             require(read(state/"released"/(run+".json"))==read(receipt_dir(plan,job)/"released.json"),run)
-    require({p.stem for p in (state/"released").glob("*.json")}==expected==
+    require(len(expected)==plan["counts"]["train"] and
+            {p.stem for p in (state/"released").glob("*.json")}==expected==
             {p.name for p in (workspace.remote(plan)/"receipts").iterdir()}, "transfer coverage")
 
 
@@ -411,8 +421,14 @@ def retire(batch,commit):
                     require(idx.blob_at(commit,name)==path.read_bytes(),path)
                     if name!=str(idx.INDEX):
                         require(sha(path)==complete["reports"][name],path)
-                require(len(list((state/"released").glob("*.json")))==160 and
-                        len(list((state/"published").glob("*.json")))==160,"missing releases")
+                from .protocol import matrix
+                from .workflow import jobs
+                matrix(plan)
+                runs = {j["run_id"] for c in plan["cases"].values() for j in c["jobs"].values() if j["train"]}
+                published = {j["name"] for j in jobs(plan, "finish")}
+                require(len(runs)==plan["counts"]["train"] and len(published)==plan["counts"]["finish"] and
+                        {p.stem for p in (state/"released").glob("*.json")}==runs and
+                        {p.stem for p in (state/"published").glob("*.json")}==published, "missing releases")
                 for case in plan["cases"].values():
                     for job in case["jobs"].values():
                         resolve(plan,case,job)

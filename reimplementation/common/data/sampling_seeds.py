@@ -190,14 +190,16 @@ def validate_sampling_package(
         raise ValueError("invalid node mapping")
     counts = expected_split_counts(manifest)
     kinds = (*CHANNELS, "all")
-    extra_scaler = None
+    extra_scalers = {}
     if str(input_type or "") == "all_sp_c":
         kinds = (*kinds, "all_sp_c")
         from reimplementation.common.data.state_windows import all_sp_c_normalization_file
 
-        extra_scaler = all_sp_c_normalization_file(root)
-        if not extra_scaler.is_file():
-            raise ValueError(f"missing all_sp_c scaler {extra_scaler}")
+        for rate in rates:
+            path = all_sp_c_normalization_file(root, rate)
+            if not path.is_file():
+                raise ValueError(f"missing all_sp_c scaler {path}")
+            extra_scalers[rate] = path
     signature = []
     for rate in rates:
         for split in splits:
@@ -208,9 +210,9 @@ def validate_sampling_package(
                         raise ValueError(f"missing all_sp_c window {path}")
                     stat = path.stat()
                     signature.append([str(path.relative_to(root)), int(stat.st_size), int(stat.st_mtime_ns)])
-    if extra_scaler is not None:
+    for rate, extra_scaler in extra_scalers.items():
         stat = extra_scaler.stat()
-        signature.append(["all_sp_c_normalization.json", int(stat.st_size), int(stat.st_mtime_ns)])
+        signature.append([rate, extra_scaler.name, int(stat.st_size), int(stat.st_mtime_ns), sha256_file(extra_scaler)])
     for name in ("state_normalization.json", "split_manifest.json", "state_window_manifest.json", "validation_summary.json", "node_mapping.csv"):
         path = root / name
         stat = path.stat()
@@ -223,6 +225,8 @@ def validate_sampling_package(
         "files": signature,
     }
     cache_path = root / ".validation_cache.json"
+    if extra_scalers and root.resolve().parents[3].name == "fixed_uniform":
+        cache_path = root / (".validation_cache_all_sp_c_" + "_".join(sorted(extra_scalers)) + ".json")
     cached = None
     if cache_path.is_file():
         try:
@@ -245,14 +249,14 @@ def validate_sampling_package(
                         path = root / rate / split / day / f"{kind}.npz"
                         digest.update(f"{day}/{kind}:".encode())
                         digest.update(sha256_file(path).encode())
-                if extra_scaler is not None:
+                if rate in extra_scalers:
                     digest.update(b"all_sp_c_normalization:")
-                    digest.update(sha256_file(extra_scaler).encode())
+                    digest.update(sha256_file(extra_scalers[rate]).encode())
                 # Stable logical key retained in checkpoint metadata, not an input filename.
                 hashes[f"{rate}/{split}.npz"] = digest.hexdigest()
         normalization_sha256 = sha256_file(root / "state_normalization.json")
         split_manifest_sha256 = sha256_file(root / "split_manifest.json")
-        temporary = cache_path.with_name(f".validation_cache.{os.getpid()}.tmp")
+        temporary = cache_path.with_name(f"{cache_path.stem}.{os.getpid()}.tmp")
         try:
             temporary.write_text(
                 json.dumps(

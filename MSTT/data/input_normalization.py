@@ -544,7 +544,7 @@ def load_mixed_normalization(
             raise ReimplementationError(f"{channel.name} {channel.method} repeats the published raw Z-score")
     target_mean, target_std = read_state_target_scaler(data_root, "all")
     scaler_path = Path(data_root) / "state_normalization.json"
-    extra_path = all_sp_c_normalization_file(Path(data_root))
+    extra_path = all_sp_c_normalization_file(Path(data_root), observation_key)
     return InputNormalization(
         mode=MIXED_MODE,
         channels=channels,

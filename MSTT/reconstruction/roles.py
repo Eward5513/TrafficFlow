@@ -43,6 +43,11 @@ def configuration(case, info, role):
                graph=info["graph_sha"], data=info["train_sha"], calendar=info["calendar_sha"],
                files=files, days=info["days"],
                panels={s: case[s+"_sampling_seeds"] for s in ("validation", "test")})
+    if "setting" in case:
+        from .main6 import identity
+        tag.update(**identity(case), dataset_id=case["dataset_id"], train_sampling_seed=case["train_sampling_seed"],
+                   model_seed=case["model_seed"], extra_sha=info["extra_sha"])
+        cfg["schedule_sha256"] = info["schedule_sha"]
     cfg.update(reconstruction=tag, experiment_id=job["experiment_id"], run_id=job["run_id"],
                result_rel=job["result_rel"], observation_mode="prior" if role == "R" else "full",
                evaluation_sampling_seeds=case["validation_sampling_seeds"], schedule_seed=case["schedule_seed"],

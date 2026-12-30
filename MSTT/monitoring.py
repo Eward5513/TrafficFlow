@@ -1558,7 +1558,7 @@ class RunMonitor:
         try:
             from reimplementation.common.data.state_windows import all_sp_c_normalization_file
 
-            path = all_sp_c_normalization_file(Path(self.run.data_root))
+            path = all_sp_c_normalization_file(Path(self.run.data_root), self.run.rate)
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
             return {"applicable": False, "reason": str(exc)}

@@ -584,7 +584,7 @@ def finalize_speeds(
 def parse_fcd_stream(
     blocks,
     *,
-    mask: np.ndarray,
+    mask: np.ndarray | dict[str, int],
     lane_to_index: dict[str, int],
     internal_lanes: set[str],
     base_ms: np.ndarray,
@@ -610,7 +610,10 @@ def parse_fcd_stream(
         "unknown_examples": [],
     }
     clock = {"bin": -1}
-    mask_len = int(mask.shape[0])
+    by_id = isinstance(mask, dict)
+    mask_len = 0 if by_id else int(mask.shape[0])
+    if by_id and n_rates > 64:
+        raise FeatureError("a string membership mask supports at most 64 groups")
     next_progress = PROGRESS_RECORDS
 
     def start(name: str, attrs) -> None:
@@ -631,13 +634,18 @@ def parse_fcd_stream(
                 f"mask_hits={stats['mask_hits']} bytes={stats['bytes_read']}"
             )
             next_progress += PROGRESS_RECORDS
-        vehicle_index = parse_vehicle_index(attrs.get("id", ""))
-        if vehicle_index is None:
-            stats["unindexed_id"] += 1
-            return
-        if vehicle_index < 0 or vehicle_index >= mask_len:
-            return
-        raw_membership = mask[vehicle_index]
+        if by_id:
+            raw_membership = mask.get(attrs.get("id", ""), 0)
+            if not raw_membership:
+                return
+        else:
+            vehicle_index = parse_vehicle_index(attrs.get("id", ""))
+            if vehicle_index is None:
+                stats["unindexed_id"] += 1
+                return
+            if vehicle_index < 0 or vehicle_index >= mask_len:
+                return
+            raw_membership = mask[vehicle_index]
         if getattr(raw_membership, "ndim", 0) == 0:
             words = (int(raw_membership),)
         else:

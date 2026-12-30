@@ -17,6 +17,7 @@ from MSTT.data import inflow_statistics as stats, road_flow_classes as roads
 from MSTT.data.dataset import input_scaler, target_scaler, train_data_sha256, validate_state_package
 from MSTT.data.graph import load_r_graph
 from MSTT.time_calendar import calendar_sha256, load_calendar
+from . import main6
 from .preprocessing import digest, zscore
 from .protocol import PARENT, TASK, check_fields
 
@@ -39,8 +40,11 @@ def file_digest(path):
 
 
 def parent(case):
+    paths = {}
+    if "setting" in case:
+        paths["sampling_root"] = str(dr.resolve_xuancheng_dataset(dataset_id=case["dataset_id"])["sampling_root"])
     cfg = overlay_args(load_config(PARENT), argparse.Namespace(
-        dataset_id=case["dataset_id"], model_seed=case["model_seed"],
+        **paths, dataset_id=case["dataset_id"], model_seed=case["model_seed"],
         train_sampling_seed=case["train_sampling_seed"]))
     validate_config(cfg)
     require(cfg["physical_definition_version"] == dr.PHYSICAL_DEFINITION_VERSION, "physical definition")
@@ -171,33 +175,49 @@ def _inspect_inputs(case):
     shared = training/"shared"
     window = Path(cfg["data_root"])
     manifest = read(spec["manifest_path"])
-    schedule = read(spec["dataset_root"]/"penetration_schedule.json")
-    encoded = json.dumps({k: v for k, v in schedule.items() if k != "schedule_sha256"},
-                         sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-    schedule_sha = hashlib.sha256(encoded).hexdigest()
     obs, version = case["observation_key"], dr.PHYSICAL_DEFINITION_VERSION
-    common = dict(dataset_id=case["dataset_id"], schedule_seed=case["schedule_seed"],
-                  mode=case["frequency"], schedule_sha256=schedule_sha)
-    check_fields(manifest, dict(**common, dataset_status="ready", observation_keys=[obs],
-                                physical_definition_version=version), "dataset")
-    check_fields(schedule, dict(**common, observation_key=obs, **{k: manifest[k] for k in
-                 ("segment_seconds","p_min","p_max","algorithm_version")}), "schedule")
-    require(dr.observation_key(manifest["p_min"], manifest["p_max"]) == obs, "observation interval")
+    fixed = case.get("kind") == "fixed"
+    formal = "setting" in case or case["key"].startswith("p5_")
+    if fixed:
+        rates = list(dr.FIXED_OBSERVATION_KEYS)
+        require(obs in ("p10", "p20") and case["schedule_seed"] is None and spec["schedule_sha256"] is None
+                and case["frequency"] == "fixed", case["key"])
+        check_fields(manifest, dict(dataset_id="fixed_uniform", kind="fixed_uniform", observation_keys=rates,
+                     sampling_seeds=main6.SEEDS, dataset_status="ready", physical_definition_version=version,
+                     algorithm_version="xuancheng26_3s_multi_seed_v2"), "fixed dataset")
+        pins = spec["sampling_root"]/"vehicle_sampling_manifest_v2.json"
+        check_fields(read(pins), dict(data_version=manifest["algorithm_version"], seeds=main6.SEEDS,
+                     rates=rates, splits=main6.DAYS, algorithm_version="sha256_sampling_seed_date_v1"), pins)
+        schedule_sha = None
+    else:
+        rates = [obs]
+        schedule = read(spec["dataset_root"]/"penetration_schedule.json")
+        encoded = json.dumps({k: v for k, v in schedule.items() if k != "schedule_sha256"},
+                             sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        schedule_sha = hashlib.sha256(encoded).hexdigest()
+        common = dict(dataset_id=case["dataset_id"], schedule_seed=case["schedule_seed"],
+                      mode=case["frequency"], schedule_sha256=schedule_sha)
+        check_fields(manifest, dict(**common, dataset_status="ready", observation_keys=[obs],
+                                    physical_definition_version=version), "dataset")
+        check_fields(schedule, dict(**common, observation_key=obs, **{k: manifest[k] for k in
+                     ("segment_seconds","p_min","p_max","algorithm_version")}), "schedule")
+        require(dr.observation_key(manifest["p_min"], manifest["p_max"]) == obs, "observation interval")
     n, history, slots = cfg["num_nodes"], cfg["input_window"], cfg["steps_per_day"]
     package = validate_state_package(window, num_nodes=n, n_his=history)
     days = package["days"]
-    if case["key"].startswith("p5_"):
+    if formal:
         require(window == dr.sampling_window_root(spec["sampling_root"],case["train_sampling_seed"])
                 and (n,history,slots)==(1406,12,288), "training seed path or geometry")
         dates = [f"2023_04_{i:02}" for i in range(1,31) if i != 9]
         require(days == dict(train=dates[:20],validation=dates[20:24],test=dates[24:]), "April split")
-        recipe = read(dr.code_root()/"dataset/xuancheng26/model_prep/configs"/f"variable_{obs}.json")
-        check_fields(manifest,{k:v for k,v in recipe.items() if k!="datasets"},obs)
-        check_fields(manifest,next(v for v in recipe["datasets"] if v["dataset_id"]==case["dataset_id"]),obs)
-        require(manifest["fit_sampling_seed"]==42 and manifest["sampling_seeds"]==list(dr.SAMPLING_SEEDS),
-                "published sampling panel")
+        if not fixed:
+            recipe = read(dr.code_root()/"dataset/xuancheng26/model_prep/configs"/f"variable_{obs}.json")
+            check_fields(manifest,{k:v for k,v in recipe.items() if k!="datasets"},obs)
+            check_fields(manifest,next(v for v in recipe["datasets"] if v["dataset_id"]==case["dataset_id"]),obs)
+            require(manifest["fit_sampling_seed"]==42 and manifest["sampling_seeds"]==list(dr.SAMPLING_SEEDS),
+                    "published sampling panel")
     all_days = sum((days[k] for k in ("train","validation","test")), [])
-    require(all_days == sorted(set(all_days)) == schedule["dates"] and all(days.values())
+    require(all_days == sorted(set(all_days)) and (fixed or all_days == schedule["dates"]) and all(days.values())
             and package["split_manifest_sha256"] == sha(shared/"split_manifest.json"), "split")
     count = slots-history+1
     require(all(package["sample_counts"][s] == len(d)*count for s, d in days.items()), "target counts")
@@ -208,15 +228,15 @@ def _inspect_inputs(case):
         root = dr.sampling_window_root(spec["sampling_root"], seed)
         for name in ("state_normalization.json","split_manifest.json","node_mapping.csv","state_window_manifest.json"):
             require(sha(root/name) == sha(window/name), (name, seed))
-    check_fields(read(window/"state_window_manifest.json"), dict(**days, dataset_id=case["dataset_id"],
-                 schedule_sha256=schedule_sha, rates=[obs], physical_definition_version=version, sampling_seeds=seeds,
-                 samples_per_day=count, output_steps=1, fit_sampling_seed=manifest["fit_sampling_seed"],
-                 definition_sha256=manifest["definition_sha256"]), "window manifest")
     state = read(window/"state_normalization.json")
-    extra = dr.all_sp_c_normalization_path(training, case["dataset_id"])
-    ready = read(dr.all_sp_c_ready_path(training, case["dataset_id"]))
-    binding = dict(dataset_id=case["dataset_id"], observation_key=obs, fit_split="train",
-                   fit_sampling_seed=manifest["fit_sampling_seed"])
+    fit = state["fit_sampling_seed"] if fixed else manifest["fit_sampling_seed"]
+    window_identity = {} if fixed else dict(schedule_sha256=schedule_sha, definition_sha256=manifest["definition_sha256"])
+    check_fields(read(window/"state_window_manifest.json"), dict(**days, dataset_id=case["dataset_id"],
+                 rates=rates, physical_definition_version=version, sampling_seeds=seeds,
+                 samples_per_day=count, output_steps=1, fit_sampling_seed=fit, **window_identity), "window manifest")
+    extra = dr.all_sp_c_normalization_path(training, case["dataset_id"], obs)
+    ready = read(dr.all_sp_c_ready_path(training, case["dataset_id"], obs))
+    binding = dict(dataset_id=case["dataset_id"], observation_key=obs, fit_split="train", fit_sampling_seed=fit)
     check_fields(ready, dict(**binding, feature="all_sp_c", status="ready", normalization_sha256=sha(extra),
                             sampling_seeds=seeds, window_files=len(seeds)*len(all_days)), "all_sp_c_ready")
     check_fields(read(extra), dict(**binding, training_days=days["train"],
@@ -227,17 +247,21 @@ def _inspect_inputs(case):
                  definition_sha256=manifest["definition_sha256"]), target)
     if "training_days" in shared_target:
         require(shared_target["training_days"] == days["train"], target)
-    check_fields(state, dict(**binding, physical_definition_version=version,
+    state_identity = dict(binding, target_source_sha256=sha(target), schedule_sha256=schedule_sha)
+    if fixed:
+        state_identity = dict(dataset_id=case["dataset_id"], fit_split="train", fit_sampling_seed=42,
+                              target_source="shared/target_normalization.json")
+        require(set(state["input"]) == set(rates) and fit == 42, "fixed state normalization")
+    check_fields(state, dict(**state_identity, physical_definition_version=version,
                  definition_sha256=manifest["definition_sha256"], training_days=days["train"],
-                 target=shared_target["target"], target_source_sha256=sha(target),
-                 schedule_sha256=schedule_sha), "state scaler")
+                 target=shared_target["target"]), "state scaler")
     _, graph = load_r_graph(Path(cfg["graph_path"]), r_nodes_path=Path(cfg["r_nodes"]),
                             window_node_mapping=Path(package["node_mapping"]), expected_nodes=n,
                             direction=cfg["spatial_direction"])
     edges = graph["node_ids"]
     require(len(set(edges)) == n and all(isinstance(v,str) and v for v in edges), "road IDs")
     table, cube = groups(case, days["train"], edges, slots)
-    if case["key"].startswith("p5_"):
+    if formal:
         require(table["means"].count(0.) == 254 and np.array_equal(
             roads.flow_deciles(np.asarray(table["means"])),table["deciles"]), "zero roads or unstable ties")
     calendar = load_calendar()
@@ -247,8 +271,8 @@ def _inspect_inputs(case):
     info = dict(days=days, counts=package["sample_counts"], history=history, windows=count,
                 dataset_id=case["dataset_id"], manifest_sha=sha(spec["manifest_path"]),
                 window_manifest_sha=sha(window/"state_window_manifest.json"),
-                ready_sha=sha(dr.all_sp_c_ready_path(training, case["dataset_id"])),
-                graph_nodes_sha=sha(Path(cfg["r_nodes"])), schedule_file_sha=sha(spec["dataset_root"]/"penetration_schedule.json"),
+                ready_sha=sha(dr.all_sp_c_ready_path(training, case["dataset_id"], obs)), **main6.identity(case),
+                graph_nodes_sha=sha(Path(cfg["r_nodes"])), schedule_file_sha=None if fixed else sha(spec["dataset_root"]/"penetration_schedule.json"),
                 schedule_sha=schedule_sha, version=version, definition_sha=manifest["definition_sha256"],
                 node_sha=sha(shared/"node_mapping.csv"), graph_sha=graph["graph_sha256"], edges=edges,
                 groups=table, calendar=dates, calendar_sha=calendar_sha256(), inputs=list(task.input_channels),
@@ -263,11 +287,17 @@ def _inspect_inputs(case):
         for key in panel(case,info,split):
             folder = directory(case,key)
             path = folder/"day_identity.json"
-            if case["key"].startswith("p5_"):
+            if formal:
                 members = dr.sampled_vehicle_root(spec["sampling_root"],key["seed"])/obs/(key["date"]+".csv")
                 require(file_digest(members)==read(path)["vehicle_list_sha256"], members)
+            proof = dict(schedule_sha256=schedule_sha)
+            if fixed:
+                day_seed = hashlib.sha256(f"{key['seed']}_{key['date']}".encode()).digest()[:8]
+                proof = dict(sampling_manifest_sha256=file_digest(pins), daily_seed=str(int.from_bytes(day_seed,"big")),
+                             source_all_sha256=file_digest(folder/"all.npz"), target_source_sha256=info["target_sha"],
+                             algorithm_version="sha256_sampling_seed_date_v1")
             check_fields(read(path), dict(dataset_id=case["dataset_id"], split=split, sampling_seed=key["seed"],
-                         date=key["date"], observation_key=obs, schedule_sha256=schedule_sha,
+                         date=key["date"], observation_key=obs, **proof,
                          physical_definition_version=version, definition_sha256=info["definition_sha"],
                          scaler_sha256=scalar_hash, node_order_sha256=info["node_sha"]), path)
             info["identities"][key["name"]] = sha(path)
@@ -327,8 +357,14 @@ def compare_inputs(plan, records):
         require(shared.setdefault("truth",fixed)==fixed, f"different shared inputs {key}")
         common = identifier([info["normalization_sha"],info["extra_sha"],info["schedule_sha"],
                              {k:v for k,v in info["files"].items() if not k.startswith("train_")}])
-        require(by_dataset.setdefault(case["dataset_id"],common)==common, f"panel changed {key}")
-        draw = (case["dataset_id"],identifier([d["X"] for d in info["training"]["rows"]]))
+        label = case.get("setting", case["dataset_id"])
+        require(by_dataset.setdefault(label,common)==common, f"panel changed {key}")
+        draw = (label,identifier([d["X"] for d in info["training"]["rows"]]))
         require(draw not in seen, f"duplicate training observations {key}")
         seen.add(draw)
+    if main6.selected(plan):
+        main6.verify_panel(plan, records)
+        require(len(seen)==30 and len(by_dataset)==len(set(by_dataset.values()))==6 and
+                len({v for _,v in seen})==30, "main6 sampling matrix")
+        return
     require(len(seen)==40 and len(by_dataset)==8 and len(set(by_dataset.values()))==8,"draw matrix")

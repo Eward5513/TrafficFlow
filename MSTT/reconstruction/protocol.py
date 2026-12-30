@@ -17,6 +17,9 @@ from experiment_archive import identifier, read, record, require, sha
 
 MODULE = "mstt_reconstruction"
 VERSION = "timee-dual-v1"
+# Byte-exact compatible versions of the portable reader. All numerical dependencies stay pinned.
+LEGACY_READER = "bad017f73b8e28a2eb327a68ceea6d7288bd22565df7994091c65ff853b05adf"
+SETTING_READER = "be24ba24e36264d5ae0f513a14db52385170b3e89f678949f45d502f532b0cf0"
 TASK = "AllSpC2All"
 PREFIX = "timee_reconstruction_v1_"
 CONFIG = Path(__file__).resolve().parents[1] / "configs"
@@ -81,6 +84,9 @@ def matrix(plan):
     """Independently derive all expected cells and round-trip every canonical leaf."""
     if "storage" not in plan:
         return
+    from . import main6
+    if main6.selected(plan):
+        return main6.matrix(plan)
     cfg = plan["config"]
     seeds = list(range(42,47))
     check_fields(cfg, dict(observation_keys=["p5_p15","p5_p35"], frequencies=["30min","1h","2h","day"],
@@ -141,7 +147,9 @@ def build_plan(args):
     dr.assert_code_and_data_separated()
     batch = rt.validate_task_id(args.batch)
     cfg = read(args.config)
-    from . import workspace
+    from . import main6, workspace
+    if "settings" in cfg:
+        return main6.build(args, batch)
     dual = "observation_keys" in cfg
     default = read(CONFIG/("reconstruction_train5.json" if dual else "reconstruction.json"))
     require(set(cfg)==set(default) and dual == (rt.private_batch() is not None), "plan fields or scratch policy")
@@ -229,13 +237,21 @@ def check_revision(plan, repair_from=None):
     from .workspace import check, remote
     check(plan)
     require(read(remote(plan)/"plan.json")==plan, "CPU2 plan mismatch")
-    require(sha(CONFIG/"reconstruction_train5.json")==plan["config_sha256"], "changed training recipe")
+    from . import main6
     files = source_files()
+    if main6.selected(plan):
+        main6.matrix(plan)
+        files.update(main6.sources())
+        main6.committed(files)
+    else:
+        require(sha(CONFIG/"reconstruction_train5.json")==plan["config_sha256"], "changed training recipe")
     source = identifier(files)
     if plan["source"] == source:
         return
     allowed = {"MSTT/reconstruction/"+n+".py" for n in
                ("scheduler","storage","workspace","devices","delivery","report","transfer","workflow")}
+    if main6.selected(plan):
+        allowed.add("MSTT/reconstruction/main6_report.py")
     changed = sorted(n for n in files.keys() | plan["files"].keys() if files.get(n)!=plan["files"].get(n))
     path = control(plan["batch"])/"repairs"/(source+".json")
     preflight = "MSTT/reconstruction/data.py" in changed

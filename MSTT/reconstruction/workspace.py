@@ -89,6 +89,9 @@ def check(plan):
         expected = plan["storage"]
         require(identity(expected["devices"]) == expected, "batch mount or UUID lock identity changed")
         require(rt.private_batch().name == plan["batch"], "batch workspace changed")
+        if "settings" in plan["config"]:
+            require(dr.data_root() == dr.output_root() == ar.cpu_root() and
+                    mount(dr.xuancheng26_training_3s_root()) == plan["data_mount"], "changed CPU2 data mount")
 
 
 def remote(plan):

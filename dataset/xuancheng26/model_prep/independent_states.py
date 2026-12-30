@@ -692,8 +692,6 @@ def _atomic_json(path: Path, payload: dict) -> None:
 
 def _publish_partial(directory: Path, matrices: dict[str, np.ndarray], edges: list[str], label: str) -> str:
     """Write one selected group's four states. A conflicting complete directory is left untouched."""
-    import shutil
-
     import generate_r_level_full_flow as full
 
     files = [directory / f"{name}.csv" for name in CHANNELS]
@@ -710,7 +708,19 @@ def _publish_partial(directory: Path, matrices: dict[str, np.ndarray], edges: li
             return "skipped"
         raise RuntimeError(f"refusing to replace conflicting states: {directory}")
     if directory.exists():
-        shutil.rmtree(directory)
+        # A stopped writer can leave a strict subset. Keep every matching original.
+        if directory.resolve() != directory.absolute() or not set(directory.iterdir()) <= set(files):
+            raise RuntimeError(f"unidentified partial directory: {directory}")
+        for path in files:
+            if path.exists() and (path.is_symlink() or
+                                  not np.array_equal(full.read_flow_csv(path, edges), matrices[path.stem])):
+                raise RuntimeError(f"conflicting partial state: {path}")
+        for path in files:
+            if not path.exists():
+                full.write_matrix(path, matrices[path.stem], edges)
+            if not np.array_equal(full.read_flow_csv(path, edges), matrices[path.stem]):
+                raise RuntimeError(f"state reread mismatch: {path}")
+        return "written"
     full.write_state_matrices(
         directory,
         matrices["inflow"],

@@ -1,0 +1,18 @@
+{
+  "settings": [
+    {"kind": "fixed", "dataset_id": "fixed_uniform", "observation_key": "p10", "frequency": "fixed"},
+    {"kind": "fixed", "dataset_id": "fixed_uniform", "observation_key": "p20", "frequency": "fixed"},
+    {"kind": "variable", "dataset_id": "variable_30min_p10_p30", "observation_key": "p10_p30", "frequency": "30min"},
+    {"kind": "variable", "dataset_id": "variable_1h_p10_p30", "observation_key": "p10_p30", "frequency": "1h"},
+    {"kind": "variable", "dataset_id": "variable_2h_p10_p30", "observation_key": "p10_p30", "frequency": "2h"},
+    {"kind": "variable", "dataset_id": "variable_day_p10_p30", "observation_key": "p10_p30", "frequency": "day"}
+  ],
+  "schedule_seed": 42,
+  "model_seeds": [42],
+  "train_sampling_seeds": [42, 43, 44, 45, 46],
+  "validation_sampling_seeds": [42, 43, 44, 45, 46],
+  "test_sampling_seeds": [42, 43, 44, 45, 46],
+  "variants": ["four"],
+  "execution": "gpu1_stream_v1",
+  "resources": {"cpu_per_worker": 4, "memory_gib_per_worker": 16, "gpu_free_mib": 9600}
+}

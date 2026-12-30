@@ -8,9 +8,8 @@ count, not a unique-vehicle count and not divided by 300. Empty bins store
 ``V=0`` and ``C=0``.
 
 ``--dataset-ids`` selects which published datasets to extend. The default is
-still the four ``p10_p20`` datasets. Each dataset contributes exactly one
-observation key, read from its manifest. A mixed list keeps each dataset on
-its own vehicle lists, windows, and scaler.
+still the four ``p10_p20`` datasets. For fixed_uniform also supply
+``--fixed-keys``. Every (dataset, key) uses its own lists, windows and scaler.
 
 The four published states, their windows, and their scalers are only read.
 """
@@ -26,6 +25,7 @@ os.environ["NUMEXPR_NUM_THREADS"] = "1"
 os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 
 import argparse
+from contextlib import ExitStack
 import csv
 import gc
 import hashlib
@@ -45,6 +45,8 @@ import numpy as np
 import generate_r_level_windows as windows
 import prepare_rf_features as rf
 from data_root import (
+    FIXED_DATASET_ID,
+    FIXED_OBSERVATION_KEYS,
     PathLayoutError,
     all_sp_c_normalization_path,
     all_sp_c_ready_path,
@@ -177,8 +179,10 @@ def load_range_configs() -> dict[str, dict]:
     return found
 
 
-def resolve_dataset_specs(training: Path, dataset_ids: list[str]) -> list[dict]:
-    """One spec per dataset. The observation key comes from that dataset's manifest."""
+def resolve_dataset_specs(training: Path, dataset_ids: list[str], fixed_keys=()) -> list[dict]:
+    """Keep the original multi-rate manifest intact."""
+    if bool(fixed_keys) != (FIXED_DATASET_ID in dataset_ids) or not set(fixed_keys) <= {"p10", "p20"}:
+        raise rf.FeatureError("select fixed_uniform and its explicit p10/p20 keys together")
     configs = load_range_configs()
     specs = []
     for dataset_id in dedupe_dataset_ids(dataset_ids):
@@ -187,9 +191,8 @@ def resolve_dataset_specs(training: Path, dataset_ids: list[str]) -> list[dict]:
         except PathLayoutError as exc:
             raise rf.FeatureError(str(exc)) from exc
         keys = tuple(str(item) for item in resolved["observation_keys"])
-        if len(keys) != 1:
+        if dataset_id != FIXED_DATASET_ID and len(keys) != 1:
             raise rf.FeatureError(f"{dataset_id} must declare exactly one observation key, got {keys}")
-        key = keys[0]
         manifest_path = Path(resolved["manifest_path"])
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("dataset_id") != dataset_id:
@@ -202,6 +205,15 @@ def resolve_dataset_specs(training: Path, dataset_ids: list[str]) -> list[dict]:
                 f"{dataset_id} physical version is {manifest.get('physical_definition_version')!r}, "
                 f"expected {PHYSICAL_VERSION}"
             )
+        if dataset_id == FIXED_DATASET_ID:
+            if (tuple(manifest["observation_keys"]) != FIXED_OBSERVATION_KEYS
+                    or manifest["kind"] != FIXED_DATASET_ID or manifest["dataset_status"] != "ready"):
+                raise rf.FeatureError("fixed rate manifest mismatch")
+            for key in dict.fromkeys(fixed_keys):
+                specs.append(dict(resolved, observation_key=key, sampling_seeds=seeds,
+                                  manifest=manifest, schedule_path=None))
+            continue
+        key, = keys
         if dataset_id not in configs:
             raise rf.FeatureError(f"{dataset_id} has no range config under {CONFIG_DIR}")
         config = configs[dataset_id]
@@ -259,8 +271,8 @@ def planned_paths(spec: dict, seed: int, date: str, split: str) -> dict[str, Pat
         "daily": traffic_observation_feature_path(training, dataset_id, seed, key, date),
         "rf": rf_observation_feature_path(training, dataset_id, seed, key, date),
         "window_all_sp_c": sampling_window_root(sampling_root, seed) / key / split / date / "all_sp_c.npz",
-        "scaler": all_sp_c_normalization_path(training, dataset_id),
-        "ready": all_sp_c_ready_path(training, dataset_id),
+        "scaler": all_sp_c_normalization_path(training, dataset_id, key),
+        "ready": all_sp_c_ready_path(training, dataset_id, key),
     }
 
 
@@ -287,6 +299,7 @@ def groups_for(
     edges: list[str],
     specs: list[dict],
     node_order_sha256: str,
+    full_ids: bool = False,
 ) -> list[dict]:
     groups = []
     seen_members: dict[str, str] = {}
@@ -296,8 +309,9 @@ def groups_for(
         manifest = spec["manifest"]
         if manifest.get("dataset_id") != dataset_id:
             raise rf.FeatureError(f"{dataset_id} manifest id is {manifest.get('dataset_id')!r}")
-        if tuple(str(item) for item in manifest.get("observation_keys") or ()) != (key,):
-            raise rf.FeatureError(f"{dataset_id} observation keys are not {(key,)}")
+        allowed = FIXED_OBSERVATION_KEYS if dataset_id == FIXED_DATASET_ID else (key,)
+        if tuple(manifest["observation_keys"]) != allowed or key not in allowed:
+            raise rf.FeatureError(f"{dataset_id} observation keys do not match {allowed}")
         if tuple(int(item) for item in manifest.get("sampling_seeds") or ()) != tuple(spec["sampling_seeds"]):
             raise rf.FeatureError(f"{dataset_id} sampling seeds are not {spec['sampling_seeds']}")
         if Path(spec["training_root"]) != Path(training):
@@ -313,7 +327,7 @@ def groups_for(
             seen_members[str(members)] = dataset_id
             if not members.is_file():
                 raise rf.FeatureError(f"missing sampled vehicles {members}")
-            indices, _owners = rf_load_indices(members)
+            indices = None if full_ids else rf_load_indices(members)[0]
             require_published_window(paths["window_all"])
             groups.append({
                 "dataset_id": dataset_id,
@@ -414,9 +428,13 @@ def daily_current(path: Path, group: dict, *, edges: list[str], source_fcd: Path
         return False
 
 
-def expire_ready(training: Path, dataset_id: str) -> None:
+def expire_ready(training: Path, dataset_id: str, key: str, *, preserve=False) -> None:
     """Drop only the auxiliary ready marker. The four-state dataset status stays put."""
-    path = all_sp_c_ready_path(training, dataset_id)
+    path = all_sp_c_ready_path(training, dataset_id, key)
+    if preserve:
+        if path.exists():
+            raise rf.FeatureError(f"ready receipt conflicts with missing product: {path}")
+        return
     try:
         path.unlink()
     except FileNotFoundError:
@@ -444,6 +462,8 @@ def process_feature_day(task: dict) -> dict:
             if task["force"] or not daily_current(
                 path, group, edges=edges, source_fcd=source, node_sha=task["node_order_sha256"],
             ):
+                if path.exists() and task.get("preserve"):
+                    raise rf.FeatureError(f"daily identity conflict, preserved {path}")
                 pending.append(group)
         if not pending:
             return {
@@ -455,9 +475,20 @@ def process_feature_day(task: dict) -> dict:
                 "skipped": len(task["groups"]),
             }
         if task.get("publish"):
-            for dataset_id in sorted({group["dataset_id"] for group in pending}):
-                expire_ready(Path(task["training_root"]), dataset_id)
-        mask = rf.build_mask([group["indices"] for group in pending])
+            for dataset_id, key in sorted({(g["dataset_id"], g["key"]) for g in pending}):
+                expire_ready(Path(task["training_root"]), dataset_id, key, preserve=task.get("preserve"))
+        if task.get("preserve"):
+            from vehicle_sampling import read_ids
+            mask = {}
+            for index, group in enumerate(pending):
+                members = Path(group["members"])
+                ids = read_ids(members)
+                if len(set(ids)) != len(ids) or sha256_file(members) != group["members_sha256"]:
+                    raise rf.FeatureError(f"duplicate or changed vehicle list {members}")
+                for vehicle in ids:
+                    mask[vehicle] = mask.get(vehicle, 0) | (1 << index)
+        else:
+            mask = rf.build_mask([group["indices"] for group in pending])
         rf.log(f"[{date}] all_sp_c groups={len(pending)} fcd={source.name}")
         gc.disable()
         try:
@@ -482,7 +513,8 @@ def process_feature_day(task: dict) -> dict:
         written = 0
         for index, group in enumerate(pending):
             speed, count = raw_speed_and_count(sums[index], counts[index])
-            _check_rf_count(group, count)
+            if not task.get("preserve"):
+                _check_rf_count(group, count)
             out = Path(group["out"])
             refuse_code_root(out)
             atomic_npz(
@@ -635,7 +667,7 @@ def process_window_day(task: dict) -> dict:
         labels = []
         for group in task["groups"]:
             dataset_id = group["dataset_id"]
-            scaler = task["scalers"][dataset_id]
+            scaler = task["scalers"][dataset_id, group["key"]]
             out = Path(group["window_all_sp_c"])
             daily = Path(group["out"])
             all_path = Path(group["window_all"])
@@ -646,8 +678,10 @@ def process_window_day(task: dict) -> dict:
                 skipped += 1
                 labels.append(_label_row(group, record))
                 continue
+            if out.exists() and task.get("preserve"):
+                raise rf.FeatureError(f"window identity conflict, preserved {out}")
             if task.get("publish"):
-                expire_ready(Path(task["training_root"]), dataset_id)
+                expire_ready(Path(task["training_root"]), dataset_id, group["key"], preserve=task.get("preserve"))
             with np.load(all_path, mmap_mode="r", allow_pickle=False) as published, np.load(
                 daily, mmap_mode="r", allow_pickle=False
             ) as daily_payload:
@@ -766,7 +800,7 @@ def fit_scaler(training: Path, spec: dict, train_days: list[str], *, force: bool
         "physical_definition_version_reference": PHYSICAL_VERSION,
         "git_commit": commit,
     }
-    path = all_sp_c_normalization_path(training, dataset_id)
+    path = all_sp_c_normalization_path(training, dataset_id, key)
     if path.is_file() and not force:
         existing = json.loads(path.read_text(encoding="utf-8"))
         if not _scaler_same(existing, payload):
@@ -839,9 +873,10 @@ def protected_stats(training: Path, manifest: dict, specs: list[dict]) -> dict[s
     ]
     for spec in specs:
         root = Path(spec["dataset_root"])
+        if spec["schedule_path"] is not None:
+            paths.append(Path(spec["schedule_path"]))
         paths.extend([
             Path(spec["manifest_path"]),
-            Path(spec["schedule_path"]),
             root / "shared" / "state_normalization.json",
             root / "shared" / "validation_summary.json",
             root / "shared" / "state_window_manifest.json",
@@ -907,14 +942,14 @@ def expected_paths(training: Path, manifest: dict, specs: list[dict]) -> tuple[l
 
 
 def verify_cross_seed_labels(rows: list[dict], specs: list[dict], manifest: dict) -> None:
-    found: dict[tuple[str, str], dict[int, str]] = {}
+    found = {}
     for row in rows:
         for item in row.get("labels") or []:
-            bucket = found.setdefault((item["dataset_id"], item["date"]), {})
+            bucket = found.setdefault((item["dataset_id"], item["observation_key"], item["date"]), {})
             seed = int(item["sampling_seed"])
             digest = str(item["y_raw_sha256"])
-            if seed in bucket and bucket[seed] != digest:
-                raise rf.FeatureError(f"label hash changed for {item['dataset_id']} seed {seed} {item['date']}")
+            if seed in bucket:
+                raise rf.FeatureError(f"duplicate label for {item}")
             bucket[seed] = digest
     dates = [day for _name, days in _split_days(manifest) for day in days]
     seed_order = tuple(specs[0]["sampling_seeds"])
@@ -924,7 +959,7 @@ def verify_cross_seed_labels(rows: list[dict], specs: list[dict], manifest: dict
         if tuple(spec["sampling_seeds"]) != seed_order:
             raise rf.FeatureError(f"{spec['dataset_id']} sampling seed order differs")
         for day in dates:
-            bucket = found.get((spec["dataset_id"], day))
+            bucket = found.get((spec["dataset_id"], spec["observation_key"], day))
             if bucket is None or tuple(sorted(bucket)) != tuple(sorted(seed_order)):
                 missing.append(f"{spec['dataset_id']}:{day}")
                 continue
@@ -934,9 +969,10 @@ def verify_cross_seed_labels(rows: list[dict], specs: list[dict], manifest: dict
         raise rf.FeatureError(f"cross-seed labels missing={missing[:4]} mismatched={mismatched[:4]}")
 
 
-def write_ready(training: Path, manifest: dict, scalers: dict[str, dict], specs: list[dict]) -> None:
+def write_ready(training: Path, manifest: dict, scalers: dict, specs: list[dict], *, preserve=False) -> None:
     for spec in specs:
         dataset_id = spec["dataset_id"]
+        key = spec["observation_key"]
         daily = windows_out = 0
         for _seed in spec["sampling_seeds"]:
             for _split, days in _split_days(manifest):
@@ -951,15 +987,20 @@ def write_ready(training: Path, manifest: dict, scalers: dict[str, dict], specs:
             "sampling_seeds": list(spec["sampling_seeds"]),
             "daily_files": daily,
             "window_files": windows_out,
-            "normalization": all_sp_c_normalization_path(training, dataset_id).name,
-            "normalization_sha256": scalers[dataset_id]["sha256"],
+            "normalization": all_sp_c_normalization_path(training, dataset_id, key).name,
+            "normalization_sha256": scalers[dataset_id, key]["sha256"],
             "fit_sampling_seed": 42,
             "fit_split": "train",
             "note": "This file does not change dataset_status of the four-state package.",
         }
         if daily != len(spec["sampling_seeds"]) * 29 or windows_out != len(spec["sampling_seeds"]) * 29:
             raise rf.FeatureError(f"{dataset_id} ready count drifted: {daily} {windows_out}")
-        atomic_json(all_sp_c_ready_path(training, dataset_id), payload)
+        path = all_sp_c_ready_path(training, dataset_id, key)
+        if path.is_file() and json.loads(path.read_text(encoding="utf-8")) == payload:
+            continue
+        if preserve and path.exists():
+            raise rf.FeatureError(f"conflicting ready receipt: {path}")
+        atomic_json(path, payload)
 
 
 def _count_actions(rows: list[dict]) -> dict[str, int]:
@@ -978,6 +1019,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=29)
     parser.add_argument("--dates", nargs="*")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--fixed-keys", nargs="+", choices=("p10", "p20"), default=[])
+    parser.add_argument("--preserve", action="store_true", help="stop on an existing conflicting product")
+    parser.add_argument("--fcd-format", choices=("xml", "gz"))
+    parser.add_argument("--defer-ready", action="store_true", help="publish ready only after external full QC")
     parser.add_argument(
         "--dataset-ids",
         nargs="+",
@@ -997,7 +1042,18 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     dataset_ids = selected_dataset_ids(args)
     training = refuse_code_root(args.training_root)
-    specs = resolve_dataset_specs(training, dataset_ids)
+    specs = resolve_dataset_specs(training, dataset_ids, args.fixed_keys)
+    if (args.preserve or args.fixed_keys) and args.force:
+        raise rf.FeatureError("cannot force replacement of protected products")
+    from experiment_archive import locked
+    with ExitStack() as locks:
+        for path in sorted(all_sp_c_ready_path(training, s["dataset_id"], s["observation_key"])
+                           for s in specs):
+            locks.enter_context(locked(path.with_suffix(".lock")))
+        return prepare(args, training, specs)
+
+
+def prepare(args, training, specs):
     if args.dataset_ids is None:
         for spec in specs:
             if spec["observation_key"] != OBSERVATION_KEY:
@@ -1035,7 +1091,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     publish = not (args.dates and set(args.dates) != set(dates))
     before = protected_stats(training, manifest, specs)
-    fcd_format = rf.benchmark_fcd(selected[0])
+    fcd_format = args.fcd_format or rf.benchmark_fcd(selected[0])
     tasks = []
     for date in selected:
         source = rf.resolve_fcd(date, fcd_format)
@@ -1043,6 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
             "date": date,
             "source_fcd": str(source),
             "force": bool(args.force),
+            "preserve": bool(args.preserve or args.fixed_keys),
             "publish": publish,
             "training_root": str(training),
             "edges": edges,
@@ -1054,6 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
                 edges=edges,
                 specs=specs,
                 node_order_sha256=node_sha,
+                full_ids=bool(args.preserve or args.fixed_keys),
             ),
         })
     init = {
@@ -1087,11 +1145,12 @@ def main(argv: list[str] | None = None) -> int:
         }, indent=2), flush=True)
         return 0
     scalers = {
-        spec["dataset_id"]: fit_scaler(training, spec, list(manifest["train"]), force=bool(args.force))
+        (spec["dataset_id"], spec["observation_key"]): fit_scaler(training, spec, list(manifest["train"]), force=bool(args.force))
         for spec in specs
     }
     for spec in specs:
-        assert_scaler_matches_days(training, spec, list(manifest["train"]), scalers[spec["dataset_id"]])
+        assert_scaler_matches_days(training, spec, list(manifest["train"]),
+                                   scalers[spec["dataset_id"], spec["observation_key"]])
     for task in tasks:
         task["scalers"] = scalers
         task["training_root"] = str(training)
@@ -1105,7 +1164,8 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         raise rf.FeatureError(f"missing all_sp_c products: {missing[:8]} count={len(missing)}")
     assert_unchanged(before)
-    write_ready(training, manifest, scalers, specs)
+    if not args.defer_ready:
+        write_ready(training, manifest, scalers, specs, preserve=bool(args.preserve or args.fixed_keys))
     summary = {
         "partial": False,
         "datasets": [
@@ -1120,7 +1180,7 @@ def main(argv: list[str] | None = None) -> int:
         "node_order_sha256": node_sha,
         "cross_seed_labels": "identical_y_raw",
         "scalers": {
-            dataset_id: {
+            (f"{dataset_id}/{key}" if dataset_id == FIXED_DATASET_ID else dataset_id): {
                 "sha256": item["sha256"],
                 "path": item["path"],
                 "observation_key": item["observation_key"],
@@ -1130,7 +1190,7 @@ def main(argv: list[str] | None = None) -> int:
                 "source": "sampling seed 42 raw training days, zeros included, no sliding-window reweight",
                 "input": item["input"],
             }
-            for dataset_id, item in scalers.items()
+            for (dataset_id, key), item in scalers.items()
         },
     }
     print(json.dumps(summary, indent=2), flush=True)

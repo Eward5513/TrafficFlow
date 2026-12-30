@@ -20,12 +20,16 @@ def package(plan, case):
     return product(plan, "seal")/case["key"]
 
 
-def inference_id():
+def _inference_files():
     """Hash relative names and code bytes only. No Git, site roots or training package."""
     root = Path(__file__).resolve().parents[1]
     paths = [root/"time_tables.py", root/"reconstruction/bundle.py", root/"reconstruction/preprocessing.py",
              *(root/"model").glob("*.py")]
-    return identifier({p.relative_to(root).as_posix():sha(p) for p in paths})
+    return {p.relative_to(root).as_posix():sha(p) for p in paths}
+
+
+def inference_id():
+    return identifier(_inference_files())
 
 
 def snapshots(plan, case, info, *, verify_only=False):
@@ -109,12 +113,22 @@ def restore_model(role, spec, graph, meta, state):
     return model.eval().requires_grad_(False)
 
 
+def setting_fields(case):
+    if "setting" not in case:
+        return {}
+    return {k: case[k] for k in ("kind","setting","observation_key","frequency")}
+
+
 def _models(folder, case, meta, device):
     graph = verified_graph(folder/"graph.npz", meta)
     models = {}
     for role, job in case["jobs"].items():
         body = read(folder/(role+".json"))
         check_fields(body, dict(role=role, job=job, fit_id=meta["fit_id"]), role)
+        if "setting" in case:
+            check_fields(body["resolved"], dict(penetration=case["observation_key"], dataset_id=case["dataset_id"],
+                         run_id=job["run_id"]), job["run_id"])
+            require(job["run_id"].endswith("_"+case["key"]+"_"+role), job)
         path = folder/(role+".pt")
         require(sha(path) == body["weights"], role)
         state = torch.load(path, map_location="cpu", weights_only=True)
@@ -143,12 +157,21 @@ class Method:
         obj.case = case
         obj.device = torch.device(device)
         obj.meta = read(folder/"inputs.json")
+        check_fields(obj.meta, dict(dataset_id=case["dataset_id"], **setting_fields(case)), "sealed input")
         obj.classes = np.asarray(obj.meta["groups"]["values"], dtype=np.int16)
         require(digest(obj.classes) == obj.meta["groups"]["class_array_sha256"], "class order")
         obj.inference_sha256 = inference_id()
         if manifest:
-            check_fields(manifest, dict(version=VERSION, case=case, files=contents(folder, case),
-                         inference_sha256=obj.inference_sha256), "bundle")
+            check_fields(manifest, dict(version=VERSION, case=case, files=contents(folder, case)), "bundle")
+            if manifest["inference_sha256"] != obj.inference_sha256:
+                # The sole migration is the additional identity check for multi-rate packages.
+                # Pin both exact readers. Keep the executable digest on prediction receipts.
+                from .protocol import LEGACY_READER, SETTING_READER
+                files = _inference_files()
+                name = "reconstruction/bundle.py"
+                require("setting" not in case and "setting" not in obj.meta and files[name] == SETTING_READER
+                        and identifier({**files, name:LEGACY_READER}) == manifest["inference_sha256"],
+                        "unrecognized portable reader or changed inference model")
         obj.params = manifest["params"] if manifest else None
         obj.models = _models(folder, case, obj.meta, obj.device)
         return obj
@@ -195,9 +218,10 @@ class Method:
         return dict(date=date, slots=slots.tolist(), tolerance=1e-7, exact_prior=True, results=proof)
 
     @torch.inference_mode()
-    def predict(self, x_raw, *, date, target_slot, edge_ids, channels, dataset_id):
+    def predict(self, x_raw, *, date, target_slot, edge_ids, channels, dataset_id, **setting):
         """One natural day per call. Keys may be any increasing subset of legal target slots."""
         meta = self.meta
+        require(setting == setting_fields(self.case), "missing or wrong observation setting")
         slots = np.asarray(target_slot)
         n, h = len(meta["edges"]), meta["history"]
         x = np.asarray(x_raw)

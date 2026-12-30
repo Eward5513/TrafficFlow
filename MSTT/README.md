@@ -5,6 +5,58 @@
 [Temporal Mix E](configs/time_decomposition/tod_jointhour.json) 是四角色的共同父配置和单模型对照。
 [default.json](configs/default.json) 仍供原生单模型命令使用。
 
+## GPU1 宣城主表补齐
+
+[六行清单](configs/reconstruction_xuancheng_main6.json) 使用 `gpu1_stream_v1`。固定档为
+`fixed_uniform/p10`、`fixed_uniform/p20`，频率记为 `fixed`，没有日程种子。波动档为
+`variable_{30min,1h,2h,day}_p10_p30/p10_p30`。每行 m42，训练采样 s42–46，
+每个条件独立训练 THLR 四个角色。训练每轮和封存后验证均遍历 e42–46。
+唯一终点为 `four`。本批与下节双区间命令分别使用自己的完整配方。
+
+核实当前 main、Python、挂载、配额和公共 UUID 锁。仅在该批环境中将输入、输出、
+CPU2 归档根指向相同的已核验挂载，保留原 TMP 根和锁目录。每阶段启动前将
+TMPDIR、TEMP、TMP 和编译与运行缓存放入对应的私有 runtime 目录，禁写字节码。
+准备阶段用 `$B/$batch-prep/runtime`，控制器和恢复入口用 `$B/$batch/runtime`。
+数据准备入口见[数据说明](../dataset/xuancheng26/README.md)。库存和容量检查后才可生产。
+数据回执验收后，传入全部获准物理 UUID。首次入口只调用一次。
+
+```bash
+cfg=MSTT/configs/reconstruction_xuancheng_main6.json
+python -B -u -m MSTT.reconstruct run --batch "$batch" --scratch-root "$B" --config "$cfg" --gpus "${gpus[@]}"
+```
+
+使用下节同一套 status、resume、score、deliver 和 retire 命令。禁止改配方、限制首轮卡数或
+指定复用。每个完成的角色立即转存 CPU2，回读并释放本地副本后才记完成。计划、阶段和回执
+由 `control/` 及 CPU2 `.trafficflow-snapshots/<batch>/<generation>/` 交叉核对。
+终评和联合原件直接写 CPU2。最终核验及单独的报告与索引提交后，从无写入者的独立终端退场。
+
+新包的 `Method.predict` 及独立 predict、score-file 的输入额外要求 `kind`、`setting`、
+`observation_key` 和 `frequency` 与包一致。原始单键包沿用原字段，兼容读者仅允许
+已核对的两个 bundle.py 文件版本，其余推理依赖的摘要必须保持一致。独立预测始终需要对应开放记录。
+
+### 六行实现的循环静态审查
+
+下表为代码路径和运行时验收条件。实际通过情况以本批 CPU2 回执、索引和最终报告为准。
+
+| 项 | 预期及场景 | 调用路径、处理和证据 |
+|---|---|---|
+| A | 6 行、30 条件、120 新训、0 复用 | reconstruct.run → protocol.build_plan → main6.build 和 matrix。双配置校验和、枚举、反解析及代码清单写入 plan，恢复核对来源和挂载。老入口单独检验 8 行。 |
+| B | 同日固定两档与波动同键四频独立，部分文件可续建 | main6_inputs → 车辆、独立四态、prepare_all_sp_c → checked 和 integrity。逐日比对来源、嵌套前缀、快照和窗口，冲突保留现场。五采样共用本档训练期拟合值。 |
+| C | s≠42、e=42 或 e≠s 均读正确文件 | data.parent、_inspect_inputs、compare_inputs → roles.configuration → mapped_windows。数据摘要和观测差异按设置核验。训练独读一个 s，验证复用同档 e。开测前测试仅有字节摘要。 |
+| C | H/L 责任分母、R 末片隔离、相同或不同主副轮 | trainer、roles.history、panels.verify_isolation、metrics.replay_selection、transfer.verify_all。验收初始化、梯度、排列、703 或 1,406 路、五采样逐项差及同轮权重。 |
+| D | 预测无标签，p10 与 p20 不串读 | bundle、panels、standalone 同时绑定方法包、设置、采样、道路和日槽。先验收预测清单再由评分器关联真值。 |
+| D | 6×5×5 与 14×5×5 | report.collect → main6_report.gate、historical、combine。先落本批统计，再按索引和历史回执逐文件复核。合表单列，跨频先在同 s 内平均。 |
+| E | 锁忙、外部进程变化、同档共享缓存、空间骤降 | scheduler.Queue.stream → devices.scan、watch → storage.rolling。锁忙撤销预留，风险退让保留断点。读租约和构建锁阻止回收在用映射。 |
+| E | 首轮中断、已提交缺 last、监控表中断 | checkpoints.resume_checkpoint 区分零提交和丢失断点，后者停止。校验赢家、优化器、调度器及 RNG。transfer.interrupted_lags 仅接收匹配本次中断的临时表。 |
+| E | 复制中断、远端已验未删、已删未记、空挂载点 | pending → handoff → resolve。设备或来源变化即停。按远端及本地双清单续传，已验残留只按 inode 和摘要删除，角色迁出后只读 CPU2。 |
+| F | 已验证未开测、已开测中断、终评未发布 | workflow.before_test 和 execute 核实全批 seal、validation、训练释放及 opening。已暴露后只恢复冻结状态。finish 只补缺失原生结果或发布。 |
+| F | 归档完成而报告或索引中断，退场中断 | score 与 deliver 复核依赖，verify_complete 对账 120+30+30+120+30 个逻辑作业及 120 份发布。retire 核对提交、已验文件和持久记录。 |
+
+首轮发现多档 scaler、日程假设、旧总数和合表键冲突。第二轮沿共享读取器和恢复入口复查，
+改为完整车辆字符串匹配、逐键锁和带来源的只读旧批映射，并保留监控中断保护。
+终轮按上表复审身份、依赖、冻结边界和回收顺序。外部突发显存分配、NFS 故障及实际吞吐
+仍需在正式作业中监控。
+
 ## GPU1 双区间五训练采样
 
 [reconstruction_train5.json](configs/reconstruction_train5.json) 单独启用

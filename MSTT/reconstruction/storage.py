@@ -167,8 +167,12 @@ def tickets(plan,job):
             for seed in seeds:
                 root = dr.sampling_window_root(spec["sampling_root"],seed)/case["observation_key"]/split
                 files = [info["files"][f"{split}_{seed}_{d}"] for d in info["days"][split]]
-                key = ar.identifier([str(root),files,info["node_sha"],info["normalization_sha"],info["extra_sha"],
-                                     info["inputs"],info["outputs"],info["history"],mapped_windows.SCHEMA])
+                signature = [str(root),files,info["node_sha"],info["normalization_sha"],info["extra_sha"],
+                             info["inputs"],info["outputs"],info["history"],mapped_windows.SCHEMA]
+                if "setting" in case:
+                    signature.extend([case["dataset_id"],case["setting"],info["version"],info["definition_sha"],
+                                      info["target_sha"],info["windows"],info["days"][split]])
+                key = ar.identifier(signature)
                 result[str(root)] = dict(key=key,bytes=info["counts"][split]*(1406*76*8+24)+MIB)
         _TICKETS[cache] = result
     return _TICKETS[cache]
@@ -268,8 +272,10 @@ def rolling(plan,active,*,evict=False,probe=False):
     published = sum(row["bytes"] for row in publications)
     # CPU2 stages by rename. Count the private finalization copy once per
     # outstanding role, with headroom for the concurrent capture writers.
-    remote = Counter(snapshots=(160-len(releases))*TRAIN_BYTES, native=(160-len(publications))*NATIVE,
-                     joint=40*JOINT,logs=4*GIB, concurrent_writes=len(active)*256*MIB)
+    counts = plan["counts"]
+    remote = Counter(snapshots=(counts["train"]-len(releases))*TRAIN_BYTES,
+                     native=(counts["finish"]-len(publications))*NATIVE,
+                     joint=counts["fit"]*JOINT,logs=4*GIB, concurrent_writes=len(active)*256*MIB)
     evidence = transferred+published
     for stage in ("seal","validation","test"):
         marker = state/(stage+"_archive.json")

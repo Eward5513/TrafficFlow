@@ -24,7 +24,8 @@ def update(plan, stage, *, receipt=None, failure=None, detail=""):
     conditions = plan["config"]
     names = [f"{c['key']} {j['role']} {'新训练' if j['train'] else '复用'} {j['run_id']}"
              for c in plan["cases"].values() for j in c["jobs"].values()]
-    interval = conditions.get("observation_keys") or [conditions.get("observation_key")]
+    interval = ([r["observation_key"] for r in conditions["settings"]] if "settings" in conditions
+                else conditions.get("observation_keys") or [conditions.get("observation_key")])
     item.update(identity=f"{MODULE} / {plan['generation']} / {stage}", code=plan["code"], time=idx.timestamp(),
                 runs=" · ".join(names), inputs=runs(plan),
                 conditions=(f"{','.join(interval)} 日程 {conditions['schedule_seed']} "
@@ -32,9 +33,12 @@ def update(plan, stage, *, receipt=None, failure=None, detail=""):
                             f"{conditions['variants']}"),
                 scope=delivery.public(detail or stage))
     if "storage" in plan:
-        item["runs"] = "160 条新训 · 详见同代次 validation/plan.json"
+        item["runs"] = f"{plan['counts']['train']} 条新训 · 详见同代次 validation/plan.json"
         item["conditions"] = ("independent_fcd_v1 · AllSpC2All · p5_p15/p5_p35 · 30min/1h/2h/day "
                               "· m42 · s/e42–46 · THLR · four")
+        if "settings" in conditions:
+            item["conditions"] = ("independent_fcd_v1 · MSTT AllSpC2All · fixed_uniform p10、p20 · "
+                                  "p10_p30 30min/1h/2h/day · m42 · s/e42–46 · THLR · four")
         item["inputs"] = []
         if stage=="delivery":
             state = control(plan["batch"])
@@ -88,6 +92,9 @@ def _label(name):
 
 
 def report(plan):
+    if "settings" in plan["config"]:
+        from .main6_report import render
+        return render(plan)
     if "storage" in plan:
         from .report import generalization
         return generalization(plan)
@@ -184,11 +191,20 @@ def verify_complete(plan, result):
         state = control(plan["batch"])
         expected = {j["name"] for stage in ("train","base","replay","finish","predictions")
                     for j in workflow.jobs(plan,stage)}
-        ar.require(len(expected)==440 and expected=={p.stem for p in (state/"done").glob("*.json")}
+        from .protocol import matrix
+        matrix(plan)
+        counts = plan["counts"]
+        total = sum(counts[k] for k in ("train","fit","replay","finish","test"))
+        ar.require(len(expected)==total and expected=={p.stem for p in (state/"done").glob("*.json")}
                    and {p.stem for p in (state/"published").glob("*.json")}==
                    {n for n in expected if n.startswith("finish_")}, "stage coverage")
-        ar.require(len(ar.read(test/"transfers.json"))==160 and
+        ledger = ar.read(test/"transfers.json")
+        runs = {j["run_id"] for c in plan["cases"].values() for j in c["jobs"].values() if j["train"]}
+        ar.require(len(ledger)==counts["train"] and {row["run_id"] for row in ledger}==runs and
                    ar.read(test/"plan.json")==plan, "incomplete run ledger")
+        if "settings" in plan["config"]:
+            from .main6_report import verify_summary
+            verify_summary(plan)
     item = ar.read(idx.control()/(result["key"]+".json"))
     ar.require(item["archive"] == result["receipt"] and item["reports"] == result["reports"]
                and delivery.accepted(item), "report or index mismatch, use deliver")

@@ -87,7 +87,7 @@ def score(case, info, split, blocks):
     daily, truth_hashes = [], {}
     totals = defaultdict(lambda: defaultdict(Traffic))
     stages = None
-    chain = case["key"].startswith("p5_") and case["variants"]==["four"]
+    chain = ("setting" in case or case["key"].startswith("p5_")) and case["variants"]==["four"]
     for key, block, truth, digest in blocks:
         require(key["split"] == split and key["case"] == case["key"] and
                 truth_hashes.setdefault(key["date"], digest) == digest, key)

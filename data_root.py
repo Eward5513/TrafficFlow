@@ -609,14 +609,24 @@ def traffic_observation_feature_path(
     )
 
 
-def all_sp_c_normalization_path(training_root: Path | str, dataset_id: str) -> Path:
-    """Dataset-level scaler for the two extra ``all_sp_c`` input channels."""
-    return Path(training_root) / "datasets" / str(dataset_id) / "all_sp_c_normalization.json"
+def all_sp_c_metadata(dataset: Path, key: str | None) -> Path:
+    """Fixed rates share a dataset, never a speed scaler or publication record."""
+    if dataset.name == FIXED_DATASET_ID:
+        if key not in FIXED_OBSERVATION_KEYS:
+            raise PathLayoutError(f"explicit fixed observation required, got {key!r}")
+        return dataset / "all_sp_c" / key
+    if key is not None and dataset.name.startswith("variable_") and not dataset.name.endswith("_" + key):
+        raise PathLayoutError(f"{key} does not belong to {dataset.name}")
+    return dataset
 
 
-def all_sp_c_ready_path(training_root: Path | str, dataset_id: str) -> Path:
+def all_sp_c_normalization_path(training_root: Path | str, dataset_id: str, key: str | None = None) -> Path:
+    return all_sp_c_metadata(Path(training_root) / "datasets" / dataset_id, key) / "all_sp_c_normalization.json"
+
+
+def all_sp_c_ready_path(training_root: Path | str, dataset_id: str, key: str | None = None) -> Path:
     """Separate readiness record. It does not replace the four-state dataset status."""
-    return Path(training_root) / "datasets" / str(dataset_id) / "all_sp_c_ready.json"
+    return all_sp_c_metadata(Path(training_root) / "datasets" / dataset_id, key) / "all_sp_c_ready.json"
 
 
 def sampling_root_from_window(window_root: Path | str) -> Path:
