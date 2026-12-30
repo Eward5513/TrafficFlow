@@ -100,6 +100,10 @@ def process(job):
     dest = step(*job)
     if dest.exists():
         seal = check_step(*job)
+        if stage in ("publish", "archive"):
+            from .release import verify
+            kind = "receipt" if stage=="publish" else "audit"
+            require(verify(city,stage=="archive")==seal["result"][kind], job)
         event("reused", job=job, previous=seal["code"])
         return "reused"
     attempt = work() / "attempts" / city / stage / f"{key}_{time.time_ns()}"
@@ -253,13 +257,18 @@ def run(args):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
-    cli.add_argument("action", choices=["run", "status"])
+    cli.add_argument("action", choices=["run", "status", "verify"])
     cli.add_argument("--stages", nargs="+", choices=STAGES, default=list(STAGES))
     cli.add_argument("--city", action="append", choices=SOURCES)
     cli.add_argument("--day", action="append")
     cli.add_argument("--group", type=int, choices=range(70))
     args = cli.parse_args()
-    if args.action == "status":
+    if args.action == "verify":
+        from .release import verify
+        for city in args.city or SOURCES:
+            for audit in (False, True):
+                print(json.dumps(verify(city,audit),ensure_ascii=False),flush=True)
+    elif args.action == "status":
         for city in SOURCES:
             print(city, {s:sum((step(city,s,k)/"seal.json").exists() for k in keys(city,s)) for s in STAGES})
         print(*((work()/"events.jsonl").read_text().splitlines()[-4:]), sep="\n")

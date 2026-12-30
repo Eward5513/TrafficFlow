@@ -39,3 +39,46 @@ python -B -m dataset.city_training.run run --stages shared observations fit wind
 四态底稿及独立流入和六通道文件每日各 277 个窗口。
 用 `--stages windows --city tartu --day 2023_06_10 --group 69` 可只接续
 对应缺失单元。组号为 contract.SETTINGS 的零基序号乘 5 再加采样种子减 42。
+
+## 全批、恢复及核验
+
+在上述环境下，以下第一条按两城全量执行，第二条接续已完成生成的批次。
+控制器由锁保护，每阶段只在齐备后进入下一阶段。第三条只从官方路径核验两类原件。
+工作进程退出后按日志和失败原因接续。不得改写已封存的日矩阵或从异源批次跳过步骤。
+输出有冲突时隔离并查清原因，科学输入或算法变更应另取批次，保留原件。
+```bash
+python -B -m dataset.city_training.run run
+python -B -m dataset.city_training.run run --stages audit publish readback archive
+python -B -m dataset.city_training.run verify
+```
+
+两种任务均使用 `$TRAFFICFLOW_DATA_ROOT/<city>/training_data`。以 `shared/units.csv`
+查到种子、设置、日期与窗口相对位置，任务清单为 `shared/AllSpC2All.json` 和
+`shared/I2I.json`。变量区间为 p5_p15、p5_p35、p10_p30，各 30min、1h、2h、day。
+固定档用 `fixed_uniform` 和 p10 或 p20。全部都有五个采样种子和三个 split。
+检查正式数据不需设置临时批次号。以下入口仅读取一个真实日期，不构造模型。
+```bash
+python -B -m dataset.city_training.reader dongguan fixed_uniform p20 46 validation 2023_03_18 I2I
+python -B -m dataset.city_training.reader tartu variable_30min_p10_p30 p10_p30 42 train 2023_06_01 AllSpC2All
+```
+```python
+from dataset.city_training.reader import read_day
+
+day = read_day("tartu", "fixed_uniform", "p10", 43, "test", "2023_06_11", "AllSpC2All")
+x, y = day["x"], day["y"]
+print(x.shape, y.shape, day["target_slot"][[0, 138, 276]], day["calendar"])
+```
+
+`x_raw` 和 `y_raw` 保留原值，`input_scaler` 与 `target_scaler` 各为均值及标准差向量。
+六通道的标签从 `all.npz` 加载。I2I 只需 `inflow.npz`。采用按日 CPU 适配器，
+无需其他三种单通道任务。训练程序以后应显式传入城市、N、图、清单、日期类型及
+本城先验，避免宣城的硬编码参数与日期。五种子是车辆抽样版本。
+
+审计路径为 `<city>/audits/training_data/<batch>/g01/`。
+`sources/` 存逐日输入、逐秒车数和偏移、跨边差异，`network/` 是全网原序和连接，
+`physical/` 每日全网四态、车秒、速度和与残差，`sampling/` 含分段人数和名单摘要。
+`days/` 从 tripinfo 和原始 FCD 复查，`summary/` 含分布、冻结参数和覆盖率，
+`execution/` 存各阶段证据和读回明细。空分母在 JSON 为 null，在 CSV 留空。
+两类根目录各有 manifest.json 和 receipt.json。清单不包含自身及回执，
+相对链接按链接字符串校验并核实指向本城数据包内。发布只对本批封存物建立同盘硬链接，
+正式文件独立存续。成品、审计和中间缓存均按只读处理。
