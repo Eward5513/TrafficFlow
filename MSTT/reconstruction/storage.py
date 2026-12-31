@@ -179,13 +179,15 @@ def tickets(plan,job):
 
 
 def _size(folder):
+    from .transfer import LOCAL_TREE_LOCK
     total = 0
-    for path, _, names in os.walk(folder):
-        for name in names:
-            try:
-                total += (Path(path)/name).stat().st_blocks * 512
-            except FileNotFoundError:
-                pass
+    with LOCAL_TREE_LOCK:
+        for path, _, names in os.walk(folder):
+            for name in names:
+                try:
+                    total += (Path(path)/name).stat().st_blocks * 512
+                except FileNotFoundError:
+                    pass
     return total
 
 

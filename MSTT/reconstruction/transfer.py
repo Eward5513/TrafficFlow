@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import threading
 import time
 
 import data_root as dr
@@ -16,6 +17,13 @@ import task_runtime as rt
 from experiment_archive import identifier, read, record, require, sha
 from . import workspace
 from .protocol import check_fields, control, immutable, product
+
+
+# The scheduler and handoff pool share /proc/self/fd. A space walk must close
+# its directory handles before the reader check, and stay out through unlink.
+# This only coordinates controller threads. Run leases and external reader
+# checks still protect each tree across processes.
+LOCAL_TREE_LOCK = threading.RLock()
 
 
 def receipt_dir(plan, job):
@@ -208,6 +216,12 @@ def private_tree(base, *, allow_empty=False):
             if stat.S_ISREG(s.st_mode):
                 entries[str(path.relative_to(base))] = (s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
     require(entries or allow_empty, base)
+    with LOCAL_TREE_LOCK:
+        _check_readers(base, work)
+    return entries
+
+
+def _check_readers(base, work):
     prefix = str(base)+"/"
     for pid in Path("/proc").glob("[0-9]*"):
         try:
@@ -221,7 +235,7 @@ def private_tree(base, *, allow_empty=False):
                 if (base==work and pid.name==str(os.getpid()) and
                         target==str(work/"control/controller.lock")):
                     continue
-                require(not target.startswith(prefix) and target != str(base), f"live reader {fd}")
+                require(not target.startswith(prefix) and target != str(base), f"live reader {fd} in {base}: {target}")
             with (pid/"maps").open() as mappings:
                 require(not any(prefix in line for line in mappings), f"mapped files in {pid}")
         except (ProcessLookupError,FileNotFoundError):
@@ -230,7 +244,6 @@ def private_tree(base, *, allow_empty=False):
             # Other same-uid non-dumpable services cannot be inspected via /proc.
             # All actual workers must additionally release their inherited lease.
             continue
-    return entries
 
 
 def release_files(base, files, local):
@@ -240,15 +253,16 @@ def release_files(base, files, local):
     for name, s in entries.items():
         p = ar.safe(base,name)
         require(list(s)==list(local[name]) and s[1]==files[name]["bytes"] and sha(p)==files[name]["sha256"],p)
-    require(entries==private_tree(base,allow_empty=True), "local files changed before cleanup")
-    for name, s in entries.items():
-        p = ar.safe(base,name)
-        st = p.lstat()
-        require((st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)==s and
-                st.st_dev==rt.private_batch().stat().st_dev, p)
-        p.unlink()
-    for directory, _, _ in os.walk(base,topdown=False):
-        Path(directory).rmdir()
+    with LOCAL_TREE_LOCK:
+        require(entries==private_tree(base,allow_empty=True), "local files changed before cleanup")
+        for name, s in entries.items():
+            p = ar.safe(base,name)
+            st = p.lstat()
+            require((st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)==s and
+                    st.st_dev==rt.private_batch().stat().st_dev, p)
+            p.unlink()
+        for directory, _, _ in os.walk(base,topdown=False):
+            Path(directory).rmdir()
 
 
 def pending(plan, task):

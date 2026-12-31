@@ -269,6 +269,15 @@ def resources(plan,lines):
         f"失败记录 {len(faults)} 条，见 controller/control/failures。"
         f"关联修复提交为 {', '.join(repairs) or '无'}。"])
     for run in released:
+        task = "train_" + run["run_id"].removeprefix(plan["batch"]+"_")
+        blocked = [name for name in faults if name.startswith(task+"_")
+                   and "live reader /proc/" in read(state/"failures"/name).get("error", "")]
+        if blocked:
+            attempts = sum(t["name"]==task for t in exits)
+            lines.extend(["", f"作业 `{run['run_id']}` 的转存有 {len(blocked)} 次因检测到打开的文件或目录而暂停。"
+                          f"训练派发 {attempts} 次，原选轮至本地释放用时 {run['seconds']:.1f} 秒，"
+                          "含等待恢复时间。转存恢复后已从 CPU2 回读并核验原件，"
+                          "对应故障记录为 " + "、".join(f"`{name}`" for name in blocked) + "。"])
         for name,entry in run["interrupted_writes"].items():
             lines.extend(["",f"作业 `{run['run_id']}` 的尝试 `{entry['attempt']}` 在写监控表时退避。"
                           f"转存检查隔离了临时文件 `{name}`。按进程、时刻及 {entry['rows']} 行监控键核实后，"
