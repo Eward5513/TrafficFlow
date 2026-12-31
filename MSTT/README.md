@@ -42,9 +42,14 @@ nohup setsid python -B -u -m MSTT.split_prior run > "$W/journal/controller-$(dat
 
 训练快照和运行记录位于 CPU2 输出根下的 `.trafficflow-snapshots/sp4d30a/<代次>/`。
 联合原件位于 `xuancheng26/training_results_3s/audits/mstt_split_prior/sp4d30a/products/report/all/`。
-索引与 `analysis/mstt_split_prior/report/sp4d30a/<代次>/REPORT.md` 复核并单独提交后，
-前台执行 `python -B -u -m MSTT.split_prior close "$(git rev-parse HEAD)"`。
-该命令可补做控制记录归档及清理，只回收已核验的本批训练副本和缓存，保留 journal 和 closed.json。
+控制器写入 `journal/delivery.json` 并退出后，复核
+`analysis/mstt_split_prior/report/sp4d30a/<代次>/REPORT.md`，只编辑解读，保留自动生成的全部表格。
+在相同启动环境下执行 `python -B -u -m MSTT.split_prior review`。该步骤从已验收的原件
+重建原稿并核对表格，固定复核稿，关联 16 条复用、8 条就绪、8 条发布和 4 条联合记录。
+只将报告与本批 36 条索引新增行单独提交，再前台执行
+`python -B -u -m MSTT.split_prior close "$(git rev-parse HEAD)"`。
+收尾会复核提交、归档控制记录并回收已核验的本批训练副本和缓存，保留 journal 和 closed.json。
+交付阶段中断时，提交前补做 `review`，提交后补做同一提交的 `close`。不再运行训练控制器。
 
 ## GPU4 的 Chicago 末片重建与 I2I 对照
 

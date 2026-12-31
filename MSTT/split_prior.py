@@ -192,14 +192,10 @@ def check(plan):
 
 
 def close(plan,commit):
-    from .reconstruction import transfer
+    from .reconstruction import delivery as final, transfer
     require(commit and idx.head()==commit and not dispatch.active(dispatch.state_now()), "delivery HEAD or workers")
     report = transfer.report_path(plan)
-    changed = set(idx.git("diff","--name-only",commit+"^",commit).decode().splitlines())
-    require(changed=={idx.INDEX,report} and idx.git("show",commit+":"+report)==(dr.code_root()/report).read_bytes()
-            and sha(dr.code_root()/report)==read(control()/"delivery.json")["report"], changed)
-    lines = idx.git("diff",commit+"^",commit,"--",idx.INDEX).decode().splitlines()
-    require(all(BATCH in line for line in lines if line.startswith(("+|","-|"))), "foreign index edits")
+    final.committed(plan,commit)
     check(plan)
     root = snapshot_root(plan)
     journal = control()
@@ -212,29 +208,35 @@ def close(plan,commit):
         for role in NEW:
             job = case["jobs"][role]
             path = rt.task_dir(job["run_id"])
-            if not path.exists():
-                continue
-            src = rt.working_result(job["run_id"],job["result_rel"])
-            require(planning.environment()==plan["environment"] and read(src/"owner.json")["job"]==job
-                    and ar.snapshot(src)==ar.snapshot(rt.official_result(job["result_rel"]))
-                    and all(not p.is_symlink() and (p.is_dir() or p.is_relative_to(src) or
-                            p.is_relative_to(path/"cache")) for p in path.rglob("*")),path)
-            rt.cleanup_task(job["run_id"])
+            require(planning.environment()==plan["environment"],path)
+            if path.exists():
+                src = rt.working_result(job["run_id"],job["result_rel"])
+                require(read(src/"owner.json")==dict(plan=identifier(plan),job=job)
+                        and ar.snapshot(src)==ar.snapshot(rt.official_result(job["result_rel"]))
+                        and all(not p.is_symlink() and (p.is_dir() or p.is_relative_to(src) or
+                                p.is_relative_to(path/"cache")) for p in path.rglob("*")),path)
+                require(planning.environment()==plan["environment"],path)
+                rt.cleanup_task(job["run_id"])
+            require(planning.environment()==plan["environment"] and not path.exists(),path)
             status = rt.read_publish_status(job["run_id"])
-            rt._write_status(job["run_id"],dict(status,cleanup="done"))
+            if status.get("cleanup")!="done":
+                rt._write_status(job["run_id"],dict(status,cleanup="done"))
+            require(rt.read_publish_status(job["run_id"])["cleanup"]=="done",job["run_id"])
     cache = journal.parent/"cache"
     if cache.exists():
         require(planning.environment()==plan["environment"] and cache.resolve()==rt.task_dir(BATCH)/"cache"
                 and not dispatch.active(dispatch.state_now()) and not any(p.is_symlink() for p in cache.rglob("*")),cache)
         shutil.rmtree(cache)
+    require(planning.environment()==plan["environment"] and not cache.exists(),cache)
     immutable(root/"closed.json",dict(commit=commit,plan=identifier(plan),archive=receipt,dispatch=dispatch.audit(plan),
-                                      cleanup="native runs and batch caches",report=report))
+                                      cleanup="native runs and batch caches",report=report,
+                                      review=sha(journal/"reviewed.json"),report_sha256=sha(dr.code_root()/report)))
     print("closed",root/"closed.json",receipt,flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode",choices=("run","resume","status","close","worker"))
+    parser.add_argument("mode",choices=("run","resume","status","review","close","worker"))
     parser.add_argument("extra",nargs="*")
     args = parser.parse_args()
     require(os.environ["TRAFFICFLOW_BATCH_ID"]==BATCH,BATCH)
@@ -254,8 +256,17 @@ def main():
     require(handle is not None,"batch controller active")
     with handle:
         if args.mode=="close":
+            configure()
             close(planning.load(),*args.extra)
             return 0
+        if args.mode=="review":
+            from .reconstruction.delivery import review
+            plan = planning.load()
+            require(not (snapshot_root(plan)/"closed.json").exists(),"already delivered")
+            configure()
+            review(plan)
+            return 0
+        require(not (control()/"delivery.json").exists(), "delivery ready, use review or close")
         configure()
         stop = threading.Event()
         thread = threading.Thread(target=heartbeat,args=(stop,),daemon=True)
