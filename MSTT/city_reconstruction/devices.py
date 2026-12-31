@@ -1,4 +1,4 @@
-"""Only admit genuinely empty physical cards. Never relax the shared limit."""
+"""Common physical device identity, authorization and process-lifetime locking."""
 import ctypes
 import fcntl
 import os
@@ -63,7 +63,7 @@ def allowed():
 
 def acquire(path):
     require(path == path.resolve() and not path.is_symlink(),path)
-    fd = path.open("a")
+    fd = path.open("r+" if path.name.startswith("GPU-") else "a")
     try:
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:

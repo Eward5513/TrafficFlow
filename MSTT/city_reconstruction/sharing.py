@@ -1,0 +1,254 @@
+"""GPU4 admission and retreat adapted from Chicago I2I at 1154d600. Units are MiB."""
+import contextlib
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+import uuid
+import xml.etree.ElementTree as ET
+
+from experiment_archive import read, record, require
+from .protocol import BATCH, scratch
+
+RETRY = 75
+
+
+def sample(only=None):
+    cmd = ["nvidia-smi", "-q", "-x"]
+    if only:
+        cmd.extend(["-i",only])
+    root = ET.fromstring(subprocess.check_output(cmd, timeout=10))
+    result = {}
+    uptime = float(Path("/proc/uptime").read_text().split()[0])
+    for gpu in root.findall("gpu"):
+        uid = gpu.findtext("uuid")
+        require(uid == "GPU-"+str(uuid.UUID(uid[4:])) and uid not in result, uid)
+        index = gpu.findtext("minor_number")
+        row = dict(uuid=uid, index=index, time=time.time(), model=gpu.findtext("product_name"),
+                   mode=gpu.findtext("compute_mode"), valid=False, processes={}, ticks={}, age={})
+        result[uid] = row
+        try:
+            for k in ("free","total","reserved","used"):
+                row[k] = int(gpu.findtext("fb_memory_usage/"+k).split()[0])
+            row["util"] = int(gpu.findtext("utilization/gpu_util").split()[0])
+            processes = gpu.find("processes")
+            if processes is None or (processes.text or "").strip() == "N/A":
+                continue
+            for p in processes.findall("process_info"):
+                pid = str(int(p.findtext("pid")))
+                ticks = int(Path("/proc", pid, "stat").read_text().rsplit(")",1)[1].split()[19])
+                row["ticks"][pid] = ticks
+                row["age"][pid] = uptime-ticks/os.sysconf("SC_CLK_TCK")
+                row["processes"][pid] = int(p.findtext("used_memory").split()[0])
+            row["valid"] = (row["mode"] == "Default" and 0 <= row["util"] <= 100 and row["free"] >= 0
+                            and abs(row["total"]-row["free"]-row["reserved"]-row["used"]) <= 32
+                            and os.access("/dev/nvidia"+index, os.R_OK | os.W_OK))
+        except (ValueError, AttributeError, IndexError, OSError, TypeError) as exc:
+            row["error"] = str(exc)
+    require(result and (not only or list(result) == [only]), "unexpected device enumeration")
+    return result
+
+
+def log(path, **entry):
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(dict(time=time.time(), batch=BATCH, **entry))+"\n")
+
+
+def signature(job, model):
+    extra = dict(checkpoint_residuals=True, allocator="expandable_segments:True") if job["model_name"]=="MSTT" else {}
+    return dict(**extra, city=job["city"], model=model, family=job["model_name"], roads=job["num_nodes"], traffic=job["input_channels"],
+                outputs=job["target_channels"], precision=job["precision"], train=job["batch_size"],
+                micro=job.get("train_microbatch",job["batch_size"]), evaluation=job["eval_microbatch"],
+                eval_batch=job["eval_batch_size"],temporal_chunk=job.get("temporal_sequence_chunk"),
+                spatial=job.get("spatial_chunk_size"), query=job.get("global_query_chunk"),
+                monitor=job.get("monitor_level",0), stages=["train","validation","checkpoint","reload","test","finish"])
+
+
+def budget(job, model, peaks):
+    sig = signature(job, model)
+    same = [r for r in peaks if r["signature"] == sig and r["driver_self"] > 0 and r["empty"] and
+            set(sig["stages"]) <= r["stages"].keys()]
+    reserved = max([0]+[r["reserved"] for r in same])
+    observed = max([0]+[r["driver_self"] for r in same])
+    overhead = max([1536]+[r["driver_self"]-r["reserved"] for r in same])
+    floor = {"MSTT":12800, "staeformer":12800, "stid":4096}[sig["family"]]
+    peak = max(floor, math.ceil(max(observed, reserved+overhead)*1.25)+768)
+    # Unknown shapes only start on empty cards. A conservative initial budget protects other jobs.
+    if not same:
+        peak = 8192 if sig["family"] == "stid" else 21504
+    return dict(peak=peak, calibrated=bool(same), signature=sig, driver=observed, reserved=reserved,
+                references=[r["token"] for r in same], overhead=overhead,
+                measured={r["token"]:r["stages"] for r in same})
+
+
+def decision(series, b, prior=None):
+    now = series[-1]
+    if not all(r["valid"] for r in series):
+        return dict(ok=False, reason="unavailable counters, permission or compute mode")
+    pids = sorted(now["processes"])
+    free = min(r["free"] for r in series)
+    util = sum(r["util"] for r in series)/len(series)
+    empty = all(not r["processes"] and r["used"] <= 32 and r["util"] == 0 for r in series)
+    change = [now["processes"][p]-series[0]["processes"].get(p,0) for p in pids]
+    growth = max([0,series[0]["free"]-free,*change])
+    reserve = 0 if empty else max(3584,len(pids)*1024, math.ceil(now["used"]*.4),growth*8)
+    need = b["peak"] + reserve + 2048
+    reason = ""
+    if (any(r["ticks"] != now["ticks"] or r["model"] != now["model"] for r in series)
+            or prior and (now["ticks"] != prior["ticks"] or prior["free"]-free > 192 or prior["model"] != now["model"])):
+        reason = "changed processes or device"
+    elif not empty and (not pids or not b["calibrated"] or min(now["age"].values()) < 120):
+        reason = "no comparable peak or recent process"
+    elif not empty and (util >= 55 or max(r["util"] for r in series)>=90 or
+                        max(r["util"] for r in series)-min(r["util"] for r in series)>55):
+        reason = "busy or unstable load"
+    elif prior and prior["shared"] != (not empty):
+        reason = "changed admission class"
+    elif growth > 192 or any(all(r["processes"][p] < s["processes"][p]
+                                  for r,s in zip(series,series[1:])) for p in pids):
+        reason = "growing memory"
+    elif any(r["used"]-sum(r["processes"].values()) > 512 for r in series) or free < need:
+        reason = "unattributed memory or insufficient headroom"
+    return dict(ok=not reason, reason=reason or ("empty" if empty else "stable sharing"),
+                shared=not empty, ticks=now["ticks"], model=now["model"], free=free, utilization=util, pids=pids, growth=growth,
+                reserve=reserve, margin=2048, required=need, **b)
+
+
+def series(plan, only=None):
+    rows = []
+    for _ in range(4 if only else 6):
+        if rows:
+            time.sleep(.65 if only else 1)
+        batch = sample(only)
+        for uid in ([only] if only else plan["cards"]):
+            require(batch[uid]["index"] == plan["cards"][uid], uid)
+        rows.append(batch)
+    return rows
+
+
+def peaks():
+    # A completed uninterrupted empty-card attempt must cover the entire shape.
+    return [read(f) for f in sorted((scratch()/"peaks").glob("*.json"))]
+
+
+def recheck(plan, job, uid, prior, phase, folder):
+    rows = [r[uid] for r in series(plan,uid)]
+    answer = decision(rows,budget(job,rows[-1]["model"],peaks()),prior)
+    log(folder/"admission.jsonl", phase=phase, run=job["run_id"], uuid=uid, samples=rows, decision=answer)
+    require(all(r["valid"] for r in rows), ("invalid locked telemetry",rows))
+    return answer, rows
+
+
+def candidates(plan, ready, active):
+    rounds = series(plan)
+    evidence = peaks()
+    choices = []
+    for uid in plan["cards"]:
+        if uid in active:
+            continue
+        rows = [r[uid] for r in rounds]
+        answers = {}
+        for rank, job in enumerate(ready):
+            key = job["city"] + "/" + job["model_name"]
+            if key not in answers:
+                answers[key] = decision(rows, budget(job,rows[-1]["model"],evidence))
+            d = answers[key]
+            if d["ok"]:
+                choices.append(((d["shared"], rank, d["utilization"], -d["free"]), job, uid, d, rows))
+        log(scratch()/"admission.jsonl",phase="scan",uuid=uid,samples=rows,decisions=answers)
+    require(any(all(r[u]["valid"] for r in rounds) for u in plan["cards"]), "telemetry unavailable")
+    return sorted(choices, key=lambda x:x[0])
+
+
+@contextlib.contextmanager
+def watch(item, folder):
+    """The worker itself owns the UUID descriptor. Never signal a resident or the controller."""
+    import torch
+
+    uid = item["uuid"]
+    own_pid = str(os.getpid())
+    stop = threading.Event()
+    policy = item["policy"]
+    current = dict(stage="build",epoch=0)
+    peak = dict(token=item["token"], signature=policy["signature"], uuid=uid, driver_self=0,
+                free=policy["free"], samples=0, empty=not policy["shared"], stages={})
+    previous = {}
+    last = policy["ticks"]
+    monitor = folder/"driver.jsonl"
+
+    def retreat(reason, row):
+        try:
+            record(folder/"retreat.json", dict(reason=reason, last=row, peak=peak, at=time.time(), **current))
+        finally:
+            os._exit(RETRY)
+
+    def phase(stage, epoch):
+        # Cumulative high water at each boundary also covers phases shorter than a driver poll.
+        if current["stage"] == stage and current["epoch"] == epoch:
+            return
+        old = peak["stages"].setdefault(current["stage"], {})
+        old.update(reserved=math.ceil(torch.cuda.max_memory_reserved()/2**20),
+                   allocated=math.ceil(torch.cuda.max_memory_allocated()/2**20), epoch=current["epoch"])
+        current.update(stage=stage, epoch=epoch)
+        log(folder/"phases.jsonl", **current, cumulative=old)
+
+    def poll():
+        nonlocal previous, last
+        errors = 0
+        while not stop.is_set():
+            try:
+                row = sample(uid)[uid]
+                if not row["valid"] or row["index"] != item["index"] or row["model"] != policy["model"]:
+                    raise RuntimeError(str(row))
+                errors = 0
+            except Exception as exc:
+                errors += 1
+                if errors >= 2:
+                    retreat("telemetry unavailable",str(exc))
+                stop.wait(1)
+                continue
+            own = row["processes"].get(own_pid, 0)
+            other = {p:v for p,v in row["processes"].items() if p != own_pid}
+            ticks = {p:row["ticks"][p] for p in other}
+            peak.update(driver_self=max(peak["driver_self"],own), free=min(peak["free"],row["free"]),
+                        samples=peak["samples"]+1)
+            stage = peak["stages"].setdefault(current["stage"], {})
+            stage["driver"] = max(stage.get("driver",0),own)
+            growth = sum(max(0,v-previous.get(p,v)) for p,v in other.items())
+            remaining = max(0, max(policy["peak"],peak["driver_self"]*1.20+512)-own)
+            headroom = row["free"]-remaining-policy["margin"]
+            if other or row["used"]-own > 512:
+                headroom -= max(policy["reserve"],3072,1024*len(other),sum(other.values())*.35,4*growth)
+            if any(last.get(p) != t for p,t in ticks.items()):
+                retreat("unexpected resident identity",row)
+            if growth > 192:
+                retreat("external memory growth",row)
+            if headroom < 0 or row["used"]-sum(row["processes"].values()) > 512:
+                retreat("insufficient remaining budget",row)
+            if previous.keys() != other.keys() or growth > 128 or peak["samples"]%15 == 1:
+                log(monitor, previous=previous, current=row, headroom=headroom, **current)
+            record(folder/"heartbeat.json",dict(time=time.time(),pid=os.getpid(),card=row,
+                                                headroom=headroom,**current))
+            previous, last = other, ticks
+            stop.wait(2)
+
+    def checked_poll():
+        try:
+            poll()
+        except BaseException as exc:
+            retreat("monitor failure",str(exc))
+
+    thread = threading.Thread(target=checked_poll,daemon=True)
+    thread.start()
+    try:
+        yield phase
+        phase("exit",current["epoch"])
+    finally:
+        stop.set()
+        thread.join()
+        peak["reserved"] = math.ceil(torch.cuda.max_memory_reserved()/2**20)
+        peak["allocated"] = math.ceil(torch.cuda.max_memory_allocated()/2**20)
+        record(folder/"peak.json",peak)

@@ -1,6 +1,8 @@
 # GPU4 双城当前片流入重建
 
-入口只在观测建模工作树根使用。先从主机配置和 findmnt 核实 CPU2 的 NFS 导出源，
+## 东莞与 Tartu 5%–15% · 20261230T1522Z
+
+历史入口只在观测建模工作树根使用。先从主机配置和 findmnt 核实 CPU2 的 NFS 导出源，
 确认 GPU4、分支和四个根。下面的批号持久标识一次授权，恢复沿用同一批号。
 控制目录保留原机共享物理 UUID 锁。调度器只准入多次采样均无进程、显存处于空卡水平、
 利用率为零的授权设备，任务与 UUID 锁交给单卡进程。全程最多同时四张。
@@ -80,3 +82,46 @@ Chicago 移植自 1154d6000024e4ccba078467d4312e89802cfae5 的 GPU4 I2I 及其�
 TimeE 辅助门隔离初始化随机流，超限的时间序列每 32768 条一块，STAEformer 查询块 1024。
 Tartu 继续用本城星期和 288 片，TimeE 超限时重排独立头，STAEformer 沿用整网高效 SDPA。
 两者都保留 38 维原始缩放和全局键值。
+
+### 正式训练与交付
+
+在同一工作树、同一 GPU4 TrafficFlow Python 环境和上文 `20261231T1434Z` 的环境变量下，
+去掉跨树的 `PYTHONPATH`。先完成 span 和 preflight，再从工作树根启动一个持久会话。
+任务和控制目录分别由 `task_runtime.tasks_root()` 和 `task_runtime.scheduler_dir()` 解析。
+每次会话使用独立日志文件，避免覆盖中断记录。
+
+```bash
+unset PYTHONPATH
+export PYTHONDONTWRITEBYTECODE=1
+W="$TRAFFICFLOW_OUTPUT_ROOT/.trafficflow-scratch/gpu4/tasks/city_reconstruction_$TRAFFICFLOW_BATCH_ID"
+export TMPDIR="$W/cache" TMP="$W/cache" TEMP="$W/cache"
+mkdir -p "$W/log" "$W/cache"
+session="tf_run_$TRAFFICFLOW_BATCH_ID"
+log="$W/log/run_$(date -u +%Y%m%dT%H%M%SZ).log"
+tmux -L "$session" new-session -d -s "$session" -c "$TRAFFICFLOW_CODE_ROOT" "exec $(command -v python) -B -u -m MSTT.city_reconstruction run > '$log' 2>&1"
+```
+
+按需使用下列命令。查询和恢复均沿用原身份及主机设备授权。
+
+| 入口 | 作用 |
+|---|---|
+| `python -B -u -m MSTT.city_reconstruction status` | 查询控制器、队列、轮次、发布、关闭和联合验收 |
+| `python -B -u -m MSTT.city_reconstruction resume` | 修复并提交后通知存活控制器，或在持久会话中接回原队列 |
+| `python -B -u -m MSTT.city_reconstruction deliver` | 仅在队列关闭后重入 CPU 联合审计、回执与索引核验 |
+
+本地 `trafficflow/control/city_reconstruction_20261231T1434Z/` 中 controller.lock 保护
+state.json 的预约、启动、退出和恢复，heartbeat.json 列出当前阶段。每次使用主机原有物理 UUID
+锁和任务锁，两个文件描述符均传入实际进程。检查 plan.json、版本、PID 及启动时刻、心跳、
+attempts 下的进度和锁，存活任务继续，已完成项从原位回执恢复。首次退出后仍限四张。
+空卡优先。全机 6 次、持锁与工作进程各 4 次复查。共卡只用本批同型号、同城市、同模型形状、
+同精度、分块和监控、覆盖全阶段的完整空卡峰值，另留外部增长预算和 2048 MiB 余量。
+每 2 秒复查，发现风险时本进程退出并从最近完整轮恢复。竞争或退让返回 75，保留尝试证据。
+实际错误按故障处理，保留失败现场，先复核影响范围再恢复。正式发布前及发布后分别在 CPU
+校验选轮、断点、首尾批、逐点复算与日程身份。训练发布后立即原位核验 CPU2 回执。
+
+单项审计在各训练实验目录下 `audit/{last_slot_validation,current_slot_qc}/20261231T1434Z/g01`，
+分别对应芝加哥与 Tartu。联合审计原件在 `shrp2/audits/last_slot_reconstruction/` 和
+`tartu/training_results/audits/city_reconstruction/` 下的 `20261231T1434Z/products/report/all/g01`。
+两城回执由各自 `training_results/registry/experiment_delivery/objects/` 管理。
+dispatch.json 记录队列关闭，accepted.json 记录两个联合审计。两者均须核实。
+仅分别交付 `analysis/{shrp2,tartu}/20261231T1434Z/report.md` 和本批实验索引，人工复核后本地提交。

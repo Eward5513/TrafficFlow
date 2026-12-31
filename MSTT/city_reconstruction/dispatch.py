@@ -1,6 +1,6 @@
 """One local dispatcher. Its workers own both descriptors until process exit."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import importlib.metadata
 import json
 import os
@@ -18,9 +18,10 @@ import experiment_index as idx
 from experiment_archive import locked, read, record, require, sha, identifier
 import task_runtime as rt
 from . import devices as gpu
-from .protocol import (BATCH, BRANCH, CAP, MODULE, cache, final, group, local, matrix, mount, scratch, work)
+from .protocol import (BATCH, BRANCH, CAP, MODULE, WIDE, cache, final, group, local, matrix, mount, scratch, work)
 from .acceptance import done, publish
 from .inputs import prepare
+from . import sharing
 
 BUSY = 75
 ENTRY = "MSTT.city_reconstruction"
@@ -64,7 +65,15 @@ def plan():
     require(not any(p.endswith((".py",".json")) for p in
                     idx.git("diff","--name-only","HEAD").decode().splitlines()), "uncommitted source/config")
     idx.git("merge-base","--is-ancestor","040cda897ce2aecedc9ba041e052d087e878c2dd",idx.head())
-    jobs = matrix()
+    if WIDE:
+        from .preflight import freeze
+        jobs = freeze()
+        receipt = read(scratch()/"preflight.json")["verified"]
+        require(receipt["matrix"] == sha(scratch()/"matrix.json") and
+                receipt["inputs"] == {group(j):sha(cache(j)/"ready.json") for j in jobs if j["model_name"]=="MSTT"},
+                "unverified inputs")
+    else:
+        jobs = matrix()
     planfile = scratch()/"plan.json"
     masks = {k:os.getenv(k) for k in ("CUDA_VISIBLE_DEVICES","NVIDIA_VISIBLE_DEVICES","SLURM_JOB_GPUS","SLURM_STEP_GPUS")}
     grants = gpu.allowed()
@@ -72,6 +81,20 @@ def plan():
                     host="gpu4",export=site["export"],cards=grants,locks={k:gpu.binding(k) for k in grants},
                     jobs=jobs,dependencies=["verify train/validation", "train and validate 42-46", "seal", "strict reload",
                         "validation replay","test 42-46","point QC","publish and verify","city comparison","reports"])
+    if WIDE:
+        identity.update(interpreter=sys.executable, preflight=sha(scratch()/"preflight.json"),
+                        sources={k:sha(scratch()/k) for k in ("matrix.json","receipts/observations.json")})
+        old = read(dr.city_results_root("tartu")/"audits/city_reconstruction/20261230T1522Z/products/report/all/g01/plan.json")
+        chi = read(dr.output_root()/"shrp2/audits/last_slot_reconstruction/chicago_1000_p5_p15_i2i_gpu4_20261229/products/report/all/g01/execution/plan.json")["plan"]
+        for uid, binding in identity["locks"].items():
+            prev = chi["locks"][uid]
+            require(binding == old["locks"][uid] == dict(path=prev["path"],inode=[prev["dev"],prev["inode"]]),uid)
+            path = Path(binding["path"])
+            fd = gpu.acquire(path)
+            if fd:
+                with fd:
+                    gpu.verify_fd(fd.fileno(),path)
+            sharing.log(scratch()/"lock_checks.jsonl", uuid=uid, binding=binding, visible=bool(fd), busy=not fd)
     if planfile.exists():
         p = read(planfile)
         require(all(p[k]==v for k,v in identity.items()),"locked plan conflict")
@@ -91,6 +114,8 @@ def plan():
 def check_claim(a,job):
     state = read(state_path())
     gpu.check_limit(state["active"])
+    if WIDE:
+        require(not idx.git("diff","--name-only","HEAD","--","*.py","*.json").strip(), "uncommitted worker code")
     require(state["cap"] == CAP and state["batch"] == BATCH and state["active"][job["number"]]["token"] == a["token"]
             and a["code"] == idx.head() and (cache(job)/"ready.json").is_file() and not done(job).exists()
             and not final(job).exists() and not (work(job)/"gpu_completed.json").exists(), "dispatch identity")
@@ -104,7 +129,7 @@ def preserve_uncommitted_epoch(job):
     require(read(d/"resolved_config.json") == job and not (d/"selection.json").exists()
             and not (d/"training_history.json").exists(), "incompatible partial training")
     prior = next(e for e in reversed(read(state_path())["events"]) if e["event"] == "release"
-                 and e["number"] == job["number"] and e["actual"] and e["exit_code"] not in (0,BUSY))
+                 and e["number"] == job["number"] and e["actual"] and e["exit_code"] != 0)
     target = folder(prior)/"before_first_checkpoint"
     require(prior["run_id"] == job["run_id"] and not target.exists()
             and (target.parent/"release.json").is_file(), prior)
@@ -128,39 +153,66 @@ def worker(number,token,device_fd,job_fd):
         job = next(j for j in plan_doc["jobs"] if j["number"] == number)
         check_claim(a,job)
         require(gpu.allowed() == {uid:plan_doc["cards"][uid]} and a["lock"] == plan_doc["locks"][uid],uid)
-        first = gpu.probe(uid)[uid]
-        require(first["valid"],first)
-        if not gpu.empty(first):
-            code = BUSY
-            return code
+        if WIDE:
+            require(sys.executable == plan_doc["interpreter"] and Path.cwd() == dr.code_root()
+                    and plan_doc["code_root"] == str(dr.code_root()), "worker root")
+            from .training import execute
+            import torch
+            policy, before = sharing.recheck(plan_doc,job,uid,a["policy"],"worker",p)
+            record(p/"worker_admission.json",dict(policy=policy,samples=before))
+            if not policy["ok"]:
+                code = BUSY
+                return code
+            gpu.verify_fd(int(device_fd),Path(a["lock"]["path"]))
+            gpu.check_device(uid)
+        else:
+            first = gpu.probe(uid)[uid]
+            require(first["valid"],first)
+            if not gpu.empty(first):
+                code = BUSY
+                return code
+            gpu.check_device(uid)
+            import torch
+            last = gpu.probe(uid)[uid]
+            require(last["valid"],last)
+            if not gpu.empty(last):
+                code = BUSY
+                return code
+            before = [first,last]
         preserve_uncommitted_epoch(job)
-        gpu.check_device(uid)
-        import torch
-        last = gpu.probe(uid)[uid]
-        require(last["valid"],last)
-        if not gpu.empty(last):
-            code = BUSY
-            return code
         check_claim(a,job)
         torch.cuda.set_device(0)
         prop = torch.cuda.get_device_properties(0)
         require(torch.cuda.device_count() == 1 and str(prop.uuid).removeprefix("GPU-").lower() == uid[4:], "torch mapping")
-        record(p/"start.json",dict(**a,worker=pid,before=[first,last],started=idx.timestamp(),device=prop.name,
+        if WIDE:
+            torch.empty(1,device="cuda:0")
+            own = sharing.sample(uid)[uid]
+            require(own["valid"] and own["model"] == prop.name and own["ticks"].get(str(pid["pid"])) == pid["ticks"],own)
+            record(p/"mapping.json",own)
+        record(p/"start.json",dict(**a,worker=pid,before=before,started=idx.timestamp(),device=prop.name,
                                    version=str(torch.__version__),cuda=torch.version.cuda))
         from .training import execute
+        if WIDE and {k:v for k,v in own["ticks"].items() if k!=str(pid["pid"])} != policy["ticks"]:
+            code = BUSY
+            return code
 
         def phase(stage,epoch,**fields):
+            if WIDE and stage in ("train_start","validation_start","checkpoint","reload","test","finish"):
+                boundary(stage.removesuffix("_start"),epoch)
             entry = dict(time=idx.timestamp(),stage=stage,epoch=epoch,peak_mib=torch.cuda.max_memory_allocated()/2**20,
                          reserved_mib=torch.cuda.max_memory_reserved()/2**20,**fields)
             record(p/"progress.json",entry)
             print(json.dumps(entry),flush=True)
             if stage in ("train","final_validation","final_test") and not (p/"compute.json").is_file():
                 row = gpu.probe(uid)[uid]
-                require(row["valid"] and row["pids"] == [pid["pid"]],row)
+                require(row["valid"] and pid["pid"] in row["pids"]
+                        and (WIDE or row["pids"] == [pid["pid"]]),row)
                 record(p/"compute.json",dict(**entry,physical=row,process=pid))
 
-        execute(job,phase,a["code"])
-        torch.cuda.synchronize()
+        context = sharing.watch(dict(a,policy=policy),p) if WIDE else nullcontext()
+        with context as boundary:
+            execute(job,phase,a["code"])
+            torch.cuda.synchronize()
         code = 0
     except BaseException:
         record(p/"failure.json",dict(time=idx.timestamp(),detail=traceback.format_exc()))
@@ -170,7 +222,7 @@ def worker(number,token,device_fd,job_fd):
     return code
 
 
-def launch(plan,state,children,job,uid,series):
+def launch(plan,state,children,job,uid,series,prior=None):
     number = job["number"]
     with ExitStack() as stack:
         for path in (task_lock(number),Path(plan["locks"][uid]["path"])):
@@ -186,7 +238,12 @@ def launch(plan,state,children,job,uid,series):
         check = gpu.probe(uid)[uid]
         require(check["valid"] and gpu.binding(uid) == plan["locks"][uid]
                 and gpu.allowed() == plan["cards"], check)
-        if not gpu.empty(check):
+        if WIDE:
+            policy, samples = sharing.recheck(plan,job,uid,prior,"locked",scratch())
+            if not policy["ok"]:
+                return "became_busy"
+            check = dict(samples=samples,policy=policy)
+        elif not gpu.empty(check):
             return "became_busy"
         require(len(state["active"]) < CAP and number not in state["active"] and not done(job).exists()
                 and uid not in [a["uuid"] for a in state["active"].values()] and (cache(job)/"ready.json").is_file()
@@ -194,12 +251,16 @@ def launch(plan,state,children,job,uid,series):
                 and state["code"] == idx.head(),job["run_id"])
         a = dict(number=number,uuid=uid,token=uuid.uuid4().hex,lock=gpu.binding(uid),code=state["code"],
                  run_id=job["run_id"],reserved=idx.timestamp())
+        if WIDE:
+            a.update(policy=policy,index=plan["cards"][uid])
         p = folder(a)
         p.mkdir(parents=True)
         record(p/"admission.json",dict(**a,series=series,under_lock=check))
         delivery.remember_run(job["result_rel"])
         env = rt.runtime_env(task_id=job["run_id"])
-        env.update(CUDA_VISIBLE_DEVICES=uid,PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
+        env.update(CUDA_VISIBLE_DEVICES=uid)
+        if not WIDE or job["city"] == "tartu" or job["model_name"] == "MSTT":
+            env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
         state["active"][number] = a
         event(state,"reserve",**a)
         with (p/"worker.log").open("xb") as log:
@@ -254,17 +315,28 @@ def reconcile(plan,state,children):
         if who and who["pid"] in row["pids"]:
             continue
         exit_record = read(p/"exit.json") if (p/"exit.json").exists() else {}
-        code = exit_record.get("code",1) if rc is None else rc
-        if code != exit_record.get("code"):
+        retreat = read(p/"retreat.json") if (p/"retreat.json").exists() else None
+        code = exit_record.get("code",BUSY if retreat else 1) if rc is None else rc
+        if code != exit_record.get("code") and not (retreat and code == BUSY):
             code = code or 1
         children.pop(a["token"],None)
         job = next(j for j in plan["jobs"] if j["number"] == number)
         used = (p/"start.json").exists()
         history = dict(**a,exit_code=code,actual=used,compute=(p/"compute.json").is_file(),after=row,
                        released=idx.timestamp())
+        if WIDE:
+            history.update(reason=(retreat["reason"] if retreat else
+                           "admission changed" if code==BUSY else "completed" if not code else "worker failure"))
+            if who:
+                history["process"] = who
+            if not code and (p/"peak.json").is_file():
+                peak = read(p/"peak.json")
+                if peak["empty"] and not any(e["event"]=="release" and e["actual"]
+                        and e["number"]==number for e in state["events"]):
+                    record(scratch()/"peaks"/(a["token"]+".json"),peak)
         record(p/"release.json",history)
         del state["active"][number]
-        if used and "first_exit" not in state:
+        if used and (not WIDE or (p/"mapping.json").exists()) and "first_exit" not in state:
             state["first_exit"] = a["token"]
         event(state,"release",**history)
         if code not in (0,BUSY):
@@ -331,6 +403,8 @@ def run(resume=False):
             state = dict(batch=BATCH,cap=CAP,plan=identifier(plan_doc),active={},failed={},events=[])
         require(state["batch"]==BATCH and state["cap"]==CAP and state["plan"] == identifier(plan_doc),"state mismatch")
         if resume:
+            if state["failed"]:
+                event(state,"repair",previous=state["failed"],code=idx.head())
             state["failed"] = {}
         state.update(controller=process(os.getpid()),code=idx.head())
         event(state,"controller",process=state["controller"],code=state["code"],total=len(jobs))
@@ -377,7 +451,39 @@ def run(resume=False):
                 state["closed"] = idx.timestamp()
                 event(state,"delivered",total=len(finished))
                 return close_queue(state)
-            if ready and len(state["active"]) < CAP:
+            if WIDE and ready and len(state["active"]) < CAP and (state["code"]!=idx.head()
+                    or idx.git("diff","--name-only","HEAD","--","*.py","*.json").strip()):
+                if time.monotonic()-last_wait > 45:
+                    sharing.log(scratch()/"waiting.jsonl",reasons={"code":"revision pending resume"})
+                    last_wait = time.monotonic()
+            elif WIDE and ready and len(state["active"]) < CAP:
+                mount()
+                from MSTT.afr_runtime import resources, GIB
+                headroom = resources()
+                if headroom["available"] > headroom["reserve"] + 96*GIB:
+                    active = {a["uuid"] for a in state["active"].values()}
+                    choices = sharing.candidates(plan_doc,ready,active)
+                    skipped = set()
+                    for _, job, uid, prior, rows in choices:
+                        if len(state["active"]) >= CAP:
+                            break
+                        if job not in ready or uid in active or uid in skipped:
+                            continue
+                        result = launch(plan_doc,state,children,job,uid,rows,prior)
+                        if result == "launched":
+                            ready.remove(job)
+                            active.add(uid)
+                        else:
+                            skipped.add(uid)
+                            sharing.log(scratch()/"waiting.jsonl",run=job["run_id"],uuid=uid,
+                                        reasons={uid:result},lock=plan_doc["locks"][uid])
+                    if ready and len(state["active"]) < CAP and time.monotonic()-last_wait > 45:
+                        sharing.log(scratch()/"waiting.jsonl",reasons={"admission":"no safe unlocked card"},
+                                    queued=[j["number"] for j in ready])
+                        last_wait = time.monotonic()
+                else:
+                    sharing.log(scratch()/"waiting.jsonl",reasons={"host":"low available memory"},memory=headroom)
+            elif ready and len(state["active"]) < CAP:
                 mount()
                 samples = [gpu.probe()]
                 time.sleep(.45)

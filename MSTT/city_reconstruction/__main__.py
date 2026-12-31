@@ -22,9 +22,14 @@ def main():
         return dispatch.status()
     if command == "worker":
         return dispatch.worker(*args)
-    if command not in ("run","resume"):
+    if command == "deliver":
+        from experiment_archive import read
+        dispatch.closed_progress(read(dispatch.state_path()))
+        result = "complete"
+    elif command in ("run","resume"):
+        result = dispatch.run(command=="resume")
+    else:
         raise ValueError(command)
-    result = dispatch.run(command=="resume")
     if result == "restart":
         os.execv(sys.executable,[sys.executable,"-B","-u","-m",dispatch.ENTRY,"resume"])
     if result == "complete":

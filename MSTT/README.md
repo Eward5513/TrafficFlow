@@ -165,3 +165,9 @@ TimeE 母配置和通用排队策略维持原值。
 仅接入两城封存的 p5_p15 四频，TimeE 六输入四输出与 STAEformer、STID 的 I2I 逐采样配对。
 
 [Tartu 日级补充测试](tartu_day/README.md) 只读 R8 两个测试日和三份原主权重。
+
+## 芝加哥与 Tartu R8
+
+[GPU4 四频当前片重建](city_reconstruction/README.md#gpu4-芝加哥与-tartu-535--20261231t1434z)
+批次 `20261231T1434Z` 使用两个城市各自的 p5_p35 正式包，独立拟合 24 项。
+仅 Tartu day 测试读取预先封存的 10 份新观测。两城共用全程四卡上限。

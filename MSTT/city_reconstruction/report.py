@@ -14,9 +14,9 @@ from .acceptance import done
 from .devices import empty
 from .inputs import rows, verified
 from .protocol import (BATCH, CAP, DATES, EXPECTED, FREQ, GEN, KEY, MODELS, MODULE, N, PHYSICAL, POINTS, RELEASE, SEEDS,
-                       audit_rel, final, package, report, scratch, weekday)
+                       WIDE, audit_rel, final, package, report, scratch, weekday)
 
-NAMES = {"dongguan":"东莞横沥","tartu":"Tartu"}
+NAMES = {"shrp2":"芝加哥","tartu":"Tartu"} if WIDE else {"dongguan":"东莞横沥","tartu":"Tartu"}
 LABEL = {"MSTT":"TimeE","staeformer":"STAEformer","stid":"STID"}
 WEEK = "一二三四五六日"
 
@@ -38,8 +38,23 @@ def timeline():
             path = scratch()/"attempts"/e["number"]/e["token"]
             proof = read(path/"admission.json")
             identity = {k:e[k] for k in ("number","run_id","uuid","lock","token","code","reserved")}
-            require(all(proof[k] == v for k,v in identity.items()) and len(proof["series"]) >= 2 and
-                    all(empty(r) and r["uuid"] == uid for r in [*proof["series"],proof["under_lock"]]),uid)
+            require(all(proof[k] == v for k,v in identity.items()),uid)
+            if WIDE:
+                from .sharing import decision, signature
+                job = next(j for j in plan["jobs"] if j["number"]==e["number"])
+                policy = e["policy"]
+                scan, locked = proof["series"], proof["under_lock"]["samples"]
+                require(policy == proof["policy"] == proof["under_lock"]["policy"] and policy["ok"] and
+                        len(scan)==6 and len(locked)==4 and policy["signature"] == signature(job,policy["model"])
+                        and all(r["valid"] and r["uuid"]==uid and r["index"] == plan["cards"][uid] for r in scan+locked),uid)
+                from .sharing import budget
+                refs = [read(scratch()/"peaks"/(t+".json")) for t in policy["references"]]
+                bound = budget(job,policy["model"],refs)
+                initial = decision(scan,bound)
+                require(initial["ok"] and decision(locked,bound,initial)==policy, uid)
+            else:
+                require(len(proof["series"]) >= 2 and
+                        all(empty(r) and r["uuid"] == uid for r in [*proof["series"],proof["under_lock"]]),uid)
             attempts[e["token"]] = identity
         if e["event"] == "release":
             identity = attempts[e["token"]]
@@ -48,18 +63,32 @@ def timeline():
             path = scratch()/"attempts"/e["number"]/e["token"]
             if e["actual"]:
                 start = read(path/"start.json")
-                require(all(start[k] == v for k,v in identity.items()) and len(start["before"]) == 2
-                        and all(empty(r) and r["uuid"] == e["uuid"] for r in start["before"])
+                require(all(start[k] == v for k,v in identity.items()) and len(start["before"]) == (4 if WIDE else 2)
+                        and all((r["valid"] if WIDE else empty(r)) and r["uuid"] == e["uuid"] for r in start["before"])
                         and start["worker"] == e["process"] == read(path/"worker.json")
                         and start["worker"]["pid"] not in e["after"]["pids"],e)
+                if WIDE:
+                    own = read(path/"mapping.json")
+                    p = read(path/"worker_admission.json")
+                    job = next(j for j in plan["jobs"] if j["number"]==e["number"])
+                    refs = [read(scratch()/"peaks"/(t+".json")) for t in p["policy"]["references"]]
+                    require(own["uuid"] == e["uuid"] and own["ticks"][str(e["process"]["pid"])]==e["process"]["ticks"]
+                            and p["samples"]==start["before"] and p["policy"]["ok"] and
+                            p["policy"] == decision(p["samples"],budget(job,own["model"],refs),e["policy"]),path)
             if e["exit_code"] == 0:
                 compute = read(path/"compute.json")
                 end = read(path/"exit.json")
                 require(e["actual"] and e["compute"] and end["code"] == 0
                         and compute["process"] == end["process"] == e["process"]
                         and compute["physical"]["uuid"] == end["uuid"] == e["uuid"]
-                        and compute["physical"]["pids"] == [e["process"]["pid"]]
+                        and e["process"]["pid"] in compute["physical"]["pids"]
+                        and (WIDE or len(compute["physical"]["pids"])==1)
                         and e["reserved"] <= start["started"] <= compute["time"] <= end["time"] <= e["released"], e)
+                if WIDE:
+                    high = read(path/"peak.json")
+                    require(high["token"]==e["token"] and high["signature"]==e["policy"]["signature"] and
+                            high["driver_self"]>0 and high["samples"]>0 and high["reserved"]>=high["allocated"]>0 and
+                            (path/"heartbeat.json").is_file(),path)
                 exits.append(e["number"])
         peak = max(peak,len(cards))
         require(len(cards) == e["count"] <= CAP and {v:k for k,v in cards.items()} == e["active"], e)
@@ -69,8 +98,17 @@ def timeline():
     if waits.exists():
         with waits.open(encoding="utf-8") as stream:
             conflicts = sum(reason == "contended" for line in stream for reason in json.loads(line)["reasons"].values())
-    return dict(peak=peak,attempts=len(attempts),first_exit=state["first_exit"],events=state["events"],
-                contention_samples=conflicts)
+    summary = dict(peak=peak,attempts=len(attempts),first_exit=state["first_exit"],events=state["events"],
+                   contention_samples=conflicts)
+    if WIDE:
+        releases = [e for e in state["events"] if e["event"]=="release"]
+        require(len(releases)==len(attempts) and next(e["token"] for e in releases if e["actual"])==state["first_exit"],
+                "reservation reconciliation")
+        summary.update(shared=sum(e["actual"] and e["policy"]["shared"] for e in releases),
+                       retries=sum(e["exit_code"]==75 for e in releases),
+                       retreats=sum((scratch()/"attempts"/e["number"]/e["token"]/"retreat.json").exists() for e in releases),
+                       failures=sum(e["exit_code"] not in (0,75) for e in releases))
+    return summary
 
 
 def table(path,records):
@@ -148,6 +186,9 @@ def make_report(city,jobs,ledger):
             return (row if day is None else row["by_day"][day])[metric]
         return [stats.mean(get(freq,s) for freq in FREQ) if f=="等权" else get(f,s) for s in SEEDS]
 
+    if WIDE:
+        from .wide_report import comparison
+        return comparison(city,jobs,ledger,out,evidence,run_rows,records,vector,totals,counts,inputs,residuals)
     lines = [f"# {title} {rev} · 当前片流入重建", "",
         f"GPU4 · {BATCH} · {GEN} · [另一城 {NAMES[other]}](../../{other}/{BATCH}/report.md) · "
         f"[数据交付](../{RELEASE}/report.md) · [实验索引](../../EXPERIMENT_INDEX.md)", "",
@@ -313,7 +354,11 @@ def recheck_city(city, jobs, ledger, receipt):
 def finish():
     ledger = timeline()
     jobs = read(scratch()/"plan.json")["jobs"]
-    require(len(jobs)==24 and sum(POINTS.values())==172249680,"overall coverage")
+    require(len(jobs)==24 and sum(POINTS.values())==(248518920 if WIDE else 172249680),"overall coverage")
+    if WIDE:
+        from . import span
+        key = span.verify()
+        require([j["number"] for j in jobs if j["test_schedule_sha256"]==key]==["22","23","24"],key)
     groups = {c:[j for j in jobs if j["city"]==c] for c in NAMES}
     path = scratch()/"accepted.json"
     totals = dict(batch=BATCH,peak=ledger["peak"],completed=24,validation=120,test=120,points_each=sum(POINTS.values()))
@@ -326,4 +371,7 @@ def finish():
     else:
         receipts = {c:make_report(c,subset,ledger) for c,subset in groups.items()}
         record(path,dict(**totals,receipts=receipts,time=idx.timestamp()))
+    if WIDE:
+        span.index(key,report("tartu").removeprefix("analysis/"))
+        require(delivery.accepted(idx.event("audit",[span.MODULE,"observations",GEN],BATCH)),key)
     print("verified",receipts,flush=True)
