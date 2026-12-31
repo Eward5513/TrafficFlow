@@ -163,3 +163,5 @@ TimeE 母配置和通用排队策略维持原值。
 
 [双城 24 项当前片流入重建](city_reconstruction/README.md) 提供独立启动、查询、恢复与交付入口。
 仅接入两城封存的 p5_p15 四频，TimeE 六输入四输出与 STAEformer、STID 的 I2I 逐采样配对。
+
+[Tartu 日级补充测试](tartu_day/README.md) 只读 R8 两个测试日和三份原主权重。
