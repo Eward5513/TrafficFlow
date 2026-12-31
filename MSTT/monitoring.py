@@ -353,7 +353,7 @@ def _choose_probes(spans: list[dict[str, Any]], size: int, *, split: str, sampli
         return []
     candidates = []
     for band in range(size):
-        center = int((band + 0.5) * 288 / size)
+        center = int((band + 0.5) * (spans[0].get("slots", 288) if spans else 288) / size)
         for span in spans:
             slots = span["target_slot"]
             if slots.size == 0:

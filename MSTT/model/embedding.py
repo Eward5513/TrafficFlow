@@ -155,6 +155,7 @@ class InputEmbedding(nn.Module):
         identity_init_seed: int = 42,
         staged_stage: str = "none",
         time_layout: str = "tod_dow",
+        isolate_aux_rng: bool = False,
     ) -> None:
         super().__init__()
         if fusion not in FUSION_MODES:
@@ -235,6 +236,9 @@ class InputEmbedding(nn.Module):
             self.value_mlps = self._separate_value_mlps(STATE_AUX_BRANCHES)
             if value_embedding_mode == "state_aux_gate_independent_mlp":
                 self.auxiliary_gate = IndependentAuxiliaryStateGate()
+            elif isolate_aux_rng:
+                with torch.random.fork_rng(devices=[]):
+                    self.auxiliary_gate = AuxiliaryStateGate()
             else:
                 self.auxiliary_gate = AuxiliaryStateGate()
         else:

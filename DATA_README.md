@@ -313,3 +313,12 @@ datasets/variable_day_p10_p20/.../seed_42/20261110T210053_dceca753/
 另有 103 个中断 run 已删除：79 个随机森林、19 个 STAEformer、3 个 STFGNN、2 个 MSTT。它们有模型文件，没有测试指标，也没有完成状态。清单在 `operations/cleanup_20261109/removed_interrupted_runs.jsonl`。
 
 `operations/cleanup_20261109/` 只保存这次清理的迁移记录和从 `xuancheng26/` 根目录收进来的旧准备日志。`registry/runs.jsonl` 仍是这 631 条 legacy 运行的索引，波动渗透率的新 run 不在这个文件里。`reports/historical/` 是迁移时从旧模型根目录收来的 summary、日志和 loose 文件。
+
+## GPU4 末片重建的外部数据源
+
+[Chicago 与 Tartu 批次](MSTT/city_reconstruction/README.md)分别读 CPU2 的
+`shrp2/training_data` 和 `tartu/training_data`。Chicago 的物理版本为 shrp2_interval_v1，
+从 AMS 原序读取 4,805 条路和 200 个五分钟片。Tartu R8 使用 independent_fcd_v1、
+4,198 条路和 288 片。按城市分开使用训练 scaler 和车辆名单。结果使用各自
+`training_results/datasets` 下的规范实验层级。Chicago 联合审计在
+`shrp2/audits/last_slot_reconstruction`，R8 在 `tartu/training_results/audits/city_reconstruction`。

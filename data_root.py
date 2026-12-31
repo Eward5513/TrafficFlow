@@ -682,7 +682,19 @@ def _xuancheng_result_base_and_model(path: Path, model_name: str | None) -> tupl
     return raw, model
 
 
-CITY_VERSIONS = {"dongguan": "R9", "tartu": "R8"}
+CITY_VERSIONS = {"dongguan": "R9", "tartu": "R8", "shrp2": "chicago_1000_v1"}
+
+
+def shrp2_training_root() -> Path:
+    return data_root() / "shrp2" / "training_data"
+
+
+def shrp2_results_root() -> Path:
+    return city_results_root("shrp2")
+
+
+def city_physical(city: str) -> str:
+    return "shrp2_interval_v1" if city == "shrp2" else PHYSICAL_DEFINITION_VERSION
 
 
 def city_results_root(city: str) -> Path:
@@ -730,6 +742,8 @@ def sampling_run_results_dir(
         if candidate.resolve() != candidate or resolve_training(candidate, locked) != candidate:
             raise PathLayoutError(f"unexpected city run layout: {candidate}")
         return candidate
+    if physical_version == "shrp2_interval_v1":
+        raise PathLayoutError("Chicago requires an explicit source")
     if any((city, "training_results") == root.parts[i:i+2]
            for city in CITY_VERSIONS for i in range(len(root.parts))):
         raise PathLayoutError("city results require an explicit source")
@@ -803,7 +817,7 @@ def experiment_dir(base, dataset_id, version, model, input_type, target_type, ob
     if "__out_" in inputs or "__out_" in outputs or name not in MODEL_NAMES:
         raise PathLayoutError("invalid task or model")
     if Path(base).name == "training_results" and Path(base).parent.name in CITY_VERSIONS:
-        if physical != PHYSICAL_DEFINITION_VERSION:
+        if physical != city_physical(Path(base).parent.name):
             raise PathLayoutError(f"unsupported city physical definition: {physical}")
     return (Path(base) / "datasets" / dataset / f"physical_{physical}" / name
             / f"in_{inputs}__out_{outputs}" / key / experiment)
@@ -828,7 +842,7 @@ def parse_canonical_run(path: Path | str) -> dict[str, str]:
         i = parts.index("training_results_3s") + 1
     elif "training_results" in parts and any(c in parts for c in CITY_VERSIONS):
         i = parts.index("training_results") + 1
-        if i < 2 or parts[i-2] not in CITY_VERSIONS or len(parts[i+1:]) != 9:
+        if i < 2 or parts[i-2] not in CITY_VERSIONS or (parts[i-2] != "shrp2" and len(parts[i+1:]) != 9):
             return {}
     elif "datasets" in parts:
         i = parts.index("datasets")

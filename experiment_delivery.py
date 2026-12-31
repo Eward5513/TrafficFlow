@@ -44,6 +44,10 @@ def training_info(path):
             ar.require(str(cfg.get(field)) == info[field], f"{field} mismatch: {path}")
         for field in ("task", "schedule_seed", "fit_sampling_seed", "package_sha256", "source_version"):
             info[field] = cfg[field]
+        for field in ("feature_version", "release", "schedule_sha256", "test_schedule_sha256",
+                      "test_schedule_seed", "observation_receipt_sha256"):
+            if field in cfg:
+                info[field] = cfg[field]
     ds = info["dataset_id"]
     info.update(frequency=ds.split("_")[1] if ds.startswith("variable_") else ds,
                 train_sampling_seed=cfg.get("train_sampling_seed", cfg.get("sampling_seed", "未记录")),

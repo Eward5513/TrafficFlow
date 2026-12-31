@@ -15,7 +15,7 @@ from reimplementation.common.sampling_evaluation import aggregate_sampling_metri
 from reimplementation.common.utils.atomic_io import atomic_write_npz
 from reimplementation.common.utils.checkpoint import load_checkpoint, save_checkpoint
 from .models import baseline, build, draw, parts, train_epoch
-from .protocol import KEY, SEEDS, WINDOWS, work
+from .protocol import KEY, SEEDS, WIDE, work
 
 MAIN = "best_checkpoint.pt"
 LOSS = "best_by_loss_checkpoint.pt"
@@ -31,11 +31,12 @@ def score(run,loader,split,seed,selected):
     output = {}
     seen = 0
     data = loader.dataset
+    width = data.width
     for batch in loader:
         length = len(batch["x"])
         indexes = torch.arange(seen,seen+length)
-        require(torch.equal(indexes,batch["sample_index"]) and torch.equal(indexes//WINDOWS,batch["date_index"])
-                and torch.equal(indexes%WINDOWS+11,batch["target_slot"]), (split,seed,seen))
+        require(torch.equal(indexes,batch["sample_index"]) and torch.equal(indexes//width,batch["date_index"])
+                and torch.equal(indexes%width+11,batch["target_slot"]), (split,seed,seen))
         seen += length
         for b in parts(batch,job["eval_microbatch"]):
             if run.timee:
@@ -60,7 +61,7 @@ def score(run,loader,split,seed,selected):
                     arrays.update(raw_pred_physical=raw,correction_weights=aux["correction_weights"])
                 for key,value in arrays.items():
                     output.setdefault(key,[]).append(value.cpu().numpy())
-    require(seen == len(data.days)*WINDOWS and bool(sums.isfinite().all()) and float(residual) < 1e-3,
+    require(seen == len(data.days)*width and bool(sums.isfinite().all()) and float(residual) < 1e-3,
             (split,seed,seen,float(residual)))
     means = sums.cpu().numpy()/(seen*n)
     metrics = {k+"_mae":float(means[i]) for i,k in enumerate(run.channel_names)}
@@ -81,6 +82,10 @@ def score(run,loader,split,seed,selected):
             require(abs(native[key]-metrics[key]) < 1e-9,(key,native[key],metrics[key]))
         metrics.update(native)
         path = run.run_dir/"predictions"/f"seed_{seed}"/(split+".npz")
+        if WIDE:
+            arrays.update(schedule_sha256=job["test_schedule_sha256" if split=="test" else "schedule_sha256"],
+                          source_package=job["package_sha256"], scalers_sha256=identifier(job["hashes"]),
+                          prediction_type="final_pred" if run.timee else "inflow")
         atomic_write_npz(path, **arrays, edge_ids=run.ids,channels=run.channel_names,
                          date=np.asarray(data.days)[arrays["date_index"]], split=split,sampling_seed=seed,
                          checkpoint_sha256=selected["sha256"], epoch=selected["epoch"], input_sha256=identifier(data.evidence),
@@ -141,8 +146,12 @@ def fit(run):
     for epoch in range(len(history),job["epochs"]):
         if run.stae and wait >= job["early_stop"]:
             break
+        if WIDE:
+            run.phase("train_start",epoch+1)
         row = train_epoch(run,epoch)
         start = time.monotonic()
+        if WIDE:
+            run.phase("validation_start",epoch+1)
         result = evaluate(run,"validation",epoch)
         mean = result["mean"]
         row.update(epoch=epoch,epoch_no=epoch+1,selection_value=mean["inflow_mae"],val_mae=mean["mae"],
@@ -154,6 +163,8 @@ def fit(run):
             if key not in best or row[field] < best[key]["best_metric"]:
                 best[key] = deepcopy(state(run,epoch,row[field]))
         wait = epoch-best[MAIN]["epoch"]
+        if WIDE:
+            run.phase("checkpoint",epoch+1)
         if run.monitor:
             run.monitor.on_epoch_end(epoch,row,train_seconds=row["train_seconds"],val_seconds=row["validation_seconds"],
                                      train_samples=row["train_samples"],validation_seeds=result["per_seed"])
@@ -215,8 +226,14 @@ def execute(job,phase,code):
         require(max(max(v.values()) for v in gaps.values()) < 1e-6,gaps)
         record(d/"validation_reload.json",dict(strict=True,passed=True,time=timestamp(),gaps=gaps,tolerance=1e-6,
                                                selection_sha256=sha(d/"selection.json"),main=main))
-        record(d/"test_open.json",dict(opened=timestamp(),validation=sha(d/"validation_reload.json")))
+        gate = dict(opened=timestamp(),validation=sha(d/"validation_reload.json"))
+        if WIDE:
+            gate.update(schedule_sha256=job["test_schedule_sha256"])
+            phase("test",epoch+1)
+        record(d/"test_open.json",gate)
         evaluate(run,"test",epoch,main)
+        if WIDE:
+            phase("finish",epoch+1)
         if run.monitor:
             phase("monitor",epoch+1)
             run.monitor.on_predictions_ready(run.model)

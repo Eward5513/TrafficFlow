@@ -71,6 +71,7 @@ class TemporalSelfAttention(nn.Module):
         self.rope = RotaryEmbedding(self.head_dim, rope_base) if use_rope else None
         self.gate = AttentionOutputGate(d_model, self.inner_dim) if use_gated_attention else None
         self.pack_sequence_pairs = False
+        self.sequence_chunk = None
 
     def sdpa_shape(self, sequences: int, steps: int) -> tuple[int, ...]:
         # CUDA efficient SDPA uses a grid dimension for the leading axis.
@@ -96,13 +97,17 @@ class TemporalSelfAttention(nn.Module):
             # One dropout invocation, with the same flattened (sequence, head)
             # order. Each softmax still has all T keys of exactly one road.
             q, k, v = (tensor.reshape(layout) for tensor in (q, k, v))
-        attention = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            dropout_p=self.attention_dropout if self.training else 0.0,
-            is_causal=False,
-        )
+        dropout = self.attention_dropout if self.training else 0.0
+        if self.sequence_chunk and q.is_cuda and len(q) > 65535:
+            # Keep the original number and ordering of independent dropout calls.
+            chunk = self.sequence_chunk
+            attention = torch.cat([
+                F.scaled_dot_product_attention(q[i:i+chunk], k[i:i+chunk], v[i:i+chunk],
+                                               dropout_p=dropout, is_causal=False)
+                for i in range(0, len(q), chunk)
+            ])
+        else:
+            attention = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout, is_causal=False)
         if layout != original:
             attention = attention.reshape(original)
         attention = attention.transpose(1, 2).reshape(batch * nodes, steps, self.inner_dim)

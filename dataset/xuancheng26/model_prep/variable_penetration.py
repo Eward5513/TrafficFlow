@@ -13,7 +13,10 @@ import math
 import re
 from pathlib import Path
 
-from vehicle_sampling import daily_seed, permute
+if __package__:
+    from .vehicle_sampling import daily_seed, permute
+else:
+    from vehicle_sampling import daily_seed, permute
 
 DATE_PATTERN = re.compile(r"^\d{4}_\d{2}_\d{2}$")
 

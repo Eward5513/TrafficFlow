@@ -119,3 +119,43 @@ if __name__ == "__main__":
             from experiment_delivery import audit_failure
             audit_failure(MODULE, exc, batch=BATCH, key=str(os.getpid()))
             raise
+
+
+def read_day(job, seed, day):
+    """Each reader checks the archived matrix, channel order, truth and original-input exclusion."""
+    import numpy as np
+    from dataset.city_training import contract as c, windows
+    from . import inputs
+    require(job["city"] == "tartu" and job["dataset_id"] == DS and day in DAYS and seed in SEEDS, job["run_id"])
+    key = job["test_schedule_sha256"]
+    root = dr.output_root()/relative()
+    rec = read(receipt())
+    marker = dr.output_root()/ar.receipt_path(relative())
+    require(sha(marker) == rec["sha256"] == job["observation_receipt_sha256"] and
+            sha(root/"schedule.json") == key, root)
+    files = read(marker)["files"]
+    path = root/day/f"seed_{seed}.npz"
+    for name in ("schedule.json", f"{day}/units.json", f"{day}/seed_{seed}.csv", str(path.relative_to(root))):
+        require(c.info(root/name) == files[name], name)
+    (unit,) = [r for r in read(root/day/"units.json") if r["seed"] == seed]
+    spec = read(root/"schedule.json")
+    meta = inputs.city_meta("tartu")
+    sx, sy, hashes = windows.scales(package("tartu"), DS, KEY)
+    require(spec["fit"] == hashes == job["hashes"] and unit["date"] == day and unit["schedule_sha256"] == key
+            and spec["graph"] == meta["graph_sha256"] and spec["node_order"] == meta["identity"]["node_order_sha256"]
+            and spec["truth"][day] == unit["truth_sha256"] == sha(truth(day)), day)
+    with np.load(path) as z, np.load(truth(day)) as a:
+        require(z["date"] == day and z["seed"] == seed and z["schedule_sha256"] == key
+                and z["vehicle_sha256"] == unit["vehicle_sha256"] == sha(path.with_suffix(".csv"))
+                and z["channels"].tolist() == list(c.CHANNELS + c.EXTRA)
+                and z["edge_ids"].tolist() == a["edge_ids"].tolist() == meta["ids"]
+                and np.array_equal(z["window_start_slot"], np.arange(277))
+                and np.array_equal(z["target_slot"], np.arange(11,288)), path)
+        x, raw, y = z["x"], z["x_raw"], a["full_raw"][11:]
+    require(inputs.digest(x) == unit["x_day"] and inputs.digest(raw) == unit["raw_day"] != unit["original_raw_day"]
+            and inputs.digest(raw[...,0]) == unit["raw_inflow"] != unit["original_inflow"]
+            and inputs.digest(y) == unit["y_day"] and unit["input_digest"] != unit["original_input_digest"]
+            and np.array_equal(windows.normalize(raw, sx), x), path)
+    evidence = dict(unit, city="tartu", dataset_id=DS, observation_key=KEY, split="test", sampling_seed=seed,
+                    tasks=c.TASKS, hashes=hashes, pairing_max=0, label_residual=0, receipt=rec["sha256"])
+    return dict(x=x, x_raw=raw, y=windows.normalize(y,sy), y_raw=y), evidence

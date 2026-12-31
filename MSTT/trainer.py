@@ -94,7 +94,7 @@ def selects_inflow_mae(task: TaskSpec) -> bool:
 
 BATCH_KEYS = (
     "x", "y", "y_raw", "x_raw", "day_index", "window_start_slot", "history_end_slot", "target_slot", "sample_index",
-    "day_type", "fixed_route_ids",
+    "day_type", "fixed_route_ids", "shrp2_slots",
 )
 CHECKPOINT_FORMAT = 2
 BEST_BY_INFLOW_FILE = "best_checkpoint.pt"

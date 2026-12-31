@@ -130,6 +130,8 @@ def snapshot(source):
 
 def results_prefix(relative):
     parts = Path(relative).parts
+    if parts[:3] == ("shrp2", "audits", "last_slot_reconstruction"):
+        return Path("shrp2/training_results")
     if parts and parts[0] in dr.CITY_VERSIONS:
         require(parts[1:2] == ("training_results",) and parts[2:3] in
                 (("datasets",), ("audits",)), relative)
@@ -155,7 +157,7 @@ def archive(source, relative, identity):
     if prefix != RESULTS:
         city = prefix.parts[0]
         require(identity.get("city") == city and identity.get("revision") == dr.CITY_VERSIONS[city]
-                and identity.get("physical_definition_version") == dr.PHYSICAL_DEFINITION_VERSION, relative)
+                and identity.get("physical_definition_version") == dr.city_physical(city), relative)
     registry = safe(root, receipt_path(relative).parent)
     marker = registry / "verified.json"
     with locked(registry / "archive.lock"):

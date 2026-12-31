@@ -68,3 +68,15 @@ python -B -u -m MSTT.city_reconstruction.span
 恢复沿用同一条命令。批次暂存目录中的 schedule.json、扫描摘要、sealed_observations 和
 receipts/observations.json 依次锁定日程、逐秒扫描、封存和验证。原件在
 `tartu/training_results/audits/city_reconstruction/20261231T1434Z/products/observations/all/g01`。
+
+在同一环境用 `python -B -u -m MSTT.city_reconstruction.preflight` 冻结 matrix.json，核对
+两城各 12 个来源、参数、输出与单项审计路径。先从对应 GPU4 旧运行的归档核对配置和
+初始化摘要，差异写入各项 reference。只复用原包的训练期 scaler。旧权重不参与。
+预读训练采样 42、验证 42–46，按 8 个城市与频率组合存紧凑日矩阵，完成标志为
+preflight.json。中断后重复同一命令，沿用通过摘要核对的单元。测试窗口按单项回载门禁读取。
+
+Chicago 移植自 1154d6000024e4ccba078467d4312e89802cfae5 的 GPU4 I2I 及其父模块。
+数据入口为 dataset.SHRP2.training.package.read_scene。保留 200 片、未知星期和常量星期身份，
+TimeE 辅助门隔离初始化随机流，超限的时间序列每 32768 条一块，STAEformer 查询块 1024。
+Tartu 继续用本城星期和 288 片，TimeE 超限时重排独立头，STAEformer 沿用整网高效 SDPA。
+两者都保留 38 维原始缩放和全局键值。

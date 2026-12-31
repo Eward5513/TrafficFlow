@@ -66,6 +66,7 @@ class AttentionLayer(nn.Module):
         self.FC_V = nn.Linear(self.model_dim, self.model_dim)
         self.out_proj = nn.Linear(self.model_dim, self.model_dim)
         self.efficient_global = False
+        self.global_query_chunk = None
 
     def forward(self, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
         if query.ndim < 3 or key.ndim < 3 or value.ndim < 3:
@@ -80,6 +81,8 @@ class AttentionLayer(nn.Module):
         query = self.FC_Q(query)
         key = self.FC_K(key)
         value = self.FC_V(value)
+        if self.global_query_chunk and not self.mask:
+            return self.out_proj(self._global_attention(query, key, value))
         if self.efficient_global:
             # FP32 tiled attention keeps every source node in the softmax. Zero
             # padding aligns the 38-wide heads for the CUDA backward kernel.
@@ -112,3 +115,25 @@ class AttentionLayer(nn.Module):
         out = attn_score @ value
         out = torch.cat(torch.split(out, batch_size, dim=0), dim=-1)
         return self.out_proj(out)
+
+    def _global_attention(self, query, key, value):
+        """Tiled SDPA over all roads. Align head storage without changing the logit scale."""
+        from torch.nn import functional as F
+        from torch.utils.checkpoint import checkpoint
+
+        def heads(x):
+            x = x.reshape(-1, x.size(-2), self.num_heads, self.head_dim).transpose(1, 2)
+            return F.pad(x, (0, -self.head_dim % 8))
+
+        def attend(q, k, v):
+            return F.scaled_dot_product_attention(q, k, v, scale=self.head_dim ** -0.5)
+
+        q, k, v = map(heads, (query, key, value))
+        parts = []
+        for rows in q.split(self.global_query_chunk, dim=2):
+            if torch.is_grad_enabled():
+                part = checkpoint(attend, rows, k, v, use_reentrant=False)
+            else:
+                part = attend(rows, k, v)
+            parts.append(part[..., :self.head_dim])
+        return torch.cat(parts, dim=2).transpose(1, 2).reshape_as(query)

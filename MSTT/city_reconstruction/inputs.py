@@ -6,12 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-from dataset.city_training.contract import DATES, SEEDS, SOURCES, TASKS, dates, split_of, weekday, info
+from dataset.city_training.contract import SEEDS, SOURCES, TASKS, dates, split_of, weekday, info
 from dataset.city_training.reader import resolve, task_arrays
 from dataset.city_training.windows import verify_arrays
 from experiment_archive import identifier, read, record, require, sha, locked
 from reimplementation.common.utils.atomic_io import atomic_write_npz
-from .protocol import (AUDITS, DIGEST, FREQ, GEN, KEY, N, PHYSICAL, RELEASE, SPEED, UPPER, WINDOWS,
+from .protocol import (DATES, WIDE, windows, AUDITS, DIGEST, FREQ, GEN, KEY, N, PHYSICAL, RELEASE, SPEED, UPPER, WINDOWS,
                        cache, package, work)
 
 
@@ -59,6 +59,13 @@ def verified(city, path, audit=False):
 @lru_cache(None)
 def city_meta(city):
     root = package(city)
+    if city == "shrp2":
+        from . import chicago
+        meta = chicago.verify_metadata()
+        hashes = next(iter(meta["datasets"].values()))["hashes"]
+        return dict(identity=dict(meta["identity"], split_sha256=hashes["split"]), ids=chicago.p.IDS.tolist(),
+                    calendar={d:dict(day_index=-1,day_type=0,calendar_known=False) for d in chicago.p.DAYS},
+                    graph_sha256=hashes["graph"], target_sha256=hashes["target"])
     shared = root/"shared"
     for name in ("identity.json", "calendar.json", "node_mapping.csv", "split_manifest.json",
                  "units.csv", "units.json", "target_normalization.json", *[k+".json" for k in TASKS]):
@@ -134,6 +141,9 @@ def dataset(city, ds, freq):
 
 def extract(job, split, seed, day):
     city,ds,freq = job["city"],job["dataset_id"],job["frequency"]
+    if city == "shrp2":
+        from . import chicago
+        return chicago.extract(job, split, seed, day)
     root = package(city)
     units,schedule = dataset(city,ds,freq)
     unit = units[seed,day]
@@ -181,9 +191,33 @@ def extract(job, split, seed, day):
     return dict(x=x,x_raw=raw,y=six["y"][:,0],y_raw=six["y_raw"][:,0]), meta
 
 
+def scaling(job):
+    root = package(job["city"])
+    if job["city"] == "shrp2":
+        from . import chicago
+        h = job["hashes"]
+        require(chicago.verify_metadata()["datasets"][job["dataset_id"]]["hashes"] == h, job["run_id"])
+        return (*chicago.scales(root/"datasets"/job["dataset_id"], KEY),
+                dict(state_scaler_sha256=h["state"], target_scaler_sha256=h["target"], scaler_sha256=h["extra"]))
+    from dataset.city_training.windows import scales
+    result = scales(root, job["dataset_id"], KEY)
+    require(not WIDE or result[2] == job["hashes"], job["run_id"])
+    return result
+
+
 def day_unit(job, split, seed, day, *, create=False):
     if split == "test":
         require((work(job)/"test_open.json").is_file(), "test gate")
+        if WIDE:
+            d = work(job)
+            reload = read(d/"validation_reload.json")
+            require(reload["passed"] and reload["strict"] and reload["selection_sha256"] == sha(d/"selection.json")
+                    and read(d/"selection.json")["seal"]["run_id"] == job["run_id"]
+                    and read(d/"test_open.json")["validation"] == sha(d/"validation_reload.json")
+                    and read(d/"test_open.json")["schedule_sha256"] == job["test_schedule_sha256"], d)
+            if job["test_schedule_seed"] != 42:
+                from . import span
+                return span.read_day(job, seed, day)
     base = cache(job)/"AllSpC2All_I2I"/split/str(seed)
     marker = base/(day+".json")
     path = base/(day+".npz")
@@ -191,6 +225,8 @@ def day_unit(job, split, seed, day, *, create=False):
         with locked(base/(day+".lock")):
             if not marker.exists():
                 arrays, meta = extract(job,split,seed,day)
+                if WIDE:
+                    meta["grid"] = {k:digest(v) for k,v in arrays.items()}
                 atomic_write_npz(path, **arrays)
                 record(marker, dict(identity=meta, file=info(path), package=job["package_sha256"]))
     evidence = read(marker)
@@ -198,12 +234,33 @@ def day_unit(job, split, seed, day, *, create=False):
     require(evidence["package"] == job["package_sha256"] and info(path) == evidence["file"]
             and (meta["city"], meta["dataset_id"],meta["observation_key"], meta["split"],meta["sampling_seed"],
                  meta["date"],meta["tasks"]) == (job["city"], job["dataset_id"], KEY, split,seed,day,TASKS), path)
+    if WIDE:
+        require(meta["schedule_sha256"] == job["schedule_sha256"] and meta["windows"] == windows(job["city"]), path)
     return path,meta
+
+
+def read_arrays(job, split, seed, day, create=False):
+    source, meta = day_unit(job, split, seed, day, create=create)
+    if isinstance(source, dict):
+        arrays = source
+    else:
+        with np.load(source) as a:
+            arrays = {k:a[k] for k in ("x","x_raw","y","y_raw")}
+        if WIDE:
+            require({k:digest(v) for k,v in arrays.items()} == meta["grid"], source)
+    if WIDE:
+        require(digest(arrays["y_raw"][...,0]) == meta["target_digest"]
+                and digest(np.lib.stride_tricks.sliding_window_view(arrays["x"][...,0],12,axis=0).transpose(0,2,1))
+                == meta["input_digest"], (day,seed))
+    return arrays,meta
 
 
 def prepare(job):
     city = job["city"]
-    dataset(city,job["dataset_id"],job["frequency"])
+    if city == "shrp2":
+        city_meta(city)
+    else:
+        dataset(city,job["dataset_id"],job["frequency"])
     data = {}
     for split,seeds in (("train",[42]),("validation",SEEDS)):
         for s in seeds:
@@ -211,33 +268,35 @@ def prepare(job):
                 path,meta = day_unit(job,split,s,day,create=True)
                 data[str(path.relative_to(cache(job)))] = meta
             print(city, job["frequency"], split, s, "checked", len(data), flush=True)
-    record(cache(job)/"ready.json",dict(package=DIGEST[city], days=data, digest=identifier(data)))
+    record(cache(job)/"ready.json",dict(package=job["package_sha256"], days=data, digest=identifier(data)))
 
 
 class Windows:
-    """Keep 288 original rows per day in RAM. Slices expose the exact checked NPZ values."""
+    """Keep original slots per day in RAM. Slices expose the exact checked NPZ values."""
     def __init__(self, job, split, seed):
         import torch
-        self.days = DATES[job["city"]][split]
+        self.city = job["city"]
+        self.days = DATES[self.city][split]
+        self.width = windows(self.city)
         self.arrays, self.evidence = [], []
         self.seed = seed
         for day in self.days:
-            path,meta = day_unit(job,split,seed,day,create=split=="test")
+            a,meta = read_arrays(job,split,seed,day,create=split=="test")
             self.evidence.append(meta)
-            with np.load(path) as a:
-                self.arrays.append({k:torch.from_numpy(np.ascontiguousarray(
+            self.arrays.append({k:torch.from_numpy(np.ascontiguousarray(
                     a[k][...,:len(job["input_channels"] if k.startswith("x") else job["target_channels"])]))
                     for k in ("x","x_raw","y","y_raw")})
 
     def __len__(self):
-        return WINDOWS * len(self.days)
+        return self.width * len(self.days)
 
     def __getitem__(self,index):
-        day,start = divmod(int(index), WINDOWS)
+        day,start = divmod(int(index), self.width)
         clock = self.evidence[day]["calendar"]
         end = start+11
         a = self.arrays[day]
-        return dict(x=a["x"][start:end+1], x_raw=a["x_raw"][start:end+1],
+        extra = dict(shrp2_slots=np.arange(start,end+1,dtype=np.int32)) if self.city == "shrp2" else {}
+        return dict(**extra, x=a["x"][start:end+1], x_raw=a["x_raw"][start:end+1],
                     y=a["y"][start:start+1], y_raw=a["y_raw"][start:start+1],
                     sample_index=int(index), window_start_slot=start, target_slot=end,
                     day_index=clock["day_index"], day_type=clock["day_type"], date_index=day)

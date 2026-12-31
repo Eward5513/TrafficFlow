@@ -9,7 +9,6 @@ import torch
 from torch.utils.data import DataLoader, default_collate
 
 from experiment_archive import identifier, read, record, require
-from dataset.city_training.windows import scales
 from MSTT import trainer
 from MSTT.config import task_spec, rate_tag
 from MSTT.data.graph import load_r_graph
@@ -19,8 +18,8 @@ from reimplementation.staeformer import engine as stae
 from reimplementation.staeformer.losses import HuberRawLoss
 from reimplementation.stid import engine as stid
 from reimplementation.stid.losses import MAERawLoss
-from .inputs import Windows, city_meta, digest
-from .protocol import EXPECTED, KEY, MODELS, SEEDS, WINDOWS, package, work
+from .inputs import Windows, city_meta, digest, scaling
+from .protocol import EXPECTED, KEY, MODELS, SEEDS, WIDE, package, work
 
 
 class CityMonitor(RunMonitor):
@@ -42,12 +41,24 @@ class CityMonitor(RunMonitor):
 
     def _observation_spans(self, window_root, split):
         data = self.run.draws[split,42]
-        return [dict(date=d,start=i*WINDOWS,count=WINDOWS,window_start_slot=np.arange(WINDOWS),
-                     target_slot=np.arange(11,288),day_index=np.full(WINDOWS,data.evidence[i]["calendar"]["day_index"]))
+        width = data.width
+        return [dict(date=d,start=i*width,count=width,slots=width+11,window_start_slot=np.arange(width),
+                     target_slot=np.arange(11,width+11),day_index=np.full(width,data.evidence[i]["calendar"]["day_index"]))
                 for i,d in enumerate(data.days)]
 
     def _input_scaler_note(self):
         return dict(fit_split="train",fit_sampling_seed=42,city=self.run.config["city"],**self.run.hashes)
+
+    def _write_manifest(self):
+        super()._write_manifest()
+        if self.run.config["city"] != "shrp2":
+            return
+        path = self.directory/"manifest.json"
+        meta = read(path)
+        meta.update(source="shrp2", calendar_known=False)
+        meta["units"].update(day_index="unknown (-1)", slot="5-minute scene slot 0..199",
+                             count="valid sampled passages completed in this slot")
+        record(path, meta)
 
     def _ensure_switch_context(self):
         # The parent has neither the TSF IO gate nor its optional context statistics.
@@ -71,7 +82,7 @@ def build(job, phase, code):
     t = package(city)
     meta = city_meta(city)
     task = task_spec(job["task"])
-    sx,sy,hashes = scales(t, job["dataset_id"], KEY)
+    sx,sy,hashes = scaling(job)
     mean,std = (v[:task.out_channels] for v in sy)
     require(mean.shape == std.shape == (task.out_channels,) and rate_tag(KEY,allowed=[KEY]) == KEY, task)
     run = SimpleNamespace(config=job, run_dir=work(job), device=torch.device("cuda:0"), num_nodes=n,
@@ -83,14 +94,17 @@ def build(job, phase, code):
     record(run.run_dir/"input_identity.json", dict(**meta,**hashes, input_scaler=[v[:task.in_channels].tolist() for v in sx],
                                                    target_scaler=[mean.tolist(),std.tolist()]))
     if run.timee:
-        run.graph,run.graph_info = load_r_graph(t/"graph/r_graph.npz",r_nodes_path=t/"graph/r_nodes.csv",
+        run.graph,run.graph_info = load_r_graph(t/"graph/r_graph.npz",r_nodes_path=t/("shared/node_mapping.csv" if city == "shrp2" else "graph/r_nodes.csv"),
             window_node_mapping=t/"shared/node_mapping.csv", expected_nodes=n, direction=job["spatial_direction"])
         require(run.graph_info["node_ids"] == run.ids and run.graph_info["graph_sha256"] == meta["graph_sha256"], t)
         run.package = dict(node_mapping=t/"shared/node_mapping.csv",split_manifest_sha256=meta["identity"]["split_sha256"],
                            state_normalization_sha256=hashes["state_scaler_sha256"])
-        model = trainer.MSTT(trainer.model_config(job,task), run.graph, target_mean=mean, target_std=std)
+        model = trainer.MSTT(trainer.model_config(job,task), run.graph, target_mean=mean, target_std=std,
+                             isolate_aux_rng=job.get("isolate_aux_rng", False))
         model.blocks[0].checkpoint_residuals = job["checkpoint_residuals"]
-        model.blocks[0].temporal.pack_sequence_pairs = n * job["batch_size"] > 65535
+        temporal = model.blocks[0].temporal
+        temporal.sequence_chunk = job.get("temporal_sequence_chunk")
+        temporal.pack_sequence_pairs = not temporal.sequence_chunk and n * job["batch_size"] > 65535
         require(tuple(model.adaptive.adaptive_embedding.shape) == (12,n,32) and len(model.embedding.value_mlps) == 4
                 and model.embedding.auxiliary_gate is not None and model.io_gate is None and not model.routed
                 and not model.projection.joint_obs_lower_bound and trainer.selects_inflow_mae(task), "TimeE structure")
@@ -104,7 +118,8 @@ def build(job, phase, code):
             require(model.input_proj.in_features == 3 and model.output_proj.out_features == 1, "mixed projection")
             for layer in model.attn_layers_s:
                 require(layer.attn.head_dim == 38 and not layer.attn.mask,"spatial heads")
-                layer.attn.efficient_global = True
+                layer.attn.global_query_chunk = job.get("global_query_chunk")
+                layer.attn.efficient_global = city != "shrp2"
             run.criterion = HuberRawLoss(mean,std,job["huber_delta"])
         else:
             require(model.time_series_emb_layer.in_channels == 36 and model.regression_layer.out_channels == 1,
@@ -112,6 +127,8 @@ def build(job, phase, code):
             run.criterion = MAERawLoss(mean,std)
     run.count = sum(p.numel() for p in model.parameters())
     initial = dict(count=run.count, params={k:digest(v.detach().numpy()) for k,v in model.named_parameters()})
+    if WIDE:
+        require(identifier(initial["params"]) == job["reference"]["initialization"], "initial parameter stream changed")
     path = run.run_dir/"initialization.json"
     if path.exists():
         require(read(path) == initial, "initialization mismatch on recovery")
@@ -166,6 +183,31 @@ def stid_step(run,b):
     return float(loss.detach())
 
 
+def check_recomputation(block, stack, trace):
+    """Compare the real first forward with backward replay, without another training pass."""
+    from torch.utils.checkpoint import set_checkpoint_early_stop
+    stack.enter_context(set_checkpoint_early_stop(False))
+    norms, drops = [], []
+
+    def observe(rows):
+        def capture(layer, args, value):
+            rows.append(dict(output=digest(value.detach().cpu().numpy()),
+                             cuda=digest(torch.cuda.get_rng_state().numpy()), cpu=digest(torch.get_rng_state().numpy())))
+        return capture
+
+    def done():
+        require(len(norms)==len(drops)==6 and norms[:3]==norms[3:][::-1] and drops[:3]==drops[3:][::-1],
+                ("residual recomputation",norms,drops))
+        require(drops[2]["cuda"] == digest(torch.cuda.get_rng_state().numpy()), "dropout RNG drift")
+        trace["residual_replay"] = dict(norms=norms,dropout=drops,bitwise_equal=True)
+
+    for norm in (block.temporal_norm,block.spatial_norm,block.ffn_norm):
+        require(isinstance(norm,torch.nn.RMSNorm) and not list(norm.buffers()), "stateful normalization")
+        stack.enter_context(norm.register_forward_hook(observe(norms)))
+    stack.enter_context(block.dropout.register_forward_hook(observe(drops)))
+    return done
+
+
 def checks(run, b, stack):
     """Observe the real projections and embeddings of both boundary updates."""
     m,n = run.model,run.num_nodes
@@ -180,8 +222,16 @@ def checks(run, b, stack):
     outputs = []
     if run.timee:
         layout = m.blocks[0].temporal.sdpa_shape(size*n,12)
-        require(layout[0] <= 65535 and layout[0]*layout[1] == size*n*4 and layout[2:] == (12,24), layout)
+        chunk = m.blocks[0].temporal.sequence_chunk
+        blocks = [layout]
+        if chunk and layout[0] > 65535:
+            blocks = [(min(chunk,layout[0]-i),*layout[1:]) for i in range(0,layout[0],chunk)]
+        require(all(b[0] <= 65535 and b[2:] == (12,24) for b in blocks)
+                and sum(b[0]*b[1] for b in blocks) == size*n*4, blocks)
         evidence["temporal_sdpa_shape"] = list(layout)
+        if WIDE:
+            evidence.update(temporal_calls=blocks, spatial_chunk=run.config["spatial_chunk_size"])
+            replay = check_recomputation(m.blocks[0], stack, evidence)
 
         def clock(layer,args,out):
             slot,kind = args
@@ -236,6 +286,8 @@ def checks(run, b, stack):
         stack.enter_context(layer.register_forward_pre_hook(incoming))
         stack.enter_context(m.register_forward_pre_hook(indices,with_kwargs=True))
         if run.stae:
+            evidence.update(scale=38**-.5, query_chunk=run.config.get("global_query_chunk"),
+                            global_keys=n, microbatch=run.config["train_microbatch"])
             stack.enter_context(m.tod_embedding.register_forward_pre_hook(embedding(slots)))
             stack.enter_context(m.dow_embedding.register_forward_pre_hook(embedding(week)))
         else:
@@ -244,6 +296,8 @@ def checks(run, b, stack):
             lambda layer,args,out: outputs.append(run.criterion.denormalize(out.detach()))))
 
     def verify(loss):
+        if WIDE and run.timee:
+            replay()
         pred = torch.cat(outputs).cpu().double()
         require(pred.shape == b["y"].shape and evidence["input_checked"] == size,"projection coverage")
         diff = (pred-b["y_raw"]).abs()
