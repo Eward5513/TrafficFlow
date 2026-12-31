@@ -5,7 +5,6 @@ import experiment_index as idx
 from experiment_archive import read, require, sha
 from MSTT.city_reconstruction import inputs
 from MSTT.city_reconstruction.protocol import package, parameters
-from dataset.city_training.contract import info, dates
 from dataset.city_training.windows import scales
 from .protocol import (BASE, DS, EXPECTED, GEN, KEY, MODELS, N, ORIGINAL, PHYSICAL, SEEDS, SOURCE,
                        SPEED, DIGEST, AUDITS, run_path, sim, DAYS)
@@ -15,44 +14,6 @@ COMPARISON = "c5f086bb0b49b3ce0401901638c0f0c29b644d82d176413ff5d04d7ba6e71922"
 
 def comparison():
     return dr.city_results_root("tartu") / "audits/city_reconstruction" / ORIGINAL / "products/report/all/g01"
-
-
-def source_inventory():
-    for audit in (False, True):
-        inputs.inventory("tartu", audit)
-    inputs.dataset("tartu", DS, "day")
-    src = sim()
-    m, r = read(src / "manifest.json"), read(src / "receipt.json")
-    require(sha(src / "manifest.json") == r["sha256"] == SOURCE["manifest"]
-            and sha(src / "receipt.json") == SOURCE["receipt"] and r["status"] == "verified"
-            and r["fcd_complete"] and r["version_id"] == m["version_id"] == SOURCE["version"]
-            and m["net_sha256"] == SOURCE["network"] and m["dates"] == dates("tartu")
-            and m["revision"] == "R8" and len(m["files"]) == r["files"]
-            and sum(x["bytes"] for x in m["files"].values()) == r["bytes"], src)
-    audit_root = ar.safe(dr.output_root(), "tartu/audits/sumo_fcd/20261228T2013Z")
-    require(sha(audit_root / "manifest.json") == read(audit_root / "receipt.json")["sha256"]
-            == "1952be806b246571a49ae465ae98d951085be7725004b45baf45c2109f31c206"
-            and sha(audit_root / "receipt.json") ==
-            "7dd99999901c618156327ae288b6a26677e5601fb43ed2264e164832c2427863", audit_root)
-    network = "network/osm.net.xml"
-    require(info(ar.safe(src, network)) == m["files"][network]
-            and m["files"][network]["sha256"] == SOURCE["network"], network)
-    files = {network: m["files"][network]}
-    for day in DAYS:
-        folder = f"fcd_data/{day}/"
-        path = package("tartu", True) / "sources" / day / "input.json"
-        checked = read(inputs.verified("tartu", path, True))
-        require(checked["version"] == src.name and checked["date"] == day and checked["city"] == "tartu"
-                and checked["acceptance"] == read(src / folder / "acceptance.json")
-                and checked["acceptance"]["verified"], day)
-        for name, item in checked["files"].items():
-            require(day in name and info(ar.safe(src, name)) == item == m["files"][name], name)
-            files[name] = item
-        print("R8 verified", day, len(checked["files"]), flush=True)
-    return dict(files=files, source=SOURCE, version_root=str(src.relative_to(dr.output_root())),
-                package=DIGEST["tartu"], audit=AUDITS["tartu"], network=network,
-                receipts={str(p.relative_to(dr.output_root())): info(p / "receipt.json")
-                          for p in (src, audit_root, package("tartu"), package("tartu", True))})
 
 
 def sources():

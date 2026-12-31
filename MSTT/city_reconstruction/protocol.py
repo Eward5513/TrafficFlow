@@ -18,7 +18,9 @@ BATCH = os.environ["TRAFFICFLOW_BATCH_ID"]
 require(re.fullmatch(r"\d{8}T\d{4,6}Z", BATCH) and BATCH != RELEASE, BATCH)
 GEN = "g01"
 CAP = 4
-KEY = "p5_p15"
+WIDE = BATCH == "20261231T1434Z"
+KEY = "p5_p35" if WIDE else "p5_p15"
+UPPER = .35 if WIDE else .15
 FREQ = {"30min": 48, "1h": 24, "2h": 12, "day": 1}
 MODELS = ("MSTT", "staeformer", "stid")
 N = {"dongguan": 656, "tartu": 4198}
@@ -136,6 +138,7 @@ def parameters(model):
 
 
 def matrix():
+    require(not WIDE, "wide matrix must be independently configured")
     jobs = []
     params = {m: parameters(m) for m in MODELS}
     for freq in FREQ:

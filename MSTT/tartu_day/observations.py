@@ -13,10 +13,16 @@ import experiment_index as idx
 from experiment_archive import read, record, require, sha, identifier
 from dataset.city_training import contract as c, extract, matrices, windows
 from MSTT.city_reconstruction import inputs
-from MSTT.city_reconstruction.protocol import package
-from .protocol import (DAYS, DS, KEY, MODULE, N, MODELS, ROLL, SEEDS, SOURCE, SPEED,
-                       run_path, scratch, sim, truth, mount)
-from .sources import source_inventory
+from MSTT.city_reconstruction.protocol import package, WIDE, DIGEST, AUDITS
+from dataset.city_training.contract import info, dates
+import experiment_archive as ar
+
+if WIDE:
+    from MSTT.city_reconstruction.span import (DAYS, DS, KEY, MODULE, N, ROLL, SEEDS, SOURCE, SPEED,
+                                               scratch, sim, truth, mount)
+else:
+    from .protocol import (DAYS, DS, KEY, MODULE, N, MODELS, ROLL, SEEDS, SOURCE, SPEED,
+                           run_path, scratch, sim, truth, mount)
 
 CELLS = np.dtype([("sum", "<f8"), ("count", "<i4"), ("inflow", "<i4"), ("outflow", "<i4"), ("end", "<i4")])
 GROUPS = len(c.GROUPS)
@@ -27,8 +33,46 @@ def audited(name):
     return inputs.verified("tartu", package("tartu", True) / name, True)
 
 
+def source_inventory():
+    for audit in (False, True):
+        inputs.inventory("tartu", audit)
+    inputs.dataset("tartu", DS, "day")
+    src = sim()
+    m, r = read(src / "manifest.json"), read(src / "receipt.json")
+    require(sha(src / "manifest.json") == r["sha256"] == SOURCE["manifest"]
+            and sha(src / "receipt.json") == SOURCE["receipt"] and r["status"] == "verified"
+            and r["fcd_complete"] and r["version_id"] == m["version_id"] == SOURCE["version"]
+            and m["net_sha256"] == SOURCE["network"] and m["dates"] == dates("tartu")
+            and m["revision"] == "R8" and len(m["files"]) == r["files"]
+            and sum(x["bytes"] for x in m["files"].values()) == r["bytes"], src)
+    audit_root = ar.safe(dr.output_root(), "tartu/audits/sumo_fcd/20261228T2013Z")
+    require(sha(audit_root / "manifest.json") == read(audit_root / "receipt.json")["sha256"]
+            == "1952be806b246571a49ae465ae98d951085be7725004b45baf45c2109f31c206"
+            and sha(audit_root / "receipt.json") ==
+            "7dd99999901c618156327ae288b6a26677e5601fb43ed2264e164832c2427863", audit_root)
+    network = "network/osm.net.xml"
+    require(info(ar.safe(src, network)) == m["files"][network]
+            and m["files"][network]["sha256"] == SOURCE["network"], network)
+    files = {network: m["files"][network]}
+    for day in DAYS:
+        folder = f"fcd_data/{day}/"
+        path = package("tartu", True) / "sources" / day / "input.json"
+        checked = read(inputs.verified("tartu", path, True))
+        require(checked["version"] == src.name and checked["date"] == day and checked["city"] == "tartu"
+                and checked["acceptance"] == read(src / folder / "acceptance.json")
+                and checked["acceptance"]["verified"], day)
+        for name, item in checked["files"].items():
+            require(day in name and info(ar.safe(src, name)) == item == m["files"][name], name)
+            files[name] = item
+        print("R8 verified", day, len(checked["files"]), flush=True)
+    return dict(files=files, source=SOURCE, version_root=str(src.relative_to(dr.output_root())),
+                package=DIGEST["tartu"], audit=AUDITS["tartu"], network=network,
+                receipts={str(p.relative_to(dr.output_root())): info(p / "receipt.json")
+                          for p in (src, audit_root, package("tartu"), package("tartu", True))})
+
+
 def probabilities():
-    lo, hi = 0.05, 0.15
+    lo, hi = 0.05, 0.35 if WIDE else 0.15
     delta = (hi - lo) / 3
     first = DAYS[0]
     algorithm = "xuancheng26_variable_penetration_v1"
@@ -40,8 +84,11 @@ def probabilities():
     if not lo <= p11 + sign * delta <= hi:
         sign = -sign
     p14 = p11 + sign * delta
+    expected = ((0.17826756250900339, 0.0782675625090034) if WIDE else
+                (0.09275585416966778, 0.059422520836334446))
+    require((u, v) == (0.4275585416966779, 0.6707865755334744), (u, v))
     require(sign == -1 and lo <= p11 <= hi and lo <= p14 <= hi and abs(abs(p14-p11)-delta) < 1e-14
-            and (p11, p14) == (0.09275585416966778, 0.059422520836334446), (u, v, p11, p14))
+            and abs(p11-expected[0]) < 1e-14 and abs(p14-expected[1]) < 1e-14, (u, v, p11, p14))
     return dict(name=MODULE, roll_seed=ROLL, algorithm=algorithm, direction_algorithm=direction, sign=sign,
                 u=u, v=v, first=first, mode="day", segment_index=0, delta=delta, limits=[lo, hi],
                 probabilities=dict(zip(DAYS, [p11, p14])), selection="sorted SUMO IDs, daily_seed, permute, floor(N*p)",
@@ -53,8 +100,12 @@ def roster(day, p, old_p, out):
     ids = sorted(life)
     n = len(ids)
     old, new = int(old_p*n), int(p*n)
-    require((n, old, new) == [(72581, 7510, 6732), (88411, 9423, 5253)][DAYS.index(day)], day)
-    groups = read(audited(f"sampling/{day}.json"))["groups"]
+    expected = ([(72581, 15272, 12938), (88411, 19429, 6919)] if WIDE else
+                [(72581, 7510, 6732), (88411, 9423, 5253)])
+    require((n, old, new) == expected[DAYS.index(day)], (day, n, old, new))
+    sampling = read(audited(f"sampling/{day}.json"))
+    require(sampling["date"] == day and sampling["population"] == n, day)
+    groups = sampling["groups"]
     units, _ = inputs.dataset("tartu", DS, "day")
     mask = np.zeros((n, GROUPS), np.uint8)
     records = []
@@ -66,7 +117,13 @@ def roster(day, p, old_p, out):
         g = int(unit["group"])
         old_path = inputs.verified("tartu", package("tartu") / unit["vehicles"])
         previous = [r["vehicle_id"] for r in inputs.rows(old_path)]
-        require(g == 25+i and groups[g]["sha256"] == sha(old_path)
+        setting, vehicle_seed = c.GROUPS[g]
+        (match,) = [r for r in groups if (r["dataset_id"], r["observation_key"], r["sampling_seed"])
+                    == (DS, KEY, seed)]
+        require(g == match["group"] == (45 if WIDE else 25) + i and match == groups[g]
+                and c.SETTINGS[setting][:3] == (DS, KEY, "day") and vehicle_seed == seed
+                and match["selected"] == old and match["population"] == n and len(match["segments"]) == 1
+                and groups[g]["sha256"] == sha(old_path)
                 and groups[g]["derived_seed"] == derived and groups[g]["segments"][0]["p"] == old_p
                 and previous == sorted(ids[k] for k in order[:old]), (day, seed, "original prefix"))
         selected = [ids[k] for k in order[:new]]
@@ -185,7 +242,9 @@ def reconstruct(day, folder, work, cols, schedule_hash, group):
     modeled = np.bincount(visits[:, 0], weights=visits[:, 2]*keep[visits[:, 1]], minlength=len(mask))
     # One sequential read, then keep only the eleven active columns in RAM.
     data = np.fromfile(work / "cells.bin", dtype=CELLS).reshape(288, 6133, 71)
-    current = {g: np.ascontiguousarray(data[:, :, g]) for g in [*range(5), *range(25, 30), 70]}
+    active = [r[k] for r in group["records"] for k in ("column", "old_column")]
+    require(len(set(active)) == 10 and max(active) < GROUPS, active)
+    current = {g: np.ascontiguousarray(data[:, :, g]) for g in [*active, GROUPS]}
     del data
     with np.load(audited(f"physical/{day}/full.npz")) as a:
         full = matrices.states(current[70])
@@ -197,7 +256,8 @@ def reconstruct(day, folder, work, cols, schedule_hash, group):
         y = a["full_raw"]
         require(a["edge_ids"].tolist() == inputs.city_meta("tartu")["ids"] and np.array_equal(y, full[:, cols])
                 and np.array_equal(a["time_bin"], np.arange(288)) and a["day_index"] == c.weekday(day), day)
-    job = read(run_path("MSTT") / "resolved_config.json")
+    job = (dict(city="tartu", dataset_id=DS, frequency="day") if WIDE else
+           read(run_path("MSTT") / "resolved_config.json"))
     checks, rates = [], []
     for row in group["records"]:
         seed, g, old_g = row["seed"], row["column"], row["old_column"]
@@ -210,8 +270,8 @@ def reconstruct(day, folder, work, cols, schedule_hash, group):
                     np.array_equal(ref["speed_sum_ms"], previous["sum"]), (day, seed, "old cells"))
         original, meta = inputs.extract(job, "test", seed, day)
         require(np.array_equal(old, original["x_raw"]) and np.array_equal(y[11:], original["y_raw"])
-                and all(read(run_path(m) / f"inputs/test_{seed}.json")[DAYS.index(day)] == meta
-                        for m in MODELS), (day, seed, "formal windows"))
+                and (WIDE or all(read(run_path(m) / f"inputs/test_{seed}.json")[DAYS.index(day)] == meta
+                                 for m in MODELS)), (day, seed, "formal windows"))
         raw, states, residual = cube(cell, cols, full)
         count = cell["count"]
         selected = mask[:, g]
@@ -221,6 +281,10 @@ def reconstruct(day, folder, work, cols, schedule_hash, group):
                 and not np.array_equal(raw, old), (day, seed, "subset counts"))
         x, check = check_views(raw, y, day)
         require(check["target_digest"] == meta["target_digest"] and check["input_digest"] != meta["input_digest"], day)
+        if WIDE:
+            check.update(original_input_digest=meta["input_digest"], original_raw_day=inputs.digest(old),
+                         original_inflow=inputs.digest(old[..., 0]), raw_inflow=inputs.digest(raw[..., 0]))
+            require(check["original_inflow"] != check["raw_inflow"], day)
         path = folder / f"seed_{seed}.npz"
         matrices.npz(path, x_raw=raw, x=x, speed_sum_ms=cell["sum"][:, cols],
             channels=c.CHANNELS + c.EXTRA, edge_ids=inputs.city_meta("tartu")["ids"],
@@ -244,13 +308,19 @@ def build(out, lock_fd):
     pins = source_inventory()
     net, cols = axis()
     old = read(package("tartu") / "datasets" / DS / "penetration_schedule.json")
-    require(old == c.schedule("tartu", c.GROUPS[25][0]), DS)
+    (setting,) = [i for i, row in enumerate(c.SETTINGS) if row[:3] == (DS, KEY, "day")]
+    require(old == c.schedule("tartu", setting), DS)
     previous = {r["date"]: r["p"] for r in old["segments"] if r["date"] in DAYS}
     spec = probabilities()
     groups = {d: roster(d, spec["probabilities"][d], previous[d], out / d) for d in DAYS}
     sx, sy, fit = windows.scales(package("tartu"), DS, KEY)
     spec.update(days=groups, original_schedule_sha256=old["schedule_sha256"], fit=fit, raw=pins,
                 time_step=300, source_scanner=sha(SCANNER), physical=c.physical.PHYSICAL_VERSION, speed=SPEED)
+    if WIDE:
+        meta = inputs.city_meta("tartu")
+        spec.update(dataset_id=DS, observation_key=KEY, graph=meta["graph_sha256"],
+                    node_order=meta["identity"]["node_order_sha256"], target=meta["target_sha256"],
+                    truth={d: sha(inputs.verified("tartu", truth(d))) for d in DAYS})
     pin = scratch() / "schedule.json"
     if not pin.exists():
         record(pin, spec)
@@ -265,7 +335,7 @@ def build(out, lock_fd):
                        pass_fds=(lock_fd,), check=True)
         tmp.rename(binary)
     record(out / "parameters.json", dict(sx=[a.tolist() for a in sx], sy=[a.tolist() for a in sy], **fit,
-           columns=cols, scanner=sha(binary), scanner_stride=71*24, full_column=70, active=[*range(5), *range(25, 30)]))
+           columns=cols, scanner=sha(binary), scanner_stride=71*24, full_column=70, active=[*range(5), *[r["old_column"] for r in groups[DAYS[0]]["records"]]]))
     mount()
     def make(day):
         work = scan(day, out / day, binary, net, lock_fd, key)

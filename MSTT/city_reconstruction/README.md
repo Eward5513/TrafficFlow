@@ -49,3 +49,22 @@ plan.json、versions、attempts、receipts、dispatch.json 与 accepted.json。�
 公共比较在本城 audits/city_reconstruction，回执在本城 registry/experiment_delivery。
 本地控制记录在 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/city_reconstruction_<批号>/`。
 报告和索引须再复核并单独本地提交。
+
+## GPU4 芝加哥与 Tartu 5%–35% · 20261231T1434Z
+
+新批次以同一批号隔离，保留上面的历史入口。先在 GPU4 本工作树确认 CPU2 挂载和本机共享锁。
+下面的独立 CPU 阶段在两天原始 FCD 上复演正式名单，封存唯一的日级测试观测。
+使用已有 g++、zlib、TrafficFlow Python 环境。无需训练或旧预测。
+
+```bash
+export TRAFFICFLOW_CODE_ROOT="$(git rev-parse --show-toplevel)"
+export TRAFFICFLOW_BATCH_ID=20261231T1434Z
+export TRAFFICFLOW_CPU2_MOUNT_SOURCE="$(findmnt -n -T "$TRAFFICFLOW_OUTPUT_ROOT" -o SOURCE)"
+export TRAFFICFLOW_CPU2_OUTPUT_ROOT="$TRAFFICFLOW_OUTPUT_ROOT" TRAFFICFLOW_DATA_ROOT="$TRAFFICFLOW_OUTPUT_ROOT"
+export PYTHONHASHSEED=42 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 NUMEXPR_NUM_THREADS=2
+python -B -u -m MSTT.city_reconstruction.span
+```
+
+恢复沿用同一条命令。批次暂存目录中的 schedule.json、扫描摘要、sealed_observations 和
+receipts/observations.json 依次锁定日程、逐秒扫描、封存和验证。原件在
+`tartu/training_results/audits/city_reconstruction/20261231T1434Z/products/observations/all/g01`。

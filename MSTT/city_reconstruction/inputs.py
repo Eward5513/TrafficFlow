@@ -11,7 +11,7 @@ from dataset.city_training.reader import resolve, task_arrays
 from dataset.city_training.windows import verify_arrays
 from experiment_archive import identifier, read, record, require, sha, locked
 from reimplementation.common.utils.atomic_io import atomic_write_npz
-from .protocol import (AUDITS, DIGEST, FREQ, GEN, KEY, N, PHYSICAL, RELEASE, SPEED, WINDOWS,
+from .protocol import (AUDITS, DIGEST, FREQ, GEN, KEY, N, PHYSICAL, RELEASE, SPEED, UPPER, WINDOWS,
                        cache, package, work)
 
 
@@ -111,11 +111,11 @@ def dataset(city, ds, freq):
     schedule = read(base/"penetration_schedule.json")
     require(schedule["dates"] == dates(city) and schedule["mode"] == freq and schedule["dataset_id"] == ds
             and schedule["schedule_seed"] == 42 and schedule["observation_key"] == KEY
-            and (schedule["p_min"],schedule["p_max"]) == (.05,.15), ds)
+            and (schedule["p_min"],schedule["p_max"]) == (.05,UPPER), ds)
     length = 86400//FREQ[freq]
     require([(r["date"],r["start_s"],r["end_s"]) for r in schedule["segments"]] ==
             [(d,i,i+length) for d in dates(city) for i in range(0,86400,length)]
-            and all(.05 <= r["p"] <= .15 for r in schedule["segments"]), ds)
+            and all(.05 <= r["p"] <= UPPER for r in schedule["segments"]), ds)
     state = read(base/"shared/state_normalization.json")
     extra = read(base/"all_sp_c_normalization.json")
     for doc in (state,extra):
