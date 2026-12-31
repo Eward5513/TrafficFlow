@@ -141,12 +141,20 @@ def worker(model, token, job_fd, device_fd):
             torch.cuda.set_device(0)
             props = torch.cuda.get_device_properties(0)
             require(str(props.uuid).removeprefix("GPU-").lower() == uid[4:] and torch.cuda.device_count() == 1, props)
-            torch.cuda.reset_peak_memory_stats()
-            snapshot = telemetry(uid)[uid]
-            require(os.getpid() in snapshot["pids"], snapshot)
-            record(p / "start.json", dict(device=snapshot, time=idx.timestamp()))
-            guard()
-            predict(model, read(scratch() / "sources.json")[model], p, guard)
+            def confirm_resident():
+                # Device enumeration may precede CUDA context creation. Require
+                # the actual resident model's PID before consuming any window.
+                deadline = time.monotonic() + 10
+                while True:
+                    guard()
+                    snapshot = telemetry(uid)[uid]
+                    require(snapshot["valid"] and gpu.binding(uid) == a["lock"], snapshot)
+                    if os.getpid() in snapshot["pids"]:
+                        record(p / "start.json", dict(device=snapshot, time=idx.timestamp()))
+                        return
+                    require(time.monotonic() < deadline, snapshot)
+                    time.sleep(0.25)
+            predict(model, read(scratch() / "sources.json")[model], p, guard, confirm_resident)
         code = 0
     except Avoid as exc:
         record(p / "avoid.json", dict(reason=str(exc), time=idx.timestamp()))
@@ -249,6 +257,7 @@ def dispatch(plan, publish):
                 else:
                     ready.append(m)
             if not ready and not state["active"]:
+                record(local() / "heartbeat.json", dict(time=idx.timestamp(), waiting=[], active={}, failures=failures))
                 break
             if ready:
                 history = [telemetry()]

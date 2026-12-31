@@ -112,7 +112,7 @@ def load(model, src, folder):
     return run
 
 
-def predict(model, src, folder, guard):
+def predict(model, src, folder, guard, confirm_resident):
     import torch
     from MSTT.city_reconstruction.training import score
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
@@ -122,6 +122,7 @@ def predict(model, src, folder, guard):
     torch.cuda.reset_peak_memory_stats()
     guard()
     run = load(model, src, folder)
+    confirm_resident()
     guard()
     record(folder / "loaded.json", dict(model=model, strict=True, checkpoint=src["main"], precision="fp32",
            amp=False, tf32=False, test_only=True, time=idx.timestamp(), code=idx.head()))
