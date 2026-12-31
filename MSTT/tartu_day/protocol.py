@@ -10,7 +10,7 @@ import experiment_index as idx
 from experiment_archive import read, record, require, sha
 from dataset.city_training.contract import DATES, SEEDS, SOURCES
 from MSTT.city_reconstruction.protocol import (BATCH, BRANCH, DIGEST, AUDITS, GEN, KEY, MODELS, PHYSICAL,
-                                               SPEED, mount)
+                                               SPEED, mount, package)
 
 BASE = "191e8d69ce416d4854c025beaf05b463b6061f99"
 ORIGINAL = "20261230T1522Z"
