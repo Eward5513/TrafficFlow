@@ -69,7 +69,8 @@ def finish(src):
     body = report.read_bytes()
     for stage in STAGES:
         item = idx.event("audit", [MODULE, stage, GEN], BATCH)
-        if not item.get("report_link") or (stage == "report" and item["reports"].get(REPORT) != sha(report)):
+        registered = (item["reports"].get(REPORT) == sha(report) if stage == "report" else item.get("report_link"))
+        if not registered or item.get("failure"):
             item = index(stage, src, SUMMARY if stage == "report" else item["scope"], receipts[stage], report=body)
         require(delivery.accepted(item), stage)
     record(scratch() / "accepted.json", dict(batch=BATCH, time=idx.timestamp(), receipts=receipts,

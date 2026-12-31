@@ -9,7 +9,7 @@ import experiment_archive as ar
 import experiment_index as idx
 from experiment_archive import read, record, require, sha
 from dataset.city_training.contract import DATES, SEEDS, SOURCES
-from MSTT.city_reconstruction.protocol import (BATCH, BRANCH, DIGEST, AUDITS, GEN, KEY, MODELS, PHYSICAL,
+from MSTT.city_reconstruction.protocol import (BATCH, BRANCH, DIGEST, AUDITS, GEN, KEY, MODELS, PHYSICAL, RELEASE,
                                                SPEED, mount, package)
 
 BASE = "191e8d69ce416d4854c025beaf05b463b6061f99"
@@ -99,16 +99,20 @@ def index(stage, sources, scope, receipt=None, *, failure=None, report=None):
                          f'主轮 {src["main"]["epoch_no"]} SHA-256 {src["main"]["sha256"]} '
                          f'{src["receipts"]["training"]["receipt"]}')
     item.update(identity=f"Tartu R8 · {MODULE}/{stage}/{GEN}", code=idx.head(), time=idx.timestamp(),
-        conditions=f'{DS} · {PHYSICAL} · {SPEED} · {SOURCE["version"]} · 06-11/14 · 采样 42–46 · '
+        conditions=f'{DS} · {PHYSICAL} · {SPEED} · {SOURCE["version"]} · 数据 {RELEASE} · 06-11/14 · 采样 42–46 · '
                    f'模型与拟合、旧日程 42 · 补充 {ROLL} · p 10.347298/10.658883% → 9.275585/5.942252%',
         scope=scope, runs="只读复用 " + " · ".join(names) if names else "待核验")
     if receipt:
-        item["archive"] = receipt
+        # A later readback or report registration must retain the producing revision.
+        execution = read(official(stage) / "execution.json")
+        require(execution["stage"] == stage and execution["batch"] == BATCH
+                and execution["generation"] == GEN, stage)
+        item.update(archive=receipt, code=execution["code"], time=execution["time"])
     if failure:
         item["failure"] = failure
     else:
         item.pop("failure", None)
-    if report:
+    if report and stage != "report":
         item["report_link"] = REPORT.removeprefix("analysis/")
     idx.update(item, {REPORT: report} if report and stage == "report" else None)
     return item
