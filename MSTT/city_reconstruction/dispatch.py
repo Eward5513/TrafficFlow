@@ -282,6 +282,35 @@ def cpu_action(job,kind):
             publish(job)
 
 
+def closed_progress(state):
+    """Reconcile the last CPU completion even if the last polling snapshot predates it."""
+    doc = read(scratch()/"plan.json")
+    require(state["closed"] and not state["active"] and not state["failed"]
+            and state["batch"] == doc["batch"] == BATCH and state["plan"] == identifier(doc)
+            and state["cap"] == doc["cap"] == CAP and doc["permanent"]
+            and doc["branch"] == BRANCH and doc["code_root"] == str(dr.code_root())
+            and doc["export"] == mount()["export"], "closed batch mismatch")
+    finished = []
+    for job in doc["jobs"]:
+        receipt = read(done(job))
+        require(receipt["job"] == job["number"] and receipt["training"]["path"] == job["result_rel"],
+                job["run_id"])
+        finished.append(job["number"])
+    require(len(finished) == len(set(finished)) == 24, "closed batch coverage")
+    return dict(time=state["closed"], finished=finished, active={}, waiting=[], cpu=[], failed={}, total=len(finished))
+
+
+def close_queue(state):
+    progress = closed_progress(state)
+    path = scratch()/"dispatch.json"
+    if path.exists():
+        require(read(path) == state, "closed dispatch changed")
+    else:
+        record(path,state)
+    record(local()/"heartbeat.json",progress)
+    return "complete"
+
+
 def run(resume=False):
     lock = gpu.acquire(local()/"controller.lock")
     if lock is None:
@@ -291,10 +320,15 @@ def run(resume=False):
             return
         raise RuntimeError("batch controller already running")
     with lock, ThreadPoolExecutor(4) as loaders, ThreadPoolExecutor(3) as publishers:
+        state = read(state_path()) if state_path().exists() else None
+        if state is not None and state.get("closed"):
+            # plan() records the current HEAD in versions/, part of the sealed comparison.
+            # A delivery retry must retain the actual execution revisions and ledger.
+            return close_queue(state)
         plan_doc = plan()
         jobs = plan_doc["jobs"]
-        state = (read(state_path()) if state_path().exists() else
-                 dict(batch=BATCH,cap=CAP,plan=identifier(plan_doc),active={},failed={},events=[]))
+        if state is None:
+            state = dict(batch=BATCH,cap=CAP,plan=identifier(plan_doc),active={},failed={},events=[])
         require(state["batch"]==BATCH and state["cap"]==CAP and state["plan"] == identifier(plan_doc),"state mismatch")
         if resume:
             state["failed"] = {}
@@ -340,11 +374,9 @@ def run(resume=False):
                                      j["model_name"]=="stid",j["city"]!="tartu",j["model_name"]!="staeformer"))
             if len(finished)==len(jobs) and not futures and not state["active"]:
                 require(not state["failed"],state["failed"])
-                if not state.get("closed"):
-                    state["closed"] = idx.timestamp()
-                    event(state,"delivered",total=len(finished))
-                    record(scratch()/"dispatch.json",state)
-                return "complete"
+                state["closed"] = idx.timestamp()
+                event(state,"delivered",total=len(finished))
+                return close_queue(state)
             if ready and len(state["active"]) < CAP:
                 mount()
                 samples = [gpu.probe()]
@@ -379,9 +411,12 @@ def status():
     state = read(state_path())
     print("batch",BATCH,"controller",state["controller"],"live",live(state["controller"]),
           "cap",CAP,"first_exit",state.get("first_exit"),"closed",state.get("closed"))
-    if (local()/"heartbeat.json").exists():
-        h = read(local()/"heartbeat.json")
+    if state.get("closed") or (local()/"heartbeat.json").exists():
+        h = closed_progress(state) if state.get("closed") else read(local()/"heartbeat.json")
         print(h["time"],"finished",h["finished"],"ready",h["waiting"],"CPU",h["cpu"],"failed",h["failed"])
+    if state.get("closed"):
+        path = scratch()/"accepted.json"
+        print("comparison accepted", read(path)["time"] if path.exists() else "pending")
     for k,a in state["active"].items():
         p = folder(a)/"progress.json"
         print(k,a["uuid"],a.get("process"),read(p) if p.exists() else "initializing")

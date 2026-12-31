@@ -285,11 +285,45 @@ def make_report(city,jobs,ledger):
     return archive
 
 
+def recheck_city(city, jobs, ledger, receipt):
+    """Verify previously accepted originals without regenerating a sealed comparison."""
+    root = ar.verify(receipt)
+    require(root == dr.output_root()/audit_rel(city) and read(root/"dispatch.json") == ledger
+            and read(root/"plan.json") == read(scratch()/"plan.json"), city)
+    sources = read(root/"sources.json")
+    require(len(jobs) == len(sources) == 12 and
+            sources == {j["run_id"]:read(done(j)) for j in jobs}, "comparison sources")
+    item = idx.event("audit",[MODULE,city,GEN],BATCH)
+    if not (dr.code_root()/report(city)).is_file() or not delivery.accepted(item):
+        # Use the verified Markdown to repair missing checkout delivery.
+        require(item.get("archive") == receipt, city)
+        idx.update(item,{report(city):(root/"report.md").read_bytes()})
+        require(delivery.accepted(item), city)
+    require(item["archive"] == receipt and item["reports"][report(city)] == ar.sha(root/"report.md"), city)
+    for job in jobs:
+        source = sources[job["run_id"]]
+        entry = delivery.training_event(job["result_rel"])
+        require(entry.get("archive") == source["training"] and entry.get("audit_receipt") == source["audit"]
+                and ar.verify(source["audit"]) == dr.output_root()/audit_rel(city,job), job["run_id"])
+        if not delivery.accepted(entry):
+            idx.update(entry)
+            require(delivery.accepted(entry),job["run_id"])
+
+
 def finish():
     ledger = timeline()
     jobs = read(scratch()/"plan.json")["jobs"]
     require(len(jobs)==24 and sum(POINTS.values())==172249680,"overall coverage")
-    receipts = {c:make_report(c,[j for j in jobs if j["city"]==c],ledger) for c in NAMES}
-    record(scratch()/"accepted.json",dict(batch=BATCH,peak=ledger["peak"],receipts=receipts,
-           completed=24,validation=120,test=120,points_each=sum(POINTS.values()),time=idx.timestamp()))
+    groups = {c:[j for j in jobs if j["city"]==c] for c in NAMES}
+    path = scratch()/"accepted.json"
+    totals = dict(batch=BATCH,peak=ledger["peak"],completed=24,validation=120,test=120,points_each=sum(POINTS.values()))
+    if path.exists():
+        accepted = read(path)
+        receipts = accepted["receipts"]
+        require(all(accepted[k] == v for k,v in totals.items()) and set(receipts) == set(groups), path)
+        for city,subset in groups.items():
+            recheck_city(city,subset,ledger,receipts[city])
+    else:
+        receipts = {c:make_report(c,subset,ledger) for c,subset in groups.items()}
+        record(path,dict(**totals,receipts=receipts,time=idx.timestamp()))
     print("verified",receipts,flush=True)
