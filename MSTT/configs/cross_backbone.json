@@ -1,0 +1,48 @@
+{
+  "batch": "xc26_cross4_20270101T0852Z",
+  "version": "cross4_v1",
+  "variant": "four",
+  "main_source": "cdb796f3b789cc3b0b3245ffdbb12b0a586a90ec",
+  "main_delivery": "5b95b4f45c17fc54a51b9b16487472ac92c773ec",
+  "main_index": "40c75d43ce93667fdcf0fd57a91b65587de8e5ce",
+  "inventory_revision": "3d0627552bde623b6db276da8d2983bc230a8e40",
+  "inventory": "audits/xuancheng26_i2i_inventory/xc26_i2i_cpu2_20270101T080058Z/products/report/all/v1_1154d60000",
+  "timee": "audits/mstt_reconstruction/g1f5d27a/products/report/all/v1_2341ba4514efb24b",
+  "physical": "independent_fcd_v1",
+  "observation_key": "p5_p15",
+  "frequencies": ["30min", "1h", "2h", "day"],
+  "roles": ["T", "H", "L", "R"],
+  "seed": 42,
+  "evaluation": [42,43,44,45,46],
+  "gpu_cap": 4,
+  "native": {
+    "staeformer": {
+      "batch_size": 6, "epochs": 300, "early_stop": 20,
+      "optimizer": "Adam", "learning_rate": 0.001, "weight_decay": 0.0005, "adam_eps": 1e-8,
+      "lr_scheduler": "MultiStepLR", "lr_milestones": [15,30,50], "lr_gamma": 0.1, "clip_grad_norm": false,
+      "input_embedding_dim": 24, "tod_embedding_dim": 24, "dow_embedding_dim": 24,
+      "spatial_embedding_dim": 0, "adaptive_embedding_dim": 80, "steps_per_day": 288,
+      "in_steps": 12, "out_steps": 1, "num_layers": 3, "num_heads": 4, "dropout": 0.1,
+      "attention_mask": false, "feed_forward_dim": 256, "use_mixed_proj": true
+    },
+    "graph_wavenet": {
+      "batch_size": 64, "epochs": 100, "early_stopping_patience": 0,
+      "optimizer": "adam", "learning_rate": 0.001, "weight_decay": 0.0001,
+      "learning_rate_schedule": null, "max_grad_norm": 5.0, "amp": false,
+      "adjtype": "doubletransition", "addaptadj": true, "gcn_bool": true, "randomadj": true,
+      "gcn_order": 2, "adaptive_embedding_dimension": 10, "blocks": 4, "layers": 2,
+      "dropout": 0.3, "nhid": 32, "residual_channels": 32, "dilation_channels": 32,
+      "skip_channels": 256, "end_channels": 512, "kernel_size": 2, "engine_left_pad": 1,
+      "seq_len": 12, "receptive_field": 13
+    },
+    "stid": {
+      "batch_size": 64, "epochs": 100, "early_stopping": false,
+      "optimizer": "Adam", "learning_rate": 0.002, "weight_decay": 0.0001,
+      "lr_scheduler": "MultiStepLR", "lr_milestones": [1,50,80], "lr_gamma": 0.5,
+      "clip_grad_norm": true, "max_grad_norm": 5.0,
+      "input_len": 12, "output_len": 1, "dropout": 0.15, "embed_dim": 32,
+      "num_layer": 3, "if_node": true, "if_T_i_D": true, "if_D_i_W": true, "node_dim": 32,
+      "time_of_day_size": 288, "day_of_week_size": 7, "temp_dim_tid": 32, "temp_dim_diw": 32
+    }
+  }
+}

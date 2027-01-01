@@ -171,3 +171,39 @@ TimeE 母配置和通用排队策略维持原值。
 [GPU4 四频当前片重建](city_reconstruction/README.md#gpu4-芝加哥与-tartu-535--20261231t1434z)
 批次 `20261231T1434Z` 使用两个城市各自的 p5_p35 正式包，独立拟合 24 项。
 仅 Tartu day 测试读取预先封存的 10 份新观测。两城共用全程四卡上限。
+
+## 宣城跨主干 four
+
+[独立批次配置](configs/cross_backbone.json) 对应 GPU4 上的 `xc26_cross4_20270101T0852Z`。
+从 main `cdb796f3b789cc3b0b3245ffdbb12b0a586a90ec` 迁移输入核验、FP64 加权中位数与三角域求解、
+four 双路更新和逐采样评分。对照交付版本为 `5b95b4f45c17fc54a51b9b16487472ac92c773ec`。
+本入口固定宣城 p5_p15、四频、训练采样与模型种子 42、评估采样 42–46。
+三主干均以自身原生配置独立建立 T/H/L/R。原任务与 TimeE 的入口、配置和模型保持原样。
+
+`model/cross_backbone.py` 将四个状态 MLP 与速度计数门控接入每个主干。
+STAEformer 和 STID 分别保留整数星期和星期分数作数值层日历通道，显式整数索引查身份表。
+STAEformer 使用仓内全网 FP32 SDPA 路径和 12 片混合头。GWN 使用原有向三支撑。
+H/L 只在各自 703 路监督和选轮，R 仅编码前 11 片。物理四态 raw 与 final 等权 MAE 的权重依次为 0.5 和 1。
+主副同次验证选最早赢家。每条件按 T 标定，以 P 为修正基底，Q 为唯一完整终点。
+
+在本工作树和本机 TrafficFlow 环境中，使用下列独立入口。启动脚本先核对 CPU2 导出，进程内以已挂载的
+CPU2 根读取宣城发布包与保存大文件，保留本机 TMP 根上的控制与 UUID 锁。控制器、训练与测试共用
+一个批次记录，全程最多四个物理 UUID，禁止共享忙卡。调度器无自动提交或推送。
+
+```bash
+bash MSTT/cross_backbone/launch.sh run
+bash MSTT/cross_backbone/launch.sh status
+bash MSTT/cross_backbone/launch.sh resume
+```
+
+控制记录在 `$TRAFFICFLOW_TMP_ROOT/trafficflow/control/<批次>/`。控制器日志、进程令牌和回执位于
+`task_runtime.task_dir(<批次>)` 下的 controllers、attempts 和 receipts。恢复前核对实际 PID、启动时间和锁。
+同身份续跑以原子 last 为提交边界，比对主副权重摘要、历史、优化器、计划与随机状态。
+若修复了兼容的实现，先复审并单独提交，再以 `resume --repair "修复及影响范围"` 登记版本。
+任务失败保留原件和日志。实质改变已封存科学内容时须隔离失效代次，禁止覆盖或直接重用其开测凭据。
+
+联合代次在 `xuancheng26/training_results_3s/audits/mstt_cross_backbone/<批次>/products/report/all/g01_*`。
+plan 含完整清单和配置。validation 记录验证回放、标定轨迹和真值，seal 记录角色来源、主轮与参数。
+全部验证和归档核验完成后才写 test/opening.json 及解码测试数据。每项原生末片终评结束后立即复算、
+发布并按完整目录验收到 CPU2。联合评分从落盘预测和真值重读，保留历史 I2I 的标量证据边界。
+报告在 `analysis/mstt_cross_backbone/report/<批次>/g01_test/REPORT.md`。
