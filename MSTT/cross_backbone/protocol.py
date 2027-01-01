@@ -108,10 +108,15 @@ def matrix():
                 name = key + "_" + role
                 run = rt.validate_task_id(BATCH + "_" + name)
                 exp = f"{SPEC['version']}_{model}_{role}"
-                path = dr.sampling_run_results_dir(dr.xuancheng26_training_results_3s_root(), task.input_type,
+                base = dr.xuancheng26_training_results_3s_root()
+                parent = dr.experiment_dir(base, dataset(f), SPEC["physical"], model, task.input_type,
+                                           task.target_type, KEY, exp)
+                candidate = parent / "training" / "seed_42" / dr.result_component(run)
+                rel = str(candidate.relative_to(dr.output_root()))
+                path = dr.sampling_run_results_dir(base, task.input_type,
                        task.target_type, KEY, 42, physical_version=SPEC["physical"], model_name=model,
-                       dataset_id=dataset(f), experiment_id=exp, run_id=run)
-                rel = str(path.relative_to(dr.output_root()))
+                       dataset_id=dataset(f), experiment_id=exp, run_id=run, result_rel=rel)
+                require(path == candidate, rel)
                 check_fields(dr.parse_canonical_run(rel), dict(model_name=model, dataset_id=dataset(f),
                              physical_definition_version=SPEC["physical"], layout="training", model_seed="42",
                              experiment_id=exp, observation_key=KEY, input_type="all_sp_c", target_type="all",
