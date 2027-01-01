@@ -1,4 +1,6 @@
 """Paired tables from verified original-scale, per-draw scores."""
+from datetime import datetime
+
 import numpy as np
 
 import data_root as dr
@@ -39,8 +41,18 @@ def directions(v):
 def cost_table(lines, plan, dispatch):
     lines += ["## 成本和主轮来源", "",
               "每格按 T、H、L、R 排列，轮次从 1 开始。训练秒数合计每轮更新和五采样验证。"
-              "GPU 时按成功进程从进入计算到输出的墙钟求和，含数据装载、回放、写盘和测试。"
+              "GPU 时累加成功进程从进入计算到输出的墙钟，含装载、回放、写盘和测试。"
+              "中断后续跑的任务另计中断进程从首次实际更新至控制器确认退出的近似占卡时间，已计入总数。"
               "显存为单任务 PyTorch 峰值分配。历史记录缺项留空，异机时间只供参考。"]
+    attempts = read(product("test") / "dispatch.json")["exits"]
+    interrupted = {}
+    for t in attempts:
+        if t["status"] == "failed" and t["actual"]:
+            start = read(scratch()/"attempts"/t["token"]/"started.json")["time"]
+            duration = (datetime.fromisoformat(t["ended"])-datetime.fromisoformat(start)).total_seconds()
+            name = t["job"]["name"]
+            interrupted[name] = interrupted.get(name, 0) + duration
+            lines.append(f"- {name} 的中断尝试 `{t['token']}` 计入 {duration/3600:.3f} GPU 时。")
     costs, details, controls = [], [], []
     for model in MODELS:
         for f in FREQ:
@@ -49,11 +61,12 @@ def cost_table(lines, plan, dispatch):
             roots = [final(j) for j in jobs]
             rows = [read(p/"run_metadata.json") for p in roots]
             gpu = [dispatch["successes"][stage+"_"+j["name"]] for j in jobs for stage in ("train","test")]
+            duration = sum(v["seconds"] for v in gpu) + sum(interrupted.get(j["name"], 0) for j in jobs)
             params = [v["parameter_count"] for v in rows]
             require(len(set(params)) == 1, key)
             costs.append([LABEL[model], f, params[0], sum(params), "/".join(str(v["epochs"]) for v in rows),
                           fmt(sum(v["train_seconds"] for v in rows),1),
-                          fmt(sum(v["seconds"] for v in gpu)/3600,3), fmt(max(v["peak_mib"] for v in gpu),1)])
+                          fmt(duration/3600,3), fmt(max(v["peak_mib"] for v in gpu+rows),1)])
             for job, row in zip(jobs, rows):
                 details.append([job["name"], row["epochs"], row["winners"]["I"]["epoch"],
                                 row["winners"]["J"]["epoch"], fmt(row["train_seconds"],1),
@@ -266,14 +279,25 @@ def provenance(lines, plan, dispatch, proof, opening):
     table(lines, ["主干","T 输入","门控","门控值","原生头输入","四态","守恒特征"], shapes)
     lines += ["每个评估采样在首批验证窗口将末槽六通道标准化值整体加一。原始和投影输出最大绝对变化如下。"
               "R 的独立输出必须不变，Q 通过创新项读取 X。"]
-    rows = []
+    rows, findings = [], []
     for key,c in plan["cases"].items():
         values = []
         for r in ROLES:
             changes = read(final(c["jobs"][r])/"validation_sampling_metrics.json")["interventions"].values()
             values.append(" / ".join(fmt(max(x["max_abs"][a] for x in changes),7) for a in ("raw","final")))
+            weights = read(product("seal") / key / (r+".json"))["encoder_max"]
+            if all(x.get("full_panel") for x in changes):
+                initial = min(x["initial_max_abs"]["final"] for x in changes)
+                findings.append(f"- {key} {r} 主轮对末片无响应。五采样各 1,108 窗 raw、final、投影权重变化均为 0。"
+                    f"首批钩子验证六通道到达四个值编码器与门控，原始初始化同一干预下 final 最大变化的采样最小值为 {initial:.6g}。"
+                    f"主轮五个入口权重绝对值最大仅 {max(weights.values()):.3e}，低于 FP32 最小正规数，门控值表示未变。"
+                    "保留原主轮与全部分数。不能据此认定该专家利用了动态观测。")
+            elif weights["gate"] < np.finfo("f4").tiny:
+                findings.append(f"- {key} {r} 主轮的门控输入权重绝对值最大为 {weights['gate']:.3e}，"
+                                "低于 FP32 最小正规数。联合扰动的结果无法证明速度门控单独有效。")
         rows.append([key,*values])
     table(lines, ["条件","T raw / final","H","L","R"], rows)
+    lines += findings + [""]
     lines += [f"整批开放时间 {opening['time']}，代码 `{opening['code']}`，记录摘要 `{ar.identifier(opening)}`。"
               f"GPU4 使用 {', '.join(sorted({read(scratch()/'attempts'/t['attempt']/'started.json')['gpu'] for t in workers.values()}))}。"
               f"派发成功 {len(workers)} 项，尝试 {dispatch['attempts']} 次，预留及运行峰值 {dispatch['peak']} 张。"

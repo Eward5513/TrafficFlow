@@ -1,4 +1,5 @@
 """One role, one optimizer. Terminal testing is a separate scheduled GPU job."""
+import copy
 import hashlib
 import io
 import json
@@ -141,21 +142,67 @@ def gradient_evidence(model, trace):
     return dict(norm=result, inactive=inactive, trace=trace)
 
 
+def response(original, changed):
+    diff = {k:float((a-b).abs().max()) for k,a,b in zip(("raw","final","weights"), original, changed)}
+    require(all(math.isfinite(v) for v in diff.values()), diff)
+    return diff
+
+
+def encoder_magnitudes(model):
+    layers = {f"value{i}":v[0] for i,v in enumerate(model.value)}
+    layers["gate"] = model.gate.first
+    return {k:float(layer.weight.detach().cpu().double().abs().max()) for k,layer in layers.items()}
+
+
+def trace_inputs(model, inputs):
+    """Observe all six channels before the learned layers and the resulting native input."""
+    x, slot, weekday = inputs
+    seen = []
+    def observe(module, args):
+        seen.append(args[0][:, -1].clone())
+    hooks = [layer.register_forward_pre_hook(observe) for layer in [*model.value, model.gate, model.core]]
+    try:
+        outputs = model(x, slot, weekday)
+    finally:
+        for handle in hooks:
+            handle.remove()
+    require(len(seen) == 6 and torch.equal(torch.cat(seen[:5], -1), x[:, -1]), "current input disconnected")
+    return outputs, seen[-1]
+
+
 @torch.no_grad()
-def intervention(model, inputs, original):
+def intervention(model, inputs, original, initial, root):
     x, slot, weekday = inputs
     replacement = x.clone()
     replacement[:, -1] += 1.0
     changed = model(replacement, slot, weekday)
-    diff = {k:float((a-b).abs().max()) for k,a,b in zip(("raw","final","weights"), original, changed)}
-    require(all(math.isfinite(v) for v in diff.values()) and
-            (max(diff.values()) == 0 if model.role == "R" else min(diff["raw"], diff["final"]) > 1e-7), diff)
-    return dict(max_abs=diff, change="all six standardized target channels +1", windows=len(x),
-                first_target_slot=int(slot[0, -1]), passed=True)
+    diff = response(original, changed)
+    proof = dict(max_abs=diff, change="all six standardized target channels +1", windows=len(x),
+                 first_target_slot=int(slot[0, -1]))
+    if model.role == "R":
+        require(max(diff.values()) == 0, diff)
+    elif min(diff["raw"], diff["final"]) <= 1e-7:
+        # A fitted network can lose sensitivity despite receiving the inputs. Do not
+        # reselect a checkpoint or count it as responsive. Establish the cause.
+        magnitudes = encoder_magnitudes(model)
+        require(model.name == "staeformer" and model.role == "L" and max(diff.values()) == 0
+                and max(magnitudes.values()) < torch.finfo(torch.float32).tiny, (diff, magnitudes))
+        prior = read(root / "initialization.json")["initial"]
+        require(state_id(initial.state_dict()) == prior, "initialization identity")
+        initial.cuda()
+        baseline = response(initial(*inputs), initial(replacement, slot, weekday))
+        require(min(baseline["raw"], baseline["final"]) > 1e-7, baseline)
+        ref, encoded = trace_inputs(model, inputs)
+        alt, other = trace_inputs(model, (replacement, slot, weekday))
+        require(torch.all(replacement[:, -1] != x[:, -1]) and torch.equal(encoded, other)
+                and max(response(original, ref).values()) == max(response(changed, alt).values()) == 0, diff)
+        proof.update(sensitive=False, initial=prior, initial_max_abs=baseline, observed_channels=6,
+                     native_input_max_abs=0., encoder_max=magnitudes, full_panel=True)
+    return dict(proof, passed=True)
 
 
 @torch.inference_mode()
-def evaluate(model, panel, root=None, notify=None):
+def evaluate(model, panel, root=None, notify=None, initial=None):
     model.eval()
     result, files, tests = {}, {}, {}
     for s in SEEDS:
@@ -168,8 +215,16 @@ def evaluate(model, panel, root=None, notify=None):
                 notify()
                 notify = None
             if root is not None:
-                if count == 0 and panel.split == "validation":
-                    tests[str(s)] = intervention(model, inputs, outputs)
+                if panel.split == "validation":
+                    if count == 0:
+                        tests[str(s)] = intervention(model, inputs, outputs, initial, root)
+                    elif tests[str(s)].get("full_panel"):
+                        x, slot, weekday = inputs
+                        replacement = x.clone()
+                        replacement[:, -1] += 1.
+                        diff = response(outputs, model(replacement, slot, weekday))
+                        require(max(diff.values()) == 0, (s, count, diff))
+                        tests[str(s)]["windows"] += len(x)
                 predictions.append(torch.stack(outputs, 1).cpu())
             final, raw = panel.error(outputs, y)
             total += torch.stack([v.sum(dtype=torch.float64) for v in (final[...,0], final, raw)])
@@ -367,6 +422,7 @@ def train(plan, job, attempt, notify):
                 parameters={n:list(p.shape) for n,p in model.named_parameters()},
                 count=sum(p.numel() for p in model.parameters()))
     freeze(root / "initialization.json", init)
+    initial = copy.deepcopy(model).eval() if model.name == "staeformer" and model.role == "L" else None
     model.cuda()
     optim, scheduler = optimizer_for(model, cfg)
     generator = torch.Generator().manual_seed(42)
@@ -424,7 +480,7 @@ def train(plan, job, attempt, notify):
         print(job["name"], epoch, values["I"], values["J"], winners(history), row["seconds"], flush=True)
     selection = qualify(root, cfg, model)
     freeze(root / "selection.json", selection)
-    replay = evaluate(model, validation, root, notify)
+    replay = evaluate(model, validation, root, notify, initial)
     require(max(abs(replay[k]-selection["winners"]["I"]["value"] if k == "I" else
                     replay[k]-selection["primary_objective"]) for k in ("I", "J")) <= 2e-5, "primary replay")
     freeze(root / "validation_sampling_metrics.json", replay)

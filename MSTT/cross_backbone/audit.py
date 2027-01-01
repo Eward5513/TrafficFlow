@@ -47,6 +47,15 @@ def verify_role(leaf, cfg, info, split):
         require(set(seed_results["interventions"]) == set(map(str, SEEDS)), job["name"])
         for proof in seed_results["interventions"].values():
             diff = proof["max_abs"]
+            if proof.get("full_panel"):
+                require(job["model_name"] == "staeformer" and job["role"] == "L"
+                        and proof["passed"] and proof["sensitive"] is False
+                        and proof["windows"] == info["counts"][split] == 1108 and max(diff.values()) == 0
+                        and proof["observed_channels"] == 6 and proof["native_input_max_abs"] == 0
+                        and proof["initial"] == read(leaf / "initialization.json")["initial"]
+                        and min(proof["initial_max_abs"][k] for k in ("raw","final")) > 1e-7
+                        and max(proof["encoder_max"].values()) < np.finfo("f4").tiny, proof)
+                continue
             require(proof["passed"] and (max(diff.values()) == 0 if job["role"] == "R"
                     else min(diff["raw"], diff["final"]) > 1e-7), diff)
     else:
@@ -86,6 +95,10 @@ def pin_source(plan, job, info):
     require(init["parameters"] == {n:list(p.shape) for n,p in model.named_parameters()} and
             init["core"] == type(model.core).__name__ and init["initial"] != selection["weights"]["I"], job)
     checks = verify_role(root, cfg, info, "validation")
+    magnitudes = training.encoder_magnitudes(model)
+    if any(v.get("full_panel") for v in replay["interventions"].values()):
+        require(all(v.get("encoder_max") == magnitudes for v in replay["interventions"].values()),
+                "inconsistent validation sensitivity")
     # The sealed deployment snapshot is self-contained and immutable before opening.
     target = binds(job).with_suffix(".pt")
     if not target.exists():
@@ -93,7 +106,8 @@ def pin_source(plan, job, info):
     require(sha(target) == selection["hashes"]["I"], target)
     sources = ar.snapshot(root)
     body = dict(job=job, config=cfg, selection=selection, files=sources, validation=checks,
-                intervention=replay["interventions"], initialization=init, gradients=read(root / "gradients.json"))
+                intervention=replay["interventions"], initialization=init, gradients=read(root / "gradients.json"),
+                encoder_max=magnitudes)
     return freeze(binds(job), body)
 
 
