@@ -49,3 +49,7 @@ python -B -u -m MSTT.run_stepwise --resume --detach
 训练和审计回执分别由 CPU2 的 registry 保存。联合原件位于
 `xuancheng26/training_results_3s/audits/mstt_observation_correction/timee_stepwise_gpu2_v1/products/report/all/`。
 按[实验索引](../../EXPERIMENT_INDEX.md)定位各代次。最后复核分频、汇总、并发证据与清单后，只提交审核过的中文 Markdown 和本批索引行。
+
+分频及汇总行按实际来源分列 A–D 新训数、E 只读复用数和缺失频率。完整训练路径及回执见对应
+`verified.json` 的 `identity.runs`。若仅需修正索引说明，核对既有交付记录与封存回执后，
+用 `stepwise.audit.index_audit` 更新同一记录，保留原评分代次、代码版本和报告。

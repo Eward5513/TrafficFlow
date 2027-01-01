@@ -242,10 +242,30 @@ def stage(f, jobs, folder):
     return evidence, scores, checks
 
 
+def index_audit(item, jobs):
+    """Describe the verified sources without truncating a list of experiment paths."""
+    require(item["batch"] == BATCH and item["module"] == NAME and item["kind"] == "audit"
+            and item["inputs"] == sorted(j["relative_path"] for j in jobs), item["key"])
+    keys = {j["key"] for j in jobs}
+    frequencies = [f for f in FREQ if any(j["frequency"] == f for j in jobs)]
+    datasets = [f"variable_{f}_{RATE}" for f in frequencies]
+    new = {f"{a}_{f}" for f in frequencies for a in NEW}
+    controls = {f"E_{f}" for f in frequencies}
+    require(new and new <= keys <= (new | controls) and len(keys) == len(jobs)
+            and {j["config"]["dataset_id"] for j in jobs} == set(datasets), keys)
+    missing = [f for f in frequencies if f"E_{f}" not in keys]
+    item["conditions"] = ("、".join(datasets) + " · independent_fcd_v1 · MSTT · " + RATE
+                          + " · 日程、模型、训练采样种子均为 42 · 验证与测试采样 42–46")
+    item["runs"] = (f"新训 {len(new)} 项 · 只读复用 E {len(keys & controls)} 项"
+                    + (" · 缺失 E " + "、".join(missing) if missing else " · 无缺失")
+                    + " · 运行与回执见清单 identity.runs")
+    idx.update(item)
+
+
 def deliver(folder, jobs, reports, scope):
     item = delivery.deliver(folder, DOCS/folder.name, module=NAME, batch=BATCH, generation=folder.name,
                             runs=[j["relative_path"] for j in jobs], scope=scope, reports=reports, commit=False)
     require(item["index"] == "written" and ar.verify(item["archive"]) == folder, folder)
     item["scope"] = scope+" · 回执 "+item["archive"]["sha256"]
-    idx.update(item)
+    index_audit(item, jobs)
     return dict(archive=item["archive"], reports=item["reports"], index=item["key"])
